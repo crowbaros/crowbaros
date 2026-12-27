@@ -336,3 +336,38 @@ impl State {
         offer
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use super::*;
+    use crate::state::{Backend, Drawn};
+
+    struct Mirrored(Rc<Cell<bool>>);
+
+    impl Backend for Mirrored {
+        fn draw(&mut self, _: &State, _: u64) -> Drawn {
+            Drawn::Flip
+        }
+
+        fn mirrors_show_lock(&self) -> bool {
+            self.0.get()
+        }
+    }
+
+    #[test]
+    fn the_lock_reply_waits_for_the_mirror_after_the_source_flips() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (640, 480), 60_000);
+        let shown = Rc::new(Cell::new(false));
+        state.set_backend(Mirrored(shown.clone()));
+        assert!(state.lock_shown());
+        state.lock("test");
+        state.run_due_draws();
+        state.frame_shown(output);
+        assert_eq!(state.lock_not_shown_on(), ["mirror"]);
+        shown.set(true);
+        assert!(state.lock_shown());
+    }
+}

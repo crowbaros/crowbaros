@@ -866,10 +866,13 @@ impl State {
     }
 
     pub(crate) fn mirror_scene(&self, number: u64) -> Option<Scene> {
-        if self.locked() || self.showing_idle_art() {
-            return self.scene_with_cursor(number);
-        }
-        self.recording_scene(number, None, true)
+        let mut scene = if self.locked() || self.showing_idle_art() {
+            self.scene_with_cursor(number)?
+        } else {
+            self.recording_scene(number, None, true)?
+        };
+        scene.output = Some(OutputView::Mirror(number));
+        Some(scene)
     }
 
     /// What a client's own picture of an output shows, with or without the
@@ -1529,8 +1532,14 @@ mod tests {
         let live = state.scene_with_cursor(output).unwrap();
         assert!(live.elements.iter().any(|e| matches!(e, Element::Ask { .. })));
         let mirror = state.mirror_scene(output).unwrap();
-        assert_eq!(mirror, state.recording_scene(output, None, true).unwrap());
-        assert_ne!(mirror, state.recording_scene(output, None, false).unwrap());
+        assert_eq!(
+            mirror.elements,
+            state.recording_scene(output, None, true).unwrap().elements
+        );
+        assert_ne!(
+            mirror.elements,
+            state.recording_scene(output, None, false).unwrap().elements
+        );
         assert!(
             !mirror
                 .elements
@@ -1538,8 +1547,9 @@ mod tests {
                 .any(|e| matches!(e, Element::Ask { .. } | Element::Scrim { .. }))
         );
         state.lock("test");
-        assert_eq!(state.mirror_scene(output), state.scene_with_cursor(output));
-        assert_eq!(state.mirror_scene(output).unwrap().background, LOCKED_BACKGROUND);
+        let locked = state.mirror_scene(output).unwrap();
+        assert_eq!(locked.elements, state.scene_with_cursor(output).unwrap().elements);
+        assert_eq!(locked.background, LOCKED_BACKGROUND);
         assert!(state.recording_scene(output, None, true).is_none());
     }
 

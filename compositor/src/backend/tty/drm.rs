@@ -44,6 +44,16 @@ pub(super) struct Scanout {
 }
 
 impl Scanout {
+    pub(super) fn disable_changes(&self) -> [Change; 5] {
+        [
+            (self.connector, self.props.connector_crtc, 0),
+            (self.crtc, self.props.crtc_active, 0),
+            (self.crtc, self.props.crtc_mode, 0),
+            (self.plane, self.props.plane_fb, 0),
+            (self.plane, self.props.plane_crtc, 0),
+        ]
+    }
+
     pub(super) fn find<'a>(
         device: &Device,
         connector: &Connector,
@@ -651,14 +661,7 @@ impl Tty {
     }
 
     fn turn_off(&self, monitor: &Monitor) {
-        let scanout = &monitor.scanout;
-        let mut changes: Vec<Change> = vec![
-            (scanout.connector, scanout.props.connector_crtc, 0),
-            (scanout.crtc, scanout.props.crtc_active, 0),
-            (scanout.crtc, scanout.props.crtc_mode, 0),
-            (scanout.plane, scanout.props.plane_fb, 0),
-            (scanout.plane, scanout.props.plane_crtc, 0),
-        ];
+        let mut changes = monitor.scanout.disable_changes().to_vec();
         // A plane may not stay on a CRTC that is off.
         if let Some(cursor) = &monitor.cursor {
             changes.extend(cursor.disable_changes());
@@ -825,6 +828,31 @@ fn hotplug(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_display_releases_its_connector_before_another_uses_the_crtc() {
+        let route = Scanout {
+            connector: 1,
+            crtc: 2,
+            plane: 3,
+            props: Props {
+                connector_crtc: 4,
+                crtc_active: 5,
+                crtc_mode: 6,
+                plane_fb: 7,
+                plane_crtc: 4,
+                ..Props::default()
+            },
+        };
+        let off = route.disable_changes();
+        for (object, property, _) in modeset(&route, (1920, 1080), 10)
+            .into_iter()
+            .filter(|(_, property, _)| *property != 0)
+        {
+            assert!(off.contains(&(object, property, 0)));
+        }
+        assert!(off.contains(&(route.plane, route.props.plane_fb, 0)));
+    }
 
     fn mode(width: u16, height: u16, vrefresh: u32, preferred: bool) -> ModeInfo {
         ModeInfo {

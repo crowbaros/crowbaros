@@ -183,6 +183,9 @@ impl Drop for Mirrors {
 impl Sink {
     fn release(&mut self, device: &Device) {
         if let Some(buffers) = self.buffers.take() {
+            if let Err(error) = retry_busy(|| device.disable(&self.scanout.disable_changes())) {
+                log::warning!("could not turn off mirror {}: {error}", self.connector.name());
+            }
             for buffer in buffers {
                 device.destroy(buffer);
             }
@@ -194,7 +197,7 @@ impl Sink {
         if let Some(buffers) = &mut self.buffers {
             let buffer = &mut buffers[back];
             let change = write(scanout, buffer, image);
-            return device.commit(&[change], false, false);
+            return retry_busy(|| device.commit(&[change], false, false));
         }
         let mut failure = io::Error::other("no usable mode");
         let mut modes = self.connector.modes.clone();
@@ -218,6 +221,23 @@ impl Sink {
         }
         Err(failure)
     }
+}
+
+fn retry_busy(mut commit: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for delay in [4, 8, 16, 32] {
+        match commit() {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+    commit()
 }
 
 fn scale(snapshot: &Snapshot, size: (i32, i32)) -> Image {
@@ -256,7 +276,7 @@ fn light(
     let result = device.mode_blob(&mode).and_then(|blob| {
         let mut changes = modeset(scanout, size, blob).to_vec();
         changes.push(write(scanout, &mut buffers[back], image));
-        let result = device.commit(&changes, true, false);
+        let result = retry_busy(|| device.commit(&changes, true, false));
         device.destroy_blob(blob);
         result
     });
@@ -271,7 +291,22 @@ fn light(
 
 #[cfg(test)]
 mod tests {
-    use super::{Flip, Image, Snapshot, scale};
+    use super::{Flip, Image, Snapshot, io, retry_busy, scale};
+
+    #[test]
+    fn a_busy_card_can_take_the_frame_without_another_hotplug() {
+        for (error, retry) in [
+            (io::ErrorKind::ResourceBusy, true),
+            (io::ErrorKind::WouldBlock, true),
+            (io::ErrorKind::Interrupted, true),
+            (io::ErrorKind::PermissionDenied, false),
+            (io::ErrorKind::InvalidInput, false),
+        ] {
+            let mut refusal = Some(error);
+            let result = retry_busy(|| refusal.take().map_or(Ok(()), |kind| Err(io::Error::from(kind))));
+            assert_eq!(result.is_ok(), retry);
+        }
+    }
 
     #[test]
     fn the_mirror_fills_the_fit_and_leaves_the_bars_black() {

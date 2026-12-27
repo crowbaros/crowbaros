@@ -193,6 +193,15 @@ pub(crate) enum Audience {
 pub(crate) enum OutputView {
     Live(u64),
     Capture(u64),
+    Mirror(u64),
+}
+
+impl OutputView {
+    pub(crate) fn number(self) -> u64 {
+        match self {
+            Self::Live(number) | Self::Capture(number) | Self::Mirror(number) => number,
+        }
+    }
 }
 
 #[doc(hidden)]

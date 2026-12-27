@@ -15,7 +15,7 @@ use super::{
     drm::Gpu,
     scanout::{Mirrors, Snapshot},
 };
-use crate::{State, image::Image, log};
+use crate::{State, image::Image, log, model::redraw::Redraw};
 
 enum Request {
     Scan(bool),
@@ -55,6 +55,14 @@ fn notify(fd: &OwnedFd) {
 
 fn drain(fd: &OwnedFd) {
     let _ = rustix::io::read(fd, &mut [0u8; 8]);
+}
+
+struct WakeOnExit(Arc<OwnedFd>);
+
+impl Drop for WakeOnExit {
+    fn drop(&mut self) {
+        notify(&self.0);
+    }
 }
 
 #[derive(Default)]
@@ -102,7 +110,9 @@ impl Mirror {
         let wake = report.wake.clone();
         state.watch(wake.as_fd(), SOURCE_MIRROR)?;
         let commands = requests.wake.clone();
+        let stopped = WakeOnExit(wake.clone());
         thread::Builder::new().name("mirror".into()).spawn(move || {
+            let _stopped = stopped;
             if let Err(error) = run(Mirrors::new(device), commands, inbox, report) {
                 log::warning!("mirror stopped path={}: {error}", path.display());
             }
@@ -132,7 +142,7 @@ impl Mirror {
     pub(super) fn pause(&mut self) {
         let (send, recv) = mpsc::channel();
         self.send(Request::Pause(send));
-        if recv.recv_timeout(Duration::from_millis(500)).is_err() {
+        if let Err(mpsc::RecvTimeoutError::Timeout) = recv.recv_timeout(Duration::from_millis(500)) {
             log::warning!("mirror did not pause before the seat changed");
         }
     }
@@ -218,17 +228,27 @@ impl Mirror {
     }
 }
 
-pub(super) fn present(cards: &mut [Mirror], state: &State, output: Option<u64>, gpu: Option<&mut Gpu>) {
-    for card in &mut *cards {
+pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64>, gpu: Option<&mut Gpu>) {
+    cards.retain_mut(|card| {
         drain(&card.wake);
-        for status in card.reports.try_iter() {
-            card.demand.update(status);
+        loop {
+            match card.reports.try_recv() {
+                Ok(status) => card.demand.update(status),
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    state.unwatch(card.wake.as_fd());
+                    return false;
+                }
+            }
         }
-    }
+    });
     if !cards.iter().any(|card| card.demand.due()) {
         return;
     }
-    let Some(scene) = output.and_then(|number| state.mirror_scene(number)) else {
+    let Some(output) = output.and_then(|number| state.outputs().iter().find(|o| o.number == number)) else {
+        return;
+    };
+    let Some(scene) = state.mirror_scene(output.number) else {
         return;
     };
     let source = scene.size;
@@ -243,12 +263,81 @@ pub(super) fn present(cards: &mut [Mirror], state: &State, output: Option<u64>, 
     let image = Arc::new(Snapshot { image: frame, source });
     for card in cards.iter_mut().filter(|card| card.demand.due()) {
         card.send(Request::Frame(image.clone(), state.locked()));
+        if matches!(
+            output.redraw,
+            Redraw::Scheduled | Redraw::Queued | Redraw::Waiting { again: true }
+        ) {
+            card.changed();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mirror() -> (Mirror, mpsc::Receiver<(u64, Request)>, Channel<Status>) {
+        let (requests, inbox) = Channel::new().unwrap();
+        let (report, reports) = Channel::new().unwrap();
+        let card = Mirror {
+            requests,
+            reports,
+            wake: report.wake.clone(),
+            demand: Demand::default(),
+        };
+        (card, inbox, report)
+    }
+
+    #[test]
+    fn a_pointer_returning_before_the_source_draw_corrects_the_mirror_without_a_flip() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("HEADLESS-1", (320, 200), 60_000);
+        state.pointer_moved(100.0, 50.0);
+        state.run_due_draws();
+        let original = state.render_output_with_cursor(output).unwrap();
+        let (card, inbox, report) = mirror();
+        let mut cards = vec![card];
+        cards[0].changed();
+        let ready = |serial| {
+            report.send(Status {
+                serial,
+                ready: true,
+                locked: false,
+            });
+        };
+        ready(0);
+        state.pointer_moved(150.0, 50.0);
+        present(&mut cards, &state, Some(output), None);
+        let (serial, Request::Frame(transient, _)) = inbox.try_recv().unwrap() else {
+            panic!();
+        };
+        assert_ne!(transient.image, original);
+        state.pointer_moved(100.0, 50.0);
+        state.run_due_draws();
+        ready(serial);
+        present(&mut cards, &state, Some(output), None);
+        let (serial, Request::Frame(corrected, _)) = inbox.try_recv().unwrap() else {
+            panic!();
+        };
+        assert_eq!(corrected.image, original);
+        ready(serial);
+        present(&mut cards, &state, Some(output), None);
+        assert!(inbox.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_stopped_worker_no_longer_holds_the_lock_reply() {
+        let state = State::new().unwrap();
+        let (mut card, inbox, report) = mirror();
+        card.demand.submit(true);
+        assert!(!card.locked());
+        let mut cards = vec![card];
+        let stopped = WakeOnExit(report.wake.clone());
+        drop((inbox, report, stopped));
+        assert_eq!(rustix::io::read(&cards[0].wake, &mut [0; 8]).unwrap(), 8);
+        present(&mut cards, &state, None, None);
+        assert!(cards.is_empty());
+    }
 
     #[test]
     fn a_busy_mirror_takes_only_the_latest_change_and_preserves_the_last_one() {

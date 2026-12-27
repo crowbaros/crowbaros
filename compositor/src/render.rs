@@ -97,14 +97,9 @@ impl Renderer {
         }
         self.icons
             .retain(|id, _| state.window_stack().iter().any(|w| w.surface == *id));
-        self.output_frames.retain(|view, _| {
-            let (OutputView::Live(number) | OutputView::Capture(number)) = *view;
-            state.outputs().iter().any(|o| o.number == number)
-        });
-        self.output_glyphs.retain(|view, _| {
-            let (OutputView::Live(number) | OutputView::Capture(number)) = *view;
-            state.outputs().iter().any(|o| o.number == number)
-        });
+        let active = |view: &OutputView| state.outputs().iter().any(|o| o.number == view.number());
+        self.output_frames.retain(|view, _| active(view));
+        self.output_glyphs.retain(|view, _| active(view));
         let mut visible = scene.output.map(|view| {
             if let OutputView::Live(number) = view {
                 self.output_frames.remove(&OutputView::Capture(number));
@@ -551,6 +546,38 @@ pub fn render_output_offscreen(state: &State, output: u64, renderer: &mut Render
 mod tests {
     use super::*;
     use crate::model::{frame::HEIGHT, scene::FrameStyle};
+
+    #[test]
+    fn a_live_draw_keeps_the_mirrors_scaled_window_frames() {
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (400, 300), 60_000);
+        let mut mirror = state.mirror_scene(output).unwrap();
+        FrameStyle {
+            border: 1,
+            radius: 10,
+            shadow: 8,
+        }
+        .decorate(
+            Rect::new(40, 40, 200, 100),
+            HEIGHT,
+            0xff49_d7e8,
+            0xff21_262c,
+            &mut mirror.elements,
+        );
+        renderer.draw_to_image(&state, &mirror.fitted((200, 150))).unwrap();
+        let count = renderer.frames.len();
+        assert!(count > 0);
+        renderer.draw_to_image(&state, &state.scene(output).unwrap()).unwrap();
+        assert_eq!(renderer.frames.len(), count);
+        renderer
+            .draw_to_image(&state, &state.mirror_scene(output).unwrap())
+            .unwrap();
+        assert!(renderer.frames.is_empty());
+    }
 
     #[test]
     fn a_stationary_pointer_damages_only_its_pixels_when_the_family_changes() {

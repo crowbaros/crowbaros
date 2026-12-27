@@ -31,20 +31,21 @@ impl Card {
     }
 }
 
+fn preferred(cards: &[Card], name: &str, resolve: impl FnOnce(&Path) -> Option<PathBuf>) -> Option<usize> {
+    let path = Path::new(name);
+    if path.parent() == Some(Path::new("/dev/dri/by-path")) && name.ends_with("-card") {
+        let node = resolve(path)?;
+        return cards.iter().position(|card| card.node == node);
+    }
+    cards.iter().position(|card| {
+        name.contains(':') && card.device.as_deref().and_then(Path::file_name) == Some(path.as_os_str())
+    })
+}
+
 fn ordered(mut cards: Vec<Card>, preference: Option<&str>) -> Vec<PathBuf> {
     cards.sort_unstable_by(|a, b| a.priority().cmp(&b.priority()));
-    if let Some(name) = preference {
-        let path = Path::new(name);
-        let index = if path.parent() == Some(Path::new("/dev/dri/by-path")) && name.ends_with("-card") {
-            path.canonicalize()
-                .ok()
-                .and_then(|node| cards.iter().position(|card| card.node == node))
-        } else {
-            cards.iter().position(|card| {
-                name.contains(':') && card.device.as_deref().and_then(Path::file_name) == Some(path.as_os_str())
-            })
-        };
-        if let Some(index) = index {
+    if let Some(name) = preference.map(str::trim).filter(|name| !name.is_empty()) {
+        if let Some(index) = preferred(&cards, name, |path| path.canonicalize().ok()) {
             cards[..=index].rotate_right(1);
         } else {
             log::warning!("FULCRUM_PRIMARY_DRM matches no card, using the default order");
@@ -88,6 +89,21 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_stable_link_selects_the_node_it_resolves_to_this_boot() {
+        let link = "/dev/dri/by-path/pci-0000:03:00.0-card";
+        for n in [0, 1, 10] {
+            let cards = [card(2, "0000:01:00.0", true), card(n, "0000:03:00.0", false)];
+            let resolve = |path: &Path| (path == Path::new(link)).then(|| cards[1].node.clone());
+            assert_eq!(preferred(&cards, link, resolve), Some(1));
+            assert_eq!(preferred(&cards, link, |_| None), None);
+            assert_eq!(
+                preferred(&cards, "/dev/dri/card2", |_| Some(cards[0].node.clone())),
+                None
+            );
         }
     }
 

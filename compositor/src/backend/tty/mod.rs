@@ -145,7 +145,6 @@ pub(super) fn cancel_pending_commit(fences: &mut HashMap<u64, FenceWait>, state:
 pub struct Tty {
     session: Rc<RefCell<Session>>,
     device: Device,
-    device_path: PathBuf,
     monitors: Vec<Monitor>,
     mirrors: Vec<mirror::Mirror>,
     input: Input,
@@ -222,7 +221,6 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
     let mut tty = Tty {
         session,
         device,
-        device_path,
         monitors: Vec::new(),
         mirrors: devices
             .into_iter()
@@ -859,7 +857,10 @@ impl Backend for Tty {
                 for event in self.uevents.read() {
                     let subsystem = event.get("SUBSYSTEM").unwrap_or_default();
                     if subsystem == "drm" && event.get("HOTPLUG") == Some("1") {
-                        log::info!("udev says the DRM device changed path={}", self.device_path.display());
+                        log::info!(
+                            "udev says the DRM device changed name={}",
+                            event.get("DEVNAME").unwrap_or("unknown")
+                        );
                         if self.session.borrow().active {
                             self.scan_displays(state);
                         }
