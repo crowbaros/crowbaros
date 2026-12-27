@@ -147,7 +147,9 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
   name it says whether Void's repositories carry it, from `xbps-query -R <name>`,
   so the person uses xbps for what Void has.
 - **Never as root.** Run as the system's root, it refuses: nothing a vendor
-  ships is installed or run as root. Root inside a user namespace of its
+  ships runs as root. Only the [listed files](#an-app-with-system-files) of an app
+  whose recipe CrowbarOS ships are root's, and the root helper puts them in place
+  behind an ask. Root inside a user namespace of its
   own, as Base's build root runs the tests, is an ordinary account outside
   it, read from `/proc/self/uid_map`, and is not refused.
 
@@ -337,7 +339,7 @@ Every key of a download's recipe. [A web app's](#a-web-app) and
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. `~/.local/bin` comes first in `PATH`, so a recipe of the person's own may take no name here, or in `install.creates`, that a program in `/usr/bin` or `/usr/local/bin` has when it is installed, and never one that people give a password to, such as `sudo` or `ssh`. Nor may it have a launcher entry under the name of one the system has, whether the app's own, a website's, or one named in `install.creates`. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it or names another, at most 255 characters. |
-| `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
+| `[start]` | no, and only for an AppImage or a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with` gives its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the kept AppImage or the program `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The launcher entry and any link to the program run the script. `[[start.actions]]` adds actions to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
 | `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 180 characters that names all of the person's that is in them, such as `settings, sign-in and unsent messages`. See [below](#what-of-the-persons-is-in-keeps). Removing the app says it before how to delete them. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
 | `[root]` | no | Void packages the app needs and, in a shipped recipe, commands to run as root. See [below](#optional-root-section-behind-one-ask). |
 | `[system]` | shipped: no, your own: never | The app's files that root puts in a folder under `/opt`. See [below](#an-app-with-system-files). |
@@ -417,6 +419,7 @@ be put back: what it keeps is not known.
 | Recipe | `remove.work` | What is there |
 | --- | --- | --- |
 | `antigravity-cli` | `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-cli/scratch` | The plans, notes and pictures made in each conversation, and what older versions made when started outside a folder the person trusts |
+| `blender` | `~/.config/blender` | The startup scene, templates, scripts and add-ons beside the settings for each version |
 | `chatgpt` | `~/.codex/worktrees`, `~/.codex/generated_images`, `~/.codex/visualizations`, `~/.codex-workspaces`, `~/.config/Codex/artifact-sessions` | Git worktrees, images and charts it made, and the documents its agent has open |
 | `claude-code` | `~/.claude/worktrees` | Git worktrees, when the home is itself a repository |
 | `claude-desktop` | In `~/.config/Claude`: `scratch-workspaces`, `local-agent-mode-sessions`, `cowork-user-files`, `cowork-managed`, `saved-changes`, `glacier` | Folders of sessions with no project, what longer tasks made, and changes to a project it holds back |
@@ -763,6 +766,14 @@ still runs of the packages that went, and nothing of those that stay.
 [Syncthing](syncthing.toml) are one package each, with nothing to set up. A recipe
 names the packages that are the app, and leaves what they need to XBPS.
 
+- **[Blender](blender.toml)** uses Void's package and launcher entry.
+  Its `blender %f` runs [Base's wrapper](../../../base/desktop/blender-wrapper)
+  for both app starts and files opened with the default app. It gives Blender
+  `ORIGINAL_XDG_CURRENT_DESKTOP=CrowbarOS` so Fulcrum draws the frame.
+  Blender 5.0 otherwise sees GNOME in `XDG_CURRENT_DESKTOP` and draws too
+  early on Wayland. Void ships the source of the Cycles kernels for graphics
+  cards without the compiled kernels. The app's page says that rendering on
+  a graphics card requires extra tools.
 - **LibreOffice** is a package for each of its programs. Void's `libreoffice` package
   has no file and only needs the others. The [recipe](libreoffice.toml) names them
   instead. `libreoffice-gnome` is what draws its windows on Wayland. The three
@@ -782,7 +793,7 @@ names the packages that are the app, and leaves what they need to XBPS.
 - **Syncthing** has no service in Void, so it does not start with the machine. Its entry
   starts it with no window, and a second entry, Syncthing Web UI, opens its page in the
   browser.
-- **Telegram** is the one that Void keeps well behind its maker. Its maker's release for
+- **Telegram** also trails its maker's version. Its maker's release for
   Linux is a `.tar.xz` alone, which [a tarball](#a-tarball) of a recipe cannot be.
 - **Tailscale** has no `[[void.undo]]`. By its source, once someone has signed in, the
   person's permission to manage it stays in `/var/lib/tailscale` beside the sign-in,
@@ -795,9 +806,11 @@ names the packages that are the app, and leaves what they need to XBPS.
 - **A Void package can have another app's name.** Void's `notion` is a window manager.
   The catalog's Notion is the website, and no recipe names that package.
 
-Blender is not in the catalog, since Void's does not open on CrowbarOS. That, and what
-each of these did, is in the
-[record of the Void apps](../../../docs/development/catalog-void-apps-2026-12-25.md).
+See the [record of the Void apps](../../../docs/development/catalog-void-apps-2026-12-25.md)
+for the install, update and removal checks and the
+[Blender check](../../../docs/development/catalog-blender-2026-12-27.md) for
+what Cycles can use. The [project check](../../../docs/development/catalog-blender-files-2026-12-27.md)
+covers opening a scene from Files and a file link.
 
 ### The step after the install
 
@@ -893,7 +906,9 @@ entry = "t3code.desktop"
 - **The launcher entry** is the AppImage's own, at the top of its squashfs.
   Every `Exec` line starts the kept AppImage with the arguments the vendor
   gave, and `TryExec` names it, added where the vendor wrote none, so a
-  launcher passes over the entry if the file is gone. A quoted program with
+  launcher passes over the entry if the file is gone. With `[start]`, every
+  `Exec` and `TryExec` names the `crowbar-start` script beside the AppImage.
+  A quoted program with
   text straight after its closing quote, as in `"AppRun"--foo`, is
   refused, since that text would join the AppImage's path. `Icon` names the
   icons below; with none taken, the vendor's `Icon` is kept.
@@ -915,7 +930,7 @@ entry = "t3code.desktop"
   install is refused before anything is put in place. One of the app's own
   is the app's only while it is a file: a link or a folder put in its place
   since refuses the install too, and `remove` leaves it.
-- **A path the entry cannot hold.** `Exec` names the AppImage by its full
+- **A path the entry cannot hold.** `Exec` names the AppImage or script by its full
   path. A path with a space or another character the Desktop Entry
   Specification reserves is put in double quotes. A path that would need an
   escape inside them, `"`, `` ` ``, `$`, or `\`, or that holds `%`, which
@@ -1147,8 +1162,9 @@ the install is refused, and names the new host, until the recipe does too.
   the other app's settings and sign-in too, and `holds` says that it stays.
   ChatGPT keeps its own sign-in there. The recipes of Codex and Claude Code do
   name what is in it, and `holds` says that the desktop app uses it too.
-- **Zen** has no `[start]`, which an AppImage's recipe cannot have, so a thread
-  that starts it opens the person's own profile.
+- **Zen** names [`zen`](../../../base/desktop/zen-start) in `[start]`. It gives
+  the AppImage the thread's profile with `--profile`, so further links reach
+  that thread's running Zen. It passes the person's arguments through unchanged.
 - **Zen and Obsidian** give a version in the AppImage's launcher entry. Obsidian
   also brings its own interface up to date as it runs, in `~/.config/obsidian`.
   Its entry, as its maker wrote it, starts it with `--no-sandbox`.
@@ -1382,7 +1398,7 @@ op = "usr/bin/op"
 repository and its SHA-256. The repository's index is not read, since it can name
 only a newer one. An update comes when CrowbarOS lists another release, or when
 root's folder holds another, as after a snapshot is restored. An update of
-everything leaves such an app out and says to update it by itself. When root has
+everything leaves such an app to an update of its own, and says so. When root has
 none of its files in place, neither `check` nor `update` looks at the app unless it
 is named, and then they say to install it again.
 
@@ -1408,9 +1424,97 @@ snapshot brings the folder back and the home has no record of the app, `remove`
 takes the folder alone, whatever the recipe says today. It tells what the app
 keeps in the home, and `--trash` moves that to the Trash, as for any other app.
 
-CrowbarOS ships no recipe with `[system]` yet. The one its tests read is
-[`tests/fixtures/system-files/1password.toml`](../tests/fixtures/system-files/1password.toml),
-with its rule beside it.
+### Listing a new release
+
+[`recipes/1password.toml`](1password.toml) is the one recipe with `[system]`. Its
+rule is [`system-files/1password.json`](../system-files/1password.json), which
+Base ships as `/usr/share/crowbaros/system-files/1password.json`.
+[`system_files.py`](../../../.github/workflows/system_files.py) writes it. Nobody
+gets a new release of the app before somebody has run the script and the change
+is merged. No job runs it.
+
+```sh
+python3 .github/workflows/system_files.py 1password            # say what is new
+python3 .github/workflows/system_files.py 1password --write    # and write the rule
+```
+
+It reads the maker's repository and checks the signature on its index,
+`InRelease`, with the maker's key, whose fingerprint is in the script. The index
+has to be of the suite the recipe names, since the key can sign others, and not
+past the date the maker gives it, if there is one. The script says of what day it is.
+The index gives the SHA-256 of the packages. The script says which version of each package the
+maker has and which one the rule lists, and refuses a release in which any of them
+is older. It then lists the files as the recipe takes them, and says what changed since the
+release in the rule: files that came, went or have other permissions, and
+which of the maker's own scripts and of the other text left out are not the same.
+It also names each path outside the recipe's `from` that came, went or has another
+mode. Root puts nothing there, but a new program or service can mean that the app
+needs more than the recipe gives it. It names them and shows nothing of them. A release
+that lacks the launcher entry, or in which a program of `links` or `special` is missing or
+cannot be run, is refused. When nothing is new, it checks the rule
+that is there against the same packages.
+
+Before you commit the new rule:
+
+1. Read the scripts it names, with `--packages FOLDER` to keep the packages. The
+   maker's `postinst` sets up groups and permissions, which here only the rule's
+   `special` and the recipe do. A new program that needs a group goes in
+   `special`, and one that CrowbarOS does not offer goes in `leave`.
+2. Install the release over the one before in a guest, with the app open. Open
+   it, connect it to Chromium and remove it.
+
+### 1Password
+
+[1Password](1password.toml) comes in two packages, the app and its command line,
+`op`. Both are in `/opt/1Password`, since each checks that only root can change it.
+The [record of December 25, 2026](../../../docs/development/1password-2026-12-25.md)
+says what was seen without an account, and the
+[record of December 27, 2026](../../../docs/development/1password-2026-12-27.md) what a
+person saw with one.
+
+- **In the home** the app writes `~/.config/1Password`, `~/.config/op` and
+  `~/.1password`, and has no folder in `~/.cache`. By the tables in the
+  program, the first holds its settings, the accounts with a copy of their items, and
+  drafts of items that were not saved. In the folder of each browser it knows, there or not, it writes a
+  small file that names its browser helper, such as
+  `~/.config/chromium/NativeMessagingHosts/com.1password.1password.json`. A removal
+  leaves all of them. It names the first three, and the page tells of the others. They
+  are not in `keeps`, since one is in the folder that Google Chrome keeps, and a path
+  that two apps keep moves to the Trash with neither.
+- **The browser link** needs a browser whose program and folder are root's. So no
+  browser that a recipe puts in the home has it, whatever 1Password's own list of
+  allowed browsers says. Chromium and Void's Firefox have it. Void's Vivaldi has it
+  once root puts the line `vivaldi-bin` in `/etc/1password/custom_allowed_browsers`,
+  which CrowbarOS does not.
+- **Unlocking, `op` and SSH keys** each can have the person's identity checked on
+  [Fulcrum's card](../../../base/README.md#identity-checks), once they are turned
+  on in 1Password's settings. For `op` 1Password also asks in a window of its own, and
+  while it was unlocked, **Authorize** there was enough. No thread can press it
+  ([apps only the person uses](../../../compositor/README.md#apps-only-the-person-uses)).
+  That window named the caller only as an unknown application.
+- **How long a yes lasts, and for whom,** is 1Password's own rule. It says that one to
+  `op` covers a [terminal session](https://www.1password.dev/cli/app-integration-security/)
+  until `op` goes unused for 10 minutes, for 12 hours at most, and that one to an SSH key
+  covers [the app that asked](https://www.1password.dev/ssh/agent/security/) for 8 hours.
+  A thread has no terminal. There a yes to `op` went by the session of the process that
+  asked, so Lever gives each harness and each run of a project action
+  [one of its own](../../../docs/architecture.md#which-thread-is-asking). OpenCode keeps one
+  session for the commands of a thread, and a yes served its later ones. For an SSH key
+  1Password asked about each signature a thread made.
+- **Its settings** cannot be turned on from outside. Writing the
+  settings into 1Password's file does not turn them on: it resets what lacks its own
+  mark. It answers its own `op` alone, by that program's group.
+- **Start at login**, which is on in its settings, does nothing: CrowbarOS starts no
+  app when the person signs in. Until somebody opens 1Password, its browser link, `op`
+  and its SSH agent have nothing to reach.
+- **An update** with the app open ends it at once. `op` leaves a program in the
+  background, `op daemon`, that does not end with it. The installer says that such a
+  part runs its old version until a restart, as for each app with system files.
+- **Auto-lock** does not work. 1Password hears of the lock screen and of an idle
+  person from desktops it knows, and its settings say that this is none.
+- **Left out** are its MCP server with the program and group that belong to it,
+  its polkit policy, its AppArmor profile, and the scripts that would add an apt
+  source and make `chrome-sandbox` setuid.
 
 ## Creating recipes with `vendor-apps save`
 

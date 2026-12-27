@@ -936,7 +936,9 @@ fn a_list_of_sixty_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() 
     recipes.sort();
     for (at, recipe) in recipes.iter().cycle().take(60).enumerate() {
         let name = recipe.file_stem().unwrap().to_str().unwrap();
-        fs::copy(recipe, shipped.join(format!("{name}-{at}.toml"))).unwrap();
+        let text = fs::read_to_string(recipe).unwrap();
+        let text = text.replace(&format!("files = \"{name}\""), &format!("files = \"{name}-{at}\""));
+        fs::write(shipped.join(format!("{name}-{at}.toml")), text).unwrap();
     }
     let list = ["vendor-apps", "list", "--json"];
     let out = run_crowbar(&home, &shipped, &dir.0.join("no-root-helper.sock"), None, &list, None);

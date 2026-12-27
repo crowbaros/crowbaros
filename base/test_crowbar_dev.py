@@ -88,6 +88,11 @@ class SharedInstallDesktop(unittest.TestCase):
             self.assertEqual((stage / "usr/local/bin/crowbar-root-helper").readlink(), Path("crowbar-helpers"))
             self.assertTrue((stage / "usr/share/applications/com.crowbaros.Editor.desktop").is_file())
             self.assertTrue((stage / "usr/share/crowbaros/recipes/ghostty.toml").is_file())
+            listed = rootfs.ROOT / "libs/crowbar-actions/system-files"
+            shipped = stage / "usr/share/crowbaros/system-files"
+            self.assertEqual({path.name for path in shipped.iterdir()}, {path.name for path in listed.iterdir()})
+            for rule in shipped.iterdir():
+                self.assertEqual(rule.stat().st_mode & 0o777, 0o644)
             base_packages = stage / "usr/share/crowbaros/base-packages"
             self.assertEqual(base_packages.read_text(encoding="utf-8").splitlines(), rootfs.CFG["packages"])
             self.assertEqual(base_packages.stat().st_mode & 0o777, 0o644)
@@ -109,6 +114,32 @@ class SharedInstallDesktop(unittest.TestCase):
         )
         refusing.chmod(0o755)
         return f"{tools}:{os.environ['PATH']}"
+
+    def test_voids_blender_gets_its_frame_and_file_even_when_started_outside_the_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(
+                ["sh", rootfs.HERE / "host/install-desktop.sh", root, "assets"],
+                env=dict(os.environ, CROWBAR_SKIP_FC_CACHE="1"), check=True,
+            )
+            wrapper = root / "usr/local/bin/blender"
+            program = root / "usr/bin/blender"
+            program.parent.mkdir(parents=True)
+            if wrapper.is_file():
+                wrapper.write_text(wrapper.read_text().replace("/usr/bin/blender", '"$HOME/usr/bin/blender"'))
+            env = dict(HOME=tmp, PATH=f"{wrapper.parent}:{program.parent}", XDG_CURRENT_DESKTOP="CrowbarOS:GNOME")
+            program.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "$XDG_CURRENT_DESKTOP" "$ORIGINAL_XDG_CURRENT_DESKTOP" "$@"\nexit 19\n'
+            )
+            program.chmod(0o755)
+            args = ["Studio light.blend", "--", "*", ""]
+            result = subprocess.run(["blender", *args], env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.stdout.splitlines(), ["CrowbarOS:GNOME", "CrowbarOS", *args])
+            self.assertEqual(result.returncode, 19)
+            program.unlink()
+            missing = subprocess.run(["blender"], env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(missing.returncode, 127)
+            self.assertIn("Software", missing.stderr)
 
     def test_a_skill_in_use_is_replaced_whole(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -426,6 +457,11 @@ class TargetResolutionAndClassification(unittest.TestCase):
         _, layers = crowbar_dev.classify_changed_paths(rootfs.ROOT, ["base/config.json"])
         self.assertIn("packages", layers)
         self.assertIn("assets", layers)
+
+    def test_a_recipe_and_the_list_of_its_system_files_come_together(self):
+        for path in ("recipes/1password.toml", "system-files/1password.json"):
+            _, layers = crowbar_dev.classify_changed_paths(rootfs.ROOT, [f"libs/crowbar-actions/{path}"])
+            self.assertEqual(layers, ["assets"])
 
 
 class RestartPartitioningAndSnapshots(unittest.TestCase):

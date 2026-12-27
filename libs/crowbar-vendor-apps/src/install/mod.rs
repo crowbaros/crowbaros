@@ -538,15 +538,11 @@ pub(super) fn run_root_acts(
     Ok(acts.len())
 }
 
-/// Refuses, before anything is written, a home whose path the app's
-/// launcher entry could not hold safely: its `Exec` line names the AppImage,
-/// or the program an unpacked app's entry starts, by its full path.
+/// Refuses, before anything is written, a home whose path the launcher
+/// entry cannot hold safely. Its `Exec` line names the vendor's program
+/// or the recipe's `[start]` script by its full path.
 pub(super) fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
-    let recipe = found.download()?;
-    if recipe.format == Format::Appimage {
-        desktop_entry::exec_argument(&kept_appimage(cx, &found.name))?;
-    }
-    if recipe.format != Format::Appimage && recipe.desktop.is_some() {
+    if found.download()?.has_launcher_entry() {
         desktop_entry::exec_argument(&vendor_program(cx, found)?)?;
     }
     Ok(())
@@ -558,7 +554,7 @@ pub(super) const START_FILE: &str = "crowbar-start";
 /// Where Base keeps the programs a recipe's `[start]` names.
 const START_PROGRAMS: &str = "/usr/local/lib/crowbaros/start";
 
-/// The program an unpacked app's launcher entry starts, where it is kept:
+/// The program an app's launcher entry starts, where it is kept:
 /// the `[start]` script where the recipe has one, or the vendor's own.
 pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
     match &found.download()?.start {
@@ -617,20 +613,18 @@ exec "{program}" "$@"
         .map_err(|e| format!("cannot write the app's {START_FILE}: {e}"))
 }
 
-/// The vendor's program the recipe's `version` names, where the app keeps it.
+/// The kept AppImage or the vendor's program the recipe's `version` names.
 fn vendor_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
     let recipe = found.download()?;
+    if recipe.format == Format::Appimage {
+        return Ok(cx.home.app(&found.name).join(appimage::file_name(&found.name)));
+    }
     let program = &recipe.version[0];
     let links = recipe.links_for(cx.arch);
     let target = links
         .get(program)
         .ok_or_else(|| format!("`version` starts with `{program}`, which is not one of the programs in `links`"))?;
     Ok(cx.home.app(&found.name).join(target))
-}
-
-/// Where an app's AppImage is kept, under its fixed name.
-pub(super) fn kept_appimage(cx: &Context, name: &str) -> PathBuf {
-    cx.home.app(name).join(appimage::file_name(name))
 }
 
 #[cfg(test)]

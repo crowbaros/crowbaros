@@ -20,6 +20,9 @@ aarch64 = "zen-aarch64.AppImage"
 [checksum]
 source = "github-digest"
 
+[start]
+with = "zen"
+
 [remove]
 keeps = [".config/zen", ".zen", ".cache/zen"]
 holds = "settings, open tabs, spaces, boosts, mods, bookmarks, history, passwords, cards, addresses, extensions and website data"

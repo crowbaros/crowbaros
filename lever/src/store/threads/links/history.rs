@@ -1,0 +1,125 @@
+use super::{Store, VISIBLE};
+use crate::store::LinkedSearch;
+use crowbar_protocol::lever::{LinkedTurn, OwnedThread, ProjectPlace, TurnState};
+use rusqlite::{Connection, OpenFlags, Row, params};
+use std::path::Path;
+use unicase::UniCase;
+
+const PUBLIC_TURNS: &str = "r.from_person AND r.origin IS NULL AND NOT r.import_pending
+    AND r.images IS NULL AND r.documents IS NULL AND r.shares IS NULL
+    AND r.sent_by IS NULL AND r.sender IS NULL AND r.delegate IS NULL
+    AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=r.thread_id AND q.turn_number=r.turn_number)
+    AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=r.thread_id AND s.turn_number=r.turn_number)";
+
+const FIELDS: &str = "r.turn_number, substr(r.message,1,8193), substr(r.answer,1,8193), r.state";
+
+pub(super) fn shared_title() -> String {
+    format!(
+        "CASE WHEN EXISTS (SELECT 1 FROM turns r WHERE r.thread_id=t.id AND r.turn_number=1
+            AND NOT ({PUBLIC_TURNS})) THEN '' ELSE t.title END"
+    )
+}
+
+fn projected(row: &Row<'_>) -> rusqlite::Result<LinkedTurn> {
+    let mut message: String = row.get(1)?;
+    let mut answer: String = row.get(2)?;
+    let partial = message.len() > 8192 || answer.len() > 8192;
+    message.truncate(message.floor_char_boundary(8192));
+    answer.truncate(answer.floor_char_boundary(8192));
+    Ok(LinkedTurn {
+        turn: row.get::<_, i64>(0)? as u64,
+        message,
+        answer,
+        state: TurnState::from(row.get::<_, String>(3)?),
+        partial,
+    })
+}
+
+impl Store {
+    pub(crate) fn search_linked_project(
+        path: &Path,
+        place: &ProjectPlace,
+        query: &str,
+        offset: u32,
+    ) -> rusqlite::Result<LinkedSearch> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let needle = UniCase::new(query.trim()).to_folded_case();
+        let matches = |text: &str| UniCase::new(text).to_folded_case().contains(&needle);
+        let sql = format!(
+            "SELECT t.id,{title} FROM threads t WHERE {VISIBLE} ORDER BY t.updated_at DESC,t.id",
+            title = shared_title()
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let mut rows = statement.query(params![place.project, place.folder])?;
+        let mut turns = conn.prepare(&format!(
+            "SELECT {FIELDS} FROM turns r WHERE r.thread_id=?1 AND {PUBLIC_TURNS} ORDER BY r.turn_number DESC"
+        ))?;
+        let mut skipped = 0;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str()?;
+            let mut matched = None;
+            if !needle.is_empty() && !matches(row.get_ref(1)?.as_str()?) {
+                let mut messages = turns.query([id])?;
+                while let Some(row) = messages.next()? {
+                    let turn = projected(row)?;
+                    if (matches(&turn.message) || matches(&turn.answer))
+                        && [&turn.message, &turn.answer].into_iter().all(|text| {
+                            !crate::store::contains_base64_png_payload(text)
+                                && crate::fulcrum::strip_share_fences(text) == *text
+                        })
+                    {
+                        matched = Some(turn);
+                        break;
+                    }
+                }
+                if matched.is_none() {
+                    continue;
+                }
+            }
+            if skipped < offset {
+                skipped += 1;
+            } else if hits.len() == 12 {
+                return Ok(LinkedSearch {
+                    hits,
+                    next: Some(offset + 12),
+                });
+            } else {
+                hits.push((id.to_owned(), matched));
+            }
+        }
+        Ok(LinkedSearch { hits, next: None })
+    }
+
+    pub(crate) fn linked_turns(
+        &self,
+        target: &OwnedThread,
+        before: Option<u64>,
+    ) -> rusqlite::Result<(Vec<LinkedTurn>, Option<u64>)> {
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {FIELDS} FROM turns r JOIN threads t ON t.id=r.thread_id
+             WHERE {VISIBLE} AND t.id=?3 AND r.turn_number<?4 AND {PUBLIC_TURNS}
+             ORDER BY r.turn_number DESC LIMIT 9"
+        ))?;
+        let mut rows = statement.query(params![
+            target.place.project,
+            target.place.folder,
+            target.thread,
+            before.map_or(i64::MAX, |n| n as i64)
+        ])?;
+        let mut turns = Vec::new();
+        let mut bytes = 0;
+        let mut next = None;
+        while let Some(row) = rows.next()? {
+            let turn = projected(row)?;
+            bytes += serde_json::to_vec(&turn).map_or(32768, |v| v.len());
+            if !turns.is_empty() && (bytes > 32 * 1024 || turns.len() == 8) {
+                next = turns.last().map(|turn: &LinkedTurn| turn.turn);
+                break;
+            }
+            turns.push(turn);
+        }
+        turns.reverse();
+        Ok((turns, next))
+    }
+}

@@ -1,3 +1,6 @@
+#[path = "fleet/projects.rs"]
+mod projects;
+
 use super::{Lab, Running, read_framed, screen_until, terminal, uid, write_framed};
 use serde_json::json;
 use std::fs;

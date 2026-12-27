@@ -278,8 +278,8 @@ impl Recipe {
             }
         }
         if let Some(start) = &self.start {
-            if self.format != Format::Deb || self.desktop.is_none() {
-                return Err("`[start]` is for a `.deb` with a launcher entry (`[desktop]`)".into());
+            if !matches!(self.format, Format::Deb | Format::Appimage) || !self.has_launcher_entry() {
+                return Err("`[start]` is for a `.deb` with a launcher entry (`[desktop]`) or an AppImage".into());
             }
             check_start(start)?;
         }

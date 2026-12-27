@@ -732,7 +732,9 @@ as `list_text` writes it: a line `<sha256>  <mode> <group> <path>` for each, in
 the order of their paths. The helper writes the request's own list the same way
 and refuses any other SHA-256. So a caller chooses no path, permission, group
 or content. The environment that points the installer at other recipes has no
-effect here. CrowbarOS ships no rule yet.
+effect here. CrowbarOS ships one, for 1Password, and
+[a script writes it](../../libs/crowbar-actions/recipes/README.md#listing-a-new-release)
+from the maker's signed release.
 
 - At most 256 files, with plain paths, of which 6 run in a group of their own. Permissions are `0644`, `0755`, or `2755`
   for a program the rule names, in the group the rule gives it. There is no way
@@ -825,6 +827,12 @@ one of those the record names, and leaves any other alone, which its answer says
 What cannot be deleted is an error, and is tried again.
 Each app is settled by itself: a record that cannot be read is logged and left,
 and the others are settled.
+
+**The program an identity check belongs to.** `crowbar-unlock` reads the same
+record before it has [the person asked](../README.md#identity-checks) for an app
+(`root_helper::program_in_place`). The program has to be one the record lists, in the
+folder it names, as a file and folders of root's with the permissions the act gave
+them and no link on the way, and no act may be under way on the app.
 
 **Records.** They are in `/var/lib/crowbar-root-helper/system-files`, one for each
 app: its folder, the release and files in it, what is under way, and the groups

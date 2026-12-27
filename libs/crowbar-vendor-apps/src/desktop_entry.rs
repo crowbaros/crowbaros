@@ -60,8 +60,8 @@ pub(crate) fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     main_group_pairs(text).find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
-/// The vendor's entry, made to start the app's program at `kept`, an
-/// AppImage or a program a package holds, and to name the icon `icon`.
+/// The vendor's entry, made to start the vendor's program or the recipe's
+/// `[start]` script at `kept` and to name the icon `icon`.
 /// With no icon, the vendor's `Icon` lines are kept, for an icon the
 /// system's theme may hold. Every `Exec` line,
 /// the main group's and each action's, starts the program with the

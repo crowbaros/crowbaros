@@ -1,6 +1,7 @@
 use super::goals::GoalForm;
 use super::notes::NoteForm;
 use super::{AgentIntent, AgentSurface, PROJECT_NAME_FIELD};
+use crate::composer::Composer;
 use crate::theme::Palette;
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_ui::{TextInput, TextInputEvent};
@@ -15,6 +16,8 @@ pub(super) struct ProjectFolderInput {
     pub(super) work_place_focused: bool,
     pub(super) goals: GoalForm,
     pub(super) note: NoteForm,
+    pub(super) linked: Entity<Composer>,
+    _linked_sub: Subscription,
     _remote_sub: Subscription,
     _parent_sub: Subscription,
 }
@@ -51,9 +54,23 @@ impl ProjectFolderInput {
             }
         });
         let review_scroll = ScrollHandle::new();
+        let linked = cx.new(|cx| {
+            let mut field = Composer::for_note(
+                "Message for the owning machine",
+                "Write a message",
+                16 * 1024,
+                review_scroll.clone(),
+                cx,
+            );
+            field.palette = palette;
+            field
+        });
+        let linked_sub = cx.observe(&linked, |this, _, cx| this.linked_typed(cx));
         Self {
             remote,
             parent,
+            linked,
+            _linked_sub: linked_sub,
             goals: GoalForm::new(palette, review_scroll.clone(), cx),
             note: NoteForm::new(palette, review_scroll.clone(), AgentSurface::note_typed, cx),
             review_scroll,
@@ -71,6 +88,7 @@ impl ProjectFolderInput {
         }
         self.goals.set_palette(palette, cx);
         self.note.set_palette(palette, cx);
+        self.linked.update(cx, |field, _| field.palette = palette);
     }
 
     pub(super) fn scroll_review(&self, key: &str, line: Pixels) -> bool {

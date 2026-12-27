@@ -17,11 +17,11 @@ usage: crowbar-agent home list
        crowbar-agent home history PATH [--before REV]
        crowbar-agent home recover PATH REV [--expect CURRENT]
 
-Use SCOPE/instructions/NAME.md or SCOPE/skills/NAME/SKILL.md.
+Use SCOPE/instructions/NAME.md, SCOPE/skills/NAME/SKILL.md or project/ID/project.json.
 SCOPE is global, machine/ID, harness/ID or project/ID. Use a portable machine
 label, an instance ID from crowbar-agent harnesses or a project ID from home projects.
 Read a saved file first. Use --expect with its full revision to replace it.
-Edits read Markdown from standard input. Keep secrets out of Git history.
+Edits read definitions from standard input. Keep secrets out of Git history.
 For SKILL.md start with ---, name: NAME, description: TEXT and --- on separate lines.
 Append --json for structured results from any definition command.";
 
@@ -29,13 +29,13 @@ pub(crate) fn input(request: &mut Request) -> Result<(), &'static str> {
     if let Request::Edit { text, .. } = request {
         let stdin = io::stdin();
         if stdin.is_terminal() {
-            eprintln!("Enter Markdown, then press Ctrl+D on an empty line. Keep secrets out of Git history.");
+            eprintln!("Enter the definition, then press Ctrl+D on an empty line. Keep secrets out of Git history.");
         }
         stdin
             .lock()
             .take(MAX_DEFINITION_BYTES as u64 + 1)
             .read_to_string(text)
-            .map_err(|_| "Use UTF-8 Markdown of up to 64 KiB.")?;
+            .map_err(|_| "Use UTF-8 text of up to 64 KiB.")?;
         if text.len() > MAX_DEFINITION_BYTES {
             return Err("Keep the definition within 64 KiB.");
         }

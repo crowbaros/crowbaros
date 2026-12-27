@@ -40,7 +40,7 @@ pub(crate) struct Picture {
     pub(crate) icons: PathBuf,
 }
 
-pub(crate) const SCENES: [&str; 59] = [
+pub(crate) const SCENES: [&str; 60] = [
     "discover",
     "search",
     "no-match",
@@ -58,6 +58,7 @@ pub(crate) const SCENES: [&str; 59] = [
     "update-result",
     "update-stopped",
     "up-to-date",
+    "app-updated-alone",
     "held-app",
     "updates-and-held-app",
     "installed",
@@ -158,6 +159,11 @@ fn ready(scene: &str) -> ReadyUpdates {
             checked_at: today_at(15, 5),
             ..ReadyUpdates::default()
         },
+        "app-updated-alone" => {
+            let mut ready = updates::ready(today_at(14, 40));
+            ready.apps.extend(updates::alone());
+            ready
+        }
         "held-app" => ReadyUpdates {
             checked_at: today_at(15, 5),
             held: updates::held(),
@@ -427,7 +433,7 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
     software.pen.p = palette;
     software.pen.agent = agent.unwrap_or(software.pen.agent);
     let update = match scene {
-        "updates" | "held-app" | "updates-and-held-app" => Some(None),
+        "updates" | "app-updated-alone" | "held-app" | "updates-and-held-app" => Some(None),
         "updating" => Some(Some(updates::Scene::Updating)),
         "update-result" => Some(Some(updates::Scene::Result)),
         "update-stopped" => Some(Some(updates::Scene::Stopped)),

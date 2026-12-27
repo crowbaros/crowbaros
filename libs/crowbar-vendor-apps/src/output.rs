@@ -1,5 +1,6 @@
 use crowbar_actions::job::{OnProgress, Progress, StepName};
 use crowbar_actions::software::PendingPackage;
+use crowbar_actions::vendor_apps::VendorAppUpdateItem;
 use crowbar_ipc::root_helper::OutputStream;
 
 #[derive(Clone, Copy)]
@@ -34,6 +35,18 @@ impl Output<'_> {
 
     pub(crate) fn plan(&self, pending: &[PendingPackage]) {
         self.report(Progress::Plan(pending));
+    }
+
+    pub(crate) fn updated(&self, app: &VendorAppUpdateItem) {
+        let updated_to = match app.status.as_str() {
+            "updated" => app.release.as_deref(),
+            "up_to_date" => None,
+            _ => return,
+        };
+        self.report(Progress::UpToDate {
+            app: &app.name,
+            updated_to,
+        });
     }
 
     pub(crate) fn out_line(&self, line: &str) {

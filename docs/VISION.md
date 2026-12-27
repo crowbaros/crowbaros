@@ -102,7 +102,9 @@ updated. Behind the same yes it then removes what updates leave behind: old
 kernels, packages nothing uses and downloaded package files. The running
 kernel and the newest one before it that can boot always stay. When a restart
 is needed, the result offers one, once. The Agent runs the same update behind
-the same ask.
+the same ask. One kind of app is left out, and the page and the result say so: an
+app whose files only root can change, such as 1Password. It has an **Update** of
+its own, with an ask that lists those files.
 
 **A website can be an app.** The catalog has some, and the person can add any
 other by its address, or ask the Agent to. It gets a window, an icon and a

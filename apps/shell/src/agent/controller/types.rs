@@ -4,7 +4,9 @@ mod goals;
 mod navigation;
 mod notes;
 
-pub(crate) use drafts::{DraftArchive, DraftPlace, DraftWorkspace, RecheckDraft, Submission};
+pub(crate) use drafts::{
+    DraftArchive, DraftPlace, DraftWorkspace, LinkedDraft, LinkedSubmission, RecheckDraft, Submission,
+};
 pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalTarget, GoalWords};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
@@ -1169,6 +1171,35 @@ pub(crate) struct ReadingPlace {
     pub(crate) composer: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LinkedAction {
+    Machines,
+    Back,
+    Address(String),
+    Input(String),
+    Inspect,
+    Link,
+    ReviewUnlink(String),
+    Unlink,
+    RecoverDraft(usize),
+    CopyDraft,
+    ReviewDiscard,
+    DiscardDraft,
+    Visit(String),
+    Search,
+    More,
+    Open(String),
+    Refresh,
+    Earlier,
+    Stop,
+    Compose,
+    Edit(String),
+    Images,
+    Send,
+    Resolve,
+    Revise,
+}
+
 /// All intents from the person or shell handled by [`AgentController`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentIntent {
@@ -1190,6 +1221,7 @@ pub(crate) enum AgentIntent {
     BrowseCommands,
     DraftChanged(String),
     AcceptSuggestion(String),
+    Linked(LinkedAction),
     ProjectNameChanged(String),
     ProjectRemoteChanged(String),
     ProjectPlaceChanged(String),

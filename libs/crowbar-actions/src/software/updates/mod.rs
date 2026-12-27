@@ -226,6 +226,10 @@ pub struct UpdateResult {
     pub no_snapshot: Option<NoSnapshot>,
     pub updated: Vec<Updated>,
     pub failed: Vec<NotUpdated>,
+    /// The apps with a newer release that it
+    /// [left out](VendorAppCheckItem::is_updated_alone).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alone: Vec<VendorAppCheckItem>,
     /// The apps that still run their old version, as they are named to people.
     pub reopen: Vec<String>,
     /// Why the machine should restart, or nothing when it need not.
@@ -555,35 +559,70 @@ pub fn progress(jobs: &Jobs, args: SoftwareProgressArgs) -> Result<UpdateReport,
 
 /// Notes that an app is up to date since, by an update of its own: it waits
 /// no more, and the update `id`, when there was one, no longer names it among
-/// those left at their old version.
+/// those that failed or that it left out.
 pub fn updated_since(jobs: &Jobs, id: Option<&str>, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
-    if !matches!(app.status.as_str(), "updated" | "up_to_date") {
-        return Ok(());
-    }
-    let noted = id.map_or(Ok(()), |id| no_longer_failed(jobs, id, app));
-    ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now()).and(noted)
+    let updated_to = match app.status.as_str() {
+        "updated" => Some(app.release.as_deref().unwrap_or_default()),
+        "up_to_date" => None,
+        _ => return Ok(()),
+    };
+    let settled = ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now());
+    settled.and(id.map_or(Ok(()), |id| no_longer_left(jobs, id, &app.name, updated_to)))
 }
 
-fn no_longer_failed(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
+pub(crate) fn waits_no_more(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
+    ReadyUpdates::waits_no_more(jobs, app).and(leave_the_last_result(jobs, app, updated_to))
+}
+
+fn leave_the_last_result(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
+    let names_it = |result: &UpdateResult| {
+        let failed = result.failed.iter().any(|failed| is_the_app(failed, app));
+        failed || result.alone.iter().any(|alone| alone.name == app)
+    };
+    match jobs.read::<UpdateResult>(JobKind::Update)? {
+        Some((job, _)) if job.result.as_ref().is_some_and(names_it) => no_longer_left(jobs, &job.id, app, updated_to),
+        _ => Ok(()),
+    }
+}
+
+fn is_the_app(failed: &NotUpdated, app: &str) -> bool {
+    matches!(failed.kind, FailedKind::App | FailedKind::Held) && failed.name == app
+}
+
+fn no_longer_left(jobs: &Jobs, id: &str, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
+    let ready = ReadyUpdates::read(jobs);
     jobs.amend(JobKind::Update, id, |job: &mut Job<UpdateResult>| {
         let Some(result) = &mut job.result else {
             return;
         };
-        let is_the_app =
-            |failed: &NotUpdated| matches!(failed.kind, FailedKind::App | FailedKind::Held) && failed.name == app.name;
-        let Some(at) = result.failed.iter().position(is_the_app) else {
+        let (label, from) = if let Some(at) = result.failed.iter().position(|failed| is_the_app(failed, app)) {
+            let failed = result.failed.remove(at);
+            (failed.label, failed.version)
+        } else if let Some(at) = result.alone.iter().position(|alone| alone.name == app) {
+            let alone = result.alone.remove(at);
+            (Some(alone.label), alone.version)
+        } else {
             return;
         };
-        let failed = result.failed.remove(at);
-        if app.status == "updated" {
+        if let Some(release) = updated_to {
+            if result.outcome == UpdateOutcome::NothingToDo {
+                let others_wait = ready.wait_since(result.finished_at);
+                if others_wait && result.failed.is_empty() && result.restart.is_empty() {
+                    return;
+                }
+                result.outcome = UpdateOutcome::Updated;
+                if !others_wait {
+                    result.finished_at = now();
+                }
+            }
             result.updated.insert(
                 0,
                 Updated {
                     kind: UpdatedKind::App,
-                    name: app.name.clone(),
-                    label: failed.label,
-                    from: failed.version,
-                    to: app.release.clone().unwrap_or_default(),
+                    name: app.to_string(),
+                    label,
+                    from,
+                    to: release.to_string(),
                 },
             );
         }

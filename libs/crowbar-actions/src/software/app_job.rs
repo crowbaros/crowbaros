@@ -7,7 +7,7 @@
 mod tests;
 
 use super::output::UpdateOutput;
-use super::updates::{ReadyUpdates, UpdateResult, updated_since};
+use super::updates::{ReadyUpdates, UpdateResult, updated_since, waits_no_more};
 use super::{PendingPackage, installed_versions, plan_install, validate_packages};
 use crate::error::ActionError;
 use crate::job::{
@@ -200,9 +200,14 @@ impl Machine<'_> {
         }
         tell.finish(&went);
         drop(tell);
-        if let Ok(Went::Updated(item)) = went
-            && let Err(e) = self.note_update(&item)
-        {
+        let noted = match (request, went) {
+            (_, Ok(Went::Updated(item))) => self.note_update(&item),
+            (JobRequest::Remove { name, .. }, _) if !self.vendor_apps.is_installed(name) => {
+                waits_no_more(self.jobs, name, None)
+            }
+            _ => Ok(()),
+        };
+        if let Err(e) = noted {
             eprintln!("crowbar: {e}");
         }
         Ok(())
@@ -353,6 +358,7 @@ impl Teller<'_> {
                 self.writer.keep(|job| job.app = Some(asked));
             }
             Progress::Plan(pending) => self.follow(pending),
+            Progress::UpToDate { .. } => {}
         }
     }
 
