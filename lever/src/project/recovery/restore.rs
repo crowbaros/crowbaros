@@ -282,7 +282,7 @@ impl<'a> Places<'a> {
             targets
                 .iter()
                 .all(|(path, target)| restored.contains(path) || target.matches(self, path, Some(made)))
-                && access::only_staged(&guarded, restore, staged, restored, made)
+                && access::only_staged(self, &guarded, restore, staged, restored, made)
         })
     }
 

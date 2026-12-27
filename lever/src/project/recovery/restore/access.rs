@@ -86,8 +86,16 @@ pub(super) struct Saved {
 }
 
 impl Saved {
+    fn same_folder(&self, now: &Folder) -> bool {
+        self.identity == now.identity && self.group == now.group
+    }
+
     fn matches(&self, now: &Folder) -> bool {
-        self.identity == now.identity && self.group == now.group && (self.mode.is_none() || now.private())
+        self.same_folder(now) && (self.mode.is_none() || now.private())
+    }
+
+    fn can_finish(&self, now: &Folder) -> bool {
+        self.matches(now) || self.same_folder(now) && now.ordinary && self.mode == Some(now.mode)
     }
 }
 
@@ -200,7 +208,7 @@ fn verified(
         .walk(&change.path, None, |name, dir| {
             if let Some(original) = saved.get(name) {
                 let now = Folder::read(dir)?;
-                same &= original.matches(&now);
+                same &= original.can_finish(&now);
                 if let Some(mode) = original.mode {
                     folders.push((PathBuf::from(name), dir.try_clone()?, mode));
                 }
@@ -236,6 +244,7 @@ fn only_restored(dir: &File, path: &Path, entries: &BTreeSet<PathBuf>) -> bool {
 }
 
 pub(super) fn only_staged(
+    places: &Places<'_>,
     guarded: &BTreeSet<&Path>,
     restore: &Restore<'_>,
     staged: &[Place],
@@ -250,7 +259,7 @@ pub(super) fn only_staged(
     for folder in made {
         let path = Path::new(&folder.path);
         if let Some(parent) = path.parent().filter(|dir| guarded.contains(*dir)) {
-            if !folder.in_place() {
+            if !places.still_holds(&folder.parent, &folder.path) || !folder.in_place() {
                 return false;
             }
             folders.insert(parent, &folder.parent);
@@ -266,7 +275,8 @@ pub(super) fn only_staged(
         } else {
             restore.temporary(index).into()
         };
-        if place.progress.created.is_none()
+        if !places.still_holds(&place.folder, &file.path)
+            || place.progress.created.is_none()
             || !matches!(progress::at(place, &name), Ok(id) if id == place.progress.created)
             || !place.read(&name).matches_file(file.then.as_ref())
         {
@@ -301,7 +311,16 @@ pub(super) fn open_created(book: &Book, places: &Places<'_>, id: &str, done: &Do
     }
     for (path, (dir, mode, file)) in collected.into_iter().rev() {
         if only_restored(&dir, &path, &entries) {
-            fchmod(&dir, Mode::from_raw_mode(mode))?;
+            let now = Folder::read(&dir)?;
+            if !now.ordinary {
+                continue;
+            }
+            if now.mode != mode {
+                if !now.private() {
+                    continue;
+                }
+                fchmod(&dir, Mode::from_raw_mode(mode))?;
+            }
             dir.sync_all()?;
             share_created(book, id, &file, &path, &dir)?;
             entries.insert(path);

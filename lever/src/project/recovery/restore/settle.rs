@@ -58,6 +58,17 @@ fn settle_file(
     let step = Progress::load(book, &point.id, &change.path)?;
     let unavailable = || {
         if !point.staged {
+            if places.integration
+                && !applying
+                && change.before.is_none()
+                && change.path.contains('/')
+                && step
+                    .as_ref()
+                    .is_some_and(|step| step.folder.is_none() && step.created.is_none())
+                && access::saved_folders(book, &point.id, &change.path)?.is_empty()
+            {
+                return Ok(Swapped::Left);
+            }
             return Ok(preserved(false, change.after.is_some()));
         }
         if step.as_ref().is_some_and(|step| step.written) {
