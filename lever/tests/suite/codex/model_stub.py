@@ -18,9 +18,11 @@ import gzip
 import http.server
 import itertools
 import json
+from pathlib import Path
 import ssl
 import subprocess
 import sys
+import time
 
 STYLE = sys.argv[1]
 MESSAGES = itertools.count(1)
@@ -126,6 +128,31 @@ def check_native_child(messages):
     return None, "I checked the scheduling tools."
 
 
+def wait_for_file(name):
+    path = Path(sys.argv[3], "work", name)
+    deadline = time.monotonic() + 25
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return path.exists()
+
+
+def review_on_report(messages):
+    said = list(results(messages))
+    if said and not any("<task-notification>" in text(m["content"]) for m in messages if m["role"] == "user"):
+        return None, "Waiting for the draft."
+    if len(said) < len(CALLS):
+        return {"id": f"review_{len(said)}", **CALLS[len(said)]}, None
+    try:
+        tasks = json.loads(said[3])["tasks"]
+    except (ValueError, KeyError, TypeError):
+        return None, json.dumps(said[2:])
+    index = len(said) - len(CALLS)
+    if index < len(tasks) and wait_for_file("reviews-ready"):
+        return {"id": f"read_{index}", "name": "mcp__crowbar__task_result",
+                "arguments": {"task": tasks[index]["task"]}}, None
+    return None, json.dumps(said[2:])
+
+
 def step(request):
     """The next call to make, or the text to answer with."""
     tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
@@ -156,6 +183,13 @@ def step(request):
         return inspect_jobs(request["messages"], tools)
     if STYLE == "claude" and tools:
         user = next((message for message in reversed(request["messages"]) if message["role"] == "user"), None)
+        if user and asked(user, "Check the draft in the background."):
+            return None, "The draft is ready." if wait_for_file("draft-ready") else "No draft."
+        for part in ("heading", "ending"):
+            if user and asked(user, f"Review the {part}."):
+                return None, f"The {part} is clear."
+        if any(asked(m, "Review when the background work reports.") for m in request["messages"]):
+            return review_on_report(request["messages"])
         if user and asked(user, "Read the next draft."):
             return None, "The next draft is ready."
     if not tools or "Make the calls" not in body:
