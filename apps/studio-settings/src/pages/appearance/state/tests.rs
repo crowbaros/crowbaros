@@ -16,6 +16,7 @@ use crowbar_theme::{
     accessibility::ContrastMode,
     cursor,
     icons::{AppIcons, FolderColor, IconStyle, PackName, Treatment},
+    lock_screen::LockScreenLayout,
     style::{Border, Corners, Density, Size, Style, StyleSettings},
     typography::{FontName, TextSize, Typography},
     wallpaper::{Dim, SetupEdits},
@@ -157,7 +158,7 @@ fn an_edit_names_exactly_the_settings_that_differ() {
             size: cursor::Size::ALL[4],
         },
         reduced_motion: false,
-        lock_layout: crowbar_theme::lock_screen::LockScreenLayout::Split,
+        lock_layout: LockScreenLayout::Split,
     };
     let all = serde_json::to_value(PreferenceEdits::between(&saved, &wanted)).unwrap();
     let mut single = Vec::new();
@@ -252,6 +253,12 @@ fn apps_to_reopen_are_named_until_the_desktop_looks_as_it_did_when_they_started(
         account.settle(&mut state);
         assert_eq!(state.apps_to_reopen().as_deref(), Some("Foot and GTK apps"), "{id}");
     }
+    account.set(PreferenceEdits {
+        lock_layout: Some(LockScreenLayout::Split),
+        ..Default::default()
+    });
+    account.read(&mut state);
+    assert!(state.apps_to_reopen().is_some());
     assert!(choose(&mut state, "nord"));
     account.settle(&mut state);
     assert_eq!(state.apps_to_reopen(), None);
