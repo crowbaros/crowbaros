@@ -115,6 +115,10 @@ impl State {
         self.redraws.offscreen_draws()
     }
 
+    pub(crate) fn mirrors_show_lock(&self) -> bool {
+        self.backend.as_ref().is_none_or(|backend| backend.mirrors_show_lock())
+    }
+
     /// Sets where frames go. Without a backend nothing is drawn.
     pub fn set_backend(&mut self, backend: impl Backend + 'static) {
         self.backend = Some(Box::new(backend));
