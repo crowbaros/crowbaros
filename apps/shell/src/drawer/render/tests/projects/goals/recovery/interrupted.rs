@@ -105,11 +105,68 @@ fn a_retry_shows_the_confirmed_draft_and_clears_the_old_alert_when_sent(cx: &mut
     assert!(has(d.win, Role::Label, "Goal  Compare maps"));
     assert!(has(d.win, Role::Label, "Done when  Every label"));
     assert!(has(d.win, Role::Label, "Stop when  Before printing"));
+    assert!(has(d.win, Role::Label, "PgUp/Dn read · Enter retry · Esc close"));
     assert!(!has(d.win, Role::MultilineTextInput, "Goal"));
     d.keys("enter");
     assert!(has(d.win, Role::Status, "Saving goal…"));
     assert!(!has(d.win, Role::Alert, "Check the goal."));
     assert_eq!(d.change(), original.change);
+}
+
+#[gpui::test]
+fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let request = |d: &Drawer<'_>| {
+        d.commands
+            .try_iter()
+            .find_map(|command| match command {
+                AgentCommand::ChangeGoal(request) => Some(request),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let refresh = |d: &mut Drawer<'_>, revision: u64, finished: bool| {
+        let query = d
+            .commands
+            .try_iter()
+            .find_map(|command| match command {
+                AgentCommand::ProjectGoals(query) => Some(query),
+                _ => None,
+            })
+            .unwrap();
+        let mut result = page(&query, revision);
+        if finished {
+            result["goals"][1]["state"] = json!("finished");
+            result["goals"][1]["change"] = json!("finish");
+        }
+        deliver(&d.view, d.win, result);
+    };
+    d.keys("down");
+    for (key, revision, expected) in [
+        ("f", 1, "Finish · g-key · Revision 1"),
+        ("r", 2, "Reopen · g-key · Revision 2"),
+    ] {
+        d.keys(key);
+        let original = request(&d);
+        d.click("project-close");
+        deliver_event(&d.view, d.win, failure(&original.key, "project-changed"));
+        d.keys("ctrl-shift-g");
+        assert!(!has(d.win, Role::Label, expected));
+        refresh(&mut d, revision + 1, key == "f");
+        d.keys("up");
+        assert!(has(d.win, Role::Label, expected));
+        assert!(has(d.win, Role::Label, "Current wording  Use the south key"));
+        assert!(!has(d.win, Role::Alert, "Check the goal."));
+        d.keys("enter");
+        assert_eq!(request(&d), original);
+        let after = json!({"reply":"goal-changed","version":1,"key":original.key,"project":"one",
+            "thread":"t-1","replayed":true,"goal":{"goal":"g-key","revision":revision + 1,
+            "state":if key == "f" {"finished"} else {"open"},"turn":2,"source":ORIGINAL,
+            "text":"Use the south key","actor":"drawer","change":if key == "f" {"finish"} else {"reopen"},
+            "changed":3}});
+        deliver(&d.view, d.win, after);
+        refresh(&mut d, revision + 1, key == "f");
+    }
 }
 
 #[test]
