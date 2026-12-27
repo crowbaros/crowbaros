@@ -15,7 +15,7 @@ use super::super::proposed::Proposed;
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::project::copies::CopyLimits;
+use crate::project::copies::{CopyLimits, version};
 use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
     open_unfollowed,
@@ -243,6 +243,16 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
     pub(in super::super) copies: Vec<ProjectCopy>,
     pub(in super::super) prepared: bool,
+}
+
+impl AssignmentCheck {
+    fn version_check_time(&self) -> Duration {
+        if self.request.alternatives {
+            version::CHECK_TIME * self.request.assignments.len() as u32
+        } else {
+            Duration::ZERO
+        }
+    }
 }
 
 pub(in super::super) struct StartCheck {
@@ -632,6 +642,7 @@ fn check_task_copy(
     home: &Path,
     reserved: &[Folder],
     rules: &[PathBuf],
+    compare_by: Option<Instant>,
 ) -> Result<CheckedTaskCopy, &'static str> {
     let mut check = resolve(Some(copy.working.path.clone().into()), rules, true, None).ok_or(COPY_CHANGED)?;
     let folders = check.verified_folders(home, reserved).ok_or(COPY_CHANGED)?;
@@ -642,6 +653,10 @@ fn check_task_copy(
         },
     )?;
     Ok(CheckedTaskCopy {
+        basis: compare_by
+            .map(|until| version::start(copy, until))
+            .transpose()
+            .map_err(version::Unverified::message)?,
         folders,
         matches: check.matches,
     })
@@ -745,6 +760,7 @@ pub(in super::super) struct ProjectResult {
 }
 
 pub(in super::super) struct CheckedTaskCopy {
+    pub(in super::super) basis: Option<version::Basis>,
     pub(in super::super) folders: Vec<Folder>,
     pub(in super::super) matches: Vec<bool>,
 }
@@ -1424,7 +1440,10 @@ impl Service {
                     == Some(crate::factory::LimitedVerification::Account)
             })
         });
-        let after = FOLDER_CHECK_TIME + crate::probe::ACCOUNT_CHECK_BUDGET * accounts.count() as u32 + ANSWER_TIME;
+        let after = FOLDER_CHECK_TIME
+            + check.version_check_time()
+            + crate::probe::ACCOUNT_CHECK_BUDGET * accounts.count() as u32
+            + ANSWER_TIME;
         Some(arrived + crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.saturating_sub(after))
     }
 
@@ -1687,6 +1706,13 @@ impl Service {
         };
         let mut timeout = FOLDER_CHECK_TIME;
         let binding_check = self.assignment_binding_check(&check, &mut timeout);
+        let compare_by = match &check {
+            ProjectCheck::Assign(assignment) if assignment.request.alternatives && !assignment.copies.is_empty() => {
+                timeout += assignment.version_check_time();
+                Some(Instant::now() + timeout)
+            }
+            _ => None,
+        };
         let observed = match &check {
             ProjectCheck::Evidence { .. } => cwd.clone(),
             ProjectCheck::Prompt { child, .. } => match self.recorded().folder_beside_copy(child) {
@@ -1756,7 +1782,7 @@ impl Service {
                     .unwrap_or_default();
                 let copies = task_copies.map_or_else(BTreeMap::new, |(copies, roots)| {
                     let checked = |copy: ProjectCopy| {
-                        let folders = check_task_copy(&copy, &home, &roots, &folders);
+                        let folders = check_task_copy(&copy, &home, &roots, &folders, compare_by);
                         (copy.id, folders)
                     };
                     copies.into_iter().map(checked).collect()

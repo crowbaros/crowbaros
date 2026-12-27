@@ -1,3 +1,5 @@
+mod versions;
+
 use super::{Confirmation, ErrorCode, Log, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp_result};
 use crate::log::Event;
 use crate::project::ProjectError;
@@ -6,7 +8,7 @@ use crate::service::decode::MainCaller;
 use crate::service::requests::{can_record_scope, public_scope};
 use crate::service::turns::RequestTarget;
 use crate::store::NewRequest;
-use crowbar_protocol::lever::{CopyReview, ReviewCopies};
+use crowbar_protocol::lever::{CopyReview, ReviewCopies, VersionsRequest};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -43,6 +45,7 @@ pub(super) struct Pending {
 
 enum Done {
     Review(Box<Pending>),
+    Versions(Box<versions::Comparison>),
     Removed(Vec<Approved>, Vec<Outcome>),
 }
 
@@ -185,6 +188,17 @@ impl Service {
         let mut plan = record
             .removal_plan(target, owner)
             .map_err(|e| failure(owner.is_some(), &e))?;
+        self.check_copy_users(&mut plan);
+        if !matches!(plan.review.target, ReviewCopies::Project { .. })
+            && let Some(reason) = plan.review.copies.iter().find_map(|row| row.blocked.as_deref())
+        {
+            return Err(refused(owner.is_some(), reason));
+        }
+        Ok(plan)
+    }
+
+    fn check_copy_users(&self, plan: &mut Plan) {
+        let record = self.recorded();
         for (row, users) in plan.review.copies.iter_mut().zip(&plan.users) {
             if row.blocked.is_some() {
                 continue;
@@ -218,12 +232,49 @@ impl Service {
             };
             row.blocked = Some(reason.into());
         }
-        if !matches!(plan.review.target, ReviewCopies::Project { .. })
-            && let Some(reason) = plan.review.copies.iter().find_map(|row| row.blocked.as_deref())
-        {
-            return Err(refused(owner.is_some(), reason));
+    }
+
+    pub(in crate::service) fn versions(&mut self, peer: u64, request: VersionsRequest) -> RequestOutcome {
+        if self.mcp.removals.jobs.len() >= 4 {
+            return refused(false, BUSY);
         }
-        Ok(plan)
+        let plan = match versions::Review::prepare(&request, &self.recorded(), |plan| self.check_copy_users(plan)) {
+            Ok(plan) => plan,
+            Err(reason) => return refused(false, reason),
+        };
+        if self
+            .mcp
+            .removals
+            .start(Some(peer), false, false, move || {
+                Done::Versions(Box::new(plan.inspect(request)))
+            })
+            .is_err()
+        {
+            return refused(false, BUSY);
+        }
+        RequestOutcome::default()
+    }
+
+    fn versions_result(&mut self, checked: versions::Comparison) -> RequestOutcome {
+        let current = versions::Review::prepare(&checked.request, &self.recorded(), |plan| self.check_copy_users(plan));
+        let save = checked.request.selected.is_some();
+        let review = match current.and_then(|current| checked.finish(current)) {
+            Ok(review) => review,
+            Err(reason) => return refused(false, reason),
+        };
+        let broadcasts = if save {
+            let Ok(events) = self.record().save_versions(&review) else {
+                return refused(false, "Lever couldn’t save your choice. Compare the versions again.");
+            };
+            events
+        } else {
+            Vec::new()
+        };
+        RequestOutcome {
+            reply: Some(WireReply::Versions(Box::new(review)).into()),
+            broadcasts,
+            ..Default::default()
+        }
     }
 
     pub(in crate::service) fn review_copies(
@@ -428,6 +479,8 @@ impl Service {
                     let Some(peer) = job.peer else { continue };
                     self.offer_removal(peer, *pending, log)
                 }
+                Ok(Done::Versions(_)) if job.peer.is_none() => continue,
+                Ok(Done::Versions(checked)) => self.versions_result(*checked),
                 Ok(Done::Removed(entries, outcomes)) => self.removal_result(job.agent, &entries, &outcomes, log),
             };
             if job.peer.is_none() {

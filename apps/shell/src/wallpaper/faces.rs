@@ -175,3 +175,42 @@ impl Faces {
             .min_by(|one, other| away(one).total_cmp(&away(other)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_protocol::launcher::TimeFormat;
+    use crowbar_theme::{ActiveTheme, lock_screen::LockScreenLayout};
+
+    #[test]
+    fn an_image_goes_with_the_last_display_that_draws_it() {
+        let active = ActiveTheme::fallback();
+        let rgba = [[255, 255, 255, 255], [0, 0, 0, 255]].concat().repeat(32 * 9);
+        let image = crowbar_ui::render_wallpaper(32, 18, rgba).unwrap();
+        let wanted = |display: (f32, f32)| Wanted {
+            pictures: vec![Picture::Plain],
+            geometry: Geometry::new(LockScreenLayout::Centered, display, TimeFormat::TwelveHour),
+            palette: UiPalette::from_active(&active),
+            style: active.contrast.surface_style(active.visuals),
+            wallpaper: SampleWallpaper {
+                image: Some((image.clone(), (32, 18))),
+                display: Some(display.0),
+                ..SampleWallpaper::default()
+            },
+        };
+        let both = [wanted((1280., 800.)), wanted((1920., 1080.))];
+        let mut faces = Faces::default();
+        assert!(faces.want(both.to_vec()).is_empty());
+        while let Some(next) = faces.start() {
+            assert!(faces.finish(next.finished()).is_empty());
+        }
+        let shade = |faces: &Faces, display: (f32, f32)| {
+            let face = faces.face(display, display.0).unwrap();
+            face.backing.image().unwrap().id
+        };
+        let ids = |gone: Vec<Arc<RenderImage>>| gone.iter().map(|image| image.id).collect::<Vec<_>>();
+        let (first, second) = (shade(&faces, (1280., 800.)), shade(&faces, (1920., 1080.)));
+        assert_eq!(ids(faces.want(both[..1].to_vec())), [second]);
+        assert_eq!(ids(faces.want(Vec::new())), [image.id, first]);
+    }
+}

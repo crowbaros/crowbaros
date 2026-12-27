@@ -269,6 +269,9 @@ pub(crate) fn copies(lever: &mut Connection, request: &CheckWorkFolder) -> Resul
 pub(crate) fn review_lines(row: &ReviewedCopy) -> String {
     let mut lines = vec![format!("\n{}  {}", plain(&row.copy.id), plain(&row.copy.working.path))];
     if let Some(user) = &row.used_by {
+        if row.chosen.is_some() {
+            lines.push("Chosen version".into());
+        }
         lines.push(format!("“{}” works here.", plain(&user.title)));
         lines.push(format!("Thread  {} · {}", plain(&user.thread), row.size()));
     } else {

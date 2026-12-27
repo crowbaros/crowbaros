@@ -790,6 +790,7 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
                 "purpose":purpose,
                 "messages":{"type":"boolean","description":"Let these delegates exchange messages with each other and you, where the person can read them. Omit it to keep their answers independent. Use task_messages with wait_ms in this turn to receive their questions."},
                 "earlier_turns":{"type":"boolean","description":"With messages only. Also give each delegate the recent text of this thread’s earlier turns. It never carries shares, permissions, tool records or reasoning."},
+                "alternatives":{"type":"boolean","description":"Try two or three versions from the same starting files in separate writable copies. Give each a short purpose and a fresh assignment without after or continue_child. Omit workspace for current work. Choosing saves a preference only. Keep the original and every copy until the person asks for a separate action."},
                 "report":{"type":"string","enum":crowbar_protocol::lever::TaskReport::KNOWN,
                     "description":"What wakes you once your turn has ended. Omit it, or pass each, to get every result as its task ends. Pass group for one report when all have ended."},
                 "assignments":{

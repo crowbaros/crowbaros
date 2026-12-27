@@ -186,18 +186,34 @@ impl Service {
         results: &[TaskResult],
     ) -> Result<String, String> {
         let mut roots = Vec::new();
+        let mut versions = false;
         let worked = results
             .iter()
             .filter(|result| result.prompt_sent != Some(false) && result.task.prompt_may_have_been_sent != Some(false));
-        for made in worked.filter_map(|result| result.task.copy.as_ref()?.made.as_ref()) {
+        for result in worked {
+            let Some(made) = result.task.copy.as_ref().and_then(|copy| copy.made.as_ref()) else {
+                continue;
+            };
+            let alternative = match &result.task.child {
+                Some(child) => self.recorded().has_alternative(&child.thread)?,
+                None => false,
+            };
+            if result.task.alternative().is_some() || alternative {
+                versions = true;
+                continue;
+            }
             roots.push(self.recorded().root_that_was_copied(&made.copy_source, folder)?);
         }
         let above = roots.iter().find(|root| below(folder, root).is_some());
-        Ok(if roots.is_empty() {
+        let mut guidance = if roots.is_empty() {
             String::new()
         } else {
             guidance_on_copies(above.map(String::as_str))
-        })
+        };
+        if versions {
+            guidance.push_str(" Keep the alternative versions in their own copies. Compare their evidence and tell the person where to inspect each version. Choosing saves a preference only. Leave the project and all versions alone until the person asks for a separate action.");
+        }
+        Ok(guidance)
     }
 }
 

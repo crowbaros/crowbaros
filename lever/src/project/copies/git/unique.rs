@@ -1,13 +1,14 @@
 mod filtered;
 
-use super::super::{CopyStart, Ignores, MAX_DEPTH, MAX_ENTRIES, MAX_PATH, ProjectCopy, open_folder};
+use super::super::{CopyStart, Ignores, MAX_DEPTH, MAX_ENTRIES, MAX_PATH, ProjectCopy, Visited, open_folder};
 use super::objects::Objects;
 use super::source::{self, MAX_INDEX, MAX_REFS};
 use super::{MAX_METADATA, Oid, Path, PathBuf, Result, failure, pinned};
-use crate::project::entries::IGNORE_BYTES;
+use crate::project::entries::{IGNORE_BYTES, changed};
 use git2::{Index, ObjectType, Reference};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+use std::ops::Bound::{Included, Unbounded};
 use std::os::unix::ffi::OsStrExt;
 use std::time::Instant;
 
@@ -23,6 +24,104 @@ pub(in super::super) struct Version {
 }
 
 type Files = BTreeMap<PathBuf, Version>;
+
+#[derive(Default)]
+pub(in super::super) struct Tracked {
+    paths: BTreeSet<PathBuf>,
+    visited: Visited,
+    commits: Option<(PathBuf, [Option<Oid>; 2])>,
+    pub(in super::super) ignores: Ignores,
+}
+
+impl Tracked {
+    fn index_entry(&mut self, raw: &[u8]) -> Result<()> {
+        let path = path_for(raw)?;
+        self.visited.visit(path)?;
+        if !self.paths.insert(path.to_owned()) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn includes(&self, path: &Path) -> bool {
+        self.paths
+            .range::<Path, _>((Included(path), Unbounded))
+            .next()
+            .is_some_and(|p| p.starts_with(path))
+    }
+
+    pub(in super::super) fn at_or_below(&mut self, path: &Path, until: Instant) -> Result<bool> {
+        if self.includes(path) {
+            return Ok(true);
+        }
+        let Some((root, commits)) = self.commits.take() else {
+            return Ok(false);
+        };
+        let temp = tempfile::tempdir()?;
+        let own = Repository::open(&root, temp.path().join("copy"), true, until)?;
+        for id in commits.into_iter().flatten().collect::<BTreeSet<_>>() {
+            own.visit_files(id, |name, _| {
+                if !self.paths.contains(&name) {
+                    self.visited.visit(&name)?;
+                    self.paths.insert(name);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(self.includes(path))
+    }
+}
+
+pub(in super::super) fn version(
+    root: &Path,
+    git: &super::CopyGit,
+    starting: bool,
+    mut tracked: Option<&mut Tracked>,
+    until: Instant,
+) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let admin = root.join(".git");
+    let head = source::reference(&admin, &format!("refs/heads/{}", git.branch))?;
+    let start = source::reference(&admin, "refs/lever-start")?;
+    if start.map(|id| id.to_string()).as_ref() != git.start_revision.as_ref().or(git.base_revision.as_ref())
+        || starting && head.map(|id| id.to_string()) != git.base_revision
+        || source::file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some()
+    {
+        return Err(changed());
+    }
+    let mut digest = Sha256::new();
+    digest.update([u8::from(head.is_some())]);
+    if let Some(head) = head {
+        digest.update(head.as_bytes());
+    }
+    let file = source::file_at(&admin.join("index"), MAX_INDEX)?.ok_or_else(source::bad_git)?;
+    let index = Index::open(&pinned(&file))?;
+    if index.has_conflicts() || index.len() > MAX_ENTRIES {
+        return Err(source::bad_git());
+    }
+    for item in index.iter() {
+        if Instant::now() >= until {
+            return Err(changed());
+        }
+        if let Some(tracked) = &mut tracked {
+            tracked.index_entry(&item.path)?;
+        }
+        digest.update(item.path);
+        digest.update([0]);
+        digest.update(item.id.as_bytes());
+        digest.update(item.mode.to_le_bytes());
+        digest.update(item.flags.to_le_bytes());
+        digest.update(item.flags_extended.to_le_bytes());
+    }
+    let rules =
+        source::without_own_rules(&source::read(&admin.join("info/exclude"), IGNORE_BYTES)?.unwrap_or_default());
+    if let Some(tracked) = tracked {
+        tracked.commits = Some((root.to_owned(), [head, start]));
+        tracked.ignores.add(Path::new(""), &rules)?;
+    }
+    digest.update(Sha256::digest(rules.as_bytes()));
+    Ok(digest.finalize().into())
+}
 
 #[derive(Default)]
 pub(in super::super) struct GitWork {
@@ -141,36 +240,50 @@ impl Repository {
         Ok(self.objects.repository.find_tree(id)?)
     }
 
-    fn tree(&self, id: Oid, path: &Path, files: &mut Files, left: &mut usize) -> Result<()> {
+    fn tree(
+        &self,
+        id: Oid,
+        path: &Path,
+        visit: &mut impl FnMut(PathBuf, Version) -> Result<()>,
+        left: &mut usize,
+    ) -> Result<()> {
         let tree = self.tree_at(id, path)?;
         for entry in &tree {
+            check(self.until)?;
             *left = left.checked_sub(1).ok_or_else(invalid)?;
             let name = path_for(entry.name_bytes())?;
             let path = path.join(name);
             if entry.kind() == Some(ObjectType::Tree) {
-                self.tree(entry.id(), &path, files, left)?;
+                self.tree(entry.id(), &path, visit, left)?;
             } else {
                 let version = Version {
                     id: entry.id(),
                     mode: entry.filemode_raw() as u32,
                 };
-                if files.insert(path, version).is_some() {
-                    return Err(invalid());
-                }
+                visit(path, version)?;
             }
         }
         Ok(())
     }
 
+    fn visit_files(&self, id: Oid, mut visit: impl FnMut(PathBuf, Version) -> Result<()>) -> Result<()> {
+        let _pin = self.objects.pin(id)?;
+        if self.kind(id)? != ObjectType::Commit {
+            return Err(invalid());
+        }
+        let tree = self.objects.repository.find_commit(id)?.tree_id();
+        self.tree(tree, Path::new(""), &mut visit, &mut { MAX_ENTRIES })
+    }
+
     fn files(&self, commit: Option<Oid>) -> Result<Files> {
         let mut files = Files::new();
         if let Some(id) = commit {
-            let _pin = self.objects.pin(id)?;
-            if self.kind(id)? != ObjectType::Commit {
-                return Err(invalid());
-            }
-            let tree = self.objects.repository.find_commit(id)?.tree_id();
-            self.tree(tree, Path::new(""), &mut files, &mut { MAX_ENTRIES })?;
+            self.visit_files(id, |path, version| {
+                if files.insert(path, version).is_some() {
+                    return Err(invalid());
+                }
+                Ok(())
+            })?;
         }
         Ok(files)
     }

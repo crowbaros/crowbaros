@@ -213,6 +213,11 @@ pub(crate) enum IntegrationChoice {
 pub(crate) enum FolderAction {
     Integrate(IntegrationChoice),
     Manage,
+    Compare { thread: String, group: String },
+    RefreshVersions,
+    ToggleVersion { review: String, task: String },
+    OpenVersion { review: String, task: String },
+    SaveVersions { review: String },
     Review(crowbar_protocol::lever::ReviewCopies),
     ConfirmRemoval { confirmation: String, discard: bool },
     Show,

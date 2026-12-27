@@ -872,6 +872,70 @@ fn readme_json_blocks() -> Vec<Value> {
     blocks
 }
 
+fn compare_documented_versions(blocks: &[Value], mut endings: Value) {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    std::fs::create_dir(&book).unwrap();
+    std::fs::write(book.join("chapter.txt"), "A crossing").unwrap();
+    let (_lever, mut peer, parent) = crate::codex::delegate_parent_in(&dir.0, Vec::new(), &book);
+    let opened = ask_lever(&mut peer, json!({"op":"open-project","path":book}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    wait_until("the parent's project", || {
+        let list = ask_lever(&mut peer, json!({"op":"list"}));
+        list["threads"][0]["project"] == opened["project"]
+    });
+    let models = ask_lever(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+    assert_eq!(models["reply"], "models", "{models}");
+    endings["thread"] = json!(parent);
+    endings["turn"] = json!(1);
+    for task in endings["assignments"].as_array_mut().unwrap() {
+        task["instance"] = json!("fixture");
+        task["model"] = json!("fixture");
+    }
+    let receipt = ask_lever(&mut peer, endings);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let mut requests = blocks.iter().filter(|block| block["op"] == "versions").cloned();
+    let mut inspect = requests.next().unwrap();
+    let mut choose = requests.next().unwrap();
+    assert!(requests.next().is_none());
+    for request in [&mut inspect, &mut choose] {
+        request["thread"] = json!(parent);
+        request["group"] = receipt["group"].clone();
+    }
+    let assigned = receipt["tasks"].as_array().unwrap();
+    assert_eq!(assigned.len(), 2, "{receipt}");
+    wait_until("two finished versions", || {
+        let history = ask_lever(&mut peer, json!({"op":"tasks","thread":parent}));
+        assert_eq!(history["reply"], "tasks", "{history}");
+        let tasks = history["tasks"].as_array().unwrap();
+        assigned.iter().all(|member| {
+            tasks
+                .iter()
+                .any(|task| task["id"] == member["task"] && task["state"] == "done")
+        })
+    });
+    let page = ask_lever(&mut peer, inspect);
+    assert_eq!(page["reply"], "versions", "{page}");
+    let rows = page["versions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{page}");
+    for row in rows {
+        assert_eq!(row["latest"]["outcome"], "done", "{row}");
+        assert!(row.get("blocked").is_none(), "{row}");
+    }
+    choose["review"] = page["review"].clone();
+    for (i, task) in choose["selected"].as_array_mut().unwrap().iter_mut().enumerate() {
+        *task = receipt["tasks"][i]["task"].clone();
+    }
+    let saved = ask_lever(&mut peer, choose);
+    assert_eq!(saved["reply"], "versions", "{saved}");
+    for i in 0..2 {
+        assert_eq!(
+            saved["versions"][i]["alternative"]["chosen"]["revision"],
+            page["versions"][i]["revision"]
+        );
+    }
+}
+
 #[test]
 fn lever_speaks_every_message_documented_in_readme() {
     use std::collections::BTreeSet;
@@ -959,6 +1023,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "stop-command",
                 "stop-group",
                 "unqueue",
+                "versions",
                 "watch",
                 "waits",
                 "end-wait",
@@ -1501,7 +1566,8 @@ fn lever_speaks_every_message_documented_in_readme() {
     record(read_frame(&mut parent).unwrap(), &mut seen_replies, &mut seen_events);
 
     let requests: Vec<_> = blocks.iter().filter(|block| block["op"] == "delegate").collect();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
+    compare_documented_versions(&blocks, requests[2].clone());
     for access in ["parent", "commands"] {
         let fixture = TempDir::new();
         let (_lever, mut peer, owner) = crate::codex::delegate_parent(&fixture.0);

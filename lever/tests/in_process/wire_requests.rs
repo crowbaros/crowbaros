@@ -88,6 +88,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ProjectCopies(_)
         | ClientRequest::IntegrateCopies(_)
         | ClientRequest::ReviewCopies(_)
+        | ClientRequest::Versions(_)
         | ClientRequest::RemoveCopies(_)
         | ClientRequest::CheckWorkFolder(_)
         | ClientRequest::PreviewRecoveryPoint(_)
@@ -503,6 +504,12 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             project: "p-book".into(),
             id: "c-draft".into(),
         }),
+        ClientRequest::Versions(crowbar_protocol::lever::VersionsRequest {
+            thread: NO_SUCH_THREAD.into(),
+            group: "g-book".into(),
+            review: None,
+            selected: None,
+        }),
         ClientRequest::IntegrateCopies(crowbar_protocol::lever::IntegrateCopies {
             project: "project".into(),
             action: crowbar_protocol::lever::IntegrationAction::History { before: None },
@@ -586,6 +593,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             purpose: None,
             messages: false,
             earlier_turns: false,
+            alternatives: false,
             report: crowbar_protocol::lever::TaskReport::Each,
             assignments: vec![crowbar_protocol::lever::Assignment {
                 instance: "work".into(),

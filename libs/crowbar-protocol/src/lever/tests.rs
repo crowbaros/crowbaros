@@ -2492,6 +2492,116 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
 }
 
 #[test]
+fn each_turn_names_a_changed_file_once_with_its_own_attribution() {
+    let mut row: ProjectVersion = serde_json::from_value(json!({
+        "task":"check","name":"Short","assigned":"done","child":{"thread":"child","turn":1},
+        "copy":{"copy_id":"c-one","copy_path":"/copies/c-one","copy_source":"/work/Book"},
+        "alternative":{"project":"book","source_identity":"original","working_identity":"own",
+            "basis":"common","observed":1,"decision":0},
+        "changes":{"unattributed":["book.txt"],"unattributed_count":1,"alone":true},
+        "latest":{"turn":1,"outcome":"done","reported":["cover"],"unattributed":["book.txt"],"comparison":"complete","omitted":0}
+    })).unwrap();
+    assert!(row.earlier_changes().is_none());
+    assert_eq!(
+        row.latest_files().collect::<Vec<_>>(),
+        [("Reported", "cover"), ("Changed", "book.txt")]
+    );
+    row.latest.as_mut().unwrap().turn += 1;
+    assert_eq!(
+        row.earlier_changes().unwrap().changed().as_deref(),
+        Some("Changed book.txt.")
+    );
+    assert_eq!(
+        row.latest_files().last(),
+        Some(("Changed by an unknown author", "book.txt"))
+    );
+    row.latest = None;
+    assert!(row.earlier_changes().is_some());
+    assert_eq!(row.latest_files().count(), 0);
+}
+
+#[test]
+fn a_chosen_version_is_current_only_for_the_same_finished_turn_and_working_files() {
+    let alternative = json!({"project":"book","source_identity":"original","working_identity":"own",
+        "basis":"common","observed":1,"decision":2,"chosen":{"turn":2,"outcome":"done","revision":"edited","at":4}});
+    let row = json!({"task":"check","name":"Short","assigned":"done","child":{"thread":"child","turn":1},
+        "copy":{"copy_id":"c-one","copy_path":"/copies/c-one","copy_source":"/work/Book"},
+        "alternative":alternative,"revision":"edited",
+        "latest":{"turn":2,"outcome":"done","reported":["text"],"unattributed":[],"comparison":"complete","omitted":0}});
+    let version = |frame: &Value| serde_json::from_value::<ProjectVersion>(frame.clone()).unwrap();
+    let current = version(&row);
+    assert_eq!(serde_json::to_value(&current).unwrap(), row);
+    assert!(current.can_choose() && current.chosen_and_current());
+    for (assignment, same, later) in [
+        ("done", true, true),
+        ("failed", false, true),
+        ("stopped", false, true),
+        ("interrupted", false, true),
+        ("starting", false, false),
+        ("working", false, false),
+        ("refused", false, false),
+        ("unknown", false, false),
+    ] {
+        for (assigned_turn, eligible) in [(1, later), (2, same), (3, false)] {
+            let mut other = row.clone();
+            other["assigned"] = json!(assignment);
+            other["child"]["turn"] = json!(assigned_turn);
+            let version = version(&other);
+            assert_eq!(version.can_choose(), eligible, "{other}");
+            assert_eq!(version.chosen_and_current(), eligible, "{other}");
+        }
+    }
+    for (key, value) in [
+        ("revision", json!("later")),
+        ("turn", json!(3)),
+        ("outcome", json!("failed")),
+        ("outcome", json!("interrupted")),
+        ("outcome", json!("working")),
+        ("blocked", json!("Copy in use")),
+        ("copy_removed", json!(true)),
+        ("latest", Value::Null),
+    ] {
+        let mut other = row.clone();
+        match key {
+            "turn" | "outcome" => other["latest"][key] = value,
+            "copy_removed" => other["copy"][key] = value,
+            _ => other[key] = value,
+        }
+        let changed = version(&other);
+        assert!(!changed.chosen_and_current(), "{other}");
+        assert_eq!(changed.can_choose(), matches!(key, "turn" | "revision"), "{other}");
+        assert_eq!(changed.alternative.chosen, current.alternative.chosen);
+    }
+}
+
+#[test]
+fn a_late_assignment_update_cannot_remove_or_restore_a_choice() {
+    let task = |decision: u64, chosen: bool| {
+        let mut wire = json!({
+            "access":"parent","mode":"full-access","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
+            "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
+            "copy":{"copy_id":"c-one","copy_path":"/copies/c-one","copy_source":"/work/Book",
+                "alternative":{"project":"book","source_identity":"original","working_identity":"own","basis":"common",
+                               "observed":1,"decision":decision}}
+        });
+        if chosen {
+            wire["copy"]["alternative"]["chosen"] = json!({"turn":1,"outcome":"done","revision":"edited","at":2});
+        }
+        serde_json::from_value::<TaskSummary>(wire).unwrap()
+    };
+    let original = task(0, false);
+    let chosen = task(1, true);
+    let cleared = task(2, false);
+    assert!(chosen.supersedes(&original));
+    assert!(cleared.supersedes(&chosen));
+    let mut late = chosen.clone();
+    late.mode = "ask-first".into();
+    assert!(!late.supersedes(&cleared));
+    late.copy = None;
+    assert!(!late.supersedes(&chosen));
+}
+
+#[test]
 fn finished_task_removal_reaches_the_drawer_and_no_late_event_restores_the_copy() {
     let frame = json!({
         "access":"parent","mode":"full-access","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,

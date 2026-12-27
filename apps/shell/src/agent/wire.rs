@@ -353,6 +353,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::Delegated(_)
         | WireReply::CopyIntegration(_)
         | WireReply::CopyReview(_)
+        | WireReply::Versions(_)
         | WireReply::CopiesRemoved { .. }
         | WireReply::ProjectCopy { .. }
         | WireReply::WorkFolder(_)
