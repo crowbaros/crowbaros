@@ -148,6 +148,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_group_change_is_visible_to_both_progress_and_file_reads() {
+        use crate::project::entries::{group_fixture, group_id};
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let folder = File::open(file.path().parent().unwrap()).unwrap();
+        let before = opened(&folder, file.as_file()).unwrap();
+        group_fixture::change(file.path());
+        let meta = file.as_file().metadata().unwrap();
+        let after = opened(&folder, file.as_file()).unwrap();
+        let observed = super::super::read(&folder, file.path().file_name().unwrap(), true);
+        assert_eq!(observed.group(), Some(group_id(&meta)));
+        assert_ne!(observed.group(), Some(meta.gid()));
+        assert_ne!(after, before);
+        assert_eq!(
+            after,
+            identity(
+                meta.dev(),
+                meta.dev(),
+                meta.ino(),
+                meta.created().ok(),
+                observed.group().unwrap()
+            )
+            .unwrap()
+        );
+    }
+
     proptest! {
         #[test]
         fn mounts_can_change_but_the_verified_filesystem_inode_birth_and_group_must_match(

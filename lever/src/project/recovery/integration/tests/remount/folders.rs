@@ -284,23 +284,23 @@ fn a_new_file_with_the_same_contents_and_mode_never_becomes_the_added_file_to_de
 }
 
 #[test]
-fn an_identical_replacement_of_an_edited_file_is_held_during_recovery() {
+fn an_identical_replacement_of_an_edited_file_needs_a_fresh_recovery_preview() {
     let kit = Kit::new(&[("docs/page", b"before")], 1);
     kit.edit(0, "docs/page", "proposal");
     let point = apply(&kit).point;
+    let old = recover(&kit, &point);
     let path = kit.root.join("docs/page");
     let aside = kit.state.join("apart");
     fs::rename(&path, &aside).unwrap();
     fs::copy(&aside, &path).unwrap();
-    let (receipt, preview, current) = kit.review(&point);
-    assert!(!current);
-    assert!(preview.digest.is_none());
-    assert_eq!(receipt.left, ["docs/page"]);
-    fs::rename(&path, kit.state.join("later")).unwrap();
-    fs::rename(&aside, &path).unwrap();
+    assert!(kit.job(old).run(|| true).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"proposal");
+    let (receipt, preview, _) = kit.review(&point);
+    assert!(preview.digest.is_some(), "{preview:?}");
+    assert!(receipt.left.is_empty());
     assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
     assert_eq!(fs::read(path).unwrap(), b"before");
-    assert_eq!(fs::read(kit.state.join("later")).unwrap(), b"proposal");
+    assert_eq!(fs::read(aside).unwrap(), b"proposal");
 }
 
 #[test]

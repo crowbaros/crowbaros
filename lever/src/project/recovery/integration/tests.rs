@@ -1,4 +1,5 @@
 mod checks;
+mod finished;
 mod interruption;
 mod layout;
 mod partial;
