@@ -398,6 +398,12 @@ fn a_git_combination_is_bound_to_the_reviewed_files_and_invalidates_an_earlier_r
 
 #[test]
 fn version_recheck_a_revised_interrupted_copy_can_be_chosen_while_removal_stays_blocked() {
+    for continued in [false, true] {
+        revise_after_interruption(continued);
+    }
+}
+
+fn revise_after_interruption(continued: bool) {
     let (mut work, group) = start(false);
     for n in [0, 1] {
         work.done(group["tasks"][n]["child"].as_str().unwrap(), 1);
@@ -405,10 +411,39 @@ fn version_recheck_a_revised_interrupted_copy_can_be_chosen_while_removal_stays_
     let last = &group["tasks"][2];
     let child = last["child"].as_str().unwrap();
     let path = Path::new(last["copy"]["copy_path"].as_str().unwrap()).join("text");
+    let (held_group, assigned, turn) = if continued {
+        work.done(child, 1);
+        let parent = work.parent.clone();
+        let again = request("later", &[with("fake", &json!({"continue_child":child}))]);
+        let given = receipt(&work.calls_tool(&parent, "delegate", again));
+        assert_eq!(given["tasks"][0]["child"], child);
+        assert_eq!(given["tasks"][0]["copy"]["copy_id"], last["copy"]["copy_id"]);
+        work.opens(child, 2, MODEL);
+        (given["group"].clone(), "done", 3)
+    } else {
+        (group["group"].clone(), "interrupted", 2)
+    };
     fs::write(&path, "unfinished").unwrap();
     let mut work = work.restart();
     let held = inspect(&mut work, &group);
-    assert_eq!(held["versions"][2]["assigned"], "interrupted", "{held}");
+    assert_eq!(held["versions"][2]["assigned"], assigned, "{held}");
+    assert!(held["versions"][2]["blocked"].is_string(), "{held}");
+    assert_eq!(by_person(&mut work.pair, &decision(&held, &[2]))["reply"], "error");
+    let revise = json!({"op":"send","thread":child,"text":"Finish the ending."});
+    let sent = person(&mut work.pair, &revise);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert!(work.opens(child, turn, MODEL).contains("Finish the ending."));
+    let busy = inspect(&mut work, &group);
+    assert!(busy["versions"][2]["blocked"].is_string(), "{busy}");
+    assert_eq!(by_person(&mut work.pair, &decision(&busy, &[2]))["reply"], "error");
+    fs::write(&path, "finished").unwrap();
+    work.finishes(child, turn);
+    let checked = inspect(&mut work, &group);
+    let row = &checked["versions"][2];
+    assert_eq!(row["assigned"], assigned, "{row}");
+    assert_eq!(row["latest"]["turn"], turn, "{row}");
+    assert_eq!(row["latest"]["outcome"], "done", "{row}");
+    assert!(row["revision"].is_string(), "{row}");
     assert!(
         held["versions"][2]["blocked"]
             .as_str()
@@ -416,34 +451,19 @@ fn version_recheck_a_revised_interrupted_copy_can_be_chosen_while_removal_stays_
             .contains("another pass"),
         "{held}"
     );
-    let revise = json!({"op":"send","thread":child,"text":"Finish the ending."});
-    let sent = person(&mut work.pair, &revise);
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    assert!(work.opens(child, 2, MODEL).contains("Finish the ending."));
-    let busy = inspect(&mut work, &group);
-    assert!(busy["versions"][2]["blocked"].is_string(), "{busy}");
-    assert_eq!(by_person(&mut work.pair, &decision(&busy, &[2]))["reply"], "error");
-    fs::write(&path, "finished").unwrap();
-    work.finishes(child, 2);
-    let checked = inspect(&mut work, &group);
-    let row = &checked["versions"][2];
-    assert_eq!(row["assigned"], "interrupted", "{row}");
-    assert_eq!(row["latest"]["turn"], 2, "{row}");
-    assert_eq!(row["latest"]["outcome"], "done", "{row}");
-    assert!(row["revision"].is_string(), "{row}");
     for (start, finish) in [
         (
             "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
-             VALUES ('q-version',?1,2,'Read again','confirming',1)",
+             VALUES ('q-version',?1,?2,'Read again','confirming',1)",
             "DELETE FROM queued WHERE id='q-version'",
         ),
         (
             "INSERT INTO acts(id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
-             VALUES ('a-version',?1,2,'test-build','command','Build','background',1)",
+             VALUES ('a-version',?1,?2,'test-build','command','Build','background',1)",
             "DELETE FROM acts WHERE id='a-version'",
         ),
     ] {
-        work.pair.db.execute(start, [child]).unwrap();
+        work.pair.db.execute(start, (child, turn)).unwrap();
         let active = inspect(&mut work, &group);
         assert!(active["versions"][2]["blocked"].is_string(), "{active}");
         assert_eq!(by_person(&mut work.pair, &decision(&active, &[2]))["reply"], "error");
@@ -452,10 +472,10 @@ fn version_recheck_a_revised_interrupted_copy_can_be_chosen_while_removal_stays_
     assert_eq!(inspect(&mut work, &group), checked);
     assert_eq!(by_person(&mut work.pair, &decision(&held, &[2]))["reply"], "error");
     let saved = by_person(&mut work.pair, &decision(&checked, &[0, 2]));
-    assert_eq!(saved["versions"][2]["alternative"]["chosen"]["turn"], 2, "{saved}");
+    assert_eq!(saved["versions"][2]["alternative"]["chosen"]["turn"], turn, "{saved}");
     let delivery = work.text(
         "SELECT delivery FROM task_groups WHERE id=?1",
-        group["group"].as_str().unwrap(),
+        held_group.as_str().unwrap(),
     );
     assert_eq!(delivery, "held");
     let removal = json!({"op":"review-copies","type":"task","task":last["task"]});
