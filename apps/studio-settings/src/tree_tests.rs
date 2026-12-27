@@ -721,6 +721,7 @@ pub(crate) mod tests {
                         size: 40.try_into().unwrap(),
                     },
                     reduced_motion,
+                    lock_layout: crowbar_theme::lock_screen::LockScreenLayout::default(),
                 }
             );
             assert_eq!(current.identity(&store).selected_background(), Some("harbor-west.png"));

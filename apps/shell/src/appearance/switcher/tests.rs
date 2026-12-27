@@ -34,6 +34,7 @@ fn open_switcher(
             origin,
             reduced_from: None,
         }),
+        lock_wallpaper: None,
     };
     cx.update(|cx| {
         crate::apply_appearance(&model, theme_catalog::Update { saved, image: None }, cx);

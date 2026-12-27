@@ -85,6 +85,7 @@ fn choice(revision: u64, theme: crowbar_theme::Theme) -> Appearance {
             original_family: None,
         },
         wallpaper: None,
+        lock_wallpaper: None,
     }
 }
 

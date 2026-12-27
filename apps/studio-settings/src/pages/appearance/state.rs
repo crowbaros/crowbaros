@@ -18,6 +18,7 @@ use crowbar_actions::{
 };
 use crowbar_theme::{
     Theme, ThemeColors,
+    lock_screen::LockScreenLayout,
     preferences::Wallpaper,
     store::{LibraryTheme, SavedAppearance},
     wallpaper::{Plain, Source, Status},
@@ -149,6 +150,7 @@ impl AppLook {
         let saved = desktop.revision.choice();
         let preferences = AppearancePreferences {
             reduced_motion: false,
+            lock_layout: LockScreenLayout::default(),
             ..*saved.preferences()
         };
         Self(saved.colors().clone(), preferences)

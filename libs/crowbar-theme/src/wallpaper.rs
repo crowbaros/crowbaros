@@ -105,6 +105,13 @@ impl Info {
     pub fn own_size(&self) -> (u32, u32) {
         self.reduced_from.unwrap_or((self.width, self.height))
     }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if !valid_revision(&self.revision) {
+            return Err("Wallpaper has an invalid revision".into());
+        }
+        sized_bytes(self.width, self.height, self.reduced_from).map(drop)
+    }
 }
 
 fn own_edges(own: (u32, u32), pixels: (u32, u32)) -> (u32, u32) {
@@ -136,6 +143,16 @@ fn pixel_bytes(width: u32, height: u32) -> Result<usize, String> {
     Ok(pixels as usize * 4)
 }
 
+fn sized_bytes(width: u32, height: u32, reduced_from: Option<(u32, u32)>) -> Result<usize, String> {
+    let bytes = pixel_bytes(width, height)?;
+    if reduced_from
+        .is_some_and(|own| own.0 < width || own.1 < height || own == (width, height) || own.0.max(own.1) > EDGE_MASK)
+    {
+        return Err("Wallpaper is larger than the picture it was made from".into());
+    }
+    Ok(bytes)
+}
+
 /// Validates exactly one header against the complete file length. This allows
 /// checking a snapshot without reading or allocating the pixel payload.
 pub fn read_header(header: &[u8], file_len: u64) -> Result<Info, String> {
@@ -153,12 +170,9 @@ pub fn read_header(header: &[u8], file_len: u64) -> Result<Info, String> {
         (edges >> EDGE_BITS, edges & EDGE_MASK)
     };
     let ((own_width, width), (own_height, height)) = (edge(8), edge(12));
-    let bytes = pixel_bytes(width, height)?;
     let own = (own_width, own_height);
     let reduced_from = (own != (0, 0)).then_some(own);
-    if reduced_from.is_some_and(|own| own.0 < width || own.1 < height || own == (width, height)) {
-        return Err("Wallpaper is larger than the picture it was made from".into());
-    }
+    let bytes = sized_bytes(width, height, reduced_from)?;
     if file_len != (HEADER_LEN + bytes) as u64 {
         return Err("Wallpaper pixel length does not match its dimensions".into());
     }

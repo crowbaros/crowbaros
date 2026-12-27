@@ -1563,7 +1563,8 @@ the current choice in each process and redraws its windows on a change.
 
 The [Appearance plan](appearance/architecture.md) gives the person's
 desktop one owner in `crowbar-theme`. It keeps a copy of the applied theme,
-its wallpaper and the person's preferences in one record. A preview is
+its wallpaper, the person's preferences and the lock screen's own wallpaper
+in one record. A preview is
 temporary. Only an explicit choice changes the saved record. Generated app
 settings follow that record.
 
@@ -1699,7 +1700,8 @@ names in the active theme resolve to the shell's built-in artwork. A theme
 can use one of those names for a picture of its own.
 An unmarked image stays private until the person
 chooses what to do with it. The launcher gives the shell the header and
-bounded pixels for the same revision. It keeps personal paths out of both
+bounded pixels for the same revision, and the same for a lock screen that has
+its own wallpaper. It keeps personal paths out of both
 replies. The [reader fixtures](../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md)
 hold the action library, theme store, launcher and shell to that contract.
 

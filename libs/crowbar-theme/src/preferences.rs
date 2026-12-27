@@ -6,6 +6,7 @@ use crate::{
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, IconStyle},
     json::present,
+    lock_layout::LockScreenLayout,
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, TextSize, Typography},
     wallpaper,
@@ -14,17 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// A name given for a wallpaper that is none of the built-in ones.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvalidName(String);
-
-impl fmt::Display for InvalidName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for InvalidName {}
+pub use crate::names::InvalidName;
 
 /// Built-in CrowbarOS wallpaper choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +89,7 @@ impl FromStr for Wallpaper {
             "signal-feather" => Ok(Self::SignalFeather),
             "nightwatch" => Ok(Self::Nightwatch),
             "quiet-signal" => Ok(Self::QuietSignal),
-            other => Err(InvalidName(format!(
+            other => Err(InvalidName::new(format!(
                 "Invalid wallpaper '{other}'. Expected one of: signal-feather, nightwatch, quiet-signal."
             ))),
         }
@@ -115,6 +106,7 @@ pub struct AppearancePreferences {
     pub icons: IconStyle,
     pub cursor: Cursor,
     pub reduced_motion: bool,
+    pub lock_layout: LockScreenLayout,
 }
 
 impl Default for AppearancePreferences {
@@ -126,6 +118,7 @@ impl Default for AppearancePreferences {
             icons: IconStyle::default(),
             cursor: Cursor::default(),
             reduced_motion: true,
+            lock_layout: LockScreenLayout::default(),
         }
     }
 }
@@ -146,6 +139,8 @@ pub struct PreferenceEdits {
     pub text_size: Option<TextSize>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub reduced_motion: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub lock_layout: Option<LockScreenLayout>,
 }
 
 impl PreferenceEdits {
@@ -182,6 +177,7 @@ impl PreferenceEdits {
             },
             text_size: change(saved.text_size, wanted.text_size),
             reduced_motion: change(saved.reduced_motion, wanted.reduced_motion),
+            lock_layout: change(saved.lock_layout, wanted.lock_layout),
         }
     }
 
@@ -195,6 +191,9 @@ impl PreferenceEdits {
         }
         if let Some(reduced) = self.reduced_motion {
             to.reduced_motion = reduced;
+        }
+        if let Some(layout) = self.lock_layout {
+            to.lock_layout = layout;
         }
     }
 }
