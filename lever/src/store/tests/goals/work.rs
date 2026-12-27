@@ -3,6 +3,7 @@ use super::super::limits::{limited, ordinary};
 use super::*;
 use crowbar_protocol::lever::{DelegateAccess, GoalWork, QueuedState, RecoveryAction, TaskReport};
 
+mod ordering;
 mod scope;
 
 fn setup(name: &str) -> (Tree, ProjectGoals, [String; 2]) {
