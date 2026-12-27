@@ -3,11 +3,12 @@
 //! video at a time. The event loop never waits on either.
 
 use super::viewed::{Opening, Sight};
-use crate::attachments::{StillPicture, VideoFile, still_picture};
+use crate::attachments::{StillPicture, VideoFile, ViewedPicture, still_picture};
 use crate::fulcrum::decode_base64;
 use crate::image_gen::validate::{VerifiedImageFormat, decode_picture};
 use crate::sys;
 use crowbar_protocol::lever::{GeneratedImageLaunchStatus as Status, VIDEO_STILL_MAX_EDGE};
+use crowbar_protocol::video_embed::is_picture;
 use crowbar_protocol::viewer::{
     HEADLESS, MAX_STILLS_REPLY, Read, Report, STILLS_LIMIT, Still, StillsArgs, VIEWER_PROGRAM, is_video,
 };
@@ -55,10 +56,10 @@ pub(super) enum Located {
     Refused,
 }
 
-#[derive(Debug, PartialEq, Eq)]
 pub(in crate::service) enum VideoNews {
     Found(VideoFile),
     Still(StillPicture),
+    Picture(Option<(ViewedPicture, [u8; 32])>),
 }
 
 struct Told {
@@ -76,6 +77,7 @@ struct StillJob {
 
 struct Waiting {
     place: VideoPlace,
+    picture: bool,
     /// Kept open for as long as the still is wanted.
     wanted: Option<UnixStream>,
 }
@@ -90,6 +92,7 @@ pub(in crate::service) struct Videos {
     wake: Option<UnixStream>,
     worker: Option<Worker>,
     waiting: Vec<Waiting>,
+    unavailable: Vec<VideoPlace>,
     viewer: Viewer,
 }
 
@@ -106,6 +109,7 @@ impl Videos {
             wake,
             worker: None,
             waiting: Vec::new(),
+            unavailable: Vec::new(),
             viewer: Viewer {
                 search: None,
                 wait: VIEWER_WAIT,
@@ -126,7 +130,11 @@ impl Videos {
     /// Looks for a video's file and then has its still made. When too much
     /// waits already the drawer keeps the video's name alone.
     pub(in crate::service) fn look_at(&mut self, job: VideoJob) {
-        if self.waiting.len() >= MAX_WAITING_VIDEOS {
+        let picture = job.path.to_str().is_some_and(is_picture);
+        if self.waiting.len() >= MAX_WAITING_VIDEOS || (picture && !job.still) {
+            if picture {
+                self.unavailable.push(job.place);
+            }
             return;
         }
         if self.worker.is_none() {
@@ -136,15 +144,17 @@ impl Videos {
                 .and_then(|wake| wake.try_clone().ok())
                 .and_then(|wake| Worker::start(wake, self.viewer.clone()));
         }
-        let Some(worker) = &self.worker else {
-            return;
-        };
         let (wanted, cancelled) = job.still.then(|| UnixStream::pair().ok()).flatten().unzip();
         let place = job.place.clone();
-        if worker.jobs.send((job, cancelled)).is_ok() {
-            self.waiting.push(Waiting { place, wanted });
-        } else {
+        if let Some(worker) = &self.worker {
+            if worker.jobs.send((job, cancelled)).is_ok() {
+                self.waiting.push(Waiting { place, wanted, picture });
+                return;
+            }
             self.forget_worker();
+        }
+        if picture {
+            self.unavailable.push(place);
         }
     }
 
@@ -201,16 +211,29 @@ impl Videos {
             if last && let Some(at) = entry {
                 self.waiting.remove(at);
             }
-            if let Some(news) = news.filter(|news| wanted || !matches!(news, VideoNews::Still(_))) {
-                heard.push((place, news));
+            match news {
+                Some(VideoNews::Picture(_)) if !wanted => self.unavailable.push(place),
+                Some(VideoNews::Still(_)) if !wanted => {}
+                Some(news) => heard.push((place, news)),
+                None => {}
             }
         }
+        heard.extend(
+            self.unavailable
+                .drain(..)
+                .map(|place| (place, VideoNews::Picture(None))),
+        );
         heard
     }
 
     fn forget_worker(&mut self) {
         self.worker = None;
-        self.waiting.clear();
+        self.unavailable.extend(
+            self.waiting
+                .drain(..)
+                .filter(|entry| entry.picture)
+                .map(|entry| entry.place),
+        );
     }
 }
 
@@ -226,6 +249,24 @@ impl Worker {
                 for (job, cancelled) in looking {
                     let VideoJob { place, path, sight, .. } = job;
                     let sight = sight.resolved();
+                    if path.to_str().is_some_and(is_picture) {
+                        let picture = cancelled
+                            .filter(|stream| !is_over(stream))
+                            .and_then(|_| sight.reply_picture(&path));
+                        let news = Some(VideoNews::Picture(picture));
+                        if !report(
+                            &tell,
+                            &wake,
+                            Told {
+                                place,
+                                news,
+                                last: true,
+                            },
+                        ) {
+                            return;
+                        }
+                        continue;
+                    }
                     let located = locate(&path, &sight);
                     let next = match (&located, cancelled) {
                         (Located::Found(file), Some(cancelled)) => Some(StillJob {
@@ -400,6 +441,43 @@ mod tests {
             assert_eq!(ordered.first(), (count > 0).then_some(&(count / 2)));
             ordered.sort_unstable();
             assert_eq!(ordered, at(&stills));
+        }
+    }
+
+    #[test]
+    fn every_refused_or_cancelled_picture_gets_one_final_answer() {
+        let job = |turn| VideoJob {
+            place: VideoPlace {
+                thread: "thread".into(),
+                turn,
+                id: format!("picture-{turn}"),
+            },
+            path: PathBuf::from("/nonexistent/demo.png"),
+            sight: Sight::default(),
+            still: true,
+        };
+        let (wake, _heard) = UnixStream::pair().unwrap();
+        for mut videos in [Videos::waking(None), Videos::waking(Some(wake))] {
+            let count = MAX_WAITING_VIDEOS as u64 + 2;
+            for turn in 0..count {
+                videos.look_at(job(turn));
+            }
+            videos.cancel_all();
+            let mut finished = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                for (place, news) in videos.take_news() {
+                    assert!(matches!(news, VideoNews::Picture(None)));
+                    finished.push(place.turn);
+                }
+                if videos.waiting.is_empty() {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            finished.sort_unstable();
+            assert_eq!(finished, (0..count).collect::<Vec<_>>());
         }
     }
 

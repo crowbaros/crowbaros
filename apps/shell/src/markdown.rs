@@ -16,6 +16,7 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Block {
     Paragraph(Line),
+    UnavailablePicture(Line),
     Heading {
         level: u8,
         line: Line,
@@ -198,6 +199,18 @@ pub(crate) fn line(source: &str) -> Line {
     let mut out = Line::default();
     inline(source, &Look::default(), &mut out);
     out
+}
+
+pub(crate) fn unavailable_picture(label: &str, path: &str) -> Block {
+    let mut line = Line::default();
+    line.push(
+        label,
+        &Look {
+            link: Some(crowbar_fs::percent_encode_path(path.as_ref())),
+            ..Look::default()
+        },
+    );
+    Block::UnavailablePicture(line)
 }
 
 fn label_end(source: &str) -> Option<usize> {
@@ -395,7 +408,9 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     None => at += run.max(1),
                 }
             }
-            b'[' => {
+            b'[' | b'!' if rest.starts_with('[') || rest.starts_with("![") => {
+                let image = rest.starts_with('!');
+                let rest = &rest[usize::from(image)..];
                 let link = label_end(rest).and_then(|mid| {
                     let label = &rest[1..mid];
                     let source = &rest[mid + 2..];
@@ -406,7 +421,14 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     } else {
                         without_angle_brackets(destination.trim())
                     };
-                    (!label.is_empty()
+                    let web_image = image && crowbar_protocol::launcher::web_url_host(target).is_some();
+                    let label = if web_image && label.trim().is_empty() {
+                        target
+                    } else {
+                        label
+                    };
+                    ((!image || web_image)
+                        && !label.is_empty()
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
                         && !target.trim().is_empty()
                         && !source[..end].contains('\n')
@@ -427,10 +449,12 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                                 range: start..out.text.len(),
                                 look: inner,
                             });
+                        } else if image {
+                            out.push(&line(label).text, &inner);
                         } else {
                             inline(label, &inner, out);
                         }
-                        at += len;
+                        at += len + usize::from(image);
                         plain_from = at;
                     }
                     None => at += 1,
@@ -828,7 +852,10 @@ mod tests {
 
     fn plain_lines(block: Block) -> Vec<Line> {
         match block {
-            Block::Paragraph(line) | Block::Heading { line, .. } | Block::Quote { line, .. } => vec![line],
+            Block::Paragraph(line)
+            | Block::UnavailablePicture(line)
+            | Block::Heading { line, .. }
+            | Block::Quote { line, .. } => vec![line],
             Block::List(items) => items.into_iter().map(|item| item.line).collect(),
             Block::Table(rows) => rows.iter().map(|row| line(row)).collect(),
             Block::Code { .. } | Block::Rule | Block::Video { .. } => Vec::new(),
@@ -1130,6 +1157,32 @@ mod tests {
     }
 
     #[test]
+    fn a_web_picture_is_a_link_even_with_no_description() {
+        let url = "https://example.org/images/chart.png";
+        for (alt, expected) in [
+            ("Trend", "Trend"),
+            ("", url),
+            ("   ", url),
+            (r"**Q1** \& Q2", "Q1 & Q2"),
+        ] {
+            let read = line(&format!("![{alt}]({url})"));
+            assert_eq!(read.text, expected);
+            assert_eq!(read.spans[0].look.link.as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_picture_explains_the_link_and_keeps_its_literal_filename() {
+        let path = r" captures/a<b>\10%20#1?.png";
+        let Block::UnavailablePicture(line) = unavailable_picture("Growth", path) else {
+            panic!()
+        };
+        assert_eq!(line.text, "Growth");
+        let target = line.spans[0].look.link.as_deref().unwrap();
+        assert_eq!(file::resolve(target, Some("/work")), Some(format!("/work/{path}")));
+    }
+
+    #[test]
     fn links_keep_their_words_and_where_they_go() {
         assert_eq!(
             line("[Guide](\thttps://example.org/a\t)"),
@@ -1180,7 +1233,7 @@ mod tests {
         let kinds: Vec<String> = read
             .iter()
             .map(|block| match block {
-                Block::Paragraph(l) => format!("p:{}", l.text),
+                Block::Paragraph(l) | Block::UnavailablePicture(l) => format!("p:{}", l.text),
                 Block::Heading { level, line } => format!("h{level}:{}", line.text),
                 Block::Code { language, text } => format!("code:{language:?}:{text}"),
                 Block::List(items) => format!(

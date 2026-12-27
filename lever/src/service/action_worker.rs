@@ -310,10 +310,11 @@ impl PendingActions {
         peer: u64,
         request: &crowbar_protocol::lever::ViewedImageRequest,
         files: Vec<crate::attachments::PictureFile>,
+        sight: Sight,
     ) -> bool {
         self.wake_tx
             .as_ref()
-            .is_some_and(|wake| self.image_launches.open_viewed(peer, request, files, wake))
+            .is_some_and(|wake| self.image_launches.open_viewed(peer, request, files, sight, wake))
     }
 
     pub(super) fn read_viewed_image(
@@ -322,10 +323,12 @@ impl PendingActions {
         request: &crowbar_protocol::lever::ViewedImageRequest,
         state: PathBuf,
         files: crate::store::ViewedFiles,
+        sight: Sight,
     ) -> bool {
-        self.wake_tx
-            .as_ref()
-            .is_some_and(|wake| self.image_launches.read_viewed(peer, request, state, files, wake))
+        self.wake_tx.as_ref().is_some_and(|wake| {
+            self.image_launches
+                .read_viewed(peer, request, state, files, sight, wake)
+        })
     }
 
     pub(super) fn finished(&mut self) -> FinishedActions {

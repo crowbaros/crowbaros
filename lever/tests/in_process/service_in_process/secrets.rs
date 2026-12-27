@@ -860,3 +860,44 @@ fn a_video_whose_real_path_holds_a_private_answer_is_kept_by_the_path_the_reply_
     assert_eq!(kept("public.mp4"), (public, false));
     s.check_storage();
 }
+
+#[test]
+fn an_embedded_picture_cannot_keep_a_private_answer_in_an_escaped_or_real_path() {
+    let mut s = Session::new("ask-first");
+    s.supply();
+    let folder = s.dir.0.join("charts");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join(format!("{SAMPLE}.png"));
+    let image = image::RgbImage::from_pixel(32, 32, image::Rgb([8u8, 4, 2]));
+    image.save(&file).unwrap();
+    std::os::unix::fs::symlink(file, s.dir.0.join("alias.png")).unwrap();
+    image.save(s.dir.0.join("allowed.png")).unwrap();
+    let escaped: String = SAMPLE.bytes().map(|byte| format!("%{byte:02X}")).collect();
+    s.handle.push_event(HarnessEvent::TextChunk {
+        thread_id: s.thread.clone(),
+        text: format!("![One](file:///charts/{escaped}.png)\n![Two](alias.png)\n![Three](allowed.png)\n\n"),
+    });
+    s.finish();
+    let db = rusqlite::Connection::open(s.dir.0.join("lever.db")).unwrap();
+    let kept = || {
+        db.query_row(
+            "SELECT count(*) FROM videos WHERE image_id IS NOT NULL AND name='allowed.png'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while kept() == 0 {
+        assert!(std::time::Instant::now() < deadline);
+        s.service.on_wake(&mut s.log);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let counts = db
+        .query_row("SELECT count(*), count(image_id) FROM videos", [], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })
+        .unwrap();
+    assert_eq!(counts, (2, 1));
+    s.check_storage();
+}

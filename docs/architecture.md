@@ -3102,7 +3102,10 @@ proposed work from what Lever supports today.
   ([the rules](../lever/README.md#pictures-the-agent-looks-at)). A video that a
   reply embeds reaches the drawer as a name, its place in the reply and a PNG
   still. Lever and the drawer find the embeds with the same function,
-  `crowbar_protocol::video_embed::video_embeds`. The drawer opens a video by
+  `crowbar_protocol::video_embed::media_embeds`. A [picture in a reply](../lever/README.md#pictures-in-a-reply)
+  uses the same placement and the same private copies as a viewed picture.
+  The thread keeps both sizes for as long as the reply refers to them.
+  The drawer opens a video by
   thread and ID, and Lever compares the file's recorded identity first
   ([the rules](../lever/README.md#videos-in-a-reply)).
 

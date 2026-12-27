@@ -434,6 +434,22 @@ fn one_request_streams_answer_acts_and_unknown_updates_cleanly() {
 }
 
 #[test]
+fn the_terminal_keeps_a_pictures_alternative_text_and_path_live_and_on_resume() {
+    let lab = Lab::with_script(json!({
+        "turns": [{"steps": [
+            {"kind":"text", "text":"The result.\n![First pl"},
+            {"kind":"text", "text":"ot](<charts/first plot.png>)"}
+        ]}]
+    }));
+    let expected = "The result.\n![First plot](<charts/first plot.png>)\n";
+    let live = lab.run(&["Plot"], "");
+    assert_eq!((live.status, live.out.as_str()), (0, expected), "{live:?}");
+    let saved = lab.run(&["--resume", &only_thread(&lab)], "");
+    assert_eq!(saved.status, 0, "{saved:?}");
+    assert_eq!(saved.out, format!("> Plot\n{expected}"));
+}
+
+#[test]
 fn thread_links_read_the_same_as_they_stream_and_when_the_thread_reopens() {
     let lab = Lab::with_script(json!({
         "turns": [{"steps": [

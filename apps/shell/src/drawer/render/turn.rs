@@ -5,7 +5,6 @@ use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::controller::BriefPlace;
-use crate::agent::types::pictures_of_run;
 use crate::drawer::focus::reveal_on_focus;
 use crowbar_actions::time_format::TimeFormat;
 use crowbar_protocol::lever::{
@@ -1820,7 +1819,7 @@ impl AgentSurface {
         let run = ViewedRun {
             thread: controller.state.thread(),
             place: scope.place(),
-            pictures: pictures_of_run(entries.iter().filter_map(|entry| entry.act())),
+            pictures: turn.work_pictures(scope.subagent, entries.iter().filter_map(|entry| entry.act())),
         };
         col.children(self.viewed_images_row(&run, &view.reading.handle, p, window, cx))
     }

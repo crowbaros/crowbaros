@@ -2,7 +2,6 @@
 use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
-use crate::agent::types::pictures_of_run;
 use crowbar_protocol::lever::{ForkMessage, ForkPoint, MessageSender};
 
 pub(super) struct ParentPane<'a> {
@@ -285,7 +284,7 @@ impl AgentSurface {
                                 let run = ViewedRun {
                                     thread: parent.thread(),
                                     place: format!("parent-{}", turn.turn),
-                                    pictures: pictures_of_run(entries.iter().filter_map(|entry| entry.act())),
+                                    pictures: turn.work_pictures(None, entries.iter().filter_map(|entry| entry.act())),
                                 };
                                 let row = surface.viewed_images_row(&run, &reading.handle, p, w, cx);
                                 record = record.child(

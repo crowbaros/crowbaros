@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use crowbar_protocol::lever::{ViewedImageCopy, ViewedImageReply, ViewedImageRequest, ViewedImageWire};
+use crowbar_protocol::lever::{
+    ReplyPicture, VideoWire, ViewedImageCopy, ViewedImageReply, ViewedImageRequest, ViewedImageWire,
+};
 
 use super::fixtures::{HOME, act, drawing, resumed, turn};
 use crate::agent::types::{
@@ -102,6 +104,7 @@ fn png(picture: &Picture, edge: u32) -> String {
 fn wire(id: &str) -> Option<Arc<ViewedImageWire>> {
     let picture = picture(id)?;
     Some(Arc::new(ViewedImageWire {
+        original_id: None,
         id: picture.id.into(),
         name: picture.name.map(Into::into),
         width: picture.size.0,
@@ -151,6 +154,30 @@ fn thread(asked: &str, answer: &str, ids: &[&str]) -> ResumedThread {
     let mut looked = turn(1, asked, answer, TurnState::Done, (96, 24));
     looked.acts = ids.iter().enumerate().map(|(at, id)| looked_at(at + 1, id)).collect();
     resumed("t-captures", "Check the captures", HOME, vec![looked])
+}
+
+pub(super) fn reply() -> ResumedThread {
+    let answer = "Launch times fell over the last week.\n\n![Launch times by day](captures/launch-times.png)\n\n\
+                  I couldn’t compare memory use.\n\n![Memory use](captures/memory.png)\n\n\
+                  ![Earlier results](https://example.org/results.png)";
+    let mut thread = thread("How did this week’s builds compare?", answer, &["viewed-03"]);
+    let turn = &mut thread.turns[0];
+    let chart = turn.acts[0].viewed_images[0].as_ref().clone();
+    turn.videos = crowbar_protocol::video_embed::media_embeds(answer)
+        .into_iter()
+        .zip([ReplyPicture::Kept(chart), ReplyPicture::Unavailable])
+        .map(|(embed, picture)| {
+            VideoWire {
+                id: format!("picture-{}", embed.range.start),
+                at: embed.range.start as u64,
+                name: embed.file_name().to_owned(),
+                still: None,
+                picture: Some(picture),
+            }
+            .into()
+        })
+        .collect();
+    thread
 }
 
 pub(super) fn one() -> ResumedThread {

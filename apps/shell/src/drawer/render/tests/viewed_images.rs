@@ -635,3 +635,149 @@ fn a_long_row_decodes_once_and_leaves_the_window_when_it_is_no_longer_shown(cx: 
     }
     assert_eq!(left(&mut drawer), drawn.min(128));
 }
+
+#[gpui::test]
+fn an_embedded_picture_keeps_its_frame_and_opens_the_threads_copy(cx: &mut TestAppContext) {
+    use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+
+    let embed = "![Launch times](/a/one.png)";
+    let pending = json!({"id":"media-1","at":0,"name":"one.png","picture":{"state":"pending"}});
+    let preceding = look(1, "viewed-a", Some("one.png"));
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Show the chart","answer":embed,
+        "acts":[preceding], "videos":[pending]});
+    let mut ready = pending;
+    ready["picture"] = preceding["viewed_images"][0].clone();
+    ready["picture"]["state"] = json!("kept");
+    let event = json!({"event":"video","thread":"thread","turn":1,"video":ready});
+    let label = "View full size, Launch times";
+    for (width, theme) in [
+        (360., nullkeel_dark()),
+        (360., nullkeel_light()),
+        (1024., nullkeel_light()),
+    ] {
+        let mut drawer = open(cx, width, &turn);
+        drawer.model.update(drawer.win, |m, _| {
+            m.themes = Some(crate::theme_catalog::showing(&theme));
+        });
+        drawer.view.update(drawer.win, |_, cx| cx.notify());
+        drawer.win.run_until_parked();
+        let bounds = |drawer: &mut Drawer<'_>| {
+            super::projects::control_bounds(&drawer.view, drawer.win, "picture:media-1").unwrap()
+        };
+        let reserved = bounds(&mut drawer);
+        assert_eq!(drawer.thumbnails(), ["View full size, one.png, 1 of 1"]);
+        assert!(reserved.left() >= px(0.) && reserved.right() <= px(width) && reserved.size.height > px(100.));
+        drawer.event(parse_agent_event(&event).unwrap());
+        assert_eq!(bounds(&mut drawer), reserved);
+        assert_eq!(drawer.thumbnails(), [label]);
+        focus_button(drawer.win, label);
+        drawer.keys("enter");
+        assert_eq!(drawer.asked(), ["viewed-a"]);
+        drawer.answer("viewed-a", kept(640, 400), false);
+        assert_eq!(drawer.larger(), LargerPicture::Shown);
+        assert_eq!(drawer.keys("escape").as_deref(), Some(label));
+        click_drawer_control(&drawer.view, drawer.win, "picture:media-1");
+        assert_eq!(drawer.asked(), ["viewed-a"]);
+    }
+}
+
+#[gpui::test]
+fn only_the_kept_picture_moves_out_of_the_work_row_and_unreadable_and_web_pictures_are_links(cx: &mut TestAppContext) {
+    let first = look(1, "viewed-a", Some("one.png"));
+    let second = look(2, "viewed-b", Some("one.png"));
+    let mut picture = first["viewed_images"][0].clone();
+    picture["state"] = json!("kept");
+    let answer = "![Broken](/a/bad.png)\n\n![Chart](/a/one.png)\n\n![Remote](https://example.org/remote.png)";
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Show the chart","answer":answer,
+        "acts":[first, second], "videos":[
+            {"id":"media-1","at":0,"name":"bad.png","picture":{"state":"unavailable"}},
+            {"id":"media-2","at":answer.find("![Chart]"),"name":"one.png","picture":picture}]});
+    let mut drawer = open(cx, 360., &turn);
+    assert!(drawer.has(Role::Link, "Open Broken, /a/bad.png"));
+    assert!(drawer.has(Role::Link, "Open Remote, example.org"));
+    assert_eq!(
+        drawer.thumbnails(),
+        ["View full size, one.png, 1 of 1", "View full size, Chart"]
+    );
+    assert!(drawer.asked().is_empty());
+}
+
+#[gpui::test]
+fn the_answer_stays_put_across_file_aliases_name_collisions_and_reencoded_reads(cx: &mut TestAppContext) {
+    for (name, id, original, duplicate) in [
+        ("one.png", "other", "different", false),
+        ("alias.png", "viewed-a", "file", true),
+        ("one.png", "reencoded", "file", true),
+    ] {
+        let mut read = look(1, "viewed-a", Some(name));
+        read["viewed_images"][0]["original_id"] = json!("file");
+        let turn = json!({"turn":1,"state":"done","ended":2,"message":"Compare","answer":"![Sample](/a/one.png)",
+            "acts":[read], "videos":[{"id":"media-1","at":0,"name":"one.png","picture":{"state":"pending"}}]});
+        let mut drawer = open(cx, 360., &turn);
+        let bounds = |drawer: &mut Drawer<'_>| {
+            super::projects::control_bounds(&drawer.view, drawer.win, "picture:media-1").unwrap()
+        };
+        let reserved = bounds(&mut drawer);
+        assert_eq!(drawer.thumbnails().len(), 1);
+        let mut result = look(2, id, Some("one.png"))["viewed_images"][0].clone();
+        result["state"] = json!("kept");
+        result["original_id"] = json!(original);
+        let event = json!({"event":"video","thread":"thread","turn":1,
+            "video":{"id":"media-1","at":0,"name":"one.png","picture":result}});
+        drawer.event(parse_agent_event(&event).unwrap());
+        assert_eq!(bounds(&mut drawer), reserved);
+        assert_eq!(drawer.thumbnails().len(), if duplicate { 1 } else { 2 });
+        assert!(drawer.has(Role::Button, "View full size, Sample"));
+    }
+}
+
+#[gpui::test]
+fn an_earlier_version_in_another_work_row_stays_in_place(cx: &mut TestAppContext) {
+    let early = look(1, "earlier", Some("one.png"));
+    let mut late = look(2, "later", Some("one.png"));
+    let words = "The labels overlap.\n\n";
+    late["at"] = json!(words.len());
+    let answer = format!("{words}![Sample](/a/one.png)");
+    let mut video = json!({"id":"media-1","at":words.len(),"name":"one.png","picture":{"state":"pending"}});
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Compare","answer":answer,
+        "acts":[early,late],"videos":[video]});
+    let mut drawer = open(cx, 360., &turn);
+    let bounds =
+        |drawer: &mut Drawer<'_>| super::projects::control_bounds(&drawer.view, drawer.win, "picture:media-1").unwrap();
+    let reserved = bounds(&mut drawer);
+    assert_eq!(drawer.thumbnails().len(), 2);
+    video["picture"] = late["viewed_images"][0].clone();
+    video["picture"]["state"] = json!("kept");
+    let event = json!({"event":"video","thread":"thread","turn":1,"video":video});
+    drawer.event(parse_agent_event(&event).unwrap());
+    assert_eq!(bounds(&mut drawer), reserved);
+    assert_eq!(
+        drawer.thumbnails(),
+        ["View full size, one.png, 1 of 1", "View full size, Sample"]
+    );
+}
+
+#[gpui::test]
+fn either_occurrence_can_identify_a_reencoded_work_picture_and_keep_focus(cx: &mut TestAppContext) {
+    for at in [0, 1] {
+        let mut acts = [
+            look(1, "returned", Some("one.png")),
+            look(2, "returned", Some("one.png")),
+        ];
+        acts[at]["viewed_images"][0]["original_id"] = json!("source");
+        let mut video = json!({"id":"media-1","at":0,"name":"one.png","picture":{"state":"pending"}});
+        let turn = json!({"turn":1,"state":"done","ended":2,"message":"Compare","answer":"![Sample](one.png)",
+            "acts":acts,"videos":[video]});
+        let mut drawer = open(cx, 360., &turn);
+        focus_button(drawer.win, "View full size, one.png, 1 of 1");
+        video["picture"] = look(3, "saved", Some("one.png"))["viewed_images"][0].clone();
+        video["picture"]["state"] = json!("kept");
+        video["picture"]["original_id"] = json!("source");
+        let event = json!({"event":"video","thread":"thread","turn":1,"video":video});
+        drawer.event(parse_agent_event(&event).unwrap());
+        assert_eq!(drawer.thumbnails(), ["View full size, Sample"]);
+        assert_eq!(drawer.focused().as_deref(), Some("Open one.png in the reply"));
+        drawer.keys("enter");
+        assert_eq!(drawer.asked(), ["saved"]);
+    }
+}

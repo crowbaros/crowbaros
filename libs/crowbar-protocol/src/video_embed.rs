@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The local videos an Agent's reply embeds. Lever and the shell both find them
+//! The local pictures and videos an Agent's reply embeds. Lever and the shell both find them
 //! here, so they agree on what is one.
 
 use crate::viewer::is_video;
@@ -10,7 +10,7 @@ use std::path::Path;
 /// The longest path an embed can name, in bytes.
 const MAX_PATH_BYTES: usize = 4096;
 
-/// A local video that a reply embeds with `![name](destination)`, alone on its
+/// A local picture or video that a reply embeds with `![name](destination)`, alone on its
 /// line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoEmbed {
@@ -19,25 +19,52 @@ pub struct VideoEmbed {
     /// The file, absolute or relative to the thread's folder, with escapes
     /// read, and the percent signs of a `file:///` address.
     pub path: String,
+    /// The alternative text between the brackets, with escapes read.
+    pub alt: String,
 }
 
 impl VideoEmbed {
+    /// Whether the destination names a picture.
+    pub fn is_picture(&self) -> bool {
+        is_picture(&self.path)
+    }
+
     /// The file's name without its folder.
     pub fn file_name(&self) -> &str {
         file_name(&self.path)
     }
 }
 
+/// Whether the file names a picture in a format Lever can decode.
+pub fn is_picture(path: &str) -> bool {
+    Path::new(file_name(path))
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "webp"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        })
+}
+
 /// The local videos that `reply` embeds, in order.
+pub fn video_embeds(reply: &str) -> Vec<VideoEmbed> {
+    media_embeds(reply)
+        .into_iter()
+        .filter(|embed| !embed.is_picture())
+        .collect()
+}
+
+/// The local pictures and videos that `reply` embeds, in order.
 ///
 /// An embed counts when it is all there is on its line, outside code, quotes,
-/// tables and headings, and names a file Viewer opens as a video: by an
+/// tables and headings, and names a picture or video by an
 /// absolute path, a `file:///` address or a path relative to the thread's
 /// folder, in `<...>` when it has spaces. An address with any other scheme or
 /// with a host never counts. Blocks are read as the drawer reads them, so what
 /// this finds is never within code there. Text that follows a finished
 /// paragraph never changes what was found before it.
-pub fn video_embeds(reply: &str) -> Vec<VideoEmbed> {
+pub fn media_embeds(reply: &str) -> Vec<VideoEmbed> {
     let mut found = Vec::new();
     if !reply.contains("![") {
         return found;
@@ -210,7 +237,8 @@ fn embed_on(reply: &str, line: Range<usize>, ticks: &Ticks) -> Option<VideoEmbed
         return None;
     }
     Some(VideoEmbed {
-        path: local_video(&unescape(&reply[destination]))?,
+        alt: unescape(&reply[label..label_end]),
+        path: local_media(&unescape(&reply[destination]))?,
         range: line,
     })
 }
@@ -290,9 +318,9 @@ fn unescape(source: &str) -> String {
     out
 }
 
-/// The local video a destination names, or nothing for a remote address and
+/// The local picture or video a destination names, or nothing for a remote address and
 /// for any other file.
-fn local_video(destination: &str) -> Option<String> {
+fn local_media(destination: &str) -> Option<String> {
     let path = match scheme(destination) {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => {
             decode_percent(rest.strip_prefix("//").filter(|path| path.starts_with('/'))?)?
@@ -301,7 +329,7 @@ fn local_video(destination: &str) -> Option<String> {
         None => destination.to_owned(),
     };
     let local = path.len() <= MAX_PATH_BYTES && !path.starts_with("//") && !path.chars().any(char::is_control);
-    (local && is_video(Path::new(file_name(&path)))).then_some(path)
+    (local && (is_picture(&path) || is_video(Path::new(file_name(&path))))).then_some(path)
 }
 
 fn scheme(destination: &str) -> Option<(&str, &str)> {
