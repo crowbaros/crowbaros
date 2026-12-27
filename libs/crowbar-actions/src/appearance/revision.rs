@@ -56,6 +56,14 @@ pub(super) fn same_wallpaper(a: &SavedAppearance, b: &SavedAppearance) -> bool {
         && (shown.keep, &shown.plain, &shown.source) == (other.keep, &other.plain, &other.source)
 }
 
+pub(super) fn same_lock_wallpaper(a: &SavedAppearance, b: &SavedAppearance) -> bool {
+    let own = |saved: &SavedAppearance| {
+        let own = saved.lock_wallpaper()?;
+        Some((own.builtin, own.setup.plain, own.setup.source))
+    };
+    a.lock_wallpaper_info() == b.lock_wallpaper_info() && own(a) == own(b)
+}
+
 /// Whether both show the same theme and wallpaper, with no reset between them.
 pub(super) fn same_look(a: &SavedAppearance, b: &SavedAppearance) -> bool {
     a.last_reset() == b.last_reset()
@@ -147,7 +155,7 @@ pub fn load_wallpaper_for_edit(
     let (current, _) = load_for_edit(paths)?;
     if current.choice().wallpaper_status() != shown {
         return Err(ActionError::conflict(
-            "The desktop changed. Review the wallpaper and try again.",
+            "The appearance changed. Review the wallpaper and try again.",
         ));
     }
     Ok(current)

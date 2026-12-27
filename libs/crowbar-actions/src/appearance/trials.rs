@@ -268,10 +268,14 @@ fn apply_on(mut socket: UnixStream, args: &ThemeApplyArgs) -> Result<ThemeApplie
             .into_iter()
             .flatten()
             .any(|name| validate_filename(name).is_err())
-        || [&saved.wallpaper_revision, &saved.background_revision]
-            .into_iter()
-            .flatten()
-            .any(|id| !wallpaper::valid_revision(id))
+        || [
+            &saved.wallpaper_revision,
+            &saved.background_revision,
+            &saved.lock_screen.wallpaper_revision,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| !wallpaper::valid_revision(id))
     {
         return Err(invalid_reply());
     }

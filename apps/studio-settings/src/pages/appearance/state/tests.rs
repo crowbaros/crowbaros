@@ -228,6 +228,7 @@ fn a_choice_shows_before_it_is_written_and_writes_what_the_shared_action_writes(
         let mut saved = appearance::get(&account.paths).unwrap();
         saved.background_revision = None;
         saved.wallpaper_revision = None;
+        saved.lock_screen.wallpaper_revision = None;
         saved
     });
     assert_eq!(mine, theirs);

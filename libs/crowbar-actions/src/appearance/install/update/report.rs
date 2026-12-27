@@ -253,6 +253,9 @@ impl UpdateReport {
         if saved.wallpaper_pinned() {
             self.changes.push("Your pinned wallpaper stays on the desktop.".into());
         }
+        if saved.lock_wallpaper().is_some() {
+            self.changes.push("The lock screen keeps its own wallpaper.".into());
+        }
         selection.previous_backgrounds = departing;
     }
 }

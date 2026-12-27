@@ -248,6 +248,7 @@ impl SavedAppearance {
             origin: self.wallpaper_info().map(|info| info.origin),
             plain: self.wallpaper().plain.map(|plain| plain.kind),
             keep: self.wallpaper_pinned(),
+            lock_origin: self.lock_wallpaper_info().map(|info| info.origin),
         }
     }
 

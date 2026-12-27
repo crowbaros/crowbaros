@@ -1112,6 +1112,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "crowbar_actions::appearance::load_wallpaper_for_edit",
                     "crowbar_actions::appearance::set_personal_wallpaper",
                     "crowbar_actions::appearance::follow_theme_wallpaper",
+                    "crowbar_actions::appearance::set_personal_lock_wallpaper",
+                    "crowbar_actions::appearance::follow_desktop_wallpaper",
                 ],
             ),
         ],

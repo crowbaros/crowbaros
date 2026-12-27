@@ -4,6 +4,7 @@ mod menu;
 use super::app::{CANVAS_PADDING, Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
 use crate::image_document::{TAKEN, taken};
+use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_ui::{ButtonLabel, Icon};
 use std::{cell::Cell, rc::Rc};
 
@@ -223,8 +224,25 @@ impl Render for Viewer {
         } else {
             w.set_window_title("Viewer");
         }
+        let chrome = self.layers().chrome_shown();
+        let footer_status = if !self.status.is_empty() {
+            self.status.clone()
+        } else if let Some(citation) = &self.citation {
+            citation.label.clone()
+        } else if self.is_current_page_scanned() {
+            "Scanned page · No selectable text".into()
+        } else {
+            String::new()
+        };
+        let updated = self.previous.is_some() && self.can_change_file();
+        let mut message = self
+            .hud
+            .text()
+            .filter(|text| !chrome || *text == footer_status)
+            .map(|text| hud_toast(text.to_owned(), updated, !chrome, p));
+        let has_message = message.is_some();
         let content: AnyElement = if let Some(Document::Media(media)) = &self.document {
-            media_view::surface(self, media, w, cx)
+            media_view::surface(self, media, message.take(), w, cx)
         } else if let Some(Document::Pdf(doc)) = &self.document {
             let count = doc.page_count();
             let (width, height) = self.pdf_layout();
@@ -722,7 +740,7 @@ impl Render for Viewer {
             }
             let active_placement = self.pdf_page_placement(self.page);
             let max_scroll_x = active_placement.max_scroll_x;
-            let mut page_column = div().flex_1().min_w_0().h_full().flex().flex_col().child(
+            let mut page_column = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(
                 div()
                     .id("page-scroll")
                     .on_mouse_down(
@@ -843,7 +861,7 @@ impl Render for Viewer {
                         ),
                 );
             }
-            row = row.child(page_column);
+            row = row.child(page_column.children(message.take()));
             if self.text && chrome {
                 row = row.child(
                     div()
@@ -1011,7 +1029,6 @@ impl Render for Viewer {
                 )
                 .into_any_element()
         };
-        let chrome = self.layers().chrome_shown();
         let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden().child(
             div()
                 .id("canvas")
@@ -1025,10 +1042,12 @@ impl Render for Viewer {
                 .track_focus(&self.focus)
                 .role(Role::Group)
                 .aria_label(if has { "Picture or page" } else { "No file open" })
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(content),
+                .child(content)
+                .children(message),
         );
         if self.inspector
             && chrome
@@ -1055,16 +1074,7 @@ impl Render for Viewer {
                             .gap(px(4.))
                             .child(self.button("actual", "Actual size", Actual, true, w))
                             .child(self.button("copy", "Copy image", CopyImage, !self.busy, w))
-                            .child(
-                                self.button(
-                                    "wallpaper",
-                                    "Pin as wallpaper",
-                                    SetWallpaper,
-                                    !self.busy && self.wallpaper_source.is_some(),
-                                    w,
-                                )
-                                .aria_keyshortcuts("Control+Shift+W"),
-                            )
+                            .children(wallpaper::pin_tools(self, w))
                             .child(
                                 self.button(
                                     "create-theme",
@@ -1075,19 +1085,7 @@ impl Render for Viewer {
                                 )
                                 .aria_keyshortcuts("Control+Shift+P"),
                             )
-                            .when(
-                                self.wallpaper_source
-                                    .is_some_and(crowbar_theme::wallpaper::Status::pinned),
-                                |d| {
-                                    d.child(self.button(
-                                        "follow-theme-wallpaper",
-                                        "Follow theme wallpaper",
-                                        FollowThemeWallpaper,
-                                        !self.busy,
-                                        w,
-                                    ))
-                                },
-                            ),
+                            .children(wallpaper::follow_tools(self, w)),
                     )
                     .child(self.button("save-copy", "Save copy…", SaveCopy, !self.busy, w))
                     .child(
@@ -1116,7 +1114,7 @@ impl Render for Viewer {
                     })),
             );
         }
-        if self.previous.is_some() && self.can_change_file() {
+        if updated {
             body = body.child(self.update_pill(w));
         }
         let weak = cx.weak_entity();
@@ -1244,8 +1242,14 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &SelectRight, _, cx| s.extend_page_selection(1, 0, cx)))
             .on_action(cx.listener(|s, _: &SelectUp, _, cx| s.extend_page_selection(0, -1, cx)))
             .on_action(cx.listener(|s, _: &SelectDown, _, cx| s.extend_page_selection(0, 1, cx)))
-            .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
-            .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
+            .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(WallpaperTarget::Desktop, false, cx)))
+            .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| {
+                s.wallpaper(WallpaperTarget::Desktop, true, cx);
+            }))
+            .on_action(cx.listener(|s, _: &PinLockScreen, _, cx| s.wallpaper(WallpaperTarget::Lock, false, cx)))
+            .on_action(cx.listener(|s, _: &FollowDesktopWallpaper, _, cx| {
+                s.wallpaper(WallpaperTarget::Lock, true, cx);
+            }))
             .on_action(cx.listener(|s, _: &CreateTheme, w, cx| {
                 if matches!(s.document, Some(Document::Media(_))) {
                     s.save_picture(true, w, cx);
@@ -1401,16 +1405,12 @@ impl Render for Viewer {
                     .child(self.button("cancel", "Cancel", Dismiss, true, w)),
             );
         }
-        let footer_status = if !self.status.is_empty() {
-            self.status.clone()
-        } else if let Some(citation) = &self.citation {
-            citation.label.clone()
-        } else if self.is_current_page_scanned() {
-            "Scanned page · No selectable text".into()
-        } else {
+        let has_room_for_source = footer_status.is_empty() || self.has_roomy_footer();
+        let shown_status = if chrome && has_message {
             String::new()
+        } else {
+            footer_status.clone()
         };
-        let hud = self.hud.text().map(str::to_owned);
         let sheet = self.sheet.then(|| self.shortcut_sheet(w, cx));
         let content = root
             .child(body)
@@ -1450,11 +1450,16 @@ impl Render for Viewer {
                                 .id("viewer-status")
                                 .flex_1()
                                 .min_w_0()
-                                .overflow_hidden()
+                                .truncate()
                                 .when(!footer_status.is_empty(), |d| {
-                                    d.role(gpui::Role::Status).aria_label(footer_status.clone())
+                                    let full = footer_status.clone();
+                                    d.role(gpui::Role::Status)
+                                        .aria_label(footer_status)
+                                        .tooltip(move |w, cx| {
+                                            gpui_component::tooltip::Tooltip::new(full.clone()).build(w, cx)
+                                        })
                                 })
-                                .child(footer_status),
+                                .child(shown_status),
                         )
                         .when(self.trash.can_undo(), |footer| {
                             footer.child(
@@ -1542,7 +1547,8 @@ impl Render for Viewer {
                                 )
                         })
                         .when(
-                            matches!(self.document, Some(Document::Image(..))) || frame_available,
+                            has_room_for_source
+                                && (matches!(self.document, Some(Document::Image(..))) || frame_available),
                             |footer| {
                                 footer.child(
                                     div()
@@ -1598,17 +1604,18 @@ impl Render for Viewer {
             .when(
                 !chrome && self.edge_controls && !self.sheet && self.prompt.is_none(),
                 |root| root.child(self.quiet_controls(w)),
-            )
-            .when_some(hud, |root, text| root.child(hud_toast(text, p)));
+            );
         let menu = self.menu.as_ref().map(|menu| menu.overlay(&cx.entity(), p, w));
         surface.child(content).children(sheet).children(menu).into_any_element()
     }
 }
 
-fn hud_toast(text: String, p: UiPalette) -> impl IntoElement {
+fn hud_toast(text: String, above_update: bool, announced: bool, p: UiPalette) -> gpui::Div {
+    let update = if above_update { p.grow(32.) } else { px(0.) };
     div()
         .absolute()
-        .bottom(px(24.))
+        .bottom(update + px(24.))
+        .px(px(16.))
         .left_0()
         .right_0()
         .flex()
@@ -1616,8 +1623,9 @@ fn hud_toast(text: String, p: UiPalette) -> impl IntoElement {
         .child(
             div()
                 .id("hud")
-                .role(Role::Status)
-                .aria_label(text.clone())
+                .debug_selector(|| "Message".into())
+                .min_w_0()
+                .when(announced, |toast| toast.role(Role::Status).aria_label(text.clone()))
                 .px(px(12.))
                 .py(px(6.))
                 .rounded(px(8.))

@@ -335,6 +335,7 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
             "wallpaper_revision",
             "wallpaper_choice",
             "wallpaper_adjustments",
+            "lock_screen",
         ] {
             assert!(
                 writer.output_schema["required"]

@@ -70,13 +70,16 @@ colors.
 Use **Ctrl+Shift+W** in [Viewer](../../apps/viewer/README.md)
 or [Files](../../apps/files/README.md) to pin a personal picture across
 themes. **Follow theme wallpaper** (**Ctrl+Alt+W**) in both, or choosing one
-of the theme's wallpapers on Appearance in Settings, releases it. The
+of the theme's wallpapers on Appearance in Settings, releases it. In Viewer,
+**Ctrl+Shift+K** pins the picture to the lock screen alone and **Follow
+desktop wallpaper** (**Ctrl+Alt+K**) releases it. The
 [wallpaper commands](../../libs/crowbar-actions/README.md#personal-pictures)
 work from a terminal too.
 
 [`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo)
-returns to the desktop before the last change: theme, wallpaper and
-preferences together. A second Undo brings the change back.
+returns to the desktop before the last change: theme, wallpaper, preferences
+and the lock screen's layout and wallpaper together. A second Undo brings the
+change back.
 
 To try a theme across the desktop, run [`crowbar theme preview nord`](../../libs/crowbar-actions/README.md#desktop-previews).
 The command prints how to keep or cancel that choice. The trial expires
