@@ -1296,6 +1296,13 @@ pub struct SubagentRecord {
     pub acts: Vec<ActRecord>,
 }
 
+pub(crate) struct SubagentSummary {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) state: SubagentState,
+    pub(crate) error: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SubagentOrigin<'a> {
     Launch,

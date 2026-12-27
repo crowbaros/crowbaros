@@ -3,7 +3,7 @@
 
 use crowbar_protocol::lever::ActState;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -15,6 +15,7 @@ const OUTPUT_BYTES: u64 = 16 * 1024;
 pub(super) struct StepWork {
     waited_on: HashMap<String, Waiting>,
     moved: HashMap<String, Moved>,
+    finished: HashSet<String>,
 }
 
 struct Waiting {
@@ -36,6 +37,12 @@ pub(super) struct CommandUpdate {
 }
 
 impl StepWork {
+    pub(super) fn finished(&self, value: &Value) -> bool {
+        value["tool_use_id"]
+            .as_str()
+            .is_some_and(|id| self.finished.contains(id))
+    }
+
     pub(super) fn started(&mut self, task: &Value) -> Option<CommandUpdate> {
         let call = task["tool_use_id"].as_str().filter(|s| !s.is_empty())?;
         let task_id = task["task_id"].as_str().filter(|s| !s.is_empty())?;
@@ -134,6 +141,7 @@ impl StepWork {
             return None;
         }
         self.moved.remove(&call_id);
+        self.finished.insert(call_id.clone());
         let output = notification["output_file"]
             .as_str()
             .filter(|path| !path.is_empty())

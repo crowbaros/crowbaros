@@ -266,6 +266,12 @@ pub(super) enum PendingRpc {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChildPause {
+    Ended,
+    Unfollowed,
+}
+
 pub(super) struct PendingSubagentCall {
     pub(super) thread_id: String,
     pub(super) title: Option<String>,
@@ -446,6 +452,7 @@ pub(crate) struct AcpHarness {
     child_prompts: HashMap<String, ChildPrompts>,
     /// The subagent session that launched each nested child, by child.
     child_launchers: HashMap<String, String>,
+    paused_children: HashMap<String, ChildPause>,
 }
 
 impl AcpHarness {
@@ -561,6 +568,7 @@ impl AcpHarness {
             pending_subagent_calls: HashMap::new(),
             child_prompts: HashMap::new(),
             child_launchers: HashMap::new(),
+            paused_children: HashMap::new(),
         };
 
         let id = harness.transport.send_request(AGENT_METHOD_NAMES.initialize, &init);
@@ -970,6 +978,10 @@ impl Harness for AcpHarness {
         ids
     }
 
+    fn unfollowed_subagent(&self, session: &str) -> bool {
+        self.paused_children.get(session) == Some(&ChildPause::Unfollowed)
+    }
+
     fn launcher_of(&self, child_session_id: &str) -> Option<&str> {
         self.child_launchers.get(child_session_id).map(String::as_str)
     }
@@ -1059,6 +1071,7 @@ impl Harness for AcpHarness {
             self.child_titles.remove(&cid);
             self.child_prompts.remove(&cid);
             self.child_launchers.remove(&cid);
+            self.paused_children.remove(&cid);
             self.child_retired_turn.remove(&cid);
         }
         self.retired_root_to_thread.retain(|_, (owner, _)| owner != thread_id);

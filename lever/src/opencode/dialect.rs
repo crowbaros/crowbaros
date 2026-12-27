@@ -231,7 +231,11 @@ impl AcpDialect for OpenCodeAcpDialect {
                 } else {
                     None
                 };
-                ChildUpdateBody::Status { state, error }
+                ChildUpdateBody::Status {
+                    created: obj.get("status").and_then(Value::as_str) == Some("created"),
+                    state,
+                    error,
+                }
             }
             Some("update") => match obj.get("update") {
                 Some(update) => ChildUpdateBody::Update(update),

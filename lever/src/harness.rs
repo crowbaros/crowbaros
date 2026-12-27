@@ -910,8 +910,7 @@ pub enum HarnessEvent {
         title: Option<String>,
         state: Option<String>,
         error: Option<String>,
-        /// Only a launcher's output named the subagent: nothing the harness
-        /// said of it yet came from the subagent itself.
+        /// Whether this update came from a launch or explicit resumption.
         from_launcher: bool,
     },
     /// A piece of a subagent's prompt or answer message.
@@ -1191,6 +1190,10 @@ pub trait Harness {
     fn is_subagent_session(&self, session_id: &str) -> bool;
     /// Session IDs currently owned by this harness (active threads + probes).
     fn own_session_ids(&self) -> Vec<String>;
+    /// Whether this session was restored and has only been named by its launcher.
+    fn unfollowed_subagent(&self, _session: &str) -> bool {
+        false
+    }
     /// Parent subagent session ID that launched `child_session_id`, if nested.
     fn launcher_of(&self, child_session_id: &str) -> Option<&str>;
     /// Original turn of a subagent reported after its prompt or root session retired.

@@ -128,7 +128,8 @@ impl Store {
             Some(session) => self.conn.query_row(
                 "SELECT a.id, s.turn_number, s.id, a.kind, a.title, a.state
                  FROM subagents s JOIN subagent_acts a ON a.subagent_id=s.id
-                 WHERE s.thread_id=?1 AND s.harness_session_id=?2 AND a.harness_call_id=?3",
+                 WHERE s.thread_id=?1 AND s.harness_session_id=?2 AND a.harness_call_id=?3
+                 ORDER BY s.seq DESC LIMIT 1",
                 params![thread, session, harness_call],
                 place,
             ),

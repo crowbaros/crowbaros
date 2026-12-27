@@ -2813,7 +2813,7 @@ fn child_title_prefix_and_opencode_subagent_metadata_are_normalized() {
     });
     let parsed = oc.parse_child_update(&status_payload).unwrap();
     match parsed.body {
-        ChildUpdateBody::Status { state, error } => {
+        ChildUpdateBody::Status { state, error, .. } => {
             assert_eq!(state.as_deref(), Some("failed"));
             assert_eq!(error.as_deref(), Some("boom"));
         }
@@ -3368,6 +3368,36 @@ fn launch(call: &str, prompt: &str, child: Option<&str>, end: &str) -> Vec<Value
         started,
         ended,
     ]
+}
+
+#[test]
+fn goal_shutdown_a_root_relaunch_owns_the_prompt_even_before_status() {
+    let mut launches = Launches::new();
+    let mut events = Vec::new();
+    let status = |kid: &str, parent: &str, state: &str| json!({"childSessionId":kid,"rootSessionId":"root","parentSessionId":parent,"type":"status","status":state});
+    let h = &mut launches.harness;
+    h.handle_child_update_notification(Some(&status("reader", "root", "created")), &mut events);
+    h.handle_child_update_notification(Some(&status("kid", "reader", "created")), &mut events);
+    h.handle_child_update_notification(Some(&status("kid", "reader", "completed")), &mut events);
+    assert_eq!(h.launcher_of("kid"), Some("reader"));
+    events.clear();
+    for update in launch("again", "Check the ending", Some("kid"), "completed") {
+        handle_message(
+            h,
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+            &mut events,
+        );
+    }
+    let launched = events.iter().position(
+        |event| matches!(event, HarnessEvent::SubagentUpdated {state:Some(s),from_launcher:true,..} if s=="working"),
+    );
+    let prompt = events
+        .iter()
+        .position(|event| matches!(event,HarnessEvent::SubagentMessage {role,..} if role=="prompt"));
+    assert!(matches!((launched,prompt),(Some(a),Some(b)) if a<b), "{events:?}");
+    h.handle_child_update_notification(Some(&status("kid", "reader", "running")), &mut events);
+    assert_eq!(h.launcher_of("kid"), None);
+    launches.end();
 }
 
 #[test]

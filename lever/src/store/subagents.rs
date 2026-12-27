@@ -77,20 +77,21 @@ impl Store {
         Ok(acts)
     }
 
-    /// Inserts or updates a subagent owned by `patch.thread_id` and returns
-    /// `(recorded_turn, SubagentRecord)` with Lever's own `sub-...` ID.
-    /// A subagent's title, state, and error as the record has them, if it
-    /// has the subagent.
-    pub fn subagent_summary(
+    pub(crate) fn subagent_summary(
         &self,
         thread_id: &str,
         harness_session_id: &str,
-    ) -> Result<Option<(String, SubagentState, Option<String>)>, String> {
+    ) -> Result<Option<SubagentSummary>, String> {
         self.conn
             .query_row(
-                "SELECT title, state, error FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2 ORDER BY seq DESC LIMIT 1",
+                "SELECT id, title, state, error FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2 ORDER BY seq DESC LIMIT 1",
                 params![thread_id, harness_session_id],
-                |r| Ok((r.get(0)?, SubagentState::from(r.get::<_, String>(1)?), r.get(2)?)),
+                |r| Ok(SubagentSummary {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    state: SubagentState::from(r.get::<_, String>(2)?),
+                    error: r.get(3)?,
+                }),
             )
             .optional()
             .map_err(|e| format!("could not query subagent: {e}"))

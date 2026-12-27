@@ -2450,40 +2450,109 @@ fn a_mode_set_while_a_subagent_works_is_the_sessions_before_the_harness_goes_on(
 }
 
 #[test]
-fn goal_shutdown_a_completed_session_can_be_resumed_directly_after_a_nested_launch() {
-    let dir = TempDir::new();
-    let script = write_script(
-        &dir.0,
-        &json!({"turns":[
-            {"match":"First","steps":[
-                {"kind":"subagent_start","id":"ses_parent","title":"Reader","prompt":"Read"},
-                {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","launched_by":"ses_parent"},
-                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
-                {"kind":"subagent_end","subagent":"ses_parent","status":"completed"},
-                {"kind":"text","text":"Checked."}
-            ]},
-            {"match":"Next","steps":[
-                {"kind":"subagent_start","id":"ses_check","title":"Names","prompt":"Check names","call":"second"},
-                {"kind":"text","text":"Checking."}
-            ],"after":[{"kind":"subagent_stall","subagent":"ses_check"}]}
-        ]}),
-    );
-    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
-    let mut peer = handshake(&lever.person);
-    let (thread, first) = send(&mut peer, None, "First");
-    assert_eq!(turn_events(&mut peer, &thread, first).last().unwrap()["event"], "done");
-    let (_, next) = send(&mut peer, Some(&thread), "Next");
-    assert_eq!(turn_events(&mut peer, &thread, next).last().unwrap()["event"], "done");
-    let record = resume(&mut peer, &thread);
-    let past = &record["turns"][0]["subagents"][1];
-    let current = &record["turns"][1]["subagents"][0];
-    assert_eq!(past["state"], "done", "{record}");
-    assert_eq!(past["title"], "Dates", "{record}");
-    assert_eq!(current["state"], "working", "{record}");
-    assert_eq!(current["title"], "Names", "{record}");
-    assert_eq!(current["messages"][0]["text"], "Check names", "{record}");
-    lever.signal(libc::SIGTERM);
-    assert_eq!(lever.wait().code(), Some(0));
+fn goal_shutdown_a_completed_session_belongs_to_its_next_launcher() {
+    for (nested, restart) in [(false, false), (true, false), (false, true)] {
+        let mut launch =
+            json!({"kind":"subagent_start","id":"ses_check","title":"Names","prompt":"Check names","call":"second"});
+        let mut second = Vec::new();
+        if nested {
+            launch["launched_by"] = json!("ses_parent2");
+            launch["name_after_ms"] = json!(300);
+            second.push(json!({"kind":"subagent_start","id":"ses_parent2","title":"Editor","prompt":"Edit"}));
+        }
+        second.extend([launch, json!({"kind":"text","text":"Checking."})]);
+        let dir = TempDir::new();
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"First","steps":[
+                    {"kind":"subagent_start","id":"ses_parent","title":"Reader","prompt":"Read"},
+                    {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","launched_by":"ses_parent"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"subagent_end","subagent":"ses_parent","status":"completed"},
+                    {"kind":"text","text":"Checked."}
+                ]},
+                {"match":"Next","steps":second,"after":[{"kind":"subagent_stall","subagent":"ses_check"}]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script)
+            .lever_args(&["--idle-timeout-ms", if restart { "400" } else { "60000" }])
+            .start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "First");
+        assert_eq!(turn_events(&mut peer, &thread, first).last().unwrap()["event"], "done");
+        if restart {
+            wait_until("the first harness to stop", || {
+                ask_lever(&mut peer, json!({"op":"status"}))["harness_started"] == false
+            });
+        }
+        let (_, next) = send(&mut peer, Some(&thread), "Next");
+        assert_eq!(turn_events(&mut peer, &thread, next).last().unwrap()["event"], "done");
+        let record = resume(&mut peer, &thread);
+        let past = &record["turns"][0]["subagents"][1];
+        let current = &record["turns"][1]["subagents"][usize::from(nested)];
+        assert_eq!(past["state"], "done", "{record}");
+        assert_eq!(past["title"], "Dates", "{record}");
+        assert_eq!(current["state"], "working", "{record}");
+        assert_eq!(current["title"], "Names", "{record}");
+        assert_eq!(current["messages"][0]["text"], "Check names", "{record}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_equal_launch_failures_on_distinct_turns_each_reach_live_readers() {
+    for restart in [false, true] {
+        let dir = TempDir::new();
+        let launch = |call: &str| {
+            json!({"kind":"subagent_start","id":"ses_again","title":"Review","call":call,"prompt":call,
+            "launch_fails":!restart,"unfollowed":restart})
+        };
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"Read","steps":[
+                    {"kind":"subagent_start","id":"ses_again","title":"Review","prompt":"Read"},
+                    {"kind":"subagent_end","subagent":"ses_again","status":"completed"},
+                    {"kind":"text","text":"Ready."}
+                ]},
+                {"match":"Dates","steps":[launch("dates"),{"kind":"text","text":"Checking."}]},
+                {"match":"Names","steps":[launch("names"),{"kind":"text","text":"Checking."}]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script)
+            .lever_args(&["--idle-timeout-ms", if restart { "400" } else { "60000" }])
+            .start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "Read");
+        turn_events(&mut peer, &thread, first);
+        if restart {
+            wait_until("the first harness to stop", || {
+                ask_lever(&mut peer, json!({"op":"status"}))["harness_started"] == false
+            });
+        }
+        let mut last = Value::Null;
+        for prompt in ["Dates", "Names"] {
+            let (_, turn) = send(&mut peer, Some(&thread), prompt);
+            let events = turn_events(&mut peer, &thread, turn);
+            let entry = events
+                .iter()
+                .find(|e| e["event"] == "subagent" && e["state"] == "failed")
+                .unwrap_or_else(|| panic!("{prompt}, restart {restart}: {events:?}"));
+            assert_ne!(entry["subagent"], last);
+            last = entry["subagent"].clone();
+            let rec = resume(&mut peer, &thread);
+            let helper = &rec["turns"][turn as usize - 1]["subagents"][0];
+            assert_eq!(helper["subagent"], last, "{rec}");
+            if restart {
+                assert_eq!(helper["messages"][0]["text"], prompt.to_lowercase(), "{rec}");
+                assert_eq!(rec["turns"][1]["subagents"][0]["messages"].as_array().unwrap().len(), 1);
+            }
+        }
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
 }
 
 #[test]

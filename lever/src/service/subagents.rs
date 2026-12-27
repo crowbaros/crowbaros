@@ -155,29 +155,32 @@ impl Service {
             .subagent_summary(thread_id, harness_subagent_id)
             .ok()
             .flatten();
-        // Mark pre-restart subagents resumed only via launcher as failed (UNFOLLOWED_MESSAGE) since Lever gets no events.
         if from_launcher
             && state.is_none()
             && before
                 .as_ref()
-                .is_some_and(|(_, state, _)| *state != SubagentState::Working)
+                .is_some_and(|prior| prior.state != SubagentState::Working)
         {
             return Effects::default();
         }
-        let origin = if state == Some(SubagentState::Working) || from_launcher && state == Some(SubagentState::Failed) {
+        let origin = if from_launcher && matches!(state, Some(SubagentState::Working | SubagentState::Failed)) {
             SubagentOrigin::Launch
         } else {
             SubagentOrigin::Update
         };
-        let first_heard = self.record().heard_of_subagent_session(thread_id, harness_subagent_id);
-        let (state, error) =
-            if from_launcher && first_heard && before.is_some() && state == Some(SubagentState::Working) {
-                // Keep thread marked in subagent_threads so a late parent wake from this subagent is still accepted.
-                self.record().thread_had_subagent(thread_id);
-                (Some(SubagentState::Failed), Some(UNFOLLOWED_MESSAGE))
-            } else {
-                (state, error)
-            };
+        self.record().heard_of_subagent_session(thread_id, harness_subagent_id);
+        let (state, error) = if from_launcher
+            && before.is_some()
+            && state == Some(SubagentState::Working)
+            && self
+                .thread_harness(thread_id)
+                .is_some_and(|h| h.unfollowed_subagent(harness_subagent_id))
+        {
+            self.record().thread_had_subagent(thread_id);
+            (Some(SubagentState::Failed), Some(UNFOLLOWED_MESSAGE))
+        } else {
+            (state, error)
+        };
         let Some(turn) = self.turn_for_subagent(thread_id, harness_subagent_id) else {
             return Effects::default();
         };
@@ -191,11 +194,15 @@ impl Service {
             .and_then(|id| self.recorded().working_subagent(id))
         {
             Some(sub) => sub.stop_asked,
+            None if state == Some(SubagentState::Working) => None,
             None => self.stop_for_new_subagent(thread_id, harness_subagent_id, turn),
         };
         let effective_state = match state {
             Some(SubagentState::Interrupted)
-                if stop_asked.is_some() || matches!(&before, Some((_, SubagentState::Stopped, _))) =>
+                if stop_asked.is_some()
+                    || before
+                        .as_ref()
+                        .is_some_and(|prior| prior.state == SubagentState::Stopped) =>
             {
                 Some(SubagentState::Stopped)
             }
@@ -284,12 +291,6 @@ impl Service {
                 };
             }
         };
-        // Overlay unsaved endings so `before` compares against logical state rather than stale DB rows.
-        let before = if ended_unsaved {
-            before.map(|(title, _, _)| (title, record.state.clone(), record.error.clone()))
-        } else {
-            before
-        };
         let tracked_changed = if record.state == SubagentState::Working {
             self.track_working_subagent(thread_id, recorded_turn, harness_subagent_id, &record, stop_asked)
         } else {
@@ -316,8 +317,10 @@ impl Service {
             }
             was_working
         };
-        let unchanged = before.is_some_and(|(title, state, error)| {
-            title == record.title && state == record.state && error == record.error
+        let unchanged = before.is_some_and(|prior| {
+            prior.id == record.id
+                && prior.title == record.title
+                && (ended_unsaved || prior.state == record.state && prior.error == record.error)
         });
         if tracked_changed || !unchanged {
             broadcasts.push(Broadcast {

@@ -26,6 +26,7 @@ const GENERIC_MODES: [(&str, &str); 3] = [
 /// Dialect-parsed body of a vendor child-session notification.
 pub(crate) enum ChildUpdateBody<'a> {
     Status {
+        created: bool,
         state: Option<String>,
         error: Option<String>,
     },

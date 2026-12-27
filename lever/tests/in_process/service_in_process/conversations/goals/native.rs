@@ -35,6 +35,26 @@ fn compare(book: &mut Book, thread: &str, goal: &Value) {
 }
 
 #[test]
+fn goal_native_work_a_helper_waking_without_a_new_launch_keeps_its_own_stop() {
+    let (mut book, thread, [first, second]) = working();
+    book.harness
+        .push_events([task_helper(&thread, "working"), task_helper(&thread, "done")]);
+    compare(&mut book, &thread, &second);
+    stop(&mut book, &thread, &first);
+    assert!(task_cancellations(&book.harness).is_empty());
+    let mut woke = task_helper(&thread, "working");
+    if let HarnessEvent::SubagentUpdated { from_launcher, .. } = &mut woke {
+        *from_launcher = false;
+    }
+    book.harness.push_event(woke);
+    book.svc.on_harness_readable(&mut book.log);
+    assert_eq!(task_cancellations(&book.harness), ["helper"]);
+    let status = book.call(book.goals(&thread));
+    assert_eq!(status["goals"][1]["scope"]["background"], 0, "{status}");
+    assert_eq!(status["goals"][1]["scope"]["turn"], 3, "{status}");
+}
+
+#[test]
 fn goal_native_work_a_resumed_helper_works_for_the_goal_that_resumes_it() {
     for stop_first in [true, false] {
         let (mut book, thread, [first, second]) = working();
@@ -74,10 +94,7 @@ fn goal_native_work_a_late_call_keeps_its_completed_run_when_the_session_is_reus
         task_helper(&thread, "done"),
     ]);
     compare(&mut book, &thread, &second);
-    let mut started = task_helper(&thread, "working");
-    if let HarnessEvent::SubagentUpdated { from_launcher, .. } = &mut started {
-        *from_launcher = false;
-    }
+    let started = task_helper(&thread, "working");
     book.harness
         .push_events([started, act("ending", "working"), act("ending", "background")]);
     book.svc.on_harness_readable(&mut book.log);

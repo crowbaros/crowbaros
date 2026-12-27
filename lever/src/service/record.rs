@@ -29,8 +29,8 @@ use crate::store::{
     NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate,
     PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead,
     RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
-    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
+    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
     ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
@@ -1039,7 +1039,11 @@ impl<'a> Recorded<'a> {
         if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
             return stopped.then(Instant::now);
         }
-        if let Ok(Some((_, SubagentState::Stopped, _))) = self.subagent_summary(thread_id, session) {
+        if let Ok(Some(SubagentSummary {
+            state: SubagentState::Stopped,
+            ..
+        })) = self.subagent_summary(thread_id, session)
+        {
             return Some(Instant::now());
         }
         if let Ok(Some(original)) = self.subagent_turn(thread_id, session) {
@@ -1049,13 +1053,7 @@ impl<'a> Recorded<'a> {
         self.stop_over_new_subagent(thread_id, turn)
     }
 
-    /// What the store holds of the subagent in a harness session: its
-    /// title, how it stands, and its error.
-    pub(super) fn subagent_summary(
-        &self,
-        thread_id: &str,
-        session: &str,
-    ) -> Result<Option<(String, SubagentState, Option<String>)>, String> {
+    pub(super) fn subagent_summary(&self, thread_id: &str, session: &str) -> Result<Option<SubagentSummary>, String> {
         self.store.subagent_summary(thread_id, session)
     }
 

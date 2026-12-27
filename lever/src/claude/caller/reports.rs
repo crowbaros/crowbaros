@@ -2,7 +2,7 @@ use super::{ParentCalls, Prompt, main_event, main_only};
 use crate::claude::format::from_claude_mode;
 use crate::harness::{BackgroundRequest, OwnTurnSource};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Instant;
 
 const MAX_PENDING_TASKS: usize = 1024;
@@ -42,6 +42,25 @@ struct Task {
 }
 
 impl Task {
+    fn header(&self, id: &str, value: &Value) -> Option<String> {
+        let (Some(status), Some(file)) = (value["status"].as_str(), value["output_file"].as_str()) else {
+            return None;
+        };
+        if !self.background
+            || !self.matches_run(value)
+            || value.get("tool_use_id").is_none()
+            || !matches!(status, "completed" | "failed")
+            || file.is_empty()
+            || file.contains(['\n', '\r', '<', '>'])
+        {
+            return None;
+        }
+        Some(format!(
+            "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{}</tool-use-id>\n<output-file>{file}</output-file>\n<status>{status}</status>\n<summary>",
+            self.call
+        ))
+    }
+
     fn matches_run(&self, value: &Value) -> bool {
         main_event(value)
             && value["run_id"] == self.run
@@ -51,9 +70,8 @@ impl Task {
 }
 
 struct Notification {
-    origin: Origin,
+    task: Task,
     header: String,
-    run: String,
 }
 
 #[derive(PartialEq, Eq)]
@@ -68,7 +86,7 @@ pub(super) struct Reports {
     request: BackgroundRequest,
     command: String,
     phase: Phase,
-    pending: HashSet<String>,
+    pending: HashMap<String, String>,
     reporting: Option<String>,
 }
 
@@ -128,13 +146,13 @@ impl Origins {
     }
 
     fn started(&mut self, task: &str, value: &Value) -> Option<(Origin, bool)> {
-        if self.tasks.remove(task).is_some()
-            || self.notifications.remove(task).is_some()
-            || self.tasks.len() + self.notifications.len() >= MAX_PENDING_TASKS
-        {
+        if self.tasks.remove(task).is_some() || self.tasks.len() + self.notifications.len() >= MAX_PENDING_TASKS {
             return None;
         }
         let call = identifier(&value["tool_use_id"])?;
+        if self.notifications.contains_key(call) {
+            return None;
+        }
         let Launch {
             origin,
             work,
@@ -169,44 +187,25 @@ impl Origins {
     }
 
     fn notified(&mut self, id: &str, value: &Value) -> bool {
-        self.notifications.remove(id);
         let Some(task) = self.tasks.remove(id) else {
             return false;
         };
-        let (Some(status), Some(file)) = (value["status"].as_str(), value["output_file"].as_str()) else {
+        let Some(header) = task.header(id, value) else {
             return false;
         };
-        if !task.background
-            || !task.matches_run(value)
-            || value.get("tool_use_id").is_none()
-            || !matches!(status, "completed" | "failed")
-            || file.is_empty()
-            || file.contains(['\n', '\r', '<', '>'])
-        {
-            return false;
-        }
-        let header = format!(
-            "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{}</tool-use-id>\n<output-file>{file}</output-file>\n<status>{status}</status>\n<summary>",
-            task.call
-        );
-        self.notifications.insert(
-            id.into(),
-            Notification {
-                origin: task.origin,
-                header,
-                run: task.run,
-            },
-        );
+        self.notifications
+            .insert(task.call.clone(), Notification { task, header });
         self.announced = Some(Instant::now());
         true
     }
 
     fn submitted<'a>(&mut self, input: &'a Value) -> Option<(&'a str, Notification)> {
         let prompt = input["prompt"].as_str()?;
-        let (id, _) = prompt
+        let (id, rest) = prompt
             .strip_prefix("<task-notification>\n<task-id>")?
-            .split_once("</task-id>\n")?;
-        let notification = self.notifications.remove(id)?;
+            .split_once("</task-id>\n<tool-use-id>")?;
+        let (call, _) = rest.split_once("</tool-use-id>\n")?;
+        let notification = self.notifications.remove(call)?;
         if !main_event(input)
             || !prompt
                 .strip_prefix(&notification.header)
@@ -238,11 +237,11 @@ impl Reports {
             return;
         }
         self.phase = Phase::Finishing;
-        self.pending.retain(|id| {
+        self.pending.retain(|id, call| {
             let Some(task) = origins.tasks.get(id) else {
                 return false;
             };
-            if !task.background || task.origin != Origin::Turn(self.request.turn) {
+            if *call != task.call || !task.background || task.origin != Origin::Turn(self.request.turn) {
                 return false;
             }
             let kind = match task.work {
@@ -295,7 +294,7 @@ impl ParentCalls {
                 request,
                 command: command.clone(),
                 phase: Phase::Sent,
-                pending: HashSet::new(),
+                pending: HashMap::new(),
                 reporting: None,
             });
         }
@@ -314,16 +313,16 @@ impl ParentCalls {
     pub(super) fn submit_report(&mut self, input: &Value) -> Option<Origin> {
         let (id, notification) = self.origins.submitted(input)?;
         if let Some(reports) = &mut self.reports
-            && notification.origin == Origin::Turn(reports.request.turn)
+            && notification.task.origin == Origin::Turn(reports.request.turn)
             && reports.phase == Phase::Waiting
             && reports.mode_matches(&input["permission_mode"])
-            && reports.pending.remove(id)
+            && reports.pending.remove(id).as_ref() == Some(&notification.task.call)
         {
-            reports.reporting.get_or_insert(notification.run);
+            reports.reporting.get_or_insert(notification.task.run);
         } else {
             self.revoke_background_request(None);
         }
-        Some(notification.origin)
+        Some(notification.task.origin)
     }
 
     pub(in crate::claude) fn reporting_request(&self) -> Option<&BackgroundRequest> {
@@ -441,6 +440,14 @@ impl ParentCalls {
             return None;
         }
         let id = identifier(&value["task_id"])?;
+        if self
+            .origins
+            .tasks
+            .get(id)
+            .is_some_and(|task| value["tool_use_id"] == task.call && task.matches_run(value))
+        {
+            return None;
+        }
         self.stop_task(id);
         let (Origin::Turn(turn), interrupted) = self.origins.started(id, value)? else {
             return None;
@@ -452,7 +459,9 @@ impl ParentCalls {
             && turn == reports.request.turn
             && reports.phase == Phase::Working
         {
-            reports.pending.insert(id.into());
+            reports
+                .pending
+                .insert(id.into(), self.origins.tasks.get(id)?.call.clone());
         }
         None
     }
@@ -479,10 +488,24 @@ impl ParentCalls {
         }
     }
 
-    pub(in crate::claude) fn task_notification(&mut self, value: &Value) {
+    pub(in crate::claude) fn task_notification(&mut self, value: &Value, command_ended: bool) {
         if self.session.as_deref() == value["session_id"].as_str()
             && let Some(id) = identifier(&value["task_id"])
         {
+            if let Some(call) = value["tool_use_id"].as_str()
+                && let Some(saved) = self.origins.notifications.get(call)
+            {
+                if saved.task.header(id, value).as_ref() != Some(&saved.header)
+                    && let Some(reports) = &mut self.reports
+                    && reports.pending.get(id).is_some_and(|key| key == call)
+                {
+                    reports.pending.remove(id);
+                }
+                return;
+            }
+            if command_ended {
+                return;
+            }
             let matched = self.origins.notified(id, value);
             if !matched
                 || self

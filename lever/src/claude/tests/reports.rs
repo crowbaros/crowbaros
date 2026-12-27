@@ -250,6 +250,88 @@ fn goal_shutdown_a_delayed_notice_of_an_earlier_launch_cannot_retire_the_next_re
 }
 
 #[test]
+fn goal_shutdown_reused_tasks_keep_distinct_unsubmitted_completions() {
+    for agent in [true, false] {
+        for older in [false, true] {
+            let (mut h, command) = person();
+            let [ended, previous, _] = report("helper", "first", "start-first", "previous");
+            let [fresh, submit, begin] = report("helper", "second", "start-second", "latest");
+            let kind = if agent { "subagent" } else { "shell" };
+            for event in launch(agent, "helper", "first", "start-first")
+                .into_iter()
+                .chain([ended.clone()])
+                .chain(launch(agent, "helper", "second", "start-second"))
+                .chain(finish(
+                    &command,
+                    json!([{"id":"helper","type":kind,"status":"running"}]),
+                ))
+                .chain([ended, fresh.clone(), fresh, if older { previous } else { submit }])
+            {
+                heard(&mut h, event);
+            }
+            let events = heard(&mut h, begin);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [HarnessEvent::OwnTurnBegan {
+                        source: OwnTurnSource::Report { turn: 7, .. },
+                        ..
+                    }]
+                ),
+                "{events:?}"
+            );
+            assert_eq!(h.reporting_request().is_some(), !older);
+            let prompt = if older { "previous" } else { "latest" };
+            for event in calling("read", prompt) {
+                heard(&mut h, event);
+            }
+            assert_eq!(claim(&mut h, "read"), !older);
+            assert!(!claim(&mut h, "read"));
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_a_different_run_is_not_a_duplicate_launch() {
+    let mut h = waiting();
+    let [_, conflict] = launch(false, "draft", "another", "bash");
+    heard(&mut h, conflict);
+    assert!(!try_report(&mut h));
+}
+
+#[test]
+fn goal_shutdown_a_replayed_command_does_not_displace_a_later_report() {
+    let [tool, start] = launch(false, "draft", "one", "earlier");
+    let first = report("draft", "one", "earlier", "old")[0].clone();
+    let current = launch(false, "draft", "run", "bash")[1].clone();
+    let stopped = json!({"type":"system","subtype":"task_updated","session_id":"s","task_id":"draft",
+        "tool_use_id":"earlier","run_id":"one","patch":{"status":"stopped"}});
+    let mut previous = first.clone();
+    previous["status"] = json!("stopped");
+    for (old_completion, replay) in [
+        (first.clone(), start.clone()),
+        (first.clone(), current),
+        (first, stopped),
+        (previous.clone(), previous),
+    ] {
+        let (mut h, command) = person();
+        for event in [tool.clone(), start.clone(), old_completion]
+            .into_iter()
+            .chain(launch(false, "draft", "run", "bash"))
+            .chain(finish(
+                &command,
+                json!([{"id":"draft","type":"shell","status":"running"}]),
+            ))
+        {
+            heard(&mut h, event);
+        }
+        let events = heard(&mut h, replay.clone());
+        assert!(events.is_empty(), "{replay} {events:?}");
+        assert!(try_report(&mut h), "{replay}");
+    }
+}
+
+#[test]
 fn goal_review_claude_keeps_a_stopped_tasks_origin_without_its_access() {
     let mut h = waiting();
     h.revoke_background_request(Some(7));
@@ -259,24 +341,29 @@ fn goal_review_claude_keeps_a_stopped_tasks_origin_without_its_access() {
 
 #[test]
 fn goal_review_claude_keeps_the_first_tasks_origin_after_another_prompt() {
-    let mut h = waiting();
-    let command = send(&mut h, 8);
-    h.begin_background_request(BackgroundRequest {
-        turn: 8,
-        mode: "ask-first".into(),
-        cwd: "/project".into(),
-        revision: 1,
-    });
-    heard(&mut h, lifecycle(&command, "started"));
-    heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "second"));
-    let mut begin = init();
-    begin["user_message_uuids"] = json!([command]);
-    heard(&mut h, begin);
-    let [mut stop, result] = finish(&command, json!([]));
-    stop["request"]["input"]["prompt_id"] = json!("second");
-    heard(&mut h, stop);
-    heard(&mut h, result);
-    report_without_access(&mut h);
+    for replay in [false, true] {
+        let mut h = waiting();
+        let command = send(&mut h, 8);
+        h.begin_background_request(BackgroundRequest {
+            turn: 8,
+            mode: "ask-first".into(),
+            cwd: "/project".into(),
+            revision: 1,
+        });
+        heard(&mut h, lifecycle(&command, "started"));
+        heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "second"));
+        let mut begin = init();
+        begin["user_message_uuids"] = json!([command]);
+        heard(&mut h, begin);
+        let [mut stop, result] = finish(&command, json!([]));
+        stop["request"]["input"]["prompt_id"] = json!("second");
+        heard(&mut h, stop);
+        heard(&mut h, result);
+        if replay {
+            heard(&mut h, report("draft", "run", "bash", "next")[0].clone());
+        }
+        report_without_access(&mut h);
+    }
 }
 
 #[test]

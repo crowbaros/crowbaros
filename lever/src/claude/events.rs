@@ -1691,7 +1691,8 @@ impl ClaudeHarness {
         if matches!(
             subtype,
             "task_started" | "task_progress" | "task_updated" | "task_notification"
-        ) && self.stale_subagent_event(value)
+        ) && (self.stale_subagent_event(value)
+            || (matches!(subtype, "task_started" | "task_updated") && self.step_work.finished(value)))
         {
             return;
         }
@@ -1888,7 +1889,7 @@ impl ClaudeHarness {
                 }
             }
             "task_notification" => {
-                self.caller.task_notification(value);
+                self.caller.task_notification(value, self.step_work.finished(value));
                 if let Some(update) = self.step_work.ended(value) {
                     self.command_update(&thread_id, update, events);
                 }
