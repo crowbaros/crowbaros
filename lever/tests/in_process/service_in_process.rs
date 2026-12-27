@@ -15249,6 +15249,8 @@ fn a_switch_back_the_harness_never_answers_ends_it_and_a_late_answer_changes_not
     assert!((0..=200).contains(&wait), "Lever wakes for the overdue answer: {wait}");
     std::thread::sleep(limit);
     svc.on_wake(&mut log);
+    let calls = handle.take_calls();
+    assert!(calls.contains(&RecordedCall::KilledTree), "{calls:?}");
 
     handle.push_event(HarnessEvent::ModelSet {
         thread_id: tid.clone(),
