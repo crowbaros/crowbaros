@@ -1,0 +1,195 @@
+# Link a project and return to work on its machine
+
+A link associates two existing projects. Each keeps its own files, folders,
+conversation and history. A thread opened through the link stays on its
+own machine. The other machine can read shared messages, start an
+independent thread, reply and stop the working turn while the person on
+the owner keeps a project route open.
+
+## Choose the folders
+
+[Pair the machines](fleet.md#pair-once). Open each project locally and use
+`crowbar-agent home projects` for the project IDs. Check the full public
+machine IDs with `crowbar-agent fleet list`. Two machines may have the same
+name. In the commands below, `ID` is always the **other machine's** public
+ID. `LOCAL` is the visitor's project. `PROJECT` is the owner's project.
+
+1. On the owner, run `crowbar-agent fleet share-project ID PROJECT IP:PORT`.
+   Choose a local IP address. Port 0 chooses a free port. Leave that
+   terminal open. Anyone using the paired machine as its person can
+   read shared text and submit work under the owner's project access
+   while this route is open. Check the project, harness and access first.
+2. On the visitor, open the local project's menu. Press Ctrl+Shift+P
+   from one of its threads or find the project with Ctrl+P. Choose the
+   **Paired machines** link button or press Alt+M. Choose the other
+   machine, enter the address the owner shows, and press Enter.
+3. Check both folders. Lever suggests a match when the checked Git
+   working folders have the same origin host and repository path.
+   It compares a digest specific to this pairing. It omits user information,
+   query strings and fragments, and contacts no Git server. A match can
+   refer to an unrelated checkout. Confirm **Link folders** only after
+   checking the destination. Ordinary folders use the same review.
+4. To do this from a terminal on the visitor, run
+   `crowbar-agent fleet inspect ID IP:PORT`, check the project ID and
+   folder, then run `crowbar-agent fleet link LOCAL ID IP:PORT PROJECT`.
+
+Use **Check address** or repeat the link command to update a changed
+address for the same pairing and folder. One project here has at most
+one link per owner. To correct a mistaken match, choose **Unlink…** or
+run `crowbar-agent fleet unlink LOCAL ID` and link again. This works
+offline. Neither unlinking nor closing a route stops accepted work.
+Unlinking removes the association on this machine. Ctrl+C on the owner
+ends access through that route. [Removing the pairing](fleet.md#answer-one-question)
+revokes trust and requires a new pairing and a new link.
+
+## Start, read and reply
+
+On **Paired machines**, choose **New thread here** for the local project
+or open the linked project on the named owner. Tab and Shift+Tab move
+between controls. Enter chooses a control or searches the owner's titles
+and shared messages. Choose **New thread** to start there, or open a
+result and choose **Reply**. Check the owner, folder, harness and access.
+Enter makes a new line in the message. Ctrl+Enter sends it. Use **Refresh**
+to read progress and **Earlier turns** for older text. Answer requests for
+access, credentials, Shares or a decision on the owner. Escape goes back
+one step. Closing the project menu returns to the original local draft.
+
+The terminal takes the same owner and project on each visit. Quote
+messages and queries containing spaces. Keep private text out of shell
+history. A key identifies **one** submission for these machines and
+pairing. Use a fresh key of 1 to 128 ASCII letters, digits, dots, hyphens
+or underscores for each new message.
+
+| Command after `crowbar-agent fleet` | What it does |
+| --- | --- |
+| `links [LOCAL]` | Read saved machine, project and address details here, even when the owner is unavailable. |
+| `threads LOCAL ID [QUERY]` | Search the shared folder on this owner. A failed contact leaves results incomplete. |
+| `launch LOCAL ID KEY MESSAGE [--require-images]` | Start an independent thread in the owner's primary folder. The optional flag requires image generation there. |
+| `open LOCAL ID THREAD [BEFORE]` | Read the latest page or the turns preceding the returned number. |
+| `reply LOCAL ID THREAD KEY MESSAGE` | Check the current thread choices and send to that owner. |
+| `resolve LOCAL ID KEY` | Look up a receipt without starting or replying. |
+| `stop LOCAL ID THREAD TURN` | Ask the owner to stop that exact working turn. Reopen the record to see the outcome. |
+
+A launch never binds a second project conversation or creates a task
+group. The receipt includes the owner's ID, project, folder, thread,
+turn and starting choices. The terminal prints a return command. A local
+thread with the same ID is a different record.
+
+### When a connection closes
+
+If the owner cannot be reached, check the route and saved link. If the
+folder changed, inspect it on the owner and review the link again.
+If a harness, Model or capability is unavailable, check its installation,
+sign-in and project restrictions there. No launch switches machines or
+widens access. A project link never authorizes software installation.
+
+The drawer saves an outgoing message locally before dispatch and keeps
+its key until it receives confirmation. Return through the same link
+and choose **Check receipt** if the connection was lost. In the terminal,
+use `resolve` with the original key, including after restarting. A missing
+receipt means no acceptance was found yet. Retry only that message with
+the same key. An explicit edit as a new message is a separate operation.
+A retired key means the owner accepted the message and the thread is no
+longer available at this destination. Check the original machine.
+
+## Carry reviewed definitions
+
+Use the [Agent's home](README.md#personal-instructions-and-skills)
+separately. Linking does not transfer files or sync the repository.
+
+1. On the machine whose choices to reuse, run
+   `crowbar-agent fleet save-project LOCAL`. Add `--action ACTION` for
+   each saved action to include, using its ID. To replace a definition,
+   read it first and pass `--expect REV`. Use simple commands with
+   relative paths in the primary folder. Check for private arguments.
+   Git retains old versions.
+2. Review `project/LOCAL/project.json` and any project instructions and
+   skills with `crowbar-agent home read PATH`. On the receiving machine,
+   make those reviewed files available in the Agent's home under their
+   source project ID, for example with `crowbar-agent home edit PATH < FILE`.
+   Never copy Lever's private state, pairing record, credential store or
+   harness configuration.
+3. Check `crowbar-agent home list` on the receiving machine and review
+   the current revision. Run `crowbar-agent fleet use-project LOCAL ID REV`
+   there, using **its** local project ID, the source machine's public ID
+   and the full revision available here. The saved link identifies the
+   source project. Different existing instructions, skills or actions
+   with the same name or ID require review. A storage failure can leave
+   some edits saved. Check the current revision before continuing.
+
+The definition carries the name, icon, pin, preferred instance, Model,
+effort, switches and selected action definitions. Access stays local.
+New actions have no folder override, automatic copy setup or trusted
+command. The receiving Lever verifies its own harness choices and
+project revision. It scopes the reviewed instructions and skills to
+the receiving project. Use `crowbar-agent home resolve --project LOCAL`
+to check the result.
+
+An example of the portable file follows.
+
+```json
+{"name":"Book","icon":"pencil","pinned":true,"actions":[{"id":"check","name":"Check","command":"make check"}]}
+```
+
+## Client contract
+
+Use the [version 1 framing](README.md#channels-and-framing) and the
+[linked project types](../libs/crowbar-protocol/src/lever/fleet/projects.rs).
+Only the person socket can begin a `FleetRequest::ShareProject` with
+`pair`, `project` and `listen`. On `SharingProject`, check the pair and
+project and keep `Wait` open on that connection. Existing verification and
+question routes confer no project access.
+
+A person using the terminal or the drawer can send `LinkedProjectRequest`
+on the person or surface socket. Lever rejects requests from a thread,
+an unidentified caller or a tool. An empty list exchange looks like this.
+
+```json
+{"op":"linked-project","action":"links"}
+```
+
+```json
+{"reply":"linked-project","result":"links","links":[],"pairs":[]}
+```
+
+| Action | Required data and response |
+| --- | --- |
+| `links` | Optional `local` filter. Returns saved `links` and current `pairs`. |
+| `inspect` | Give a `destination` with the complete pair and numeric address. `inspected` returns the `offer` and local project ID `suggestions`. |
+| `link` | Give `local`, `destination` and the complete offered `place`. Lever verifies it again before returning the saved `link` in `linked`. |
+| `unlink` | Give the exact saved `link`. `unlinked` echoes the removed link. |
+| `visit` | Give the saved `link` and an `operation`. `visited` echoes the link and carries the owner's `response`. |
+
+A place includes the machine ID, project ID, actual primary path and
+folder identity. Carry it unchanged with the thread ID in every
+`OwnedThread`. Only Lever makes a network `FleetCall::Project`. Raw
+`Contact` cannot bypass a link. Compare the entire link and call
+`operation.accepts(&link.place, &response)` before using a result.
+
+These are example `operation` values inside a visit. Take `expected`
+from the owner's project or thread, including its access. The final
+example asks for the first message's receipt.
+
+```json
+{"visit":"launch","key":"page-1","text":"Check the last page","expected":{"instance":"fixture","mode":"read-only"},"require_images":false}
+```
+
+```json
+{"visit":"resolve","key":"page-1"}
+```
+
+The owner checks the actual folder and applicable policy at acceptance.
+It commits the receipt with the turn. Reusing the key for a different
+payload fails. A receipt names the owner's thread and accepted turn.
+The projected record contains ordinary person messages and answers in
+this primary folder. Private Side work, assignments, archived threads,
+working copies, attachment and Share payloads, protected decisions and
+tool details stay on the owner. Free text may still contain sensitive
+material. Review a project before sharing it.
+
+Search accepts up to 512 bytes and returns at most 12 matches per page.
+Pass `next` as `offset` with the same query. Open returns up to eight
+turns. Pass `before` back to read earlier turns. `partial` marks shortened
+text. A message is limited to 16 KiB. The owner can answer `unavailable`
+with a reason. A timeout or an incomplete search is never evidence of
+an empty project.

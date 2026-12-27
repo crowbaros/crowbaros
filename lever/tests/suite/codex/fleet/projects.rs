@@ -1,7 +1,7 @@
 use super::*;
 use crowbar_protocol::lever::{
     FleetProjectCall, LinkedProject, LinkedProjectReply as Answer, LinkedProjectRequest as Request, OwnedThread,
-    ProjectOffer, ProjectReport, ProjectStart, ProjectVisit, TurnState,
+    ProjectOffer, ProjectPreferences, ProjectReport, ProjectStart, ProjectVisit, TurnState,
 };
 use std::path::Path;
 
@@ -140,6 +140,49 @@ fn threads(machine: &RunningLever) -> Vec<Value> {
         .as_array()
         .unwrap()
         .clone()
+}
+
+#[test]
+fn every_linked_project_guide_example_uses_the_live_contract() {
+    let examples: Vec<_> = include_str!("../../../../linked-projects.md")
+        .split("```json\n")
+        .skip(1)
+        .map(|block| serde_json::from_str::<Value>(block.split_once("```").unwrap().0).unwrap())
+        .collect();
+    let [profile, request, response, start_thread, receipt] = examples.as_slice() else {
+        panic!("Cover every linked project example")
+    };
+    let choices = ProjectPreferences::read(&profile.to_string()).unwrap();
+    assert_eq!(&serde_json::to_value(choices).unwrap(), profile);
+    assert_eq!(
+        &serde_json::to_value(frame(Request::Links { local: None })).unwrap(),
+        request
+    );
+    let reply = Reply::LinkedProject(Box::new(Answer::Links {
+        links: vec![],
+        pairs: vec![],
+    }));
+    assert_eq!(&serde_json::to_value(reply).unwrap(), response);
+    let directory = TempDir::new();
+    let lever = start(&directory.0);
+    let mut person = handshake(&lever.person);
+    assert_eq!(&call(&mut person, request.clone()), response);
+
+    let expected = ProjectStart {
+        instance: Some("fixture".into()),
+        mode: Some("read-only".into()),
+        ..Default::default()
+    };
+    for (example, operation) in [
+        (start_thread, launch(&expected, "page-1", "Check the last page")),
+        (receipt, resolve("page-1")),
+    ] {
+        assert_eq!(&serde_json::to_value(&operation).unwrap(), example);
+        assert_eq!(
+            serde_json::from_value::<ProjectVisit>(example.clone()).unwrap(),
+            operation
+        );
+    }
 }
 
 #[test]

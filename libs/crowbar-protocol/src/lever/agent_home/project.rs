@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use crate::lever::{
     MAX_PROJECT_ACTION_COMMAND_BYTES, ProjectIcon, ProjectInfo, ProjectScript, ProjectStart, Switches, UpdateProject,
     is_valid_instance_id, is_valid_model_id,

@@ -5,6 +5,10 @@ temporary route for ordinary questions from one thread, including a
 thread on a machine without a display. Work continues on the owner if the
 other terminal leaves. There is no relay or automatic destination.
 
+To [link an existing project](linked-projects.md) and work on its
+machine, open a separate project route for the paired machine. An
+ordinary question route carries no permission to start work.
+
 ## Pair once
 
 1. On the owner, run `crowbar-agent fleet offer NAME IP:PORT`. Choose
@@ -92,6 +96,7 @@ thread and unattributed callers cannot manage fleet connections.
 | `Confirm { pair }` | Echo the exact reviewed pair at each end. Send both confirmations before waiting for `Paired`. |
 | `Cancel` | `Cancelled` while the worker is waiting for a local choice. Close the socket to interrupt an outstanding `Wait`. |
 | `Listen { pair, listen }` | `Listening { pair, address }` then `Wait` to serve identity checks. |
+| `ShareProject { pair, project, listen }` | `SharingProject { pair, project, address }` then `Wait` for [project visits](linked-projects.md#client-contract). |
 | `Route { pair, thread, listen }` | `Routing { pair, thread, address }` then `Wait` to serve the chosen peer for that thread. |
 | `Contact { destination, operation }` | `Received { destination, response }` after a fresh authenticated exchange with the selected peer. |
 | `Revoke { pair }` | `Revoked { pair }` after removal from the local record. |
@@ -121,6 +126,7 @@ to its call. This comparison relies on the authenticated transport.
 | --- | --- |
 | `Verify` | `Verified` after checking both pinned keys and the pairing. |
 | `Pending` | `Question` with a ticket and public prompts, `Idle` for no pending request, `LocalOnly` for a protected decision, or `VerificationOnly` when no thread was offered. |
+| `Project` | Only a project route can serve a project offer or visit. Clients use [linked project requests](linked-projects.md#client-contract). |
 | `Answer { ticket, answer }` | `Answered { ticket }` echoes the accepted ticket, `Invalid` rejects unsuitable answers and `Stale` refuses a request that no longer matches. |
 
 A `FleetTicket` names the origin, destination, pairing, route, thread,
@@ -138,13 +144,13 @@ A ticket works only on the issuing route and pairing. Closing that route,
 revoking the pairing, stopping the turn, withdrawing the question or
 answering it anywhere invalidates the ticket.
 
-For [project links](https://github.com/crowbaros/crowbaros/issues/1339)
+For [project links](linked-projects.md)
 and [assignments](https://github.com/crowbaros/crowbaros/issues/1087),
 retain the owning machine ID beside each local record ID. Resolve a
 complete pairing and check it at the chosen address on each contact. A
 successful identity check says nothing about folders, harnesses, access
-or work already started. Those deliveries need their own operations,
-local policy checks and receipts. An answer ticket can only settle the
+or work already started. Each uses separate operations, local policy
+checks and receipts. An answer ticket can only settle the
 offered question.
 
 ## Protocol and limits
@@ -170,7 +176,7 @@ directory. Do not copy this file to another machine. Codes and addresses
 are never saved there. Removing a peer ends its routes and contacts on
 that Lever. It cannot recall an answer the owner already accepted.
 
-The [owner](src/service/dispatch/fleet.rs) sends only the question
+On a question route the [owner](src/service/dispatch/fleet.rs) sends only the question
 title, public prompts, options, decline availability and ticket. It
 checks the current request and turn, including subagent ownership and
 Stop, before answering through its own harness. Credentials and private

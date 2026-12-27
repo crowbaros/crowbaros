@@ -747,9 +747,19 @@ IP:PORT` opens a route until Ctrl+C. At the other terminal,
 [fleet guide](../fleet.md) for cancellation, reconnecting and the decisions
 that stay on their own machine.
 
+For [linked projects](../linked-projects.md), the owner opens
+`crowbar-agent fleet share-project ID PROJECT IP:PORT`. On the visitor,
+use `fleet inspect ID IP:PORT` to check the folder, then
+`fleet link LOCAL ID IP:PORT PROJECT`. Use `fleet threads LOCAL ID`
+to see shared threads and `fleet launch LOCAL ID KEY MESSAGE` to start
+another. The receipt gives the command to reopen it on the owner.
+Use `fleet resolve LOCAL ID KEY` if the connection drops. A project
+link is separate from an ordinary question route.
+
 ## Personal instructions and skills
 
-Save Markdown in the [Agent's home](../README.md#personal-instructions-and-skills).
+Save instructions, skills and [project preferences](../linked-projects.md#carry-reviewed-definitions)
+in the [Agent's home](../README.md#personal-instructions-and-skills).
 The first save creates a private Git repository at `~/.crowbar-agent`.
 Keep credentials and private machine details out of the text. Git keeps
 the earlier versions after you remove a file.

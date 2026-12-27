@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use super::{FleetDestination, FleetPair, MachineId};
 use crate::lever::{ProjectStart, ThreadState, TurnState};
 use serde::{Deserialize, Serialize};

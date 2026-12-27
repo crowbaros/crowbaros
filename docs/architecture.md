@@ -2214,7 +2214,7 @@ the protocol code `fulcrum-codegen` writes from the XML in
 
 The [fleet contract](../lever/fleet.md) keeps each thread, its record and
 its policy on the machine that owns it. Only a person process on Lever's
-person socket can choose a pairing, listen address or thread. No listener
+person socket can pair machines or open a route for a peer. No listener
 starts with Lever. Cancellable workers in [`fleet`](../lever/src/fleet/)
 own the network connections, private state and deadlines. They wake
 Lever to inspect or settle a request on its service loop.
@@ -2231,12 +2231,23 @@ Lever to inspect or settle a request on its service loop.
   same identity. Removing a pairing closes its local routes and prevents
   further use. Pairing the same keys again gives a new binding.
 - The [wire types](../libs/crowbar-protocol/src/lever/fleet.rs) separate
-  the person socket from the network. A route has one destination and one
-  owning thread. The peer may verify it, ask for a waiting question or
-  answer the exact question offered. The owner checks the live turn and
-  request again, then uses its usual answer path. Protected decisions
-  stay local. A peer cannot submit an ordinary Lever request, start work,
-  move a thread, copy history or acquire a command or root allowance.
+  the person socket from the network. Each route has one destination and
+  an explicit purpose. A question route serves one owning thread. The
+  peer may verify it, ask for a waiting question or answer the exact
+  question offered. The owner checks the live turn and request again,
+  then uses its usual answer path. Protected decisions stay local.
+- A [project route](../lever/linked-projects.md) serves the chosen
+  project's primary folder. A person using the terminal or drawer can
+  inspect it, explicitly associate it with a local project and visit it
+  through the saved link. A repository suggestion grants no access.
+  Match the confirmed pairing, both project IDs and the owner's checked
+  folder identity. On a visit the owner projects shared text for reading
+  or search, checks a reply or independent launch under its own policy,
+  or stops the named working turn. It keeps history and commits the
+  submission key's receipt with the turn. The visitor keeps its own draft
+  until confirmation and never binds another conversation. A peer cannot
+  submit arbitrary Lever requests, move a thread, or acquire a command or
+  root allowance.
 
 ### Projects in Lever
 

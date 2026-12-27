@@ -2365,6 +2365,13 @@ exercise the choices and verify which prompts reach the harness.
   additional folder, the result names it. Press Tab to open that folder
   in Files or choose the primary folder. If several folders match,
   the result gives the count and Tab shows their paths.
+- In a project's menu, press Alt+M or choose the **Paired machines**
+  link button. [Link an existing folder](../../lever/linked-projects.md)
+  after checking the machine and both paths. Choose **New thread here**
+  or open the other machine to search, start a thread, reply or stop its
+  working turn. Ctrl+Enter sends the linked message. Use **Check receipt**
+  after a lost connection. Escape goes back one level. The local draft
+  stays in its own message box.
 - A project's menu lists its named actions, such as **Build PDF**. Choose
   **Actions…** from the menu on a project heading to go straight to
   them. **Set up actions** opens Lever Settings when there are none.
