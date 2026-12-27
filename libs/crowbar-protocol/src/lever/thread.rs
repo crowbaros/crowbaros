@@ -2489,6 +2489,28 @@ mod proofs {
         );
     }
 
+    /// Across all task states, Stop flags and delegate revisions, accepting
+    /// an update never lowers the recorded Stop revision. The task IDs are
+    /// fixed. Unwind 3 covers comparisons of empty lists and strings.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn accepted_updates_never_lose_a_paired_stop_revision() {
+        let update = || {
+            let mut task = member(kani::any(), 0, kani::any());
+            let revision = kani::any();
+            let present = kani::any::<bool>();
+            task.delegates = present.then(|| TaskDelegates {
+                stop_revision: revision,
+                stop_unconfirmed: kani::any(),
+                ..TaskDelegates::default()
+            });
+            (task, if present { revision } else { 0 })
+        };
+        let (before, old) = update();
+        let (after, new) = update();
+        assert!(!after.supersedes(&before) || new >= old);
+    }
+
     /// For every task state and one unknown state, a copy-only removal
     /// takes effect exactly when the task has ended. A subsequent update
     /// missing the removal cannot take effect, for any new state, Stop

@@ -1118,7 +1118,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
                     println!("    {}", plain(activity));
                 }
-                if let Some(child) = task.child.as_ref().filter(|_| task.delegates.is_some()) {
+                if let Some(child) = task.child.as_ref().filter(|_| task.delegates_status().is_some()) {
                     println!("    crowbar-agent tasks {}", plain(&child.thread));
                     for source in task
                         .pending_stop_threads(thread)

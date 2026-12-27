@@ -836,7 +836,7 @@ CREATE TABLE fleet_outbox (
 CREATE TABLE fleet_stop_branches (
     assignment TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     member TEXT REFERENCES fleet_outbox(task) ON DELETE SET NULL,
-    unconfirmed INTEGER NOT NULL DEFAULT 0 CHECK (unconfirmed IN (0,1)),
+    lost TEXT CHECK (lost IN ('closed','stop-unconfirmed')),
     UNIQUE(assignment,member)
 );
 CREATE INDEX fleet_stop_member ON fleet_stop_branches(member);

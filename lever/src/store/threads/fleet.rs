@@ -41,24 +41,31 @@ impl Store {
                 "WITH RECURSIVE reached(thread) AS (
                     SELECT value FROM json_each(?1)
                     UNION ALL SELECT id FROM threads WHERE ?1 IS NULL
-                 ), owners(thread,member,origin) AS (
-                    SELECT g.parent_thread,t.id,g.within_task FROM fleet_outbox f
+                 ), latest(thread,assignment,parent,seq) AS NOT MATERIALIZED (
+                    SELECT t.child_thread,t.id,g.parent_thread,g.seq FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                     WHERE t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=t.child_thread)
+                       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                 ), owners(thread,member,origin,closed_group) AS (
+                    SELECT g.parent_thread,t.id,g.within_task,CASE WHEN t.ended_at IS NOT NULL THEN g.seq END FROM fleet_outbox f
                       JOIN tasks t ON t.id=f.task JOIN task_groups g ON g.id=t.group_id
                      WHERE g.parent_thread IN reached AND NOT (f.summary->>'$.independent')
                        AND ((t.ended_at IS NULL AND t.stop_scope IS NOT NULL) OR f.summary->>'$.state'='outcome-unknown')
                     UNION
-                    SELECT s.parent,o.member,o.origin FROM owners o JOIN thread_sides s ON s.child=o.thread
+                    SELECT s.parent,o.member,o.origin,o.closed_group FROM owners o JOIN thread_sides s ON s.child=o.thread
                      WHERE NOT s.independent AND s.parent IN reached
                     UNION
-                    SELECT g.parent_thread,o.member,o.origin FROM owners o JOIN tasks t ON t.child_thread=o.thread
-                      JOIN task_groups g ON g.id=t.group_id
-                     WHERE g.parent_thread IN reached AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=o.thread)
-                       AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=o.thread)
+                    SELECT l.parent,o.member,o.origin,o.closed_group FROM owners o JOIN latest l ON l.thread=o.thread
+                     WHERE l.parent IN reached AND (o.closed_group IS NULL OR l.seq<o.closed_group)
+                 ), links(assignment,member) AS (
+                    SELECT l.assignment,o.member FROM owners o JOIN latest l ON l.thread=o.thread
+                     WHERE l.assignment IS NOT o.origin AND (o.closed_group IS NULL OR l.seq<o.closed_group)
+                    UNION
+                    SELECT a.id,l.member FROM links l JOIN tasks t ON t.id=l.assignment
+                      JOIN task_groups g ON g.id=t.group_id JOIN tasks a ON a.id=g.within_task
+                     WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=a.child_thread)
                  )
                  INSERT INTO fleet_stop_branches(assignment,member)
-                 SELECT t.id,o.member FROM owners o JOIN tasks t ON t.child_thread=o.thread
-                  WHERE t.id IS NOT o.origin AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=o.thread)
-                    AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=o.thread)
+                 SELECT assignment,member FROM links WHERE true
                  ON CONFLICT DO NOTHING",
                 [reached],
             )
@@ -83,12 +90,13 @@ impl Store {
                       JOIN task_groups g ON g.id=t.group_id
                      WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
                  )
-                 INSERT INTO fleet_stop_branches(assignment,member,unconfirmed)
-                 SELECT t.id,a.member,1 FROM above a JOIN tasks t ON t.id=a.assignment
+                 INSERT INTO fleet_stop_branches(assignment,member,lost)
+                 SELECT t.id,a.member,CASE WHEN a.requested OR t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed'
+                                           THEN 'stop-unconfirmed' ELSE 'closed' END
+                   FROM above a JOIN tasks t ON t.id=a.assignment
                    JOIN task_groups g ON g.id=t.group_id
-                  WHERE (a.requested OR t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed')
-                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-                 ON CONFLICT(assignment,member) DO UPDATE SET unconfirmed=1",
+                  WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                 ON CONFLICT(assignment,member) DO UPDATE SET lost='stop-unconfirmed'",
                 [thread],
             )
             .map(drop)

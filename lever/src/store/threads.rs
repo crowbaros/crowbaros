@@ -279,7 +279,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         ), members(id) AS (
                             SELECT id FROM below WHERE id<>t.id
                             UNION
-                            SELECT p.member FROM below w CROSS JOIN fleet_stop_branches p ON p.assignment=w.id
+                            SELECT p.member FROM fleet_stop_branches p WHERE p.assignment=t.id
                         ), paired_stops AS (
                             SELECT o.parent_thread,b.ended_at,f.summary->>'$.state' AS state
                               FROM members w CROSS JOIN fleet_outbox f ON f.task=w.id
@@ -295,7 +295,9 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                                                FROM paired_stops WHERE ended_at IS NULL),
                             'stop_revision',(SELECT count(*) FROM fleet_stop_branches p WHERE p.assignment=t.id),
                             'stop_unconfirmed',EXISTS (SELECT 1 FROM paired_stops WHERE state='outcome-unknown')
-                               OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id AND p.unconfirmed),
+                               OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id
+                                   AND (p.lost='stop-unconfirmed' OR p.lost='closed' AND
+                                       (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed'))),
                             'working',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
                                        WHERE t.ended_at IS NULL AND b.id<>t.id AND b.state='working'),
                             'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
@@ -729,8 +731,21 @@ impl Store {
         turn: Option<u64>,
         returns_from: Option<u64>,
     ) -> Result<Vec<(String, String)>, String> {
-        let reached = thread.map(|parent| self.attached_children(parent, turn)).transpose()?;
+        let mut reached = thread.map(|parent| self.attached_children(parent, turn)).transpose()?;
         let turn = turn.map(|n| n as i64);
+        if let (Some(parent), Some(branch)) = (thread, &mut reached)
+            && self
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM tasks WHERE child_thread=?1 AND ended_at IS NULL
+                                AND (?2 IS NULL OR child_turn<=?2))",
+                    params![parent, turn],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|e| format!("could not read the open assignment: {e}"))?
+        {
+            branch.push(parent.to_owned());
+        }
         self.conn
             .execute(
                 &format!(
