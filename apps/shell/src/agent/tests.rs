@@ -7007,37 +7007,8 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     );
     assert_eq!(state.begin_answer_question("r-q", &BTreeMap::new()), None);
     let mut responses = BTreeMap::new();
-    responses.insert("q-1".into(), "option-1".into());
+    responses.insert("q-1".into(), "PostgreSQL".into());
     assert_eq!(state.begin_answer_question("r-q", &responses).as_deref(), Some("t-q"));
-    let record = |state: &AgentState| {
-        let turn = &state.turns()[0];
-        turn.requests[0].question_record(&request_view(&turn.state, &turn.requests[0]))
-    };
-    let sending = record(&state).unwrap();
-    assert_eq!(
-        sending.questions[0].outcome,
-        Some(QuestionOutcome::Sending("PostgreSQL".into()))
-    );
-    assert_eq!(
-        sending.questions[0].spoken(),
-        "Question: Which database? Sending: PostgreSQL"
-    );
-    assert_eq!(sending.kept, None);
-
-    state.apply(
-        AgentEvent::Error {
-            code: "invalid-answer".into(),
-            message: "Provide an answer for each question ID.".into(),
-            request: None,
-        },
-        true,
-    );
-    let request = &state.turns()[0].requests[0];
-    assert_eq!(
-        (request.sending.as_deref(), request.questions[0].answer.as_deref()),
-        (None, None)
-    );
-    assert_eq!(record(&state), None);
 }
 
 fn asked(questions: &[(&str, bool, &[&str], Option<&str>)]) -> Request {
@@ -7069,7 +7040,7 @@ fn asked(questions: &[(&str, bool, &[&str], Option<&str>)]) -> Request {
 
 #[test]
 fn a_settled_question_pairs_each_question_with_what_became_of_it() {
-    use QuestionOutcome::{Answer, Sending, Skipped, Withdrawn};
+    use QuestionOutcome::{Answer, Skipped, Withdrawn};
     let outcomes = |request: &Request, turn: TurnState| {
         request.question_record(&request_view(&turn, request)).map(|record| {
             let each = record.questions.into_iter().map(|q| q.outcome).collect::<Vec<_>>();
@@ -7094,7 +7065,7 @@ fn a_settled_question_pairs_each_question_with_what_became_of_it() {
         question.answer = None;
     }
     let kept = request.answer.clone().map(Answer);
-    assert_eq!(outcomes(&request, TurnState::Done), Some((vec![None; 3], kept)));
+    assert_eq!(outcomes(&request, TurnState::Done), Some((vec![None; 3], kept.clone())));
 
     let mut one = asked(&several[..1]);
     one.questions[0].answer = None;
@@ -7105,11 +7076,28 @@ fn a_settled_question_pairs_each_question_with_what_became_of_it() {
         Some((vec![Some(Answer("SQLite".into()))], None))
     );
 
+    request.questions[0].answer = Some("SQLite".into());
+    let partly = vec![Some(Answer("SQLite".into())), None, None];
+    assert_eq!(outcomes(&request, TurnState::Done), Some((partly, kept)));
+    request.questions[0].answer = None;
+
     request.answer = Some("no".into());
     assert_eq!(
         outcomes(&request, TurnState::Done),
         Some((vec![Some(Skipped); 3], None))
     );
+
+    for typed in ["no", "never"] {
+        let mut one = asked(&several[2..]);
+        one.state = RequestState::Answered;
+        one.answer = Some(typed.into());
+        one.questions[0].answer = Some(typed.into());
+        assert!(!one.declined(), "{typed}");
+        assert_eq!(
+            outcomes(&one, TurnState::Done),
+            Some((vec![Some(Answer(typed.into()))], None))
+        );
+    }
 
     request.state = RequestState::Withdrawn;
     assert_eq!(
@@ -7126,29 +7114,7 @@ fn a_settled_question_pairs_each_question_with_what_became_of_it() {
         Some((vec![Some(Withdrawn); 3], None))
     );
     waiting.sending = Some("no".into());
-    assert_eq!(
-        outcomes(&waiting, TurnState::Working),
-        Some((vec![None; 3], Some(Sending("Skip".into()))))
-    );
-}
-
-#[test]
-fn an_answer_being_sent_is_named_by_the_options_chosen_or_as_typed() {
-    let request = asked(&[
-        ("Which store?", false, &["SQLite", "In-memory"], None),
-        ("Which checks?", true, &["Clippy", "Tests"], None),
-    ]);
-    let (store, checks) = (&request.questions[0], &request.questions[1]);
-    for (question, given, name) in [
-        (store, "option-0", "SQLite"),
-        (store, " SQLite ", "SQLite"),
-        (store, "A file, on disk", "A file, on disk"),
-        (checks, "option-0, option-1", "Clippy, Tests"),
-        (checks, "Tests,Clippy", "Tests, Clippy"),
-        (checks, "Clippy, and whatever is quick", "Clippy, and whatever is quick"),
-    ] {
-        assert_eq!(question_answer_name(question, given), name, "{given}");
-    }
+    assert_eq!(outcomes(&waiting, TurnState::Working), None);
 }
 
 fn field(label: &str, lines: &[&str]) -> ActionField {

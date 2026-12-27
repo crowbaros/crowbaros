@@ -577,6 +577,42 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
             "{saved}"
         );
     }
+
+    let (_, turn4) = send_to(&mut person, Some(&thread), None, "multi_q", &workdir);
+    let req4 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    common::refuse_writes(&db, "UPDATE OF state ON requests");
+    write_frame(
+        &mut person,
+        &json!({
+            "op": "answer",
+            "thread": thread,
+            "request": req4["request"],
+            "answer": "reply",
+            "responses": { "q-1": "Go", "q-2": "Miri" }
+        }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let done4 = answered(&turn_events(&mut person, &thread, turn4), &req4["request"]);
+    assert_eq!(done4["questions"][0]["answer"], "Go", "{done4}");
+    assert_eq!(done4["questions"][1]["answer"], "Miri", "{done4}");
+    let shown = resume(&mut person, &thread);
+    assert_eq!(
+        shown["turns"][3]["requests"][0]["questions"], done4["questions"],
+        "{shown}"
+    );
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    common::wait_until("the answers to be saved", || {
+        let kept: String = db
+            .query_row(
+                "SELECT questions FROM requests WHERE id = ?1 AND state = 'answered'",
+                [req4["request"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap_or_default();
+        serde_json::from_str::<Value>(&kept).is_ok_and(|kept| kept == done4["questions"])
+    });
 }
 
 #[test]

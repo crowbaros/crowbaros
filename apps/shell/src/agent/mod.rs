@@ -34,7 +34,7 @@ pub(crate) use types::{
     RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState, Thought, ThreadMoveWire, TimelineItem,
     Turn, TurnState, WorkEntry, act_display_status, brief_start, compaction_state_for_turn, compaction_state_label,
     format_act_detail, format_elapsed, format_finished_time, format_share_audit_line, format_shares_summary,
-    fullscreen_mark_overlay_output, mode_name, providers, question_answer_name, request_detail_lines, request_view,
+    fullscreen_mark_overlay_output, mode_name, providers, request_detail_lines, request_view,
     share_request_view, single_line_excerpt, unix_now,
 };
 pub(crate) use view::AgentViewSnapshot;

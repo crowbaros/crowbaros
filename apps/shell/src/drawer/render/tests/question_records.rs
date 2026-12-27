@@ -181,7 +181,16 @@ fn a_long_question_and_answer_wrap_inside_their_column_at_every_width_and_text_s
                 }
             }
             let mut wrapped = 0;
-            for scope in ["r-long:0", "r-word:0", "r-sub:0", "r-kept:0", "r-kept:1", "r-kept:kept"] {
+            let scopes = [
+                "r-long:0",
+                "r-word:0",
+                "r-sub:0",
+                "pane:r-sub:0",
+                "r-kept:0",
+                "r-kept:1",
+                "r-kept:kept",
+            ];
+            for scope in scopes {
                 for (words, bounds) in segments(&view, win, &format!("answered-question:{scope}")) {
                     assert_in_a_column(&words, bounds, &columns, &place);
                     if words.len() > 100 {
@@ -265,6 +274,12 @@ fn a_record_kept_before_each_question_had_an_answer_shows_its_questions_and_that
                 Some(kept)
             ),
             question("r-one", &[("Which queue?", None)], "answered", Some("The slow one")),
+            question(
+                "r-part",
+                &[("Which fruit?", Some("Pear")), ("Which colour?", None)],
+                "answered",
+                Some("Fruit: Pear; Colour: Blue")
+            ),
         ]),
     );
     let said = said(win);
@@ -273,6 +288,9 @@ fn a_record_kept_before_each_question_had_an_answer_shows_its_questions_and_that
         "Question: Which checks?",
         "Answer: Storage: SQLite; Checks: Clippy, Tests",
         "Question: Which queue? Answer: The slow one",
+        "Question: Which fruit? Answer: Pear",
+        "Question: Which colour?",
+        "Answer: Fruit: Pear; Colour: Blue",
     ] {
         assert!(said.iter().any(|found| found == label), "{label} in {said:?}");
     }
@@ -351,6 +369,71 @@ fn a_skipped_or_withdrawn_question_says_so_and_a_subagents_names_the_subagent(cx
 }
 
 #[gpui::test]
+fn an_answer_of_no_or_never_reads_as_the_answer_and_a_skipped_question_as_skipped(cx: &mut TestAppContext) {
+    let (view, win) = open(cx, 420., 13);
+    resume(
+        &view,
+        win,
+        json!([
+            answered("r-no", "Should jobs retry?", "no"),
+            answered("r-never", "When should it retry?", "never"),
+            question("r-skip", &[("Keep finished jobs?", None)], "answered", Some("no")),
+        ]),
+    );
+    let said = said(win);
+    for label in [
+        "Question: Should jobs retry? Answer: no",
+        "Question: When should it retry? Answer: never",
+        "Question: Keep finished jobs? Skipped",
+    ] {
+        assert!(said.iter().any(|found| found == label), "{label} in {said:?}");
+    }
+}
+
+#[gpui::test]
+fn a_subagents_long_answer_beside_its_pane_has_its_own_words_and_toggle_in_each(cx: &mut TestAppContext) {
+    let (view, win) = open(cx, 1900., 13);
+    let whole = long_answer().repeat(3);
+    resume(
+        &view,
+        win,
+        json!([of_helper(answered("r-sub", "What about the lock?", whole.trim()))]),
+    );
+    click_drawer_control(&view, win, "subagent:helper");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    for scope in ["answered-question:r-sub:0", "answered-question:pane:r-sub:0"] {
+        let words = segments(&view, win, scope);
+        assert_eq!(words.len(), 2, "{scope}: {words:?}");
+    }
+    let toggles = |win: &mut VisualTestContext| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let mut toggles = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button && node.label() == Some("Show all of it"))
+            .map(|(id, node)| (node.bounds().map(|rect| rect.x0 as i64), *id == tree.focus))
+            .collect::<Vec<_>>();
+        toggles.sort();
+        toggles
+    };
+    assert_eq!(toggles(win).len(), 2);
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    let mut reached = std::collections::BTreeSet::new();
+    for _ in 0..80 {
+        win.simulate_keystrokes("tab");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        reached.extend(toggles(win).iter().position(|(_, focused)| *focused));
+    }
+    assert_eq!(
+        reached.into_iter().collect::<Vec<_>>(),
+        [0, 1],
+        "Tab reaches each toggle"
+    );
+}
+
+#[gpui::test]
 fn eight_questions_answered_in_a_row_read_as_one_short_group(cx: &mut TestAppContext) {
     let (view, win) = open(cx, 420., 13);
     let requests = (1..=8)
@@ -417,6 +500,7 @@ fn a_very_long_answer_shows_its_first_lines_until_all_of_it_is_asked_for_by_keyb
         win,
         json!([
             answered("r-short", "Which store?", "SQLite"),
+            answered("r-lines", "Any notes?", "Keep a week.\r\nThen delete."),
             answered("r-long", "What about the lock?", whole)
         ]),
     );

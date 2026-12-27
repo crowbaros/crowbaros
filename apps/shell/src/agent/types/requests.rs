@@ -98,7 +98,9 @@ impl Request {
     }
 
     pub(crate) fn declined(&self) -> bool {
-        self.state == RequestState::Answered && matches!(self.answer.as_deref(), Some("no" | "never"))
+        self.state == RequestState::Answered
+            && matches!(self.answer.as_deref(), Some("no" | "never"))
+            && self.questions.iter().all(|q| q.answer.is_none())
     }
 
     /// The name of the answer given, from the answers the request offered.
@@ -133,16 +135,6 @@ impl Request {
         answer_label(answer).to_string()
     }
 
-    /// Takes back an answer Lever did not take, with what it showed for each question.
-    pub(crate) fn stop_sending(&mut self) {
-        self.sending = None;
-        if self.state == RequestState::Waiting {
-            for question in &mut self.questions {
-                question.answer = None;
-            }
-        }
-    }
-
     /// How a question request reads once the person no longer answers it, or
     /// `None` for another kind of request and for one that still waits.
     pub(crate) fn question_record(&self, view: &RequestView) -> Option<QuestionRecord> {
@@ -150,24 +142,23 @@ impl Request {
             return None;
         }
         let all = |outcome: QuestionOutcome| (vec![Some(outcome); self.questions.len()], None);
-        let own = |kept: QuestionOutcome, each: fn(String) -> QuestionOutcome| {
-            let given = self
-                .questions
-                .iter()
-                .map(|q| q.answer.as_deref().map(str::trim).filter(|a| !a.is_empty()))
-                .collect::<Vec<_>>();
-            if given.iter().any(Option::is_some) {
-                (given.into_iter().map(|a| a.map(|a| each(a.to_owned()))).collect(), None)
-            } else {
-                (vec![None; self.questions.len()], Some(kept))
-            }
-        };
         let (mut outcomes, mut kept) = match view {
-            RequestView::Waiting => return None,
+            RequestView::Waiting | RequestView::Sending(_) => return None,
             RequestView::Withdrawn => all(QuestionOutcome::Withdrawn),
             RequestView::Answered(_) if self.declined() => all(QuestionOutcome::Skipped),
-            RequestView::Answered(name) => own(QuestionOutcome::Answer(name.clone()), QuestionOutcome::Answer),
-            RequestView::Sending(name) => own(QuestionOutcome::Sending(name.clone()), QuestionOutcome::Sending),
+            RequestView::Answered(name) => {
+                let own = self
+                    .questions
+                    .iter()
+                    .map(|q| q.answer.as_deref().map(str::trim).filter(|a| !a.is_empty()))
+                    .map(|a| a.map(|a| QuestionOutcome::Answer(a.to_owned())))
+                    .collect::<Vec<_>>();
+                let kept = own
+                    .iter()
+                    .any(Option::is_none)
+                    .then(|| QuestionOutcome::Answer(name.clone()));
+                (own, kept)
+            }
         };
         if let [only] = outcomes.as_mut_slice() {
             *only = only.take().or_else(|| kept.take());
@@ -192,8 +183,6 @@ impl Request {
 pub(crate) enum QuestionOutcome {
     /// What the person answered.
     Answer(String),
-    /// What the person answered, which Lever has yet to take.
-    Sending(String),
     Skipped,
     Withdrawn,
 }
@@ -207,7 +196,6 @@ impl QuestionOutcome {
     pub(crate) fn text(&self) -> String {
         match self {
             Self::Answer(answer) => answer.clone(),
-            Self::Sending(answer) => format!("Sending: {answer}…"),
             Self::Skipped => "Skipped".into(),
             Self::Withdrawn => "Withdrawn".into(),
         }
@@ -216,7 +204,6 @@ impl QuestionOutcome {
     fn spoken(&self) -> String {
         match self {
             Self::Answer(answer) => format!("Answer: {answer}"),
-            Self::Sending(answer) => format!("Sending: {answer}"),
             Self::Skipped => "Skipped".into(),
             Self::Withdrawn => "Withdrawn".into(),
         }
@@ -253,31 +240,6 @@ impl QuestionRecord {
     pub(crate) fn kept_spoken(&self) -> Option<String> {
         self.kept.as_ref().map(QuestionOutcome::spoken)
     }
-}
-
-/// The words for what the person gave one question: the names of the options
-/// chosen, or the text as typed.
-pub(crate) fn question_answer_name(question: &RequestQuestion, given: &str) -> String {
-    let given = given.trim();
-    let name = |part: &str| {
-        question
-            .options
-            .iter()
-            .find(|option| option.id == part || option.label == part)
-            .map(|option| option.label.clone())
-    };
-    if let Some(found) = question.options.iter().find(|option| option.id == given) {
-        return found.label.clone();
-    }
-    if question.multi_select {
-        let parts = given.split(',').map(str::trim).filter(|part| !part.is_empty());
-        if let Some(names) = parts.map(name).collect::<Option<Vec<_>>>()
-            && !names.is_empty()
-        {
-            return names.join(", ");
-        }
-    }
-    given.to_owned()
 }
 
 /// How the drawer shows a request in its turn.

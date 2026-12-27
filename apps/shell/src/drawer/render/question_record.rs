@@ -84,10 +84,10 @@ struct Words<'a, 'sel> {
 
 impl Words<'_, '_> {
     fn shown(&mut self, scope: &str, text: &str) -> AnyElement {
-        let text = text.trim();
-        let first = agent::format_act_detail(text);
+        let text = text.trim().replace("\r\n", "\n");
+        let first = agent::format_act_detail(&text);
         self.long |= first != text;
-        let shown = if self.whole { text.to_owned() } else { first };
+        let shown = if self.whole { text } else { first };
         self.sel.selectable_plain(scope, shown, "\n")
     }
 
@@ -121,7 +121,12 @@ impl AgentSurface {
             long: false,
             sel: place.sel,
         };
-        let name = |part: &str| format!("answered-question:{}:{part}", request.id);
+        let (pane, scope) = if place.names_subagent {
+            ("thread", "answered-question")
+        } else {
+            ("pane", "answered-question:pane")
+        };
+        let name = |part: &str| format!("{scope}:{}:{part}", request.id);
         let mut col = div()
             .w_full()
             .min_w_0()
@@ -188,7 +193,7 @@ impl AgentSurface {
             col = col.child(
                 div()
                     .flex()
-                    .child(self.whole_toggle(toggle, place.scroll, p, window, cx)),
+                    .child(window.with_id(pane, |window| self.whole_toggle(toggle, place.scroll, p, window, cx))),
             );
         }
         Some(col)
