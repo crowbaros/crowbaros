@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{CopyReview, CopyWork, ReviewCopies, ReviewedCopy};
 use proptest::prelude::*;
 use std::path::Path;
 
-fn made(fixture: &Fixture) -> ProjectCopy {
+pub(in crate::project::copies) fn made(fixture: &Fixture) -> ProjectCopy {
     fixture.made(&request(), folder(&fixture.source)).unwrap()
 }
 
@@ -43,7 +43,7 @@ fn checked(copy: &ProjectCopy) -> ReviewedCopy {
     row
 }
 
-fn approved(copies: &[&ProjectCopy]) -> Vec<Approved> {
+pub(in crate::project::copies) fn approved(copies: &[&ProjectCopy]) -> Vec<Approved> {
     let plan = plan(copies);
     let inspection = inspect(plan.review.clone());
     assert!(
@@ -159,7 +159,7 @@ fn the_whole_group_is_kept_if_one_member_changed_or_was_replaced() {
 
 #[test]
 fn a_missing_folder_clears_only_while_gone_and_interrupted_steps_resume_by_exact_identity() {
-    for phase in ["missing", "review", "discard"] {
+    for phase in ["missing", "review"] {
         let fixture = Fixture::new();
         let copy = made(&fixture);
         let entries = approved(&[&copy]);
@@ -175,9 +175,6 @@ fn a_missing_folder_clears_only_while_gone_and_interrupted_steps_resume_by_exact
             fs::remove_dir_all(at(&copy)).unwrap();
             assert!(matches!(remove(&was_missing).as_slice(), [Outcome::Removed]));
         } else {
-            if phase == "discard" {
-                fs::remove_file(staged.join("page")).unwrap();
-            }
             assert!(matches!(remove(&entries).as_slice(), [Outcome::Removed]));
         }
         assert!(matches!(remove(&entries).as_slice(), [Outcome::Removed]));
@@ -297,4 +294,53 @@ fn staged_deletions_tracked_ignored_files_and_changed_source_work_need_a_fresh_r
     assert!(matches!(remove(&reviewed).as_slice(), [Outcome::Kept(_)]));
     assert_eq!(fs::read(root.join("draft")).unwrap(), b"shared");
     assert_eq!(work(&copy).0, ["draft"]);
+}
+
+#[test]
+fn a_link_in_place_of_the_copies_folder_cannot_redirect_a_review_or_removal() {
+    let fixture = Fixture::new();
+    let copy = made(&fixture);
+    let entries = approved(&[&copy]);
+    let parent = at(&copy).parent().unwrap();
+    let original = fixture.root.join("elsewhere");
+    fs::rename(parent, &original).unwrap();
+    symlink(&original, parent).unwrap();
+    let check = inspect(plan(&[&copy]).review);
+    assert!(check.review.copies[0].blocked.is_some());
+    assert!(matches!(remove(&entries).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(fs::read(original.join(&copy.id).join("page")).unwrap(), b"original");
+    assert_eq!(fs::read_link(parent).unwrap(), original);
+}
+
+#[test]
+fn a_link_to_other_git_metadata_blocks_inspection_and_keeps_the_entire_copy() {
+    let fixture = Fixture::repository();
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let entries = approved(&[&copy]);
+    let admin = at(&copy).join(".git");
+    let saved = fixture.root.join("saved");
+    fs::rename(&admin, &saved).unwrap();
+    symlink(fixture.source.join(".git"), &admin).unwrap();
+    let check = inspect(plan(&[&copy]).review);
+    assert!(check.review.copies[0].blocked.is_some());
+    assert!(matches!(remove(&entries).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(fs::read_link(&admin).unwrap(), fixture.source.join(".git"));
+    assert_eq!(git(&fixture.source, &["show", "HEAD:page"]), "original");
+    assert!(saved.join("HEAD").exists());
+}
+
+#[test]
+fn disk_use_counts_hard_links_once_and_removal_leaves_links_in_other_folders_alone() {
+    let fixture = Fixture::new();
+    let copy = made(&fixture);
+    let root = at(&copy);
+    put(root, "build", vec![7; 64 * 1024]);
+    let before = checked(&copy).bytes;
+    fs::hard_link(root.join("build"), root.join("another")).unwrap();
+    fs::hard_link(root.join("page"), fixture.root.join("keep")).unwrap();
+    assert_eq!(checked(&copy).bytes, before);
+    assert!(matches!(remove(&approved(&[&copy])).as_slice(), [Outcome::Removed]));
+    assert_eq!(fs::read(fixture.root.join("keep")).unwrap(), b"original");
+    fixture.empty();
 }

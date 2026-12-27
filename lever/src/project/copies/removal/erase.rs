@@ -1,6 +1,8 @@
 use super::inspect::{DEPTH, measure};
+use super::inventory::{Inventory, Saved};
 use super::{
-    Approved, CHANGED, DIRECTORY, File, Path, ProjectCopy, ProjectError, Result, failure, parent, root, under,
+    Approved, CHANGED, DIRECTORY, File, Path, ProjectCopy, ProjectError, Removal, Result, failure, identity, parent,
+    root, under,
 };
 use rustix::fs::{AtFlags, Dir, FileType, RenameFlags, renameat_with, statat, unlinkat};
 use std::ffi::OsStr;
@@ -19,6 +21,7 @@ pub(crate) enum Outcome {
 struct Staged<'a> {
     parent: File,
     copy: &'a ProjectCopy,
+    removal: &'a Removal,
     name: String,
     erasing: bool,
 }
@@ -29,8 +32,8 @@ fn rename(parent: &File, from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
-fn empty(dir: &File, depth: usize) -> Result<()> {
-    if depth > DEPTH {
+fn empty(dir: &File, at: &Path, saved: &Saved) -> Result<()> {
+    if at.components().count() > DEPTH {
         return Err(failure(INTERRUPTED));
     }
     for entry in Dir::read_from(dir)? {
@@ -39,6 +42,7 @@ fn empty(dir: &File, depth: usize) -> Result<()> {
         if name == "." || name == ".." {
             continue;
         }
+        let path = at.join(name);
         let before = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let flags = if FileType::from_raw_mode(before.st_mode) == FileType::Directory {
             let child = under(dir, Path::new(name), DIRECTORY)?;
@@ -46,14 +50,19 @@ fn empty(dir: &File, depth: usize) -> Result<()> {
             if before.st_ino != meta.ino() || before.st_dev != meta.dev() {
                 return Err(failure(CHANGED));
             }
-            empty(&child, depth + 1)?;
+            saved.check(&path, &before, Some(&identity(&child)?))?;
+            empty(&child, &path, saved)?;
             AtFlags::REMOVEDIR
         } else {
+            saved.check(&path, &before, None)?;
             AtFlags::empty()
         };
         let now = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if now.st_ino != before.st_ino || now.st_dev != before.st_dev || now.st_mode != before.st_mode {
             return Err(failure(CHANGED));
+        }
+        if flags.is_empty() {
+            saved.check(&path, &now, None)?;
         }
         unlinkat(dir, name, flags)?;
     }
@@ -73,6 +82,7 @@ impl<'a> Staged<'a> {
             return Ok(Some(Self {
                 parent,
                 copy,
+                removal,
                 name: erasing,
                 erasing: true,
             }));
@@ -84,6 +94,9 @@ impl<'a> Staged<'a> {
                 if root(&parent, &format!(".preparing-{}", copy.id), copy)?.is_some() {
                     return Err(failure(CHANGED));
                 }
+                if let Some(saved) = Saved::read(&parent, removal)? {
+                    saved.clear(&parent, removal)?;
+                }
                 return Ok(None);
             }
             if removal.seal == "missing" {
@@ -94,6 +107,7 @@ impl<'a> Staged<'a> {
         Ok(Some(Self {
             parent,
             copy,
+            removal,
             name,
             erasing: false,
         }))
@@ -103,14 +117,17 @@ impl<'a> Staged<'a> {
         root(&self.parent, &self.name, self.copy)?.ok_or_else(|| failure(CHANGED))
     }
 
-    fn check(&self, seal: &str) -> Result<()> {
+    fn check(&self) -> Result<()> {
         if !self.erasing {
             self.parent.sync_all()?;
             let path = Path::new(&self.copy.working.path).with_file_name(&self.name);
             let until = Instant::now() + super::super::TIME_LIMIT;
-            if measure(self.copy, &self.directory()?, &path, until)?.seal != seal {
+            let inventory = Inventory::prepare(&self.parent)?;
+            let measured = measure(self.copy, &self.directory()?, &path, until, inventory)?;
+            if measured.seal != self.removal.seal {
                 return Err(failure(CHANGED));
             }
+            measured.inventory.save(&self.parent, self.removal)?;
         }
         Ok(())
     }
@@ -120,35 +137,39 @@ impl<'a> Staged<'a> {
             return Err(failure(INTERRUPTED));
         }
         self.directory()?;
-        rename(&self.parent, &self.name, &self.copy.id)
+        rename(&self.parent, &self.name, &self.copy.id)?;
+        if let Ok(Some(saved)) = Saved::read(&self.parent, self.removal) {
+            saved.clear(&self.parent, self.removal)?;
+        }
+        Ok(())
     }
 
-    fn erase(self, nonce: &str) -> Result<()> {
-        let name = format!(".discard-{nonce}");
+    fn erase(self) -> Result<()> {
+        let saved = Saved::read(&self.parent, self.removal)?.ok_or_else(|| failure(CHANGED))?;
+        let name = format!(".discard-{}", self.removal.nonce);
         if !self.erasing {
             self.directory()?;
             rename(&self.parent, &self.name, &name)?;
         }
         let dir = root(&self.parent, &name, self.copy)?.ok_or_else(|| failure(CHANGED))?;
-        empty(&dir, 0)?;
+        empty(&dir, Path::new(""), &saved)?;
         root(&self.parent, &name, self.copy)?.ok_or_else(|| failure(CHANGED))?;
         unlinkat(&self.parent, name.as_str(), AtFlags::REMOVEDIR)?;
         self.parent.sync_all()?;
-        Ok(())
+        saved.clear(&self.parent, self.removal)
     }
 }
 
 pub(crate) fn remove(approved: &[Approved]) -> Vec<Outcome> {
     let staged: Vec<_> = approved.iter().map(Staged::open).collect();
-    let checked = staged.iter().zip(approved).try_for_each(|(step, item)| match step {
-        Ok(Some(folder)) => folder.check(&item.removal.seal),
+    let checked = staged.iter().try_for_each(|step| match step {
+        Ok(Some(folder)) => folder.check(),
         Ok(None) => Ok(()),
         Err(error) => Err(error.clone()),
     });
     staged
         .into_iter()
-        .zip(approved)
-        .map(|(step, item)| {
+        .map(|step| {
             if let Err(error) = &checked
                 && !matches!(&step, Ok(Some(folder)) if folder.erasing)
             {
@@ -162,7 +183,7 @@ pub(crate) fn remove(approved: &[Approved]) -> Vec<Outcome> {
             }
             match step {
                 Ok(None) => Outcome::Removed,
-                Ok(Some(folder)) => match folder.erase(&item.removal.nonce) {
+                Ok(Some(folder)) => match folder.erase() {
                     Ok(()) => Outcome::Removed,
                     Err(_) => Outcome::Interrupted,
                 },
@@ -170,4 +191,78 @@ pub(crate) fn remove(approved: &[Approved]) -> Vec<Outcome> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::copies::tests::Fixture;
+    use crate::project::copies::tests::removal::{approved, made};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    fn interrupted() -> (Fixture, Vec<Approved>, PathBuf) {
+        let fixture = Fixture::repository();
+        let copy = made(&fixture);
+        let path = Path::new(&copy.working.path);
+        fs::create_dir(path.join("out")).unwrap();
+        fs::write(path.join("out/file"), "contents").unwrap();
+        let entries = approved(&[&copy]);
+        let item = &entries[0];
+        let staged = Staged::open(item).unwrap().unwrap();
+        staged.check().unwrap();
+        let name = format!(".discard-{}", item.removal.nonce);
+        rename(&staged.parent, &staged.name, &name).unwrap();
+        let hidden = path.with_file_name(name);
+        fs::remove_file(hidden.join("page")).unwrap();
+        (fixture, entries, hidden)
+    }
+
+    #[test]
+    fn a_restart_removes_the_remaining_approved_entries_and_their_inventory() {
+        let (_fixture, entries, hidden) = interrupted();
+        assert!(matches!(remove(&entries).as_slice(), [Outcome::Removed]));
+        assert_eq!(fs::read_dir(hidden.parent().unwrap()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_restart_never_deletes_a_late_file_replaced_subtree_or_link() {
+        for change in ["new", "edit", "directory", "link", "missing", "corrupt", "inventory"] {
+            let (_fixture, entries, hidden) = interrupted();
+            let saved = hidden.with_file_name("safe");
+            let out = hidden.join("out");
+            let file = out.join("file");
+            let preserved = match change {
+                "new" => out.join("later"),
+                "edit" => file.clone(),
+                "directory" => {
+                    fs::rename(&out, &saved).unwrap();
+                    fs::create_dir(&out).unwrap();
+                    file.clone()
+                }
+                "link" => {
+                    fs::rename(&out, &saved).unwrap();
+                    symlink(&saved, &out).unwrap();
+                    saved.join("file")
+                }
+                _ => {
+                    let inventory = hidden.with_file_name(format!(".approved-{}", entries[0].removal.nonce));
+                    fs::rename(&inventory, &saved).unwrap();
+                    match change {
+                        "inventory" => symlink(&file, &inventory).unwrap(),
+                        "missing" => (),
+                        _ => fs::write(&inventory, [1; 32]).unwrap(),
+                    }
+                    file.clone()
+                }
+            };
+            fs::write(&preserved, "new work").unwrap();
+            assert!(
+                matches!(remove(&entries).as_slice(), [Outcome::Interrupted]),
+                "{change}"
+            );
+            assert_eq!(fs::read(&preserved).unwrap(), b"new work", "{change}");
+        }
+    }
 }

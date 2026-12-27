@@ -1,5 +1,6 @@
 mod erase;
 mod inspect;
+mod inventory;
 
 use super::stage::{self, DIRECTORY};
 use super::{File, Path, ProjectCopy, ProjectError, Result, failure, identity};
@@ -133,7 +134,13 @@ fn measure(row: &mut ReviewedCopy, until: Instant) -> Result<String> {
         row.work = CopyWork::Missing;
         return Ok("missing".into());
     };
-    let measured = inspect::measure(copy, &dir, Path::new(&copy.working.path), until)?;
+    let measured = inspect::measure(
+        copy,
+        &dir,
+        Path::new(&copy.working.path),
+        until,
+        inventory::Inventory::default(),
+    )?;
     row.bytes = Some(measured.bytes);
     row.work = measured.work;
     Ok(measured.seal)

@@ -13,6 +13,7 @@ fn finished() -> (Working, String, String, String) {
     let task = working.text("SELECT id FROM tasks WHERE child_thread=?1", &child);
     let (_, path) = working.copy_of(&child);
     working.done(&child, 1);
+    working.child.clone_from(&child);
     (working, child, task, path)
 }
 
@@ -128,5 +129,16 @@ fn a_second_call_on_the_same_bridge_cannot_replace_a_pending_confirmation() {
     assert_eq!(rejected["ok"], false, "{rejected}");
     assert_eq!(pair.answer(&first, "no")["reply"], "ok");
     assert_eq!(pair.next()["ok"], false);
+    assert!(Path::new(&path).is_dir());
+}
+
+#[test]
+fn an_independent_child_keeps_its_copy_when_the_giver_asks_for_it() {
+    let (mut working, _, task, path) = finished();
+    let promoted = working.promote();
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    let pair = &mut working.pair;
+    let reply = pair.response(&tool(pair, "main", REMOVE, json!({"task":task})));
+    assert_eq!(reply["ok"], false, "{reply}");
     assert!(Path::new(&path).is_dir());
 }

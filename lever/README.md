@@ -9034,8 +9034,12 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   For [removal on request](#review-copies-remove-copies), Lever first records
   the decision and keeps new work out. `copies/.review-<nonce>` holds a copy
   while Lever rechecks the group. Under `copies/.discard-<nonce>` deletion
-  can resume after a restart. Lever checks the recorded folder identity at
-  each step. The record stays to identify the threads that used the copy.
+  can resume after a restart. Before deletion, Lever saves a fingerprint for
+  each approved entry in `copies/.approved-<nonce>`. The intent in the
+  database identifies that inventory by its digest. Lever checks each
+  remaining entry against it and refuses a replacement or a later edit.
+  It clears the inventory when the folder is gone. The database record
+  stays to identify the threads that used the copy.
   The `projects`, `project_folders` and `project_copies` tables in
   the database keep the IDs, choices and folder identities. A thread's
   `copy_id` links it to its working copy. A keyed `launch_requests` row

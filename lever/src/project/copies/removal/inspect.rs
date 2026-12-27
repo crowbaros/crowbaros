@@ -1,5 +1,6 @@
 use super::super::git::{GitWork, Version};
 use super::super::{Ignores, MAX_FILE, stage::pinned, verify};
+use super::inventory::{Inventory, MAX_FILES};
 use super::{CHANGED, CopyWork, DIRECTORY, File, Path, ProjectCopy, Result, UNCHECKED, failure, identity, under};
 use crate::project::entries::unchanged;
 use git2::{ObjectType, Oid};
@@ -14,13 +15,13 @@ use std::time::Instant;
 
 const EXAMPLES: usize = 6;
 const INSPECT: OFlags = OFlags::PATH.union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW);
-const MAX_FILES: usize = 2_000_000;
 pub(super) const DEPTH: usize = 128;
 
 pub(super) struct Measured {
     pub(super) bytes: u64,
     pub(super) work: CopyWork,
     pub(super) seal: String,
+    pub(super) inventory: Inventory,
 }
 
 struct Walk {
@@ -31,6 +32,7 @@ struct Walk {
     edits: u64,
     paths: Vec<String>,
     seal: Sha256,
+    inventory: Inventory,
     ignores: Ignores,
     git: Option<GitWork>,
     source: File,
@@ -158,9 +160,13 @@ impl Walk {
                 if sub.metadata()?.ino() != stat.st_ino {
                     return Err(failure(CHANGED));
                 }
+                self.inventory.add(&path, &stat, Some(&identity(&sub)?))?;
                 self.folder(&sub, &path, ignored)?;
-            } else if !ignored || self.git.as_ref().is_some_and(|git| git.tracked.contains(&path)) {
-                self.check_file(dir, &name, &stat, &path)?;
+            } else {
+                self.inventory.add(&path, &stat, None)?;
+                if !ignored || self.git.as_ref().is_some_and(|git| git.tracked.contains(&path)) {
+                    self.check_file(dir, &name, &stat, &path)?;
+                }
             }
         }
         self.ignores.stack.truncate(level);
@@ -199,12 +205,19 @@ impl Walk {
         Measured {
             bytes: self.bytes,
             work,
-            seal: format!("{:x}", self.seal.finalize()),
+            seal: format!("{:x}.{}", self.seal.finalize(), self.inventory.digest()),
+            inventory: self.inventory,
         }
     }
 }
 
-pub(super) fn measure(copy: &ProjectCopy, dir: &File, working: &Path, until: Instant) -> Result<Measured> {
+pub(super) fn measure(
+    copy: &ProjectCopy,
+    dir: &File,
+    working: &Path,
+    until: Instant,
+    inventory: Inventory,
+) -> Result<Measured> {
     let source = verify(&copy.source)?;
     let mut ignores = Ignores::default();
     let git = copy
@@ -221,6 +234,7 @@ pub(super) fn measure(copy: &ProjectCopy, dir: &File, working: &Path, until: Ins
         edits: 0,
         paths: Vec::new(),
         seal: Sha256::new(),
+        inventory,
         git,
         ignores,
     };
