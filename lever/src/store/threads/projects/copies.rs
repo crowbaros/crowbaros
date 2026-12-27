@@ -776,6 +776,20 @@ impl Store {
                 .is_some_and(|checked| Path::new(&checked.path) == Path::new(cwd)))
     }
 
+    pub(crate) fn copy_threads(&self, copy: &ProjectCopy) -> Result<Vec<CopyUser>, ProjectError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id,title FROM threads WHERE copy_id=?1 OR cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')
+             ORDER BY copy_id IS NULL,archived,id",
+        )?;
+        let rows = stmt.query_map(params![copy.id, copy.working.path], |r| {
+            Ok(CopyUser {
+                thread: r.get(0)?,
+                title: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         if let Some(copy) = self.thread_copy(thread)? {
             return Ok(Some((copy, true)));

@@ -283,12 +283,20 @@ impl Service {
                 let child = choice.continue_child.as_ref().ok_or_else(|| denied(UNVERIFIED))?;
                 let checked = result
                     .task_copy(copy)
-                    .filter(|checked| self.recorded().catalog_folder_matches(child, &checked.folders))
-                    .ok_or_else(|| {
+                    .and_then(|checked| {
+                        self.recorded()
+                            .catalog_folder_matches(child, &checked.folders)
+                            .then_some(checked)
+                            .ok_or(COPY_CHANGED)
+                    })
+                    .map_err(|reason| {
+                        if reason == crate::project::copies::INTERRUPTED_UPDATE {
+                            return denied(reason);
+                        }
                         if choice.workspace.is_some() {
-                            update_refused(COPY_CHANGED)
+                            update_refused(reason)
                         } else {
-                            denied(COPY_CHANGED)
+                            denied(reason)
                         }
                     })?;
                 self.allowed_in(&check.folders, choice, checked)?;
@@ -336,7 +344,7 @@ impl Service {
     ) -> Result<Box<TakenCopy>, Refusal> {
         let checked = result
             .task_copy(copy)
-            .ok_or_else(|| not_made(COPY_CHANGED, why.is_some()))?;
+            .map_err(|reason| not_made(reason, why.is_some()))?;
         self.allowed_in(folders, choice, checked)?;
         Ok(Box::new(TakenCopy {
             copy: copy.clone(),

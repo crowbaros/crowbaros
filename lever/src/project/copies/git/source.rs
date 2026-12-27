@@ -131,11 +131,7 @@ pub(in super::super) fn verify_branch(root: &Path, branch: &str) -> Result<()> {
     match openat(&admin, "lever-update", DIRECTORY, Mode::empty()).map(File::from) {
         Err(Errno::NOENT) => {}
         Ok(folder) if matches!(folder.try_lock(), Err(std::fs::TryLockError::WouldBlock)) => {}
-        _ => {
-            return Err(invalid(
-                "A review update was interrupted. Keep this copy for inspection and start a fresh child in a new copy.",
-            ));
-        }
+        _ => return Err(invalid(super::super::INTERRUPTED_UPDATE)),
     }
     if file_at(&marker.join("commondir"), 4096)?.is_some()
         || file_at(&marker.join("objects/info/alternates"), 4096)?.is_some()

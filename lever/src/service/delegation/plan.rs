@@ -140,7 +140,7 @@ impl Service {
                     .iter()
                     .find(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
                     .map(|target| target.access);
-                match self.propose_one(&giving, parent, request, (choice, place), chosen) {
+                match self.propose_one(&giving, parent, request, (index, place), chosen) {
                     Ok(Proposed::Start {
                         given: Given::Limited(access, Some(why)),
                         ..
@@ -179,9 +179,10 @@ impl Service {
         giving: &Giving<'_>,
         parent: &ThreadMeta,
         request: &DelegateGroup,
-        (choice, shown): (&Assignment, Option<&Place>),
+        (member, shown): (usize, Option<&Place>),
         chosen: Option<DelegateAccess>,
     ) -> Result<Proposed, Refusal> {
+        let choice = &request.assignments[member];
         self.delegate_permission(&choice.instance, Some(&[]))
             .map_err(Refusal::Status)?;
         let inst = self
@@ -191,7 +192,7 @@ impl Service {
             return Err(Refusal::Status(DelegateStatus::Off));
         }
         let earlier = match &choice.continue_child {
-            Some(child) if self.updating_review(child) && !self.is_preparing(request) => return Err(denied(BUSY)),
+            Some(child) if self.review_reserved(child, self.slot(request, member)) => return Err(denied(BUSY)),
             Some(child) => Some((child, self.idle_child(&request.thread, child)?)),
             None => None,
         };
@@ -511,11 +512,26 @@ impl Service {
         child: &str,
         copy: &crowbar_protocol::lever::ProjectCopy,
     ) -> bool {
+        let record = self.recorded();
         self.idle_child(parent, child).is_ok()
-            && self
-                .recorded()
+            && record
                 .thread_copy(child)
                 .is_ok_and(|found| found.as_deref() == Some(copy))
+            && record.copy_threads(copy).is_ok_and(|users| {
+                users.iter().all(|user| {
+                    let id = &user.thread;
+                    id == child
+                        || !(self.thread_busy(id)
+                            || self.has_work_to_stop(id)
+                            || self.checking_thread_send(id)
+                            || self.pending_discovery_send(id)
+                            || self.checking_automatic_start(id)
+                            || self.session_wait(id).is_some()
+                            || record.holds_work(id)
+                            || record.task_pending(id)
+                            || record.has_moved_command(id))
+                })
+            })
     }
 
     fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {

@@ -68,6 +68,7 @@ struct Worker {
 
 struct Reservation {
     child: String,
+    id: String,
     key: String,
 }
 
@@ -256,10 +257,27 @@ fn has_room(jobs: &[PendingCopy], task: bool) -> bool {
 
 impl Service {
     pub(in crate::service) fn updating_review(&self, child: &str) -> bool {
-        self.instances.copies.iter().any(|job| {
-            job.reservation
-                .as_ref()
-                .is_some_and(|reservation| reservation.child == child)
+        self.review_reserved(child, None)
+    }
+
+    pub(in crate::service) fn review_reserved(&self, child: &str, slot: Option<&Slot>) -> bool {
+        let mut updates = self
+            .instances
+            .copies
+            .iter()
+            .filter_map(|job| job.reservation.as_ref())
+            .peekable();
+        if updates.peek().is_none() {
+            return false;
+        }
+        let Ok(saved) = self.recorded().copy_for_thread(child) else {
+            return true;
+        };
+        updates.any(|reservation| {
+            if reservation.child == child {
+                return !matches!(slot, Some(Slot::Updated(review)) if review.copy.id == reservation.id);
+            }
+            saved.as_ref().is_some_and(|(copy, _)| copy.id == reservation.id)
         })
     }
 
@@ -458,6 +476,7 @@ impl Service {
             until,
             reservation: update.as_ref().map(|(child, copy)| Reservation {
                 child: child.clone(),
+                id: copy.id.clone(),
                 key: copy.key.clone(),
             }),
             waiting: Some(Waiting { source, state, update }),
