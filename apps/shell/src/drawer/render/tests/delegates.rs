@@ -242,6 +242,36 @@ fn the_status_of_a_waiting_task_stays_inside_its_row_at_large_text() {
 }
 
 #[gpui::test]
+fn a_paired_child_shows_its_origin_without_squeezing_the_access_or_stop_controls(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    drawer.open_child();
+    let id = "A".repeat(43);
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","working":true,"instance":"work","model":"Sonnet 5.5",
+        "effort":"high","mode":"read-only+never",
+        "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":"files-only",
+            "fleet":{"direction":"incoming","machine":{"name":"Book","id":id},
+                "parent":"t-source","turn":2,"group":"remote","task":"member","position":1}},
+        "turns":[{"turn":1,"state":"working","message":"Check it"}]}),
+    );
+    let locations = shown(drawer.win, Role::Label, "From Book · AAAAAAAA");
+    let [location] = locations.as_slice() else {
+        panic!("{:?}", drawer.labels())
+    };
+    let access = shown(drawer.win, Role::Label, "Files only")[0];
+    let stop = shown(drawer.win, Role::Button, "Stop task")[0];
+    assert!(location.width() >= 240. && location.x1 <= 360., "{location:?}");
+    assert!(location.y0 >= stop.y1 && access.x1 < stop.x0 && stop.x1 <= 360.);
+    let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("From Book · AAAAAAAA")
+            && node
+                .description()
+                .is_some_and(|desc| desc.contains(&id) && desc.contains("t-source"))
+    }));
+}
+
+#[gpui::test]
 fn a_long_name_for_the_access_leaves_room_for_the_model_and_the_buttons(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     drawer.open_child();
