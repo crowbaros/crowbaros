@@ -2792,6 +2792,13 @@ from what [Lever supports today](../lever/README.md#delegate).
   the parent's shares and root allowances. The child asks for its own. The
   answer returns even if the parent has less access by then, since the work
   used the parent's own.
+- **Fulcrum owns window placement.** The drawer and Lever match the current
+  attached assignment to the owning thread in a fresh Fulcrum snapshot.
+  Only that child’s windows on workspace 0 qualify. Visit and return leave
+  the conversation in place. Bringing one window over preserves its owner
+  and grants no share. The Agent uses the calling thread’s socket and the
+  ordinary window and workspace actions, with Fulcrum’s lock and typing
+  checks. A confirmation stays bound to the original caller and visit.
 - **A child never stops asking because its parent changed.** A mode the person
   picks in a child or a Side holds beside the parent's limit. Two modes can
   differ in when they ask the person, so that no mode keeps to both. Keep that

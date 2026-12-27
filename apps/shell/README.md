@@ -1570,6 +1570,13 @@ exercise the choices and verify which prompts reach the harness.
   its parent has now is named by its own, such as **Access: Ask first.** When a
   child got less than its parent, or less than was chosen for its target, a
   line below gives the reason.
+  When the attached child has windows in its Agent’s workspace, the current
+  assignment offers **Visit** and a separate **Bring here** for each named
+  window. **Back to 4**, for example, returns to workspace 4. The drawer
+  keeps the parent open at the same passage, with its draft and keyboard
+  focus. Use Tab or Shift+Tab to reach a control and Enter or Space to choose
+  it. The assignment itself still opens the conversation, even when there
+  is no window or Fulcrum is unavailable. No preview or share is needed.
   When the child gave work to others, the line below says **2 delegates
   working**, or **Waiting for 2 delegates** once its turn has ended. With only
   tasks left that wait for others, it says **Waiting for 1 task to start**. The badge
@@ -1820,7 +1827,8 @@ exercise the choices and verify which prompts reach the harness.
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `task-workspace:<id>` (visit or return),
+  `task-bring:<id>:<window>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
@@ -2711,6 +2719,11 @@ is inside a personal window is a separate decision. Use the workspace
 button (Ctrl+Shift+W) to visit that thread's Agent windows. During the
 visit the button shows your workspace number. Click it or press
 Ctrl+Shift+W again to return with the thread and draft still open.
+You can also visit an assigned child’s workspace from its row. The same
+shortcut returns you to your workspace even if its last window closes.
+**Bring here** moves just that window to your workspace and returns you
+there. The child still owns it. The parent needs its own share to see or use
+what’s inside.
 After sending a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
 its source while the window and shell session are still open. If the
 app has several windows and the quote does not identify one of them,

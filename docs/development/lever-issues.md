@@ -767,6 +767,10 @@ available without a preview.
 - Handle a closed window and disconnected compositor without redirecting
   input. Exercising this action through the Agent must honor the same rules.
 
+The [scripted walkthrough](../../lab/void/README.md#visit-a-childs-workspace)
+checks the drawer and the [Agent’s task tool](../../lever/README.md#the-agents-task-tools)
+with two assigned children.
+
 ### L30. Preview a child’s workspace only while visible
 
 [#1077](https://github.com/crowbaros/crowbaros/issues/1077) · **Needs** [L29](#l29-visit-a-childs-workspace-from-its-row) · [Q15](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
