@@ -479,6 +479,83 @@ fn a_copy_between_attempts_reports_preparation_and_leaves_room_for_other_work() 
     let pair = &mut plan.working.pair;
     pair.service.hold_copies_for_test(false);
     pair.service.advance_waiting_tasks_after(hour, &mut pair.log);
+    let checking = plan.row(1);
+    let retry = plan.give(&request("group", &[assign("fake"), copy()]));
+    assert_eq!(checking["copy"]["preparing"], true, "{checking} {retry}");
+    assert_eq!(retry["tasks"][1]["copy"], checking["copy"]);
+    assert_eq!(retry["tasks"][1]["task"], plan.ids[1]);
     plan.open(1);
     assert_eq!(plan.working.pair.copies().len(), 1);
+}
+
+fn retry_while_another_copy_is_in_progress(checking: bool) {
+    let mut working = writer();
+    settings(&mut working, json!({"per_project":1}));
+    let committed = copying(&json!({"branch":"draft","start":{"revision":"HEAD"}}));
+    let members = [assign("fake"), copy(), committed];
+    let mut plan = Plan::on(working, "group", &members);
+    plan.open(0);
+    let hour = Duration::from_secs(3600);
+    plan.working.pair.service.set_start_again_after(hour);
+    plan.working.pair.service.hold_copies_for_test(true);
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    let prepared = |plan: &Plan| {
+        let mut copies = plan.working.pair.copies().into_iter();
+        let name = copies.next()?;
+        copies.next().is_none().then_some(())?;
+        name.strip_prefix(".preparing-").map(str::to_owned)
+    };
+    plan.until("the older copy is ready to save", |plan| prepared(plan).is_some());
+    let old = prepared(&plan).unwrap();
+    assert_eq!(plan.row(1)["copy"]["preparing"], true);
+    plan.working.pair.service.end_copies_as_changing_for_test();
+    plan.until("the younger copy takes the place", |plan| {
+        prepared(plan).is_some_and(|id| id != old)
+    });
+    let kept = prepared(&plan).unwrap();
+    if checking {
+        plan.copy_is_published();
+        crate::service_in_process::copies::wait_for_copy_step(&plan.working.pair.service);
+        plan.wake();
+    }
+    assert_eq!(plan.row(2)["copy"]["preparing"], true);
+    let pair = &mut plan.working.pair;
+    pair.service.advance_waiting_tasks_after(hour, &mut pair.log);
+    pair.service.advance_waiting_tasks_after(Duration::ZERO, &mut pair.log);
+    let older = plan.row(1);
+    let younger = plan.row(2);
+    assert_eq!(younger["copy"]["preparing"], true, "{older} {younger}");
+    assert_eq!(older["copy"], json!({}));
+    plan.working.pair.service.hold_copies_for_test(false);
+    plan.open(2);
+    let again = plan.give(&request("group", &members));
+    assert_eq!(again["tasks"][2]["copy"]["copy_id"], kept);
+    assert_eq!(again["tasks"][1]["task"], plan.ids[1]);
+    assert!(plan.child(1).is_none());
+    let other = plan.working.pair.target.clone();
+    let last = give_to(&mut plan.working, &other, "last");
+    let last = last["task"].as_str().unwrap();
+    plan.ends(2, "Done.", TurnOutcome::Done);
+    plan.open(1);
+    assert!(child_of(&plan.working, last).is_empty());
+    plan.ends(1, "Done.", TurnOutcome::Done);
+    plan.until("the next task starts", |plan| !child_of(&plan.working, last).is_empty());
+    assert_eq!(plan.working.pair.count("project_copies"), 2);
+    let calls = plan.working.pair.harness.calls();
+    for child in [plan.child(1).unwrap(), plan.child(2).unwrap()] {
+        let sent = calls
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child));
+        assert_eq!(sent.count(), 1);
+    }
+}
+
+#[test]
+fn an_older_copy_retry_leaves_a_younger_worker_its_place() {
+    retry_while_another_copy_is_in_progress(false);
+}
+
+#[test]
+fn an_older_copy_retry_leaves_a_younger_copy_its_place_through_the_last_check() {
+    retry_while_another_copy_is_in_progress(true);
 }
