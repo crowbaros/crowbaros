@@ -8570,8 +8570,8 @@ in a resumed thread. The person's messages omit it.
   32 MiB of them as base64, the newest first, and the rest are empty. See
   [Pictures the Agent looks at](#pictures-the-agent-looks-at).
 
-- **`video`** — a local video that a reply embeds. Lever sends it once it has
-  read the words that embed it, and again, whole, once it has a still:
+- **`video`** — a local video or picture that a reply embeds. Lever sends it
+  when it reads the words that embed it and again with the preview.
 
   ```json
   {"event":"video","thread":"t-01a2b3c4d5e6","turn":1,"video":{"id":"video-01a2b3c4d5e6f708192a3b4c","at":14,"name":"demo.mp4","still":{"width":640,"height":360,"png_base64":"..."}}}
@@ -8581,8 +8581,11 @@ in a resumed thread. The person's messages omit it.
   subagent's words the event also carries `subagent` and `index`, which of the
   subagent's messages it is counted from 0, and `at` counts in that message.
   The later event replaces the earlier one with the same `id`. A saved turn and
-  a subagent's message carry the same objects in `videos`. See
-  [Videos in a reply](#videos-in-a-reply).
+  a subagent's message carry the same objects in `videos`. A picture has a
+  `picture` field with `state` set to `pending`, then `kept` or `unavailable`.
+  When kept, that field also holds the same ID, name, dimensions and thumbnail
+  as a viewed picture. See [Pictures in a reply](#pictures-in-a-reply)
+  and [Videos in a reply](#videos-in-a-reply).
 
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
   it runs (with Lever's own `act` ID and `text`), emitted when the harness
@@ -8964,7 +8967,8 @@ JPEG or WebP of at most 8192 px a side and 33,554,432 pixels, and at most 16
 pictures for one act. Anything else leaves the act with its text, and the turn
 goes on.
 
-**Limit.** Lever keeps 64 MiB of larger copies for each thread
+**Limit.** Apart from [pictures in replies](#pictures-in-a-reply), Lever keeps
+64 MiB of larger copies for each thread
 (`MAX_VIEWED_COPY_BYTES_PER_THREAD`). Past that it removes the copies whose last
 use is oldest and keeps their thumbnails. Seeing the same picture again counts as
 a use and brings a removed copy back. The number comes from the 674 PNG and JPEG
@@ -9023,12 +9027,32 @@ came from is gone before Lever can check it.
 A read-only Claude Code child sees only its own folder. Lever reads no path outside that
 folder for it, and uses the returned bytes.
 
+### Pictures in a reply
+
+Write `![Launch times](charts/week.png)` on its own line outside code. The
+drawer shows the picture there with its description. Choose it to open the
+larger copy. The terminal keeps the description and path in the Markdown.
+A web address stays a link. Lever never fetches it.
+
+Pictures use the [same paths and placement as videos](#videos-in-a-reply).
+A worker checks the real path, reads a regular PNG, JPEG or WebP and makes
+the two bounded PNGs described under [Pictures the Agent looks at](#pictures-the-agent-looks-at).
+The file name and the real path must both have a picture extension. Lever
+refuses captures, attachments, known copies of shares and paths containing a
+private answer. When it cannot keep a picture, the drawer shows a link and
+says it couldn't read the picture.
+
+Identical files in a thread share a picture ID. A picture in the answer
+leaves the thumbnail row under the work. Both sizes stay with the thread
+even if the source changes or goes, outside the limit for work thumbnails'
+larger copies. Only an unchanged original opens in Viewer.
+
 ### Videos in a reply
 
 A reply embeds a video with `![Name](destination)`, alone on its line and
 outside code. The destination is an absolute path, a `file:///` address or a path
 relative to the thread's folder, in `<...>` when it has spaces, and its extension
-must be one that Viewer opens as a video. `crowbar_protocol::video_embed::video_embeds` finds
+must be one that Viewer opens as a video. `crowbar_protocol::video_embed::media_embeds` finds
 these for Lever and for the drawer. An ordinary link stays a link, and an address
 with another scheme or a host is never touched.
 
@@ -9036,7 +9060,8 @@ Lever reads the stored answer, and what each subagent said, for the part that
 nothing more is written into. That is up to the last act or thought, after which
 the words begin a new paragraph, and all of it once the turn or the subagent ends.
 Each video gets a row at once, so the drawer can show its name and **Open in
-Viewer** straight away. A turn has at most 8, those of its subagents included. The last
+Viewer** straight away. A turn has at most eight pictures and videos together,
+including its subagents’ embeds. The last
 words of a turn that Lever's own end cut short are not read for videos.
 
 One thread then opens the file, without reading it, and keeps its real path and
