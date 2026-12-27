@@ -53,7 +53,7 @@ pub(in crate::project::copies) fn approved(copies: &[&ProjectCopy]) -> Vec<Appro
     plan.approved(&inspection.seals).unwrap()
 }
 
-fn work(copy: &ProjectCopy) -> (Vec<String>, Vec<String>) {
+pub(super) fn work(copy: &ProjectCopy) -> (Vec<String>, Vec<String>) {
     match checked(copy).work {
         CopyWork::Clean => (vec![], vec![]),
         CopyWork::Unique {

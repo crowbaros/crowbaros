@@ -237,3 +237,24 @@ fn unfinished_work_in_the_update_journal_blocks_launch_and_refresh() {
     assert_eq!(fs::read(root.join(".git/lever-update/0")).unwrap(), b"unsaved");
     review.original();
 }
+
+#[test]
+fn removing_a_returning_reviewers_copy_counts_only_the_work_it_keeps_alone() {
+    use super::removal::{approved, work};
+    use crate::project::copies::removal::{Outcome, remove};
+
+    let review = Review::new();
+    let updated = review.update(|| Ok(()), true).unwrap();
+    let root = at(&updated);
+    assert_eq!(work(&updated), (vec![], vec![]));
+    let clean = approved(&[&updated]);
+    put(root, "page", "my alternative");
+    assert_eq!(work(&updated), (vec!["page".into()], vec![]));
+    git(root, &["commit", "-qam", "alternative"]);
+    let revision = git(root, &["rev-parse", "HEAD"]);
+    assert_eq!(work(&updated), (vec![], vec![revision]));
+    assert!(matches!(remove(&clean).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(fs::read(root.join("page")).unwrap(), b"my alternative");
+    assert_eq!(fs::read(root.join("target/output")).unwrap(), b"built");
+    assert_eq!(fs::read(review.fixture.source.join("page")).unwrap(), b"fixed");
+}
