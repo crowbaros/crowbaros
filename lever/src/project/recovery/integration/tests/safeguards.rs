@@ -124,7 +124,7 @@ fn a_passing_check_with_a_hardlinked_input_cannot_certify_later_changes_through_
     let alias = kit.state.join("other");
     fs::write(&alias, b"first").unwrap();
     fs::hard_link(&alias, kit.root.join("dependency")).unwrap();
-    let (check, mut run) = checking(&kit, &applied);
+    let (mut check, mut run) = checking(&kit, &applied);
     run.command = "grep first dependency".into();
     check.record(&run, &applied.destination).unwrap();
     assert_eq!(fs::read(kit.root.join("dependency")).unwrap(), b"first");

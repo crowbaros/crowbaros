@@ -81,7 +81,7 @@ fn uncovered(name: &str, present: bool) {
     if present {
         create("before");
     }
-    let (check, mut run) = checking(&kit, &applied);
+    let (mut check, mut run) = checking(&kit, &applied);
     check.record(&run, &applied.destination).unwrap();
     run.status = Status::Succeeded;
     run.exit_code = Some(0);

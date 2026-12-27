@@ -82,7 +82,7 @@ impl PendingActions {
         peer: u64,
         mut script: Script,
         turn: Option<u64>,
-        check: Option<crate::project::recovery::integration::Check>,
+        mut check: Option<crate::project::recovery::integration::Check>,
     ) -> Result<(), &'static str> {
         if self.scripts.len() >= MAX_RUNNING
             || self.active.contains_key(&peer)
@@ -118,7 +118,7 @@ impl PendingActions {
             .name("project-action".into())
             .spawn(move || {
                 let destination = script.destination.clone();
-                if let Some(check) = &check
+                if let Some(check) = &mut check
                     && check.record(&script.run, &destination).is_err()
                 {
                     script.run.status = ProjectScriptStatus::Failed;
@@ -139,7 +139,7 @@ impl PendingActions {
                     finished.0.status = ProjectScriptStatus::Stopped;
                     finished.0.diagnostic = Some("The action was stopped. Check any files it wrote.".into());
                 }
-                if let Some(check) = check
+                if let Some(mut check) = check
                     && check.record(&finished.0, &destination).is_err()
                 {
                     finished.0.status = ProjectScriptStatus::Failed;

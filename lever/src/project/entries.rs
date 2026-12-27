@@ -282,6 +282,13 @@ pub(super) fn excluded_name(path: &Path) -> Option<CopyExclusion> {
     }
 }
 
+pub(super) fn group_id(meta: &Metadata) -> u32 {
+    let id = meta.gid();
+    #[cfg(test)]
+    let id = group_fixture::reported(meta, id);
+    id
+}
+
 #[cfg(test)]
 pub(super) mod group_fixture {
     use super::*;
@@ -296,7 +303,7 @@ pub(super) mod group_fixture {
         CHANGED.set(Some((meta.dev(), meta.ino())));
     }
 
-    pub(in crate::project) fn group(meta: &Metadata) -> u32 {
-        meta.gid() ^ u32::from(CHANGED.get() == Some((meta.dev(), meta.ino())))
+    pub(super) fn reported(meta: &Metadata, id: u32) -> u32 {
+        id ^ u32::from(CHANGED.get() == Some((meta.dev(), meta.ino())))
     }
 }

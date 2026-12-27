@@ -28,7 +28,7 @@ fn check_files(path: &str, before: bool, after: bool, edit: bool) {
     if before {
         create(b"old");
     }
-    let (check, mut run) = checking(&kit, &applied);
+    let (mut check, mut run) = checking(&kit, &applied);
     check.record(&run, &applied.destination).unwrap();
     if after {
         create(b"new");
@@ -93,7 +93,7 @@ fn ignored_output_cannot_hide_an_unselected_source_rewrite() {
 }
 
 fn passing(kit: &Kit, applied: &IntegrationReceipt) {
-    let (check, mut run) = checking(kit, applied);
+    let (mut check, mut run) = checking(kit, applied);
     check.record(&run, &applied.destination).unwrap();
     run.status = Status::Succeeded;
     run.exit_code = Some(0);

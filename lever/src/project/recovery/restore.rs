@@ -200,10 +200,7 @@ fn read(folder: &File, name: &OsStr, integration: bool) -> Now {
         Ok(Now::File(Found {
             bytes,
             entry,
-            #[cfg(not(test))]
-            group: Some(meta.gid()),
-            #[cfg(test)]
-            group: Some(crate::project::entries::group_fixture::group(&meta)),
+            group: Some(crate::project::entries::group_id(&meta)),
         }))
     };
     look().unwrap_or(Now::Unusable)

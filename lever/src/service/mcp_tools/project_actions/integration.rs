@@ -52,6 +52,7 @@ pub(super) fn check(
         registered: registered(service)?,
         revision,
         at: unix_now(),
+        readable_at_start: None,
     })
 }
 

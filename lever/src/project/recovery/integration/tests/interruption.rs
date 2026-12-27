@@ -129,7 +129,7 @@ fn an_unstarted_recovery_keeps_the_applied_result_and_can_be_retried() {
         let View::Receipt(saved) = kit.run(kit.all()) else {
             panic!()
         };
-        let (check, mut run) = checking(&kit, &saved);
+        let (mut check, mut run) = checking(&kit, &saved);
         check.record(&run, &saved.destination).unwrap();
         run.status = Status::Succeeded;
         run.exit_code = Some(0);

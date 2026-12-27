@@ -1,4 +1,4 @@
-use super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
+use super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, group_id, open_entry, unchanged};
 use super::{Folder, ProjectError, copies};
 use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
@@ -106,6 +106,7 @@ pub(crate) struct Snapshot {
     pub(crate) files: BTreeMap<PathBuf, Contents>,
     pub(crate) modes: BTreeMap<PathBuf, u32>,
     pub(crate) folders: BTreeMap<PathBuf, u32>,
+    pub(super) groups: BTreeMap<PathBuf, u32>,
     pub(crate) skipped: BTreeSet<PathBuf>,
     excluded_inputs: bool,
     incomplete: bool,
@@ -338,6 +339,7 @@ impl Scan<'_> {
         let before = dir.metadata()?;
         self.ignores.read(dir, path)?;
         self.snapshot.folders.insert(self.relative(path), before.mode() & 0o777);
+        self.snapshot.groups.insert(self.relative(path), group_id(&before));
         for entry in Dir::read_from(dir)? {
             let entry = entry?;
             let name = OsStr::from_bytes(entry.file_name().to_bytes());
@@ -418,6 +420,7 @@ impl Scan<'_> {
                 unchanged(&file, &meta)?;
                 let relative = self.relative(full);
                 self.snapshot.modes.insert(relative.clone(), meta.mode() & 0o777);
+                self.snapshot.groups.insert(relative.clone(), group_id(&meta));
                 self.snapshot.files.insert(relative, contents);
             }
             _ => return Ok(false),

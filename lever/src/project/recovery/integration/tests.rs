@@ -671,6 +671,7 @@ fn checking(kit: &Kit, applied: &IntegrationReceipt) -> (Check, ProjectScriptRun
         registered: kit.plan.registered.clone(),
         revision: kit.plan.project.revision().unwrap(),
         at: 6,
+        readable_at_start: None,
     };
     let run = ProjectScriptRun {
         run_id: "test".into(),
@@ -703,7 +704,7 @@ fn the_check_belongs_to_the_actual_destination_and_cannot_claim_changed_files() 
     let View::Receipt(applied) = kit.run(kit.all()) else {
         panic!()
     };
-    let (check, mut run) = checking(&kit, &applied);
+    let (mut check, mut run) = checking(&kit, &applied);
     assert!(check.record(&run, &kit.plan.sources[0].copy.working).is_err());
     check.record(&run, &applied.destination).unwrap();
     run.status = Status::Failed;
