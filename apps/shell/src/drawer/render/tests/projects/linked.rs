@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::*;
 use crowbar_protocol::lever::{
     FleetDestination, FleetMachine, FleetPair, LinkedProject, LinkedProjectReply as Answer,

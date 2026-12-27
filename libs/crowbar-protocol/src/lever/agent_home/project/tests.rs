@@ -39,6 +39,25 @@ fn action(command: &str) -> ProjectScript {
 
 proptest! {
     #[test]
+    fn an_imported_action_cannot_reuse_a_local_name_under_a_different_id(
+        name in "[A-Z][a-z]{0,21}",
+        other in "other-[a-z]{1,24}",
+    ) {
+        let mut receiver = project("receiver");
+        let local = ProjectScript { name: name.clone(), ..action("make check") };
+        receiver.scripts.push(local.clone());
+        let mut source = project("source");
+        source.scripts.push(ProjectScript {
+            id: other.clone(), name, ..action("make all")
+        });
+        let saved = ProjectPreferences::save(&source, ProjectIcon::Folder, &[other]).unwrap();
+        prop_assert!(saved.apply(&receiver).is_err());
+        prop_assert_eq!(receiver.scripts, vec![local]);
+        receiver.scripts = Vec::new();
+        prop_assert_eq!(saved.apply(&receiver).unwrap().scripts, Some(source.scripts));
+    }
+
+    #[test]
     fn reuse_preserves_the_receivers_project_access_and_excludes_source_setup(
         source_mode in proptest::option::of("[a-z-]{1,24}"),
         local_mode in proptest::option::of("[a-z-]{1,24}"),
@@ -102,6 +121,25 @@ proptest! {
             prop_assert_eq!(moved.in_project(&source).unwrap(), path);
         }
     }
+}
+
+#[test]
+fn action_names_must_be_unambiguous_within_a_saved_definition() {
+    let mut source = project("source");
+    source.scripts = vec![
+        action("make check"),
+        ProjectScript {
+            id: "second".into(),
+            ..action("make all")
+        },
+    ];
+    let selected = ["check".into(), "second".into()];
+    assert!(ProjectPreferences::save(&source, ProjectIcon::Folder, &selected).is_err());
+    source.scripts[1].name = "Build".into();
+    let saved = ProjectPreferences::save(&source, ProjectIcon::Folder, &selected).unwrap();
+    let mut wire = serde_json::to_value(&saved).unwrap();
+    wire["actions"][1]["name"] = json!("Check");
+    assert!(ProjectPreferences::read(&wire.to_string()).is_err());
 }
 
 #[test]

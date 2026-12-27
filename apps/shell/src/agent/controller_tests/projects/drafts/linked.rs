@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::*;
 use crate::agent::controller::{LinkedAction as Pick, LinkedPage, LinkedView};
 use crowbar_protocol::lever::{
@@ -388,7 +390,16 @@ fn a_retired_receipt_can_only_be_edited_as_a_new_message() {
     let draft = &ctrl.project().linked.drafts[0];
     assert_eq!(draft.submitted.as_ref().unwrap().key, key);
     assert_eq!(draft.text, "Read the last page");
-    quiet(&pick(&mut ctrl, Pick::Revise));
+    let (serial, _) = request(&pick(&mut ctrl, Pick::Revise));
+    quiet(&report(
+        &mut ctrl,
+        serial,
+        ProjectReport::Threads {
+            start: choices(),
+            threads: vec![],
+            next: None,
+        },
+    ));
     quiet(&pick(&mut ctrl, Pick::Edit("Read a new chapter".into())));
     let effects = pick(&mut ctrl, Pick::Send);
     quiet(&effects);
