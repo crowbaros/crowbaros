@@ -342,7 +342,19 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
     let update_first_with_its_words = "The system has to be updated first: this does not go with the packages that are installed. Void's packages are updated together, never one alone. If no update waits, try again later.\n/usr/bin/xbps-install (exit status: 8): ERROR: Transaction aborted due to unresolved shlibs.";
     let conflict_with_its_words = "It conflicts with mesa, so it was stopped. Remove mesa first, then try again.\n/usr/bin/xbps-install (exit status: 11): CONFLICT: ";
     let broken = "ERROR: needed-1_1: broken.";
+    let and_missing = format!("{no_answer}\nERROR: Package 'needed' not found in repository pool.");
     let and_broken = format!("{no_answer}\n{broken}");
+    let and_conflict = format!("{no_answer}\n{conflict}");
+    let and_missing_dependency =
+        format!("{no_answer}\nMISSING: lib>=0\nERROR: Transaction aborted due to unresolved dependencies.");
+    let library = "lib-1_1 install x86_64 https://repo.example.org 4000 1000\n";
+    let with_library = format!("{library}{new}");
+    let stale_library = and_missing_dependency.replace("lib>=0", "lib>=2_1");
+    let and_virtual_breakage = and_missing_dependency.replace(
+        "ERROR: Transaction aborted",
+        "user-1_1 broken, needs 'virt<2' virtual pkg\nERROR: Transaction aborted",
+    );
+    let and_unresolved = format!("{no_answer}\n{unresolved}");
     for (now, says, status, before, refusal) in [
         (new, "", 0, "", None),
         (&*update, "", 0, new, Some(update_first)),
@@ -350,7 +362,33 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         (new, no_answer, 0, &*update, None),
         (&*update, no_answer, 0, new, Some(update_first)),
         (new, &*and_broken, 0, &*update, Some(update_first)),
+        (new, &*and_broken, 0, new, Some(broken)),
+        ("", &*and_missing, 2, new, None),
+        ("", &*and_missing_dependency, 19, &*with_library, None),
+        (
+            "",
+            &*and_virtual_breakage,
+            19,
+            &*with_library,
+            Some("The system has to be updated first"),
+        ),
+        (
+            "",
+            &*stale_library,
+            19,
+            &*with_library,
+            Some("The system has to be updated first"),
+        ),
+        (
+            "",
+            &*and_missing_dependency,
+            19,
+            new,
+            Some("The system has to be updated first"),
+        ),
         (new, broken, 0, new, Some(broken)),
+        ("", &*and_conflict, 11, new, Some("It conflicts with mesa")),
+        ("", &*and_unresolved, 8, new, Some("The system has to be updated first")),
         ("", no_answer, 2, new, None),
         ("", no_answer, 2, &*update, Some(update_first)),
         ("", unresolved, 8, new, Some(update_first_with_its_words)),
@@ -367,7 +405,13 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         void.machine.program(
             "xbps-install",
             &format!(
-                "case \"$*\" in\n  '-M -n -- '*) {says_now} ;;\n  '-n -- '*) printf '{before}' ;;\n  *) exit 9 ;;\nesac"
+                "case \"$*\" in
+  '-M -n -- '*) {says_now} ;;
+  '-n -- lib>=0') printf '{library}' ;;
+  '-n -- lib>=2_1') exit 2 ;;
+  '-n -- '*) printf '{before}' ;;
+  *) exit 9 ;;
+esac"
             ),
         );
         let told = void.answers(Answer::Yes);
@@ -419,6 +463,52 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
             .map(args)
             .collect();
         assert_eq!(asked, asked_for, "{now} {says}");
+    }
+}
+
+#[test]
+fn an_update_of_several_apps_reports_a_stale_system_even_when_every_app_failed() {
+    let void = Void::new();
+    for name in ["later", "last"] {
+        void.machine.install(name);
+        void.machine.recipe(name, "\n[root]\npackages = [\"nspr\"]\n");
+        void.machine.publish(name, "2.0");
+    }
+    void.machine.program(
+        "xbps-install",
+        "echo 'ERROR: Transaction aborted due to unresolved shlibs.' >&2; exit 8",
+    );
+    let _told = void.answers(Answer::Yes);
+    let jobs = void.machine.jobs();
+    assert!(!ReadyUpdates::read(&jobs).is_behind());
+    let ran = void.machine.run(&["vendor-apps", "update"]);
+    assert!(!ran.status.success());
+    assert!(ReadyUpdates::read(&jobs).is_behind());
+}
+
+#[test]
+fn an_install_at_a_terminal_that_needs_an_update_invalidates_the_last_look_at_void() {
+    for args in [["software", "install", "bat"], ["vendor-apps", "install", "first"]] {
+        for (why, behind) in [
+            ("ERROR: Transaction aborted due to unresolved dependencies.", true),
+            (
+                "CONFLICT: bat-1_1 with installed pkg other-2_1 (matched by other>=0)",
+                false,
+            ),
+        ] {
+            let void = Void::new();
+            void.app("first", "packages = [\"bat\"]");
+            void.machine
+                .program("xbps-install", &format!("echo '{why}' >&2; exit 8"));
+            let _told = void.answers(Answer::Yes);
+            let jobs = void.machine.jobs();
+            assert!(!ReadyUpdates::read(&jobs).is_behind());
+            let ran = void.machine.run(&args);
+            assert!(!ran.status.success());
+            let error = String::from_utf8_lossy(&ran.stderr);
+            assert!(error.contains(why), "{error}");
+            assert_eq!(ReadyUpdates::read(&jobs).is_behind(), behind, "{args:?} {error}");
+        }
     }
 }
 

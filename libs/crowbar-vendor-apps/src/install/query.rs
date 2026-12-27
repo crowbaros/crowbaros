@@ -755,6 +755,22 @@ packages = ["libplayer"]
     }
 
     #[test]
+    fn only_another_apps_title_disambiguates_one_without_a_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let cx = context(dir.path());
+        fs::create_dir_all(cx.home.recipes()).unwrap();
+        installed(&cx, "music-player");
+        installed(&cx, "music_player");
+        let title = || title_with_no_recipe(&cx, "music-player", None);
+        assert_eq!(title(), "Music Player (music-player)");
+        let recipe = cx.home.recipes().join("music_player.toml");
+        fs::write(&recipe, RECIPE).unwrap();
+        assert_eq!(title(), "Music Player");
+        fs::write(recipe, RECIPE.replace("Player", "Music player")).unwrap();
+        assert_eq!(title(), "Music Player (music-player)");
+    }
+
+    #[test]
     fn an_app_counts_the_files_root_put_in_place_and_is_named_once_they_are_missing() {
         let dir = tempfile::tempdir().unwrap();
         let cx = context(dir.path());

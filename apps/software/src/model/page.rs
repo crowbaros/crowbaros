@@ -12,7 +12,7 @@ use super::step::Step;
 use super::system::SystemRow;
 use crowbar_actions::apps::end_of_host;
 use crowbar_actions::snapshots::RESTORE_WAITS;
-use crowbar_actions::vendor_apps::HeldBy;
+use crowbar_actions::vendor_apps::{HeldBy, LOST_A_PACKAGE};
 
 /// The page of an app or a package, in the order it is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -584,10 +584,10 @@ pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
             How::CalledOff | How::Failed | How::CutShort => format!("{} wasn't {done}", job.name),
         },
         words: words.join(" "),
-        sign: if ended.how == How::CalledOff {
-            Sign::Note
-        } else {
-            Sign::Alert
+        sign: match ended.how {
+            How::CalledOff => Sign::Note,
+            How::Done if !ended.notes.iter().any(|note| note.contains(LOST_A_PACKAGE)) => Sign::Done,
+            How::Done | How::Failed | How::CutShort => Sign::Alert,
         },
         facts: Vec::new(),
         button: why.filter(|why| leads_to_updates(why)).and_then(|_| see_updates(shelf)),

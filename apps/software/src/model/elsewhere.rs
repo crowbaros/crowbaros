@@ -13,7 +13,7 @@ use super::step::Step;
 /// there: the one the app's page has. A step that is the person's own is told
 /// once the app has said that it is not done.
 pub fn elsewhere(job: &JobView, shelf: &Shelf) -> Option<Panel> {
-    let failed = result(job, shelf).filter(|panel| panel.sign == Sign::Alert);
+    let report = result(job, shelf).filter(|panel| panel.sign != Sign::Note);
     let rest = shelf.item(&job.item).and_then(|item| {
         let left = left_by(job, &item, shelf);
         let button = leads(&item, &left, shelf);
@@ -22,13 +22,13 @@ pub fn elsewhere(job: &JobView, shelf: &Shelf) -> Option<Panel> {
             ..what_is_left(&item, &left)?
         })
     });
-    match (failed, rest) {
-        (Some(failed), Some(rest)) => Some(Panel {
-            button: failed.button.or(rest.button),
+    match (report, rest) {
+        (Some(report), Some(rest)) => Some(Panel {
+            button: report.button.or(rest.button),
             title: rest.title,
-            ..failed
+            ..report
         }),
-        (failed, rest) => failed.or(rest),
+        (report, rest) => report.or(rest),
     }
 }
 

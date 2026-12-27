@@ -513,15 +513,20 @@ the system itself. While a restore waits, the act is refused before any list is
 loaded.
 
 XBPS calls a package installed that an install cut short left unpacked and not set
-up. One that was asked for is set up in the same act (`xbps-reconfigure`), which
-runs the scripts the install would have run, and the ask shows that command. What
-such a package needs and is not set up either stays so until another install needs
-it.
+up. The ask shows `xbps-reconfigure` with the unpacked packages it will set up.
+Each unfinished dependency comes before the package that needs it. A shared
+dependency runs once. The helper follows dependencies through packages
+already set up, even on a retry. When several packages provide a dependency
+and one still needs setup, XBPS’s full dependency tree identifies which
+package to use. Other unpacked packages stay as they are. A partly removed
+package stops the install before the ask. The refusal names it and the
+packages that depend on it.
 
 An install that XBPS ends with success is done when every package it was asked for
-is installed and set up, even if another repository could not be read. That is then
-in the output. When one is not, the act fails and names it. An update that
-did not see a repository fails.
+and every dependency the ask named is installed and set up, even if another
+repository could not be read. That is then in the output. When a package is
+still unfinished, the act fails and names it. An update that did not see a
+repository fails.
 
 ### What an update cleans up
 

@@ -56,6 +56,7 @@ pub(crate) fn update_apps(
                 results.extend(item);
             }
             Err(err) => {
+                let err = crowbar_actions::software::updates::note_install_refusal(err);
                 out.err_line(&format!("crowbar vendor-apps: {name}: {}", err.message));
                 results.push(VendorAppUpdateItem {
                     name: name.clone(),
