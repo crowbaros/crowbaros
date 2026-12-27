@@ -227,6 +227,24 @@ fn an_interrupted_turn_offers_retry_and_a_stopped_one_does_not(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn retry_on_a_wait_turn_asks_before_repeating_work(cx: &mut TestAppContext) {
+    for state in ["failed", "interrupted"] {
+        let mut drawer = Drawer::open(cx, 440.);
+        drawer.turn(&json!({
+            "turn":2,"origin":"wait","message":"Install it.\n\n[A wait you set came: Every hour.]",
+            "state":state,"error":"It broke","retry":{"ask":RAN}
+        }));
+        assert!(drawer.offers("Retry"), "{:?}", drawer.labels());
+        drawer.click("retry:2");
+        assert!(drawer.shows(RAN));
+        assert!(drawer.retries().is_empty());
+        drawer.click("confirm-retry:2");
+        let retry = SendRetry { turn: 2, repeat: true };
+        assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
+    }
+}
+
+#[gpui::test]
 fn an_unknown_cause_shows_the_harness_words_and_keeps_the_whole_diagnostic(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     let mut turn = failed(1, Value::Null, json!({}));
