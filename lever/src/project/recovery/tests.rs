@@ -498,10 +498,15 @@ fn a_restore_that_stopped_while_staging_never_touches_the_files() {
     let after = Some(found("before\n").entry);
     insert_file(&book.conn, "stopped", false, "a", Some(found("after\n").entry), None).unwrap();
     insert_file(&book.conn, "stopped", true, "a", after, Some(".crowbar-restore-a")).unwrap();
+    insert_file(&book.conn, "stopped", true, "nested/b", after, Some(".crowbar-restore-b")).unwrap();
     kit.write("a", "before\n");
     kit.write(".crowbar-restore-a", "bef");
+    kit.write("nested/b", "before\n");
+    kit.write("nested/.crowbar-restore-b", "mine");
     assert!(kit.preview().restores.is_empty());
     assert_eq!(kit.text("a"), "before\n");
+    assert_eq!(kit.text("nested/b"), "before\n");
+    assert_eq!(kit.text("nested/.crowbar-restore-b"), "mine");
     assert!(kit.holds_no_temporary_file());
 }
 

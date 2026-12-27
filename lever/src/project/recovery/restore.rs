@@ -557,7 +557,9 @@ fn settle_file(book: &Book, places: &Places<'_>, change: &Change, staged: bool) 
             && (file.entry == after
                 || book
                     .contents(&after.digest)?
-                    .is_some_and(|bytes| bytes.starts_with(&file.bytes)))
+                    .is_some_and(|bytes| bytes.starts_with(&file.bytes))
+                || matches!(read(&place.folder, &place.name), Now::File(at)
+                    if at.entry.digest == after.digest && at.bytes.starts_with(&file.bytes)))
         {
             remove(&place, temporary);
         }
