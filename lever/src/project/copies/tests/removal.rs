@@ -412,6 +412,11 @@ fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktree
     );
     assert!(library.join(".git/modules/dep/HEAD").exists());
     git(&library.join("dep"), &["branch", "worktrees/topic"]);
+    git(
+        &library.join("dep"),
+        &["-c", "core.preferSymlinkRefs=true", "switch", "-qc", "preferred"],
+    );
+    assert!(library.join(".git/modules/dep/HEAD").is_symlink());
     assert_eq!(git(root, &["status", "--porcelain"]), "");
     assert_eq!(work(&copy), (vec![], vec![]));
     let decision = approved(&[&copy]);
@@ -420,6 +425,8 @@ fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktree
         &library.join("dep"),
         &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
     );
+    put(&other, "page", "private change");
+    let commit = save(&other, "local work");
     let check = inspect(plan(&[&copy]).review);
     assert!(
         check.review.copies[0]
@@ -428,7 +435,8 @@ fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktree
             .is_some_and(|s| s.contains("worktree"))
     );
     assert!(matches!(remove(&decision).as_slice(), [Outcome::Kept(_)]));
-    assert_eq!(git(&other, &["show", "HEAD:page"]), "original");
+    assert_eq!(git(&other, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(git(&other, &["show", "HEAD:page"]), "private change");
 }
 
 #[test]
@@ -455,17 +463,48 @@ fn an_external_worktree_needs_the_bare_repository_in_an_ignored_build_cache() {
     put(&linked, "page", "private work");
     let commit = save(&linked, "only in this worktree");
     assert_eq!(git(root, &["status", "--porcelain"]), "");
-    let check = inspect(plan(&[&copy]).review);
-    assert!(
-        check.review.copies[0]
-            .blocked
-            .as_ref()
-            .is_some_and(|s| s.contains("worktree")),
-        "{check:?}"
-    );
+    let protected = || {
+        let check = inspect(plan(&[&copy]).review);
+        assert!(
+            check.review.copies[0]
+                .blocked
+                .as_ref()
+                .is_some_and(|s| s.contains("worktree")),
+            "{check:?}"
+        );
+        assert_eq!(git(&linked, &["show", "HEAD:page"]), "private work");
+    };
+    protected();
+    for name in ["objects", "refs"] {
+        let original = cache.join(name);
+        let saved = root.join("build").join(name);
+        fs::rename(&original, &saved).unwrap();
+        symlink(&saved, &original).unwrap();
+        protected();
+        fs::remove_file(&original).unwrap();
+        fs::rename(&saved, &original).unwrap();
+    }
     assert!(matches!(remove(&decision).as_slice(), [Outcome::Kept(_)]));
     assert_eq!(git(&linked, &["rev-parse", "HEAD"]), commit);
     assert_eq!(git(&linked, &["show", "HEAD:page"]), "private work");
+}
+
+#[test]
+fn a_tracked_bare_repository_fixture_without_a_worktree_registration_can_go() {
+    use crowbar_protocol::lever::CopyStart;
+    let fixture = Fixture::repository();
+    let sample = fixture.source.join("fixtures/book.git");
+    put(&sample, "HEAD", "ref: refs/heads/main\n");
+    put(&sample, "objects/info/list", "test data");
+    put(&sample, "refs/heads/main", "test reference");
+    put(&sample, "worktrees/example/data", "test file");
+    let mut ask = request();
+    ask.start = CopyStart::Revision(fixture.commit("tracked example"));
+    let copy = fixture.made(&ask, folder(&fixture.source)).unwrap();
+    assert!(at(&copy).join("fixtures/book.git/worktrees/example/data").exists());
+    assert_eq!(checked(&copy).work, CopyWork::Clean);
+    assert!(matches!(remove(&approved(&[&copy])).as_slice(), [Outcome::Removed]));
+    assert_eq!(fs::read(sample.join("worktrees/example/data")).unwrap(), b"test file");
 }
 
 #[test]
