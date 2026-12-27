@@ -520,10 +520,6 @@ impl AgentSurface {
             let _ = write!(identity, " · {effort}");
             let _ = write!(full, " · {effort}");
         }
-        if let Some(fleet) = state.task_parent().and_then(|parent| parent.fleet.as_deref()) {
-            identity = format!("{} · {identity}", fleet.location());
-            let _ = write!(full, "\n{}", fleet.details());
-        }
         let promote = state
             .thread()
             .filter(|_| state.task_parent().is_some_and(|parent| !parent.independent) && !controller.confirm_promotion);
@@ -636,7 +632,7 @@ impl AgentSurface {
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
                 )
             });
-        div()
+        let row = div()
             .flex_none()
             .w(px(column))
             .mx_auto()
@@ -677,7 +673,32 @@ impl AgentSurface {
                             actions.child(self.stop_control(state, column < 390., p, cx))
                         }),
                 )
-            })
+            });
+        let Some(fleet) = state.task_parent().and_then(|parent| parent.fleet.as_deref()) else {
+            return row;
+        };
+        let details = fleet.details();
+        let location = fleet.location();
+        div().flex_none().flex().flex_col().child(row).child(
+            div()
+                .w(px(column))
+                .mx_auto()
+                .px(px(style::GUTTER))
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.line(18.))
+                .text_color(rgb(p.muted))
+                .child(
+                    div()
+                        .id("task-origin")
+                        .role(Role::Label)
+                        .aria_label(location.clone())
+                        .aria_description(details.clone())
+                        .w_full()
+                        .truncate()
+                        .child(location)
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
+                ),
+        )
     }
 
     pub(super) fn child_ownership(
