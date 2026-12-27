@@ -2320,6 +2320,8 @@ today from the deliveries that establish these guarantees.
   conversation and source turn with the wording and both conditions.
   A correction also names its goal and revision. Keep an unconfirmed
   save with its exact request and key, even when the drawer closes.
+  A storage error may mean the receipt could not be read. Keep the
+  same key through that error. A definitive refusal releases the edit.
   Read the owner and source again before showing a returning draft or
   offering a retry. Keep a stale correction separate from a new edit.
   Discard only the chosen draft on cancellation. Retire drafts when

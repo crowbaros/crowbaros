@@ -853,10 +853,14 @@ impl AgentController {
             AgentEvent::Error {
                 request: Some(request),
                 message,
-                ..
+                code,
             } if self.project.goal_request(&request) => {
-                self.project
-                    .hear_goals(GoalsEvent::Refused { request, message }, &self.state, &mut effects);
+                let failed = GoalsEvent::Failed {
+                    request,
+                    message,
+                    unconfirmed: code == ErrorCode::StorageError,
+                };
+                self.project.hear_goals(failed, &self.state, &mut effects);
                 return effects;
             }
             AgentEvent::Notes(event) => {

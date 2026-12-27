@@ -75,6 +75,39 @@ fn a_stowed_retry_keeps_the_original_request_through_an_unreadable_receipt() {
 }
 
 #[test]
+fn a_list_from_before_a_stowed_failure_cannot_confirm_a_retry() {
+    let mut agent = loaded();
+    act(&mut agent, GoalAction::Add(2));
+    let original = save(act(
+        &mut agent,
+        GoalAction::Save(GoalWords {
+            text: "Check the grid".into(),
+            ..Default::default()
+        }),
+    ));
+    close(&mut agent);
+    let other = read(act(
+        &mut agent,
+        GoalAction::Record {
+            thread: "t-1".into(),
+            turn: 1,
+        },
+    ));
+    agent.handle_event(parse_agent_event(&page(&other, 1)).unwrap());
+    let list = read(act(&mut agent, GoalAction::Back));
+    agent.handle_event(parse_agent_event(&page(&list, 1)).unwrap());
+    agent.handle_event(failure(&original.key, "storage-error"));
+    let pending = read(act(&mut agent, GoalAction::Add(2)));
+    assert_eq!(pending.source_turn, Some(2));
+    assert!(act(&mut agent, GoalAction::Retry).is_empty());
+    let mut gone = page(&pending, 1);
+    gone.as_object_mut().unwrap().remove("source");
+    agent.handle_event(parse_agent_event(&gone).unwrap());
+    assert!(act(&mut agent, GoalAction::Retry).is_empty());
+    assert!(agent.project().goals().unwrap().edit.is_none());
+}
+
+#[test]
 fn a_definitive_refusal_releases_the_editor_after_reconfirmation() {
     for stowed in [false, true] {
         let mut agent = loaded();

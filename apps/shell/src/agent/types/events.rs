@@ -938,8 +938,15 @@ impl AgentEvent {
 pub(crate) enum GoalsEvent {
     Page(crowbar_protocol::lever::GoalPage),
     Saved(Box<crowbar_protocol::lever::GoalChanged>),
-    Changed { project: String, thread: String },
-    Refused { request: String, message: String },
+    Changed {
+        project: String,
+        thread: String,
+    },
+    Failed {
+        request: String,
+        message: String,
+        unconfirmed: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

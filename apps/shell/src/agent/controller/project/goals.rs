@@ -328,6 +328,15 @@ impl GoalsPanel {
         show(effects);
     }
 
+    fn begin(&mut self, edit: GoalEdit, drafts: &mut GoalDrafts, effects: &mut Vec<AgentEffect>) {
+        drafts.begin(self, edit);
+        if self.pending.is_some() {
+            self.clear_rows();
+            self.read(None, effects);
+        }
+        show(effects);
+    }
+
     fn submit(&mut self, change: GoalChange, key: Option<String>, effects: &mut Vec<AgentEffect>) {
         let Some(key) = key else {
             self.error = Some("Could not prepare this save. Reopen the drawer and try again.".into());
@@ -405,8 +414,7 @@ impl GoalsPanel {
                 let Some(source) = self.latest.clone().filter(|s| s.turn == turn) else {
                     return false;
                 };
-                drafts.begin(self, GoalEdit::new(source));
-                show(effects);
+                self.begin(GoalEdit::new(source), drafts, effects);
             }
             GoalAction::Edit(target) => {
                 let Some(row) = self
@@ -415,8 +423,7 @@ impl GoalsPanel {
                 else {
                     return false;
                 };
-                drafts.begin(self, GoalEdit::edit(row));
-                show(effects);
+                self.begin(GoalEdit::edit(row), drafts, effects);
             }
             GoalAction::History(target) if self.selected.as_ref() == Some(&target) => {
                 self.history = Some(target.id);
@@ -476,15 +483,21 @@ impl GoalsPanel {
                 self.selected = Some(GoalTarget::from(&saved.goal));
                 self.list(effects);
             }
-            GoalsEvent::Refused { request, message } if self.waiting_for(&request) => {
-                self.pending = None;
-                self.retry = false;
+            GoalsEvent::Failed {
+                request,
+                message,
+                unconfirmed,
+            } if self.waiting_for(&request) => {
+                if !unconfirmed {
+                    self.pending = None;
+                }
+                self.retry = unconfirmed;
                 self.clear_rows();
                 self.error = Some(message);
                 self.read(None, effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
-            GoalsEvent::Refused { request, message }
+            GoalsEvent::Failed { request, message, .. }
                 if self.reading.as_ref().and_then(|q| q.request.as_ref()) == Some(&request) =>
             {
                 self.clear_rows();

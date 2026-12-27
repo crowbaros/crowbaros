@@ -62,12 +62,18 @@ impl GoalDrafts {
                     draft.project != saved.project || draft.thread != saved.thread || !draft.waiting_for(&saved.key)
                 });
             }
-            GoalsEvent::Refused { request, message } => {
+            GoalsEvent::Failed {
+                request,
+                message,
+                unconfirmed,
+            } => {
                 if let Some(draft) = Arc::make_mut(&mut self.0)
                     .iter_mut()
                     .find(|draft| draft.waiting_for(request))
                 {
-                    draft.pending = None;
+                    if !unconfirmed {
+                        draft.pending = None;
+                    }
                     draft.error = Some(message.clone());
                 }
             }

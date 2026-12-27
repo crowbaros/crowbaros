@@ -1966,9 +1966,11 @@ exercise the choices and verify which prompts reach the harness.
 - Enter edits the selected open goal. If someone saved a correction in
   the [terminal](../../lever/client/README.md), the drawer shows the
   current wording and keeps your text available to copy. Go back with
-  Escape and open the latest revision to edit it. After a disconnect,
-  **Retry save** checks the same change with Lever, even if you closed
-  the drawer before the reply arrived.
+  Escape and open the latest revision to edit it. If the reply is lost
+  or Lever cannot read the receipt, choose **Retry save** after the
+  drawer checks the conversation again. Each retry uses the original
+  change and key, even if you closed the drawer before the reply arrived.
+  If Lever refuses the wording, edit it and save again.
 - When the conversation and its attached work are idle, `F` finishes the
   selected open goal and `R` reopens a finished one. A reply ending
   leaves goals open.
