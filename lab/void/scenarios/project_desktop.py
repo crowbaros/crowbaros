@@ -95,17 +95,16 @@ def search_launcher(session, query):
     session.type(query)
 
 
-def launcher(stub, query, project, *, pointer=False, stage=None):
+def launcher(stub, query, project, *, stage=None):
     session = stub.session
     shown = 'agent surface shown output=Virtual-1'
     before = session.count(shown)
     search_launcher(session, query)
     if stage:
         capture(session, stage)
-    if pointer:
-        session.click(485, 130)
-    else:
-        session.key('ret')
+    session.key('tab')
+    session.type('details')
+    session.key('ret')
     return session.wait('the launcher opens the saved project ' + query,
                         lambda: session.count(shown) > before and not session.snapshot()['active']['address']
                         and (v := session.agent_view()) and v['drawer_up'] and v.get('inspected_project') == project
@@ -179,14 +178,15 @@ def quoted_only(message, excerpt):
     return [line for line in message.splitlines() if line.startswith('>')] == ['> ' + line for line in excerpt.splitlines()]
 
 
-def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, pointer=False):
+def quote(stub, projects, folder, source, app, excerpt, stage, *, thread=None, pointer=False, conversation=False):
     session = stub.session
     before = len(turns(stub))
     session.check('Ask Agent starts in ' + app, session.snapshot()['active']['address'] == source)
     session.key('ctrl', 'shift', 'a')
     session.wait('the quote window takes the keyboard', lambda: not session.snapshot()['active']['address'])
     session.key('ctrl', 'p')
-    session.type(TITLE if thread else 'new thread in ' + folder.rsplit('/', 1)[1])
+    name = folder.rsplit('/', 1)[1]
+    session.type('project conversation in ' + name if conversation else TITLE if thread else 'new thread in ' + name)
     session.key('ret')
     comment = 'Review the ' + app + ' reference'
     session.type(comment)
@@ -385,14 +385,14 @@ def exercise(stub, projects):
     session.key('home')
     session.key('shift', 'down')
     capture(session, '03-files')
-    tid = quote(stub, projects, ATLAS, files, 'Files', '\n'.join(FILES), '04', pointer=True)
+    tid = quote(stub, projects, ATLAS, files, 'Files', '\n'.join(FILES), '04', pointer=True, conversation=True)
     reply = stub.lever_surface({'op': 'rename', 'thread': tid, 'title': TITLE})
     session.check('the Files thread has a distinct name', reply['reply'] == 'ok')
     session.wait('the drawer lists the named Files thread',
                  lambda: any(t['thread'] == tid and t['title'] == TITLE for t in session.agent_view()['state']['threads']))
     return_to_source(stub, files, keyboard=True)
 
-    launcher(stub, 'field maps', atlas, pointer=True, stage='05-second-folder')
+    launcher(stub, 'field maps', atlas, stage='05-second-folder')
     open_folder(stub, atlas, 1, 'files', MAPS)
     capture(session, '06-maps')
     launcher(stub, 'atlas', atlas)
@@ -408,7 +408,9 @@ def exercise(stub, projects):
     viewer_log = ROOT + '/viewer.log'
     viewer = documents.open_document(session, 'Viewer', MAPS + '/sample.pdf', viewer_log)
     session.wait('the first page is displayed', lambda: 'VIEWER page=1' in session.run('cat ' + viewer_log))
-    pdf_tid = quote(stub, projects, ATLAS, viewer, 'Viewer', MAPS + '/sample.pdf', '08')
+    quote(stub, projects, ATLAS, viewer, 'Viewer', MAPS + '/sample.pdf', '08', thread=tid, conversation=True)
+    return_to_source(stub, viewer)
+    pdf_tid = quote(stub, projects, ATLAS, viewer, 'Viewer', MAPS + '/sample.pdf', '08d')
     session.check('the Viewer thread starts afresh and names page one',
                   pdf_tid != tid and 'page: 1' in session.agent_view()['state']['turns'][0]['message'])
     return_to_source(stub, viewer)
@@ -416,7 +418,7 @@ def exercise(stub, projects):
     editor = documents.open_document(session, 'Editor', NOTES, ROOT + '/editor.log')
     session.key('ctrl', 'home')
     session.key('shift', 'end')
-    notes = quote(stub, projects, BEACON, editor, 'Editor', PASSAGE, '09', pointer=True)
+    notes = quote(stub, projects, BEACON, editor, 'Editor', PASSAGE, '09', pointer=True, conversation=True)
     session.check('the Editor thread belongs to the second project', notes not in {tid, pdf_tid})
     return_to_source(stub, editor, keyboard=True)
     session.key('ctrl', 'home')
@@ -425,11 +427,75 @@ def exercise(stub, projects):
     session.key('shift', 'end')
     quote(stub, projects, ATLAS, editor, 'Editor', REVISION, '10', thread=tid)
     session.check('the Beacon selection reached only the chosen Atlas thread',
-                  len(turns(stub)) == 4 and sum(REVISION in r['prompt'] for r in turns(stub)) == 1
+                  len(turns(stub)) == 5 and sum(REVISION in r['prompt'] for r in turns(stub)) == 1
                   and len(session.agent_view()['state']['threads']) == 3)
     arrange(stub, tid, editor, terminal)
     restore_draft(stub, beacon)
     open_matching_folder(stub)
+    conversation(stub, projects, tid, notes)
+
+
+def bound_conversations(rows, bindings):
+    pairs = [(r.get('project'), r['thread']) for r in rows if r.get('conversation')]
+    return len(rows) == 3 and len(pairs) == len(bindings) and dict(pairs) == bindings
+
+
+def conversation(stub, projects, atlas, beacon):
+    session = stub.session
+    before = len(turns(stub))
+    bindings = {projects[ATLAS]: atlas, projects[BEACON]: beacon}
+
+    def records():
+        return stub.lever_surface({'op': 'list'})['threads']
+
+    def opened(folder, thread, draft=''):
+        return session.wait('the project name opens its own conversation in ' + folder,
+                            lambda: (v := session.agent_view()) and v['drawer_up'] and not v['state']['list_view']
+                            and not v['state']['loading'] and v['state']['thread'] == thread
+                            and at_destination(v, folder, projects[folder]) and v['draft'] == draft and v)
+
+    prior = records()
+    session.check('only the two project conversations are bound', bound_conversations(prior, bindings))
+    count = next(row['turns'] for row in prior if row['thread'] == atlas)
+    search_launcher(session, '@atlas')
+    session.key('ret')
+    opened(ATLAS, atlas)
+    capture(session, '19-conversation')
+    session.key('ctrl', 'l')
+    click(stub, 'project-heading:' + projects[BEACON])
+    opened(BEACON, beacon)
+    note = 'Leave these notes for later'
+    session.type(note)
+    opened(BEACON, beacon, note)
+    close_drawer(stub)
+    session.key(*AGENT_SUMMON)
+    opened(BEACON, beacon, note)
+    capture(session, '20-summoned')
+    close_drawer(stub)
+    session.check('opening by name and summoning sent nothing', len(turns(stub)) == before)
+
+    prompt = 'Continue the map review'
+    for step in ('send', 'retry'):
+        out = ROOT + '/terminal-' + step
+        session.as_app(shlex.join(['crowbar-agent', 'project', 'Atlas', '--key', 'check-map', prompt]), out)
+        session.wait('the terminal reports the same project conversation on ' + step,
+                     lambda: (text := session.guest.ssh('cat ' + out, check=False).stdout)
+                     and atlas in text and ATLAS in text and 'Access' in text
+                     and ('already accepted' in text if step == 'retry' else 'Stub (' in text and prompt in text),
+                     timeout=60)
+    search_launcher(session, '@atlas')
+    session.click(485, 130)
+    opened(ATLAS, atlas)
+    view = session.wait('the drawer shows the completed terminal answer',
+                        lambda: (v := session.agent_view()) and completed(v, atlas, count + 1) and v)
+    session.check('the terminal message reached only the bound Atlas thread, once',
+                  view['state']['turns'][-1]['message'] == prompt and len(turns(stub)) == before + 1
+                  and bound_conversations(records(), bindings))
+    capture(session, '21-terminal-return')
+    session.key('ctrl', 'l')
+    click(stub, 'project-heading:' + projects[BEACON])
+    opened(BEACON, beacon, note)
+    session.check('the other project kept its draft', len(turns(stub)) == before + 1)
 
 
 def open_matching_folder(stub):

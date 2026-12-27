@@ -164,7 +164,7 @@ class DraftJourney(unittest.TestCase):
         session.person.return_value = ('person', '/home/person')
         stub = StubModelSession(session)
         ids = ['draft:first', 'draft:second', 'draft:home']
-        controls = ['project-heading:other', 'new-thread-in:other', 'project-heading:book',
+        controls = ['project-disclosure:other', 'new-thread-in:other', 'project-disclosure:book',
                     'new-thread-in:book', 'project-heading:none', ids[2]]
         listed = False
 

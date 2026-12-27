@@ -68,6 +68,8 @@ class ProjectDesktop(unittest.TestCase):
 
         self.session.wait.side_effect = wait
         self.assertEqual(projects.launcher(self.stub, 'atlas', 'p-a'), menu)
+        self.assertEqual(self.session.type.call_args_list, [call('atlas'), call('details')])
+        self.assertEqual(self.session.key.call_args_list, [call('meta_l'), call('tab'), call('ret')])
 
     def folder_menu(self, recover=True):
         rows = ['project-source:add-folder', 'project-new-thread:p-a', 'project-files:p-a:0',
@@ -262,12 +264,25 @@ class ProjectDesktop(unittest.TestCase):
                        dict(turns=[dict(share_requests=[dict(share, answer='once')])])]:
             self.assertFalse(projects.refused(dict(state={**state, **change}), 'terminal', [request]))
 
+    def test_project_conversations_require_the_exact_threads_with_no_extra_starts(self):
+        first = dict(project='atlas', thread='index', conversation=True)
+        second = dict(project='beacon', thread='notes', conversation=True)
+        other = dict(project='atlas', thread='pdf')
+        bindings = {'atlas': 'index', 'beacon': 'notes'}
+        self.assertTrue(projects.bound_conversations([other, second, first], bindings))
+        for rows in [[first, second], [first, second, other, other], [first, second, first],
+                     [first, second, dict(other, conversation=True)],
+                     [dict(first, project='beacon'), second, other],
+                     [dict(first, conversation=False), second, dict(other, conversation=True)]]:
+            with self.subTest(rows=rows):
+                self.assertFalse(projects.bound_conversations(rows, bindings))
+
     def test_returning_to_the_draft_reveals_its_project_only_if_folded(self):
         for folded in [True, False]:
             with self.subTest(folded=folded):
                 self.stub.click_control.reset_mock()
                 self.stub.control.side_effect = projects.StubModelSession.control
-                heading = 'project-heading:beacon'
+                heading = 'project-disclosure:beacon'
                 listing = dict(drawer_up=True, state=dict(list_view=True), controls=[dict(id=heading), dict(id='new-thread-in:beacon')])
                 expanded = dict(listing, controls=listing['controls'] + [dict(id='project-details:beacon'), dict(id='draft:1')])
                 state = dict(cwd=projects.BEACON, thread=None, turns=[], threads=[{}, {}, {}])

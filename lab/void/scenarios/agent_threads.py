@@ -1929,7 +1929,7 @@ def _make_project(stub):
                     lambda: (v := s.agent_view()) and v['state']['list_view']
                     and any(t['thread'] == ctrl_tid and t.get('project') for t in v['state']['threads']) and v)
     project = next(t['project'] for t in listed['state']['threads'] if t['thread'] == ctrl_tid)
-    stub.click_control('project-heading:' + project)
+    stub.click_control('project-disclosure:' + project)
     s.wait('the project reveals its current thread', lambda: stub.control(s.agent_view(), 'thread:' + ctrl_tid))
     time.sleep(0.3)
     s.capture('31h-project-in-thread-list')
