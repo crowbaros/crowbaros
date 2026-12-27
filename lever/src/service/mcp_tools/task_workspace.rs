@@ -29,6 +29,7 @@ struct Scope {
     owner: String,
     visiting: Option<String>,
     mode: String,
+    socket: std::path::PathBuf,
 }
 
 pub(super) struct Reviewed {
@@ -144,7 +145,9 @@ impl Service {
         selection: &Selection,
     ) -> Result<(Scope, Plan), RequestOutcome> {
         let mode = caller.action_mode(self, thread).ok_or_else(|| refused(caller::STALE))?;
-        let desktop = self.fetch_fulcrum_snapshot().ok_or_else(|| refused(NO_DESKTOP))?;
+        let (socket, desktop) = self
+            .desktop_for_thread_action(thread)
+            .ok_or_else(|| refused(NO_DESKTOP))?;
         let (owner, plan) = selection.resolve(&desktop).ok_or_else(|| refused(UNAVAILABLE))?;
         if !self.assigned_window(thread, &selection.task, owner) {
             return Err(refused(UNAVAILABLE));
@@ -159,6 +162,7 @@ impl Service {
                 owner: owner.into(),
                 visiting,
                 mode,
+                socket,
             },
             plan,
         ))
@@ -188,11 +192,6 @@ impl Service {
     ) -> RequestOutcome {
         let caller = reviewed.map_or(caller, |review| &review.caller);
         self.refresh_actions();
-        let wayland_display = self.thread_wayland_socket(thread, log);
-        self.sync_fulcrum_wayland_generation();
-        let Some(wayland_display) = wayland_display else {
-            return refused(NO_DESKTOP);
-        };
         let (scope, plan) = match self.workspace_plan(thread, caller, selection) {
             Ok(checked) => checked,
             Err(error) => return error,
@@ -224,7 +223,7 @@ impl Service {
             arguments: plan.arguments,
             return_to,
             cgroup_dir,
-            wayland_display: Some(wayland_display),
+            wayland_display: Some(scope.socket),
         });
         RequestOutcome::default()
     }

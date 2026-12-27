@@ -163,6 +163,8 @@ fn arranging_a_childs_window_runs_on_the_parents_socket_and_never_gives_a_share(
     let (receipt, child) = desk.give();
     assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
     let parent = &desk.parent;
+    assert_eq!(text_of(&turn_events(&mut watcher, parent, 2)), "answered");
+    desk.fulcrum.state.lock().unwrap().shares = Some(HashSet::new());
     desk.owns("0x1", parent);
     desk.owns("0x2", &child);
     desk.fulcrum.open_window("0x1", "sample", "Chapter", 0);
@@ -213,10 +215,22 @@ fn arranging_a_childs_window_runs_on_the_parents_socket_and_never_gives_a_share(
             json!([parent, socket, ["workspaces","show"], {"workspace":1}])
         ]
     );
-    let state = desk.fulcrum.state.lock().unwrap();
-    assert_eq!(state.window_owners["0x2"], child);
-    assert!(state.input.is_empty());
-    assert!(state.shares.as_ref().is_none_or(HashSet::is_empty));
+    {
+        let state = desk.fulcrum.state.lock().unwrap();
+        assert_eq!(state.window_owners["0x2"], child);
+        assert!(state.input.is_empty());
+        assert_eq!(state.shares, Some(HashSet::new()));
+    }
+    fs::remove_file(dir.0.join("placed")).unwrap();
+    fs::remove_file(dir.0.join("bridge-up")).unwrap();
+    let turn = send_calls(&dir.0, &mut desk.peer, parent, json!([selected]));
+    wait_until("the second bridge to start", || dir.0.join("bridge-up").exists());
+    real_client::place_in_group(&thread_groups(&dir.0), parent);
+    drop(desk.fulcrum);
+    fs::write(dir.0.join("placed"), "").unwrap();
+    let result = tool_results(&mut desk.peer, parent, turn);
+    assert!(result["replies"][0]["error"].is_string(), "{result}");
+    assert_eq!(fs::read_to_string(dir.0.join("arranged")).unwrap().lines().count(), 2);
 }
 
 #[test]

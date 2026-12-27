@@ -113,7 +113,6 @@ impl AgentSurface {
             })
             .read(cx)
             .clone();
-        self.frame.borrow_mut().workspace_controls.push(focus.clone());
         let ink = evidence::link_ink(p);
         let glyph = match choice.action {
             Action::Visit(_) => Some("display"),
@@ -145,7 +144,7 @@ impl AgentSurface {
             .active(move |s| s.bg(rgb(p.surface)))
             .children(glyph.map(|name| icon(name, ink, 14.)))
             .child(text)
-            .child(self.control(id, true))
+            .child(self.workspace_control(id, focus))
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(name.clone(), p)).into())
             .on_mouse_down(MouseButton::Left, |_, w, cx| {
                 w.prevent_default();

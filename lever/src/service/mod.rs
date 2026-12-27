@@ -1411,6 +1411,12 @@ impl Service {
         snap
     }
 
+    fn desktop_for_thread_action(&mut self, thread: &str) -> Option<(PathBuf, fulcrum::DesktopContext)> {
+        let socket = self.fulcrum.thread_socket_path(thread)?;
+        let desktop = self.fetch_fulcrum_snapshot()?;
+        (self.fulcrum.thread_socket_path(thread)? == socket).then_some((socket, desktop))
+    }
+
     fn project_revision(&self) -> u64 {
         self.instances.project_revision()
     }

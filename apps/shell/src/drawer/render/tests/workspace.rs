@@ -131,6 +131,12 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     let ok = json!({"reply":"ok"});
     let mut live = desktop();
     click_drawer_control(&view, win, visit);
+    expect(
+        &mut peer,
+        json!({"op":"snapshot"}),
+        json!({"reply":"error","message":"desktop unavailable"}),
+    );
+    click_drawer_control(&view, win, visit);
     live.clients[2].thread = Some("one".into());
     recheck(&mut peer, &live);
     click_drawer_control(&view, win, bring);
