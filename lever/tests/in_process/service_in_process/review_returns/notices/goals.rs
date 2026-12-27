@@ -15,7 +15,11 @@ fn change(scene: &mut Scene, key: usize, change: Value) -> Value {
 }
 
 fn attached(dir: &TempDir, steers: bool) -> (Scene, Value) {
-    let mut scene = Scene::idle(dir, "each", 1, steers);
+    attached_tasks(dir, 1, steers)
+}
+
+fn attached_tasks(dir: &TempDir, count: usize, steers: bool) -> (Scene, Value) {
+    let mut scene = Scene::idle(dir, "each", count, steers);
     let cwd: String = scene
         .db
         .query_row("SELECT cwd FROM threads WHERE id=?1", [&scene.children[0]], |row| {
@@ -57,6 +61,51 @@ fn attached(dir: &TempDir, steers: bool) -> (Scene, Value) {
         )
         .unwrap();
     (scene, goal)
+}
+
+#[test]
+fn goal_continuation_a_notice_counts_only_running_and_waiting_tasks_of_its_own_goal() {
+    for shared in [true, false] {
+        let dir = TempDir::new();
+        let (mut scene, first) = attached_tasks(&dir, 2, true);
+        let owner = if shared {
+            first
+        } else {
+            change(&mut scene, 2, json!({"kind":"add","turn":1,"text":"Compare endings"}))
+        };
+        scene.ask("Compare chapters");
+        scene
+            .db
+            .execute(
+                "INSERT INTO goal_turns(thread,turn,goal,revision) VALUES ('parent',2,?1,1)",
+                [owner["goal"].as_str().unwrap()],
+            )
+            .unwrap();
+        scene.db.execute_batch(
+            "INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id,report)
+             SELECT 'next',parent_thread,2,'next','next','collecting',5,folder_id,'each' FROM task_groups WHERE id='group';
+             UPDATE tasks SET group_id='next' WHERE id='first';
+             UPDATE goal_turns SET goal=(SELECT goal FROM goal_turns WHERE thread='parent' AND turn=2)
+               WHERE assignment='first';
+             INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at)
+             SELECT 'dependent',effort,0,2,1,group_id,2,instance,model,cwd,access,limited_to,'starting',5
+               FROM tasks WHERE id='second';
+             INSERT INTO waiting_tasks(task,assignment,allowed) VALUES ('dependent','{}',0);
+             INSERT INTO task_prerequisites(task,prerequisite) VALUES ('dependent','second');"
+        ).unwrap();
+        scene.finish(0);
+        let notices = scene.notices();
+        let [(_, notice)] = notices.as_slice() else {
+            panic!("{notices:?}")
+        };
+        let expected = if shared {
+            "1 other task is still running. 1 task waits to start."
+        } else {
+            "No other task is running."
+        };
+        assert!(notice.contains(expected), "{notice}");
+        assert_eq!(scene.answer(Answer::Taken).unwrap(), [TASKS[0]]);
+    }
 }
 
 fn stop(scene: &mut Scene, goal: &Value) {
