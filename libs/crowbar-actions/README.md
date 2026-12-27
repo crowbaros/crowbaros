@@ -2519,9 +2519,10 @@ with no protected ask showing, **Super+Ctrl+Shift+R** also restores the
 frames and shell immediately.
 
 The new revision uses embedded Nullkeel Dark, Signal Feather and the
-default style, density, fonts, icons, cursor and text size. It keeps
-reduced motion, ends any trial and pauses automatic appearance changes.
-The library and its files stay in place.
+default style, density, fonts, icons, cursor and text size. The lock
+screen is centered and follows the desktop. Reset keeps reduced motion,
+ends any trial and pauses automatic appearance changes. The library and
+its files stay in place.
 
 Reset also works when the saved record is damaged or comes from a newer
 version. [Undo](#undo) then has nothing to return to, and the unreadable

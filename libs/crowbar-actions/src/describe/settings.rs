@@ -271,7 +271,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Restore a readable desktop and pause appearance rules.".into(),
-            description: "Restore embedded Nullkeel Dark, Signal Feather and the default style, fonts, text size, icons and cursor, and pause appearance rules. Reduced motion and every theme in the library stay. Works without a running desktop, and when the saved appearance cannot be read, which it sets aside. Appearance undo returns to a readable desktop. Reports application settings separately.".into(),
+            description: "Restore embedded Nullkeel Dark, Signal Feather and the default style, fonts, text size, icons and cursor, with a centered lock screen that follows the desktop, and pause appearance rules. Reduced motion and every theme in the library stay. Works without a running desktop, and when the saved appearance cannot be read, which it sets aside. Appearance undo returns to a readable desktop. Reports application settings separately.".into(),
             mutates: true,
             needs_root: false,
             input_schema: super::empty_input_schema(),
