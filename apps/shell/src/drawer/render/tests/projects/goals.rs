@@ -312,3 +312,38 @@ fn an_editor_cannot_restore_a_goal_whose_source_is_gone() {
     });
     assert!(act(&mut agent, stale).is_empty());
 }
+
+#[test]
+fn a_refused_save_keeps_the_words_but_requires_another_confirmed_read_before_showing_them() {
+    use crate::agent::controller::{GoalTarget, GoalWords};
+
+    let mut agent = conversation();
+    let query = read(act(&mut agent, GoalAction::Open));
+    agent.handle_event(parse_agent_event(&page(&query, 1)).unwrap());
+    act(&mut agent, GoalAction::Step { up: false });
+    let target = GoalTarget::from(agent.project().goals().unwrap().current().unwrap());
+    act(&mut agent, GoalAction::Edit(target));
+    let words = GoalWords {
+        text: "My draft".into(),
+        ..Default::default()
+    };
+    let saved = act(&mut agent, GoalAction::Save(words.clone()));
+    let request = saved
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::ChangeGoal(change)) => Some(change.key),
+            _ => None,
+        })
+        .unwrap();
+    let error = json!({"reply":"error","code":"project-error","request":request,"message":"Check this goal."});
+    let query = read(agent.handle_event(parse_agent_event(&error).unwrap()));
+    let panel = agent.project().goals().unwrap();
+    assert!(!panel.editing() && panel.rows.is_empty());
+    assert!(act(&mut agent, GoalAction::Save(words.clone())).is_empty());
+    agent.handle_event(parse_agent_event(&page(&query, 2)).unwrap());
+    let panel = agent.project().goals().unwrap();
+    assert!(panel.editing());
+    assert_eq!(panel.edit.as_ref().unwrap().words, words);
+    assert_eq!(panel.conflict().unwrap().revision, 2);
+    assert!(act(&mut agent, GoalAction::Save(words)).is_empty());
+}

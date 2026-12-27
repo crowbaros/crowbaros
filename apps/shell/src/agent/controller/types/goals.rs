@@ -13,6 +13,12 @@ pub(crate) struct GoalTarget {
     pub(crate) revision: u64,
 }
 
+impl GoalTarget {
+    pub(crate) fn matches(&self, row: &GoalRevision) -> bool {
+        self.id == row.goal && self.revision == row.revision
+    }
+}
+
 impl From<&GoalRevision> for GoalTarget {
     fn from(goal: &GoalRevision) -> Self {
         Self {

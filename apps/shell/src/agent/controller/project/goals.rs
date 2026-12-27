@@ -180,9 +180,7 @@ impl GoalsPanel {
 
     pub(crate) fn selected(&self) -> Option<usize> {
         let target = self.selected.as_ref()?;
-        self.rows
-            .iter()
-            .position(|row| row.goal == target.id && row.revision == target.revision)
+        self.rows.iter().position(|row| target.matches(row))
     }
 
     pub(crate) fn current(&self) -> Option<&GoalRevision> {
@@ -334,9 +332,7 @@ impl GoalsPanel {
                 self.read(None, effects);
             }
             GoalAction::Step { up } if self.edit.is_none() => self.step(up),
-            GoalAction::Select(target)
-                if self.edit.is_none() && self.rows.iter().any(|r| GoalTarget::from(r) == target) =>
-            {
+            GoalAction::Select(target) if self.edit.is_none() && self.rows.iter().any(|r| target.matches(r)) => {
                 self.selected = Some(target);
             }
             _ if !self.can_change() => return false,
@@ -365,7 +361,7 @@ impl GoalsPanel {
             GoalAction::Edit(target) => {
                 let Some(row) = self
                     .current()
-                    .filter(|r| GoalTarget::from(*r) == target && r.state == GoalState::Open)
+                    .filter(|r| target.matches(r) && r.state == GoalState::Open)
                 else {
                     return false;
                 };
@@ -434,9 +430,10 @@ impl GoalsPanel {
             GoalsEvent::Refused { request, message } if self.waiting_for(&request) => {
                 self.pending = None;
                 self.retry = false;
+                self.clear_rows();
                 self.error = Some(message);
                 self.read(None, effects);
-                effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             GoalsEvent::Refused { request, message }
                 if self.reading.as_ref().and_then(|q| q.request.as_ref()) == Some(&request) =>

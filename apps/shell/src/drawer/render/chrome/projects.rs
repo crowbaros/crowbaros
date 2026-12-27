@@ -952,7 +952,7 @@ impl AgentSurface {
             .on_mouse_down_out(cx.listener(|this, _, w, cx| {
                 if !this.thread_menu_open()
                     && !this.editing_note(cx)
-                    && !this.goals_panel(cx).is_some_and(|g| g.edit.is_some())
+                    && this.goals_panel(cx).is_none_or(|g| g.edit.is_none())
                 {
                     this.action(ThreadAction::CancelMakeProject, w, cx);
                 }
