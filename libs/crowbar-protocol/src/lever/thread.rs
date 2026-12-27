@@ -846,11 +846,14 @@ impl TaskSummary {
         let detached = self.independent != previous.independent
             && matches!(previous.fleet.as_deref(), Some(super::FleetTaskView::Outgoing { .. }));
         let changed_result = !previous.state.is_active() && (notice != prior_notice || detached);
+        let revision = self.recovery.map_or(0, |r| r.revision);
+        let before = previous.recovery.map_or(0, |r| r.revision);
         let pending = |task: &Self| task.delegates.as_ref().map_or(0, |d| d.pending_stops.len());
         let unknown = |task: &Self| task.delegates.as_ref().is_some_and(|d| d.stop_unconfirmed);
         let stop_changed = pending(self) < pending(previous) || unknown(self) && !unknown(previous);
         if !previous.state.is_active()
-            && (pending(self) > pending(previous) || !unknown(self) && unknown(previous))
+            && (pending(self) > pending(previous) && self.group_stopped == previous.group_stopped && revision == before
+                || !unknown(self) && unknown(previous))
             && !self.independent
             && self.child.is_some()
             && self.state == previous.state
@@ -874,8 +877,6 @@ impl TaskSummary {
         let was_removed = previous.made_copy().is_some_and(|copy| copy.copy_removed);
         let messages = self.discussion.as_ref().map(|d| d.revision);
         let prior_messages = previous.discussion.as_ref().map(|d| d.revision);
-        let revision = self.recovery.map_or(0, |r| r.revision);
-        let before = previous.recovery.map_or(0, |r| r.revision);
         let arrival = self.recovery.and_then(|r| r.state.arrival());
         let prior_arrival = previous.recovery.and_then(|r| r.state.arrival());
         let next_turn = previous

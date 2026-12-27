@@ -149,25 +149,40 @@ fn an_outer_group_stop_names_the_paired_tasks_parent_and_waits_for_confirmation(
 
 #[test]
 fn stopping_an_interrupted_branch_updates_its_earlier_row_until_confirmation() {
-    let mut work = Nested::start("wait");
-    work.origin.restart();
-    let before = work.outer();
-    assert_eq!(before.state, crowbar_protocol::lever::TaskState::Interrupted);
-    let stop = json!({"op":"stop-group","thread":work.parent,"group":work.group});
-    let reply = call(&mut work.origin.person, stop);
-    assert_eq!(reply["reply"], "ok", "{reply}");
-    let pending = work.outer();
-    assert_eq!(heading(&pending), Some("Stopping group"));
-    assert!(
-        pending.supersedes(&before) && !before.supersedes(&pending),
-        "{before:?} {pending:?}"
-    );
-    work.synced();
-    work.owner.wait_for("stopped", 1);
-    assert_eq!(work.synced(), State::Stopped);
-    let confirmed = work.outer();
-    assert_eq!(heading(&confirmed), Some("Group stopped"));
-    assert!(confirmed.supersedes(&pending) && !pending.supersedes(&confirmed));
+    for group in [true, false] {
+        let mut work = Nested::start("wait");
+        work.origin.restart();
+        let before = work.outer();
+        assert_eq!(before.state, crowbar_protocol::lever::TaskState::Interrupted);
+        let stop = if group {
+            json!({"op":"stop-group","thread":work.parent,"group":work.group})
+        } else {
+            json!({"op":"stop","thread":work.parent})
+        };
+        let reply = call(&mut work.origin.person, stop);
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        let pending = work.outer();
+        if group {
+            assert_eq!(heading(&pending), Some("Stopping group"));
+        }
+        assert_eq!(
+            pending.pending_stop_threads(&work.parent).collect::<Vec<_>>(),
+            [&work.origin.thread]
+        );
+        assert!(
+            pending.supersedes(&before) && !before.supersedes(&pending),
+            "{before:?} {pending:?}"
+        );
+        work.synced();
+        work.owner.wait_for("stopped", 1);
+        assert_eq!(work.synced(), State::Stopped);
+        let confirmed = work.outer();
+        if group {
+            assert_eq!(heading(&confirmed), Some("Group stopped"));
+        }
+        assert!(confirmed.pending_stop_threads(&work.parent).next().is_none());
+        assert!(confirmed.supersedes(&pending) && !pending.supersedes(&confirmed));
+    }
 }
 
 #[test]

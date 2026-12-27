@@ -5,8 +5,8 @@ use super::places::WorksIn;
 use super::*;
 use crowbar_protocol::lever::{
     DelegateAccess, FleetTaskState, FleetTaskView, OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState,
-    RetryState, TaskDiscussion, TaskState, TaskSummary, ThreadState, ThreadSummary, full_mode_name, mode_can_write,
-    same_access,
+    RetryState, TaskDelegates, TaskDiscussion, TaskState, TaskSummary, ThreadState, ThreadSummary, full_mode_name,
+    mode_can_write, same_access,
 };
 use std::fmt::Write as _;
 
@@ -307,7 +307,7 @@ fn waits_for_delegates(task: &TaskSummary) -> bool {
 fn delegates_line(task: &TaskSummary, activity: Activity) -> Option<String> {
     task.delegates_status().filter(|_| {
         matches!(activity, Activity::Working | Activity::Independent)
-            || task.delegates.as_ref().is_some_and(|d| d.has_paired_stop())
+            || task.delegates.as_ref().is_some_and(TaskDelegates::has_paired_stop)
     })
 }
 
