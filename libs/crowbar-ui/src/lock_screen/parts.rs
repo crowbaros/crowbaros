@@ -56,6 +56,8 @@ pub struct Face {
     pub wallpaper: SampleWallpaper,
     /// The size it is drawn at. A preview of a display shrinks it.
     pub scale: f32,
+    /// How far its corners are rounded where a preview stands on a page. A display has square ones.
+    pub corner: f32,
 }
 
 fn at(area: Area) -> Div {
@@ -78,6 +80,7 @@ impl Face {
             style,
             wallpaper,
             scale: 1.,
+            corner: 0.,
         }
     }
 
@@ -90,6 +93,7 @@ impl Face {
             style,
             wallpaper: SampleWallpaper::default(),
             scale: 1.,
+            corner: 0.,
         }
     }
 
@@ -146,9 +150,10 @@ impl Face {
             .w(px(geometry.display.0))
             .h(px(geometry.display.1))
             .overflow_hidden()
+            .rounded(px(self.corner))
             .bg(rgb(self.palette.canvas))
             .font_family(FONT_UI)
-            .child(self.wallpaper.clone().layer(geometry.display, 0.))
+            .child(self.wallpaper.clone().layer(geometry.display, self.corner))
             .children(self.backing.layer(self.scale))
             .child(time)
             .children(date)
