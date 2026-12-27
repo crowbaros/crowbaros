@@ -1454,7 +1454,9 @@ Before you commit the new rule:
 [1Password](1password.toml) comes in two packages, the app and its command line,
 `op`. Both are in `/opt/1Password`, since each checks that only root can change it.
 The [record of December 25, 2026](../../../docs/development/1password-2026-12-25.md)
-says what was seen, and what still needs an account to try.
+says what was seen without an account, and the
+[record of December 27, 2026](../../../docs/development/1password-2026-12-27.md) what a
+person saw with one.
 
 - **In the home** the app writes `~/.config/1Password`, `~/.config/op` and
   `~/.1password`, and has no folder in `~/.cache`. By the tables in the
@@ -1475,12 +1477,17 @@ says what was seen, and what still needs an account to try.
   on in 1Password's settings. For `op` 1Password also asks in a window of its own, and
   while it was unlocked, **Authorize** there was enough. No thread can press it
   ([apps only the person uses](../../../compositor/README.md#apps-only-the-person-uses)).
-  That window named the caller only as an unknown application. How long a yes lasts, and for whom, is 1Password's own
-  rule. It says that one to `op` covers a
-  [terminal session](https://www.1password.dev/cli/app-integration-security/) until `op`
-  goes unused for 10 minutes, for 12 hours at most, and that one to an SSH key covers
-  [the app that asked](https://www.1password.dev/ssh/agent/security/) for 8 hours.
-  A thread has no terminal, and the record says what that can mean. Writing the
+  That window named the caller only as an unknown application.
+- **How long a yes lasts, and for whom,** is 1Password's own rule. It says that one to
+  `op` covers a [terminal session](https://www.1password.dev/cli/app-integration-security/)
+  until `op` goes unused for 10 minutes, for 12 hours at most, and that one to an SSH key
+  covers [the app that asked](https://www.1password.dev/ssh/agent/security/) for 8 hours.
+  A thread has no terminal. There a yes to `op` went by the session of the process that
+  asked, so Lever gives each harness and each run of a project action
+  [one of its own](../../../docs/architecture.md#which-thread-is-asking). OpenCode keeps one
+  session for the commands of a thread, and a yes served its later ones. For an SSH key
+  1Password asked about each signature a thread made.
+- **Its settings** cannot be turned on from outside. Writing the
   settings into 1Password's file does not turn them on: it resets what lacks its own
   mark. It answers its own `op` alone, by that program's group.
 - **Start at login**, which is on in its settings, does nothing: CrowbarOS starts no

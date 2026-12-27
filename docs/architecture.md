@@ -1324,7 +1324,9 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
   a while and asks no more. For a thread that is right only as a root allowance is: for
   that thread alone, and for a time. CrowbarOS cannot enforce it. So it is a condition for
   listing an app, and is tried with an account before the app is listed. An app in which a
-  yes to one thread or terminal serves another thread is not listed.
+  yes to one thread or terminal serves another thread is not listed. 1Password was
+  [tried so](development/1password-2026-12-27.md), and its yes to `op` goes by
+  [session](#which-thread-is-asking).
 
 ### An app only the person uses
 
