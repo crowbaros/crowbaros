@@ -105,14 +105,17 @@ fn an_outer_group_stop_names_the_paired_tasks_parent_and_waits_for_confirmation(
     wait_until("the sibling to start", || {
         work.origin.directory.0.join("ready-2").exists()
     });
-    let terminal = promotion::terminal(&work.origin.directory.0, &work.origin.lever);
-    let (ok, message) = terminal(&["stop-group", &work.parent, &work.group], "");
-    assert!(ok, "{message}");
-    work.origin.wait_for("stopped", 1);
-    assert_eq!(resume(&mut work.origin.person, &other)["turns"][0]["state"], "working");
-    assert_eq!(work.owner.tasks()[0]["state"], "working");
-    let (ok, history) = terminal(&["tasks", &work.parent], "");
-    assert!(ok, "{history}");
+    let (message, history) = {
+        let terminal = promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+        let (ok, message) = terminal(&["stop-group", &work.parent, &work.group], "");
+        assert!(ok, "{message}");
+        work.origin.wait_for("stopped", 1);
+        assert_eq!(resume(&mut work.origin.person, &other)["turns"][0]["state"], "working");
+        assert_eq!(work.owner.tasks()[0]["state"], "working");
+        let (ok, history) = terminal(&["tasks", &work.parent], "");
+        assert!(ok, "{history}");
+        (message, history)
+    };
     assert_eq!(work.origin.tasks()[0]["fleet"]["state"], "stopping");
     let pending = work.outer();
     work.origin.restart();
