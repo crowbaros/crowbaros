@@ -523,6 +523,13 @@ fn a_terminal_with_a_stale_project_folder_does_not_offer_to_resend_there() {
     assert_eq!(send["workspace"], json!({"type":"root","folder":"/book"}));
     write_framed(
         &mut connection,
+        &json!({"reply":"error","code":"project-error","message":"The folder check timed out."}),
+    );
+    client.wait_for_err("Use /resend");
+    writeln!(input, "/resend").unwrap();
+    assert_eq!(read_framed(&mut connection), send);
+    write_framed(
+        &mut connection,
         &json!({"reply":"error","code":"project-changed","message":"Open the project again."}),
     );
     wait_for("the stale project session to close", || {
@@ -531,7 +538,7 @@ fn a_terminal_with_a_stale_project_folder_does_not_offer_to_resend_there() {
     assert_eq!(client.ended(), 1);
     let err = client.err.lock().unwrap();
     assert!(err.contains("Open the project again"), "{err}");
-    assert!(!err.contains("/resend"), "{err}");
+    assert_eq!(err.matches("/resend").count(), 1, "{err}");
 }
 
 #[test]
