@@ -2,7 +2,7 @@ use super::super::git::{GitWork, Version};
 use super::super::{Ignores, MAX_FILE, stage::pinned, verify};
 use super::inventory::{Inventory, MAX_FILES};
 use super::{CHANGED, CopyWork, DIRECTORY, File, Path, ProjectCopy, Result, UNCHECKED, failure, identity, under};
-use crate::project::entries::unchanged;
+use crate::project::entries::{git_metadata, unchanged};
 use git2::{ObjectType, Oid};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags, Stat, statat};
 use rustix::io::Errno;
@@ -139,16 +139,15 @@ impl Walk {
         Ok(names)
     }
 
-    fn needed_by_git(&self, at: &Path) -> bool {
-        if at.ends_with("worktrees") {
-            return at.ends_with(".git/worktrees") || at.ancestors().any(|p| p.ends_with(".git/modules"));
+    fn needed_by_git(&self, parent: &File, path: &Path) -> Result<bool> {
+        if path.ends_with("worktrees") {
+            return Ok(path.ends_with(".git/worktrees") || git_metadata(parent)?);
         }
-        if !at.ends_with(".git/modules") {
-            return false;
-        }
-        !at.ancestors()
-            .skip(2)
-            .any(|p| !p.as_os_str().is_empty() && self.ignores.matched(p, true))
+        Ok(path.ends_with(".git/modules")
+            && !path
+                .ancestors()
+                .skip(2)
+                .any(|p| !p.as_os_str().is_empty() && self.ignores.matched(p, true)))
     }
 
     fn folder(&mut self, dir: &File, at: &Path, hidden: bool) -> Result<()> {
@@ -160,11 +159,7 @@ impl Walk {
         if self.git.is_some() && !hidden {
             self.ignores.read(dir, at)?;
         }
-        let names = self.names(dir)?;
-        if !names.is_empty() && self.needed_by_git(at) {
-            return Err(failure(super::OTHER_GIT_WORK));
-        }
-        for name in names {
+        for name in self.names(dir)? {
             if Instant::now() >= self.until {
                 return Err(failure(UNCHECKED));
             }
@@ -187,6 +182,9 @@ impl Walk {
                 let sub = under(dir, Path::new(&name), DIRECTORY)?;
                 if sub.metadata()?.ino() != stat.st_ino {
                     return Err(failure(CHANGED));
+                }
+                if self.needed_by_git(dir, &path)? && std::fs::read_dir(pinned(&sub))?.next().transpose()?.is_some() {
+                    return Err(failure(super::OTHER_GIT_WORK));
                 }
                 self.inventory.add(&path, &stat, Some(&identity(&sub)?))?;
                 self.folder(&sub, &path, ignored)?;
