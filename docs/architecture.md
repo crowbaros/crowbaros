@@ -3484,9 +3484,10 @@ The local command, Serve setup and mobile client are separate deliveries.
   capability negotiation, an allowlist of v1 Lever operations and an in-memory
   monotonic-sequence ring buffer that replays brief disconnects by cursor and
   falls back to an authoritative snapshot on gaps or Lever restarts. One
-  worker owns the person connection and updates the snapshot and ring
-  together. Each WebSocket reads from its own cursor. No request outlives
-  its connection to Lever or enters the replay buffer.
+  worker owns the persistent person connection and updates the snapshot
+  and ring together. Model discovery uses up to two separate connections
+  so a harness probe cannot block Stop. Each WebSocket reads from its
+  own cursor. Requests never enter the replay buffer.
 - **Key-bound device sessions and scopes.** Tailscale supplies the encrypted
   network route, never device authorization. Single-use, 5-minute pairing
   grants (hashed at rest) exchange for P-256 DPoP key-bound sessions

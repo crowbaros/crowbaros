@@ -42,8 +42,14 @@ The snapshot carries projects and threads, including archived ones, and
 recent turns for watched threads. Fetch history with `turns`. Group threads
 by their project IDs and use the [wire ordering rules](../../libs/crowbar-protocol/fixtures/remote/v1/README.md#lever).
 
-One worker owns the person socket, checks the peer UID, watches project
-and thread lists, and follows active turns. It refreshes pending prompts
+One worker owns the persistent person connection, checks the peer UID,
+watches project and thread lists, and follows active turns. Up to two model
+lookups can use separate checked connections so a slow harness leaves
+Stop available. The worker groups thought, command output and subagent
+text fragments for up to 250 ms. A turn ending triggers an immediate
+refresh. A write times out after ten seconds without progress.
+
+The worker refreshes pending prompts
 and desktop waits at least once a second while idle and rechecks the
 prompt before forwarding an answer. Only harness prompts and third-party
 secret requests have answer IDs. Show a desktop wait as **Waiting on desktop**.

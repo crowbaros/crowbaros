@@ -306,16 +306,14 @@ fn fragments_wait_for_one_refresh_but_a_finished_turn_is_immediate() {
             send(peer, json!({"event":"done","thread":"a","turn":1}));
         },
         |session| {
+            let before = Instant::now();
             session.receive().unwrap();
-            session.receive().unwrap();
-            assert!(session.refresh.is_empty());
             let due = session.deferred["a"];
-            assert_eq!(session.next_refresh(due - Duration::from_millis(1)), None);
             session.receive().unwrap();
-            assert_eq!(
-                session.next_refresh(due - Duration::from_millis(1)).as_deref(),
-                Some("a")
-            );
+            assert_eq!(session.deferred["a"], due);
+            assert_eq!(session.next_refresh(before), None);
+            session.receive().unwrap();
+            assert_eq!(session.next_refresh(before).as_deref(), Some("a"));
         },
     );
 }
