@@ -419,6 +419,7 @@ fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktree
         "worktrees/example/gitdir",
         "nested/objects/topic",
         "nested/refs/topic",
+        "nested/worktrees/example/0",
         "nested/worktrees/example/commondir",
         "nested/worktrees/example/gitdir",
     ] {
@@ -491,14 +492,24 @@ fn an_external_worktree_needs_the_bare_repository_in_an_ignored_build_cache() {
         fs::create_dir(root.join("build").join(name)).unwrap();
     }
     protected();
+    for name in ["objects", "refs"] {
+        fs::remove_dir(root.join("build").join(name)).unwrap();
+    }
     fs::rename(cache.join("HEAD"), cache.join("saved")).unwrap();
     protected();
     fs::rename(cache.join("saved"), cache.join("HEAD")).unwrap();
     let registration = cache.join("worktrees/external");
-    symlink("../..", registration.join(&commit)).unwrap();
-    put(&registration, "commondir", &format!("{commit}\n"));
+    let alias = commit.to_ascii_uppercase();
+    symlink("../..", registration.join(&alias)).unwrap();
+    let pointer = if registration.join(&commit).is_symlink() {
+        &commit
+    } else {
+        &alias
+    };
+    put(&registration, "commondir", format!("{pointer}\n"));
     protected();
     put(&registration, "commondir", "../..\n");
+    fs::remove_file(registration.join(&alias)).unwrap();
     for name in ["objects", "refs"] {
         let original = cache.join(name);
         let saved = root.join("build").join(format!("saved-{name}"));
