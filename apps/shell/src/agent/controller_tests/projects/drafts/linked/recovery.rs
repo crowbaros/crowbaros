@@ -412,3 +412,31 @@ fn a_failed_search_stays_incomplete_through_draft_navigation_until_a_successful_
         assert_eq!(ctrl.project().linked.drafts[0].text, "Keep my draft");
     }
 }
+
+#[test]
+fn reopening_a_retained_result_after_an_offline_page_does_not_claim_lever_is_still_offline() {
+    let mut ctrl = restored();
+    visit(&mut ctrl);
+    let (serial, _) = request(&pick(&mut ctrl, Pick::Search));
+    let first = ProjectReport::Threads {
+        start: choices(),
+        threads: vec![thread()],
+        next: Some(1),
+    };
+    quiet(&report(&mut ctrl, serial, first));
+    quiet(&ctrl.handle_event(AgentEvent::Disconnected));
+    let (serial, _) = request(&pick(&mut ctrl, Pick::More));
+    quiet(&ctrl.handle_event(AgentEvent::LinkedProject {
+        serial,
+        outcome: Err("Lever is offline. Try again when it reconnects.".into()),
+    }));
+    assert!(view(&ctrl).error.as_ref().unwrap().contains("offline"));
+    let _ = ctrl.handle_event(connected(true));
+    open(&mut ctrl);
+    quiet(&pick(&mut ctrl, Pick::Back));
+    let warning = view(&ctrl).error.as_ref().unwrap();
+    assert!(
+        warning.contains("incomplete") && !warning.contains("offline"),
+        "{warning}"
+    );
+}

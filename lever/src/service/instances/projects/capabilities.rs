@@ -295,3 +295,58 @@ impl Service {
         ProjectCapabilityRule::effective(rules)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::ProductionHarnessFactory;
+    use crate::keyring::{Keyring, MemoryKeyring, ProviderKey};
+    use crate::probe::SystemInstanceProber;
+    use crate::settings::SettingsManager;
+    use crate::store::Store;
+    use crowbar_protocol::lever::{CapabilityTarget, ProviderConfig, ProviderKind, SecretValue};
+    use std::time::Duration;
+
+    #[test]
+    fn a_linked_launch_cannot_count_an_unchecked_provider_as_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = MemoryKeyring::unlocked();
+        let provider = |name: &str, secret| ProviderConfig {
+            id: name.into(),
+            name: name.into(),
+            kind: ProviderKind::OpenaiImages,
+            base_url: Some("http://127.0.0.1:1".into()),
+            api_key_secret: secret,
+            default_model: Some("illustrator".into()),
+            models: Vec::new(),
+            enabled: true,
+            allow_insecure_http: false,
+        };
+        let checked = provider("checked", Some("EXAMPLE".into()));
+        let key = ProviderKey::for_provider(&checked).unwrap();
+        keys.set_provider_secret(&key, &SecretValue::new("fixture")).unwrap();
+        let mut settings = LeverSettings::default();
+        settings.instances.clear();
+        settings.providers = vec![provider("local", None), checked];
+        settings.capabilities.image_generation = CapabilityTarget::Auto;
+        let mut service = Service::with_settings(
+            Store::open(&dir.path().join("lever.sqlite"), 1).unwrap(),
+            SettingsManager::in_memory(settings),
+            Box::new(ProductionHarnessFactory),
+            Box::new(SystemInstanceProber::new(keys.clone())),
+            keys,
+            None,
+            dir.path().join("tools"),
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let result = ProjectResult {
+            image_matches: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert!(service.capabilities().provider_keys_busy());
+        assert!(service.check_linked_images(1, &result).is_err());
+    }
+}

@@ -250,20 +250,24 @@ fn linked_launch_requiring_images_rechecks_the_image_harness_after_catalog_selec
 
 #[test]
 fn linked_launch_requiring_images_rechecks_the_folder_restriction_after_catalog_selection() {
-    let machines = Machines::new(false);
-    let mut person = machines.add_image_provider();
-    let restricted = machines.here.0.join("restricted");
-    std::fs::create_dir(&restricted).unwrap();
-    let projects = json!([{"folder":restricted,"image_generation":{"mode":"off"}}]);
-    let saved = call(
-        &mut person,
-        json!({"op":"set-project-capabilities","expected":[],"projects":projects}),
-    );
-    assert_eq!(saved["project_capabilities"], projects, "{saved}");
-    check_withdrawn_images(&machines, &mut person, |_| {
-        std::fs::remove_dir(&restricted).unwrap();
-        std::os::unix::fs::symlink(&machines.link.place.folder, &restricted).unwrap();
-    });
+    for alias in [true, false] {
+        let machines = Machines::new(false);
+        let mut person = machines.add_image_provider();
+        let restricted = machines.here.0.join("restricted");
+        std::fs::create_dir(&restricted).unwrap();
+        let projects = json!([{"folder":restricted,"image_generation":{"mode":"off"}}]);
+        let saved = call(
+            &mut person,
+            json!({"op":"set-project-capabilities","expected":[],"projects":projects}),
+        );
+        assert_eq!(saved["project_capabilities"], projects, "{saved}");
+        check_withdrawn_images(&machines, &mut person, |_| {
+            std::fs::remove_dir(&restricted).unwrap();
+            if alias {
+                std::os::unix::fs::symlink(&machines.link.place.folder, &restricted).unwrap();
+            }
+        });
+    }
 }
 
 fn check_withdrawn_images(machines: &Machines, person: &mut UnixStream, withdraw: impl FnOnce(&mut UnixStream)) {
