@@ -11,7 +11,8 @@ use fulcrum_sys::drm::Device;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 
 use super::{
-    SOURCE_MIRROR, Tty,
+    SOURCE_MIRROR,
+    drm::Gpu,
     scanout::{Mirrors, Snapshot},
 };
 use crate::{State, image::Image, log};
@@ -206,49 +207,42 @@ fn run(
     }
 }
 
-impl Tty {
-    pub(super) fn scan_displays(&mut self, state: &mut State) {
-        self.scan(state);
-        for card in &mut self.mirrors {
-            card.send(Request::Scan(!self.monitors.is_empty()));
-            card.changed();
-        }
+impl Mirror {
+    pub(super) fn scan(&mut self, active: bool) {
+        self.send(Request::Scan(active));
+        self.changed();
     }
 
-    pub(super) fn mirror_ready(&mut self, state: &State) {
-        for card in &mut self.mirrors {
-            drain(&card.wake);
-            for status in card.reports.try_iter() {
-                card.demand.update(status);
-            }
-        }
-        if !self.session.borrow().active || !self.mirrors.iter().any(|card| card.demand.due()) {
-            return;
-        }
-        let Some(scene) = self
-            .monitors
-            .first()
-            .and_then(|monitor| state.mirror_scene(monitor.output))
-        else {
-            return;
-        };
-        let source = scene.size;
-        let scene = scene.fitted((1920, 1080));
-        let frame = match &mut self.gpu {
-            Some(gpu) => gpu.renderer.draw_to_image(state, &scene).unwrap_or_else(|error| {
-                log::warning!("could not draw mirror, blanking it: {error}");
-                Image::new(scene.size.0, scene.size.1)
-            }),
-            None => state.draw_scene(&scene),
-        };
-        let image = Arc::new(Snapshot { image: frame, source });
-        for card in self.mirrors.iter_mut().filter(|card| card.demand.due()) {
-            card.send(Request::Frame(image.clone(), state.locked()));
+    pub(super) fn locked(&self) -> bool {
+        self.demand.locked
+    }
+}
+
+pub(super) fn present(cards: &mut [Mirror], state: &State, output: Option<u64>, gpu: Option<&mut Gpu>) {
+    for card in &mut *cards {
+        drain(&card.wake);
+        for status in card.reports.try_iter() {
+            card.demand.update(status);
         }
     }
-
-    pub(super) fn mirrors_locked(&self) -> bool {
-        self.mirrors.iter().all(|card| card.demand.locked)
+    if !cards.iter().any(|card| card.demand.due()) {
+        return;
+    }
+    let Some(scene) = output.and_then(|number| state.mirror_scene(number)) else {
+        return;
+    };
+    let source = scene.size;
+    let scene = scene.fitted((1920, 1080));
+    let frame = match gpu {
+        Some(gpu) => gpu.renderer.draw_to_image(state, &scene).unwrap_or_else(|error| {
+            log::warning!("could not draw mirror, blanking it: {error}");
+            Image::new(scene.size.0, scene.size.1)
+        }),
+        None => state.draw_scene(&scene),
+    };
+    let image = Arc::new(Snapshot { image: frame, source });
+    for card in cards.iter_mut().filter(|card| card.demand.due()) {
+        card.send(Request::Frame(image.clone(), state.locked()));
     }
 }
 

@@ -273,6 +273,13 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
 }
 
 impl Tty {
+    fn scan_displays(&mut self, state: &mut State) {
+        self.scan(state);
+        for card in &mut self.mirrors {
+            card.scan(!self.monitors.is_empty());
+        }
+    }
+
     fn alloc_fence_source(&mut self) -> u64 {
         const MAX_SOURCE: u64 = (1 << 56) - 1;
         loop {
@@ -710,7 +717,7 @@ impl Backend for Tty {
     }
 
     fn mirrors_show_lock(&self) -> bool {
-        self.mirrors_locked()
+        self.mirrors.iter().all(mirror::Mirror::locked)
     }
 
     fn mode_ready(&self, output: u64) -> bool {
@@ -808,7 +815,14 @@ impl Backend for Tty {
     fn ready(&mut self, state: &mut State, source: u64) {
         match source {
             SOURCE_SESSION => self.session_events(state),
-            SOURCE_MIRROR => self.mirror_ready(state),
+            SOURCE_MIRROR => {
+                let source = self
+                    .monitors
+                    .first()
+                    .filter(|_| self.session.borrow().active)
+                    .map(|monitor| monitor.output);
+                mirror::present(&mut self.mirrors, state, source, self.gpu.as_mut());
+            }
             SOURCE_DRM => {
                 let flips = self.device.read_flips().unwrap_or_default();
                 for flip in flips {
