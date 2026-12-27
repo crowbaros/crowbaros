@@ -2065,12 +2065,13 @@ ACP today:
     If the machine or Lever was off, the first missed time starts one
     turn when Lever is back. A schedule then moves to the next time
     after the turn starts. Its prompt includes the due instant (`at` in
-    seconds since 1970), the due time (`time`) and the current time
+    seconds since 1970), the delivery instant (`delivered_at` in the same
+    units), the due time (`time`) and the current time
     (`now`) in the person's local clock format, and the elapsed delay
     (`late_by_seconds`). The delay includes time waiting for a busy thread.
     If the clock moves back between a match and its turn, the prompt
     reports that correction and the delay is zero. The drawer shows the
-    local time the turn started. For a delay of a minute or more it shows
+    original delivery time even on Retry. For a delay of a minute or more it shows
     when the reminder was due and how late it came, with the date if the
     reminder was due on a different day.
 

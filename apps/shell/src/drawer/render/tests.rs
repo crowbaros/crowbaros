@@ -319,6 +319,12 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
         let retried = at(8, 10);
         assert_eq!(wait_came_line(&message, Some(retried), twelve).0, expected);
     }
+    let moved_back = serde_json::json!({"event":"time","at":at(4,18),"late_by_seconds":0,"delivered_at":at(4,17)});
+    let message = format!("[A wait you set came: Check.]\n{moved_back}");
+    assert_eq!(
+        wait_came_line(&message, Some(at(5, 10)), twelve).0,
+        "A wait came at 5:00 PM"
+    );
     let unavailable = serde_json::json!({"event":"time","at":at(4,18),"time":null,"now":null,"late_by_seconds":77});
     assert_eq!(
         wait_came_line(
