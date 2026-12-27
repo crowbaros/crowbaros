@@ -43,7 +43,15 @@ CREATE TABLE IF NOT EXISTS files (
     temporary TEXT,
     PRIMARY KEY(point,after,path)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS files_by_digest ON files(digest);";
+CREATE INDEX IF NOT EXISTS files_by_digest ON files(digest);
+CREATE TABLE IF NOT EXISTS integrations (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    point TEXT NOT NULL UNIQUE REFERENCES points(id) ON DELETE CASCADE,
+    preview TEXT NOT NULL UNIQUE,
+    receipt TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS integrations_by_project ON integrations(project,number);";
 
 pub(crate) type Digest = [u8; 32];
 
@@ -311,12 +319,27 @@ impl Book {
     }
 
     pub(super) fn prune(&self, live: &BTreeSet<String>) -> Result<(), ProjectError> {
-        self.conn
-            .execute(
-                "DELETE FROM points WHERE parent IS NULL AND id NOT IN (SELECT value FROM json_each(?1))",
-                [serde_json::json!(live).to_string()],
-            )
-            .map_err(|error| storage(&error))?;
+        let mut obsolete = Vec::new();
+        let mut query = self
+            .conn
+            .prepare("SELECT id FROM points WHERE parent IS NULL AND id NOT IN (SELECT point FROM integrations)")?;
+        for row in query.query_map([], |row| row.get::<_, String>(0))? {
+            let id = row?;
+            if let Some((copy, _)) = id.split_once(':')
+                && copy.starts_with("c-")
+                && (live.contains(copy) || super::super::copies::present(&self.folder.join("copies"), copy))
+            {
+                continue;
+            }
+            if !live.contains(&id) {
+                obsolete.push(id);
+            }
+        }
+        drop(query);
+        self.conn.execute(
+            "DELETE FROM points WHERE id IN (SELECT value FROM json_each(?1))",
+            [serde_json::json!(obsolete).to_string()],
+        )?;
         self.drop_unused().map_err(|error| storage(&error))
     }
 
@@ -329,20 +352,26 @@ impl Book {
         self.conn.execute(
             "DELETE FROM points WHERE number IN (SELECT number FROM
                 (SELECT number,row_number() OVER (PARTITION BY project ORDER BY number DESC) AS place
-                 FROM points WHERE parent IS NULL) WHERE place>?1)
+                 FROM points WHERE parent IS NULL AND id NOT LIKE 'c-%'
+                   AND id NOT IN (SELECT point FROM integrations)) WHERE place>?1)
              AND NOT EXISTS (SELECT 1 FROM points restore WHERE restore.parent=points.id AND restore.ended=0)",
             [points],
         )?;
         self.drop_unused()?;
         while self.conn.query_row(
-            "SELECT coalesce(sum(length(data)),0)>?1 FROM contents",
+            "SELECT coalesce(sum(length(data)),0)>?1 FROM contents
+             WHERE EXISTS(SELECT 1 FROM files f JOIN points p ON p.id=f.point
+               WHERE f.digest=contents.digest AND p.id NOT LIKE 'c-%'
+                 AND coalesce(p.parent,p.id) NOT IN (SELECT point FROM integrations))",
             [bytes],
             |row| row.get(0),
         )? {
             let dropped = self.conn.execute(
-                "DELETE FROM points WHERE number=(SELECT min(number) FROM points point WHERE parent IS NULL AND NOT EXISTS
+                "DELETE FROM points WHERE number=(SELECT min(number) FROM points point WHERE parent IS NULL
+                 AND id NOT LIKE 'c-%' AND id NOT IN (SELECT point FROM integrations) AND NOT EXISTS
                      (SELECT 1 FROM points restore WHERE restore.parent=point.id AND restore.ended=0))
-                 AND number<(SELECT max(number) FROM points WHERE parent IS NULL)",
+                 AND number<(SELECT max(number) FROM points WHERE parent IS NULL AND id NOT LIKE 'c-%'
+                              AND id NOT IN (SELECT point FROM integrations))",
                 [],
             )?;
             if dropped == 0 {

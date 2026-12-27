@@ -1316,12 +1316,15 @@ impl AgentSurface {
 
     /// Which of the header menu's items can be taken now: Fork, Act as root
     /// and Make a project.
-    fn header_menu_takes(&self, controller: &AgentRenderSnapshot) -> [bool; 3] {
+    fn header_menu_takes(&self, controller: &AgentRenderSnapshot) -> [bool; 4] {
         let state = &controller.state;
         [
             self.header_fork(controller).is_some_and(|(_, enabled)| enabled),
             !state.thread_has_root_allowance() && state.connected(),
             state.connected() && state.can_make_project(),
+            state.connected()
+                && state.can_make_project()
+                && state.open_thread_summary().is_some_and(|row| row.project.is_some()),
         ]
     }
 
@@ -1424,7 +1427,7 @@ impl AgentSurface {
         if !controller.header_menu || state.thread().is_none() || !state.thread_options_available() {
             return None;
         }
-        let [_, can_root, can_project] = self.header_menu_takes(controller);
+        let [_, can_root, can_project, can_review] = self.header_menu_takes(controller);
         let why_not = header_action_off(state.connected());
         let viewport = window.viewport_size();
         let tiny = tiny_display(window, p);
@@ -1557,6 +1560,21 @@ impl AgentSurface {
             },
             cx,
         ));
+        if can_review {
+            let leave = keys.clone();
+            menu = menu.child(activate_button(
+                item(3, "agent-project-copies", "folder", "Project copies".into(), true, "").child(tracked(
+                    &self.frame,
+                    "manage-copies".into(),
+                    false,
+                )),
+                move |this, w, cx| {
+                    this.leave_header_menu(&leave, w, cx);
+                    this.action(ThreadAction::WorkFolder(agent::controller::FolderAction::Manage), w, cx);
+                },
+                cx,
+            ));
+        }
         let keys = keys.clone();
         Some(
             deferred(

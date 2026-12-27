@@ -153,7 +153,10 @@ impl Store {
 
     /// The recovery points whose turns are still there.
     pub(crate) fn recovery_points(&self) -> Result<BTreeSet<String>, ProjectError> {
-        let mut query = self.conn.prepare_cached("SELECT point FROM recovery_points")?;
+        let mut query = self.conn.prepare_cached(
+            "SELECT point FROM recovery_points UNION ALL
+             SELECT id FROM project_copies WHERE json_extract(setup,'$') IS NOT 'removed'",
+        )?;
         let points = query.query_map([], |row| row.get(0))?;
         Ok(points.collect::<rusqlite::Result<_>>()?)
     }
@@ -172,7 +175,11 @@ impl Store {
     /// Reads who reported edits during a turn and after it on a connection of
     /// its own, so that a long history holds up nothing else.
     pub(crate) fn reported_edits(&self, target: &ChangeTarget) -> ReadReports {
-        let (database, turn) = (self.path().to_owned(), target.id);
+        self.turn_reports(target.id)
+    }
+
+    pub(crate) fn turn_reports(&self, turn: i64) -> ReadReports {
+        let database = self.path().to_owned();
         Arc::new(move || {
             let conn = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             conn.busy_timeout(Duration::from_secs(1))?;

@@ -1,3 +1,5 @@
+mod integration;
+
 use super::*;
 use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, StartsIn, WorkPlace, left_out};
 use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
@@ -212,6 +214,31 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut list = div().w_full().min_w_0().flex().flex_col().gap(px(12.)).px(px(8.));
+        if let Some(view) = picker.integration.view.as_deref() {
+            return self.integration_view(picker, view, connected, p, window, cx);
+        }
+        let mut actions = div().flex().flex_wrap().gap(px(6.)).child(self.integration_button(
+            "Saved results",
+            agent::controller::IntegrationChoice::History(None),
+            connected,
+            p,
+            window,
+            cx,
+        ));
+        if let Some(review) = &picker.review
+            && !review.discard
+            && !matches!(review.target, ReviewCopies::Project { .. })
+        {
+            actions = actions.child(self.integration_button(
+                "Compare changes",
+                agent::controller::IntegrationChoice::Compare,
+                connected && !review.copies.is_empty() && review.copies.iter().all(|row| row.blocked.is_none()),
+                p,
+                window,
+                cx,
+            ));
+        }
+        list = list.child(actions);
         let Some(review) = &picker.review else {
             let message = picker.removed.as_deref().unwrap_or_default().to_owned();
             return list
@@ -234,6 +261,9 @@ impl AgentSurface {
         let page = matches!(review.target, ReviewCopies::Project { .. });
         if page && review.copies.is_empty() {
             return list.child("This project has no copies.");
+        }
+        if page {
+            list = list.child("Choose up to three copies of the same folder to compare changes.");
         }
         if !page {
             let consequence = review.consequence();
@@ -311,6 +341,17 @@ impl AgentSurface {
                     .child(button.when(focus.reveal, |button| {
                         button.child(reveal_picker_row(&[self.project_review_scroll()]))
                     }));
+                if page {
+                    let chosen = picker.integration.copies.contains(id);
+                    let label = if chosen { "Unselect" } else { "Select" };
+                    let action = agent::controller::IntegrationChoice::Copy(id.clone());
+                    let enabled = connected && row.blocked.is_none() && (chosen || picker.integration.copies.len() < 3);
+                    let button = self
+                        .integration_button(label, action, enabled, p, window, cx)
+                        .aria_label(format!("{label} copy {id}"))
+                        .when(chosen, |row| row.child(icon("check", p.text, 14.)));
+                    buttons = buttons.child(button);
+                }
                 if page
                     && let Some(group) = &row.group
                     && groups.insert(group)
@@ -518,14 +559,18 @@ impl AgentSurface {
             .review
             .as_ref()
             .filter(|review| review.confirmation.is_some() && !picker.busy());
-        let title = if let Some(review) = confirmation {
+        let title = if let Some(title) = picker.integration_title() {
+            title
+        } else if let Some(review) = confirmation {
             review.question()
         } else if picker.managing {
             "Project copies"
         } else {
             "Where to work"
         };
-        let status = if picker.removing() {
+        let status = if let Some(status) = picker.integration_status() {
+            status
+        } else if picker.removing() {
             "Checking your decision…"
         } else if picker.managing && picker.busy() {
             "Checking disk use and unique work…"
@@ -548,7 +593,15 @@ impl AgentSurface {
         } else {
             self.button(
                 "work-folder-close",
-                if confirmation.is_some() { "Keep" } else { "Close" },
+                if picker.integration_status().is_some() {
+                    "Stop"
+                } else if picker.integration.view.is_some() {
+                    "Cancel"
+                } else if confirmation.is_some() {
+                    "Keep"
+                } else {
+                    "Close"
+                },
                 ThreadAction::WorkFolder(FolderAction::Close),
                 !picker.busy() || picker.managing && !picker.removing(),
                 p,
@@ -566,6 +619,7 @@ impl AgentSurface {
                 Some(self.danger_button(id, review.action(), action, connected, p, cx))
             }
         });
+        let confirm = confirm.or_else(|| self.integration_primary(picker, connected, p, cx));
         let panel = div()
             .id("work-folder-panel")
             .track_focus(self.work_place_focus())
@@ -619,6 +673,7 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .gap(px(8.))
                     .child(
                         div()

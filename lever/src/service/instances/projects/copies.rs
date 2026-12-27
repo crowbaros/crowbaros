@@ -6,6 +6,7 @@ use crate::log::{Event, Log};
 use crate::observation::Observation;
 use crate::project::ProjectError;
 use crate::project::copies::{self, CopySource, SetAside};
+use crate::project::recovery::integration;
 use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use crate::store::CopyLaunch;
 use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ErrorCode, LaunchThread, ProjectCopy, Reply};
@@ -204,7 +205,14 @@ impl PendingCopy {
                     match result {
                         Ok(prepared) => {
                             let (review, journal) = prepared;
-                            let _ = tx.send(Step::Updated(Arc::new(review)));
+                            let step = match integration::remember(&state, &review.copy, &review.copy.working) {
+                                Ok(()) => Step::Updated(Arc::new(review)),
+                                Err(error) => {
+                                    drop(review);
+                                    Step::Finished(Err(error))
+                                }
+                            };
+                            let _ = tx.send(step);
                             let _ = signal.write_all(&[1]);
                             journal.finish();
                             let _ = tx.send(Step::Settled);
@@ -215,6 +223,7 @@ impl PendingCopy {
                     }
                 } else {
                     let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |copy| {
+                        integration::remember(&state, &copy, &copies::prepared_folder(&copy)?)?;
                         ask(Step::Prepared(copy, permit), answer)
                     });
                     let _ = tx.send(Step::Finished(result));

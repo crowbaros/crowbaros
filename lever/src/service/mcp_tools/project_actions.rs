@@ -1,5 +1,7 @@
 mod choices;
 mod execution;
+mod integration;
+pub(super) use integration::Integrations;
 
 pub(super) use execution::{ActiveRun, progress, supported};
 
@@ -185,11 +187,14 @@ enum Operation {
     List(ListProjects),
     Update(UpdateProject),
     Run(RunProjectScript),
+    Check(RunProjectScript, String),
+    Integrate(crowbar_protocol::lever::IntegrateCopies, Option<String>),
 }
 
 #[derive(PartialEq, Eq)]
 enum Plan {
     Run(Box<execution::RunPlan>),
+    Integrate(Box<crate::project::recovery::integration::Plan>),
     Page {
         rows: Vec<ProjectRow>,
         cursor: Option<u32>,
@@ -295,13 +300,20 @@ impl Service {
             return respond(invalid("Omit unused project choices."), true);
         }
         if call.tool == mcp::TOOL_RUN_PROJECT_SCRIPT {
-            let Ok(run) = RunProjectScript::deserialize(call.arguments) else {
+            let mut fields = call.arguments.clone();
+            let point = fields.as_object_mut().and_then(|args| args.remove("integration"));
+            let Ok(run) = RunProjectScript::deserialize(fields) else {
                 return respond(invalid("Name a saved project action and its destination."), true);
             };
             if call.arguments.get("setup").is_some() {
                 return respond(refused("Only the person can request trusted setup."), true);
             }
-            return self.begin_project_action(peer, Caller::Main(source), Operation::Run(run));
+            let operation = match point {
+                None => Operation::Run(run),
+                Some(serde_json::Value::String(point)) => Operation::Check(run, point),
+                _ => return respond(invalid("Give the recovery point returned by integrate_task."), true),
+            };
+            return self.begin_project_action(peer, Caller::Main(source), operation);
         }
         let Ok(change) = UpdateProject::deserialize(call.arguments) else {
             return respond(invalid("Check the project ID and action definitions."), true);
@@ -376,6 +388,7 @@ impl Service {
             return pending.apply(peer, self, &CheckedActions::default());
         }
         if self.mcp.project_actions.contains_key(&peer)
+            || self.mcp.integrations.active(peer)
             || self.mcp.confirmations.contains_key(&peer)
             || self.mcp.project_runs.contains_key(&peer)
             || self.mcp.launches.contains_key(&peer)

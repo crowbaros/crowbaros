@@ -1,3 +1,4 @@
+mod integration;
 mod removal;
 
 use super::Store;

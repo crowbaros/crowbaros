@@ -600,6 +600,7 @@ fn task_tools_require_a_verified_adapter_owner_and_live_main_turn() {
         for name in [
             "delegate",
             "cancel_task",
+            "integrate_task",
             "remove_task_copies",
             "task_result",
             "task_message",

@@ -11,6 +11,7 @@ mod copies;
 mod groups;
 mod held;
 mod in_copies;
+mod integration;
 mod messages;
 mod order;
 mod orders;

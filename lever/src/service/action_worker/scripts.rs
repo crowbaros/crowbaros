@@ -69,6 +69,16 @@ impl PendingActions {
         script: Script,
         turn: Option<u64>,
     ) -> Result<(), &'static str> {
+        self.start_checked_script(peer, script, turn, None)
+    }
+
+    pub(in crate::service) fn start_checked_script(
+        &mut self,
+        peer: u64,
+        mut script: Script,
+        turn: Option<u64>,
+        check: Option<crate::project::recovery::integration::Check>,
+    ) -> Result<(), &'static str> {
         if self.scripts.len() >= MAX_RUNNING
             || self.active.contains_key(&peer)
             || self.scripts.contains_key(&peer)
@@ -100,11 +110,35 @@ impl PendingActions {
         std::thread::Builder::new()
             .name("project-action".into())
             .spawn(move || {
-                let finished = script.run(&cancel, |progress, printed| {
+                let destination = script.destination.clone();
+                if let Some(check) = &check
+                    && check.record(&script.run, &destination).is_err()
+                {
+                    script.run.status = ProjectScriptStatus::Failed;
+                    script.run.diagnostic = Some(
+                        "The saved result no longer matches this folder. No command ran. Review the result again."
+                            .into(),
+                    );
+                    let _ = tx.send((script.run, Printed::default()));
+                    let _ = wake.write_all(&[1]);
+                    return;
+                }
+                let mut finished = script.run(&cancel, |progress, printed| {
                     if tx.try_send((progress.clone(), printed.clone())).is_ok() {
                         let _ = wake.write_all(&[1]);
                     }
                 });
+                if let Some(check) = check {
+                    if cancel.load(Ordering::Acquire) && finished.0.status == ProjectScriptStatus::Succeeded {
+                        finished.0.status = ProjectScriptStatus::Stopped;
+                    }
+                    if check.record(&finished.0, &destination).is_err() {
+                        finished.0.status = ProjectScriptStatus::Failed;
+                        finished.0.diagnostic = Some(
+                            "The files changed or Lever couldn’t save this check. Review the result again.".into(),
+                        );
+                    }
+                }
                 let _ = tx.send(finished);
                 let _ = wake.write_all(&[1]);
             })

@@ -1,0 +1,194 @@
+use super::{ChangeKind, CopyFolder, ProjectScript, ProjectScriptStatus};
+use serde::{Deserialize, Serialize};
+
+pub const INTEGRATION_LIMITS: &str = "Only the selected files change. Copies, commits and the Git index stay in place. Recovery can’t recall messages, published work or other effects of commands.";
+pub const INTEGRATION_STALE: &str =
+    "The files, copy or destination changed. Compare them again before applying anything.";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrateCopies {
+    pub project: String,
+    pub action: IntegrationAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum IntegrationAction {
+    Compare {
+        copies: Vec<String>,
+    },
+    Preview {
+        copies: Vec<String>,
+        selected: Vec<String>,
+    },
+    Apply {
+        copies: Vec<String>,
+        selected: Vec<String>,
+        preview: String,
+    },
+    History {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
+    Review {
+        point: String,
+    },
+    Recover {
+        point: String,
+        preview: String,
+    },
+    Check {
+        point: String,
+        script: String,
+        revision: String,
+    },
+}
+
+impl IntegrationAction {
+    pub fn copies(&self) -> &[String] {
+        match self {
+            Self::Compare { copies } | Self::Preview { copies, .. } | Self::Apply { copies, .. } => copies,
+            _ => &[],
+        }
+    }
+
+    pub fn changes_files(&self) -> bool {
+        matches!(self, Self::Apply { .. } | Self::Recover { .. } | Self::Check { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationSource {
+    pub copy: String,
+    pub folder: CopyFolder,
+    pub thread: Option<String>,
+    pub task: Option<String>,
+    pub start: String,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyChange {
+    pub id: String,
+    pub copy: String,
+    pub path: String,
+    pub kind: ChangeKind,
+    pub line: Option<u32>,
+    pub detail: String,
+    pub needs_person: Option<String>,
+    pub blocked: Option<String>,
+}
+
+impl CopyChange {
+    pub fn heading(&self) -> String {
+        let action = match self.kind {
+            ChangeKind::Added => "Add",
+            ChangeKind::Modified => "Edit",
+            ChangeKind::Deleted => "Delete",
+        };
+        let line = self.line.map(|line| format!(" · line {line}")).unwrap_or_default();
+        format!("{action} {}{line}", self.path)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyComparison {
+    pub destination: CopyFolder,
+    pub sources: Vec<IntegrationSource>,
+    pub changes: Vec<CopyChange>,
+    pub incomplete: bool,
+    pub other_acts: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationFile {
+    pub path: String,
+    pub changes: Vec<String>,
+    pub detail: String,
+    pub conflict: Option<String>,
+    pub unchanged: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationPreview {
+    pub destination: CopyFolder,
+    pub files: Vec<IntegrationFile>,
+    pub digest: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IntegrationState {
+    Applied,
+    Interrupted,
+    Recovered,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationCheck {
+    pub run: String,
+    pub name: String,
+    pub script: String,
+    pub revision: String,
+    pub status: ProjectScriptStatus,
+    pub exit_code: Option<i32>,
+    pub at: i64,
+    pub changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationReceipt {
+    pub point: String,
+    pub project: String,
+    pub destination: CopyFolder,
+    pub destination_revision: String,
+    pub at: i64,
+    pub sources: Vec<IntegrationSource>,
+    pub selected: Vec<CopyChange>,
+    pub parent: Option<String>,
+    pub state: IntegrationState,
+    pub written: Vec<String>,
+    pub left: Vec<String>,
+    pub other_acts: u32,
+    pub check: Option<IntegrationCheck>,
+}
+
+impl IntegrationReceipt {
+    pub fn outcome(&self) -> &'static str {
+        match self.state {
+            IntegrationState::Interrupted => "Interrupted · review recovery",
+            IntegrationState::Recovered => "Recovered",
+            IntegrationState::Applied => match &self.check {
+                None => "Applied · no project check",
+                Some(check) if check.changed => "Applied · files changed during the check",
+                Some(check) => match check.status {
+                    ProjectScriptStatus::Succeeded => "Applied · project check passed",
+                    ProjectScriptStatus::Failed => "Applied · project check failed",
+                    ProjectScriptStatus::Stopped => "Applied · project check stopped",
+                    ProjectScriptStatus::TimedOut => "Applied · project check timed out",
+                    ProjectScriptStatus::Running | ProjectScriptStatus::Starting => "Applied · check unfinished",
+                },
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum IntegrationResult {
+    Compared(CopyComparison),
+    Preview(IntegrationPreview),
+    Receipt(IntegrationReceipt),
+    History {
+        receipts: Vec<IntegrationReceipt>,
+        before: Option<String>,
+    },
+    Review {
+        receipt: IntegrationReceipt,
+        recovery: IntegrationPreview,
+        current: bool,
+        revision: String,
+        checks: Vec<ProjectScript>,
+    },
+}

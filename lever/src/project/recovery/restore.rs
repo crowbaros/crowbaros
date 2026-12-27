@@ -22,6 +22,7 @@ const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
+#[derive(Clone)]
 pub(super) struct Found {
     pub(super) bytes: Vec<u8>,
     pub(super) entry: Entry,
@@ -34,6 +35,14 @@ pub(super) enum Now {
 }
 
 impl Now {
+    pub(super) fn matches(&self, expected: Option<Entry>) -> bool {
+        match self {
+            Self::Absent => expected.is_none(),
+            Self::File(found) => expected == Some(found.entry),
+            Self::Unusable => false,
+        }
+    }
+
     pub(super) fn entry(&self) -> Option<Entry> {
         match self {
             Self::File(found) => Some(found.entry),
@@ -72,12 +81,19 @@ fn read(folder: &File, name: &OsStr) -> Now {
         };
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
             || stat.st_nlink != 1
+            || stat.st_mode & 0o7000 != 0
             || stat.st_uid != crate::sys::current_uid()
             || stat.st_size as u64 > MAX_FILE
         {
             return Ok(Now::Unusable);
         }
         let (file, meta) = open_entry(folder, name, READ_FILE, &stat)?;
+        if !matches!(
+            rustix::fs::flistxattr(&file, &mut [0u8; 1]),
+            Ok(0) | Err(Errno::OPNOTSUPP)
+        ) {
+            return Ok(Now::Unusable);
+        }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
         (&file).take(MAX_FILE + 1).read_to_end(&mut bytes)?;
         unchanged(&file, &meta)?;
@@ -365,7 +381,6 @@ impl Restore<'_> {
                 .place(&file.path, file.then.is_some().then_some(&mut *made))?
                 .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
             let folder = place.folder.try_clone()?;
-            staged.push(place);
             if let Some(then) = &file.then {
                 let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
                 let mut output = File::from(openat(
@@ -374,9 +389,12 @@ impl Restore<'_> {
                     flags,
                     Mode::from_raw_mode(0o600),
                 )?);
+                staged.push(place);
                 output.write_all(&then.bytes)?;
                 fchmod(&output, Mode::from_raw_mode(then.entry.mode))?;
                 output.sync_all()?;
+            } else {
+                staged.push(place);
             }
         }
         Ok(())
@@ -392,8 +410,16 @@ impl Restore<'_> {
             (Some(_), None) => (&place.name, &temporary, RenameFlags::NOREPLACE),
             (None, None) => return Swapped::Left,
         };
-        if !places.still_holds(place, &file.path) || move_file(place, from, to, flags).is_err() {
-            if then.is_some() {
+        if !read(&place.folder, &temporary).matches(then) {
+            return Swapped::Beside;
+        }
+        if !places.still_holds(place, &file.path)
+            || !places
+                .look(&file.path)
+                .matches(file.now.as_ref().map(|found| found.entry))
+            || move_file(place, from, to, flags).is_err()
+        {
+            if then.is_some() && read(&place.folder, &temporary).matches(then) {
                 remove(place, &temporary);
             }
             return Swapped::Left;
@@ -421,6 +447,15 @@ impl Restore<'_> {
     /// Writes every file beside its place first, so that running out of space
     /// changes nothing, then swaps each in.
     pub(super) fn run(&self, book: &mut Book, places: &Places<'_>) -> Result<Done, ProjectError> {
+        self.run_checked(book, places, |_, _| true)
+    }
+
+    pub(super) fn run_checked(
+        &self,
+        book: &mut Book,
+        places: &Places<'_>,
+        mut current: impl FnMut(&str, bool) -> bool,
+    ) -> Result<Done, ProjectError> {
         self.record(book).map_err(|error| storage(&error))?;
         let (mut made, mut staged) = (Vec::new(), Vec::new());
         let ready = self.stage(places, &mut made, &mut staged).and_then(|()| {
@@ -430,7 +465,9 @@ impl Restore<'_> {
         });
         if let Err(trouble) = ready {
             for (index, place) in staged.iter().enumerate() {
-                if self.wanted[index].then.is_some() {
+                if let Some(then) = &self.wanted[index].then
+                    && read(&place.folder, OsStr::new(&self.temporary(index))).matches(Some(then.entry))
+                {
                     remove(place, OsStr::new(&self.temporary(index)));
                 }
             }
@@ -441,7 +478,21 @@ impl Restore<'_> {
         let (mut done, mut beside_kept) = (Done::default(), Vec::new());
         for (index, place) in staged.iter().enumerate() {
             let path = self.wanted[index].path.clone();
-            match self.swap(places, index, place) {
+            let swapped = if current(&path, done.left.is_empty()) {
+                self.swap(places, index, place)
+            } else {
+                let temporary = self.temporary(index);
+                let then = self.wanted[index].then.as_ref().map(|file| file.entry);
+                if read(&place.folder, OsStr::new(&temporary)).matches(then) {
+                    if then.is_some() {
+                        remove(place, OsStr::new(&temporary));
+                    }
+                    Swapped::Left
+                } else {
+                    Swapped::Beside
+                }
+            };
+            match swapped {
                 Swapped::Done => done.restored.push(path),
                 Swapped::Left => done.left.push(path),
                 Swapped::Beside => {
@@ -491,7 +542,7 @@ fn finish(book: &mut Book, id: &str, left: &[String], ended: Ended) -> rusqlite:
 
 /// Cleans up one file of a restore that stopped partway. Returns whether the
 /// file may have been replaced, so that what it held must stay on record.
-fn settle_file(places: &Places<'_>, change: &Change, staged: bool) -> Result<bool, Trouble> {
+fn settle_file(book: &Book, places: &Places<'_>, change: &Change, staged: bool) -> Result<bool, Trouble> {
     let Some(temporary) = change.temporary.as_deref().map(OsStr::new) else {
         return Ok(true);
     };
@@ -500,7 +551,12 @@ fn settle_file(places: &Places<'_>, change: &Change, staged: bool) -> Result<boo
     };
     let beside = read(&place.folder, temporary);
     if !staged {
-        if change.after.is_some() {
+        if let (Some(after), Now::File(file)) = (change.after, &beside)
+            && (file.entry == after
+                || book
+                    .contents(&after.digest)?
+                    .is_some_and(|bytes| bytes.starts_with(&file.bytes)))
+        {
             remove(&place, temporary);
         }
         return Ok(false);
@@ -524,7 +580,7 @@ fn settle_one(book: &mut Book, point: &Point, scope: &Scope, registered: &[Strin
     let places = Places::open(point.base()?, &point.scope, scope, registered)?;
     let (mut left, mut ended) = (Vec::new(), Ended::Interrupted);
     for change in book.changes(&point.id)? {
-        match settle_file(&places, &change, point.staged) {
+        match settle_file(book, &places, &change, point.staged) {
             Ok(true) => {}
             Ok(false) => left.push(change.path),
             Err(_) => ended = Ended::NotYet,

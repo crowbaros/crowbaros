@@ -110,6 +110,7 @@ pub(super) struct McpTools {
     project_actions: HashMap<u64, project_actions::PendingProjectAction>,
     project_runs: HashMap<u64, project_actions::ActiveRun>,
     confirmations: HashMap<u64, Confirmation>,
+    integrations: project_actions::Integrations,
     removals: removal::Removals,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
@@ -139,6 +140,7 @@ impl McpTools {
             project_actions: HashMap::new(),
             project_runs: HashMap::new(),
             confirmations: HashMap::new(),
+            integrations: project_actions::Integrations::default(),
             removals: removal::Removals::default(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
@@ -147,6 +149,7 @@ impl McpTools {
     }
 
     pub(super) fn disconnect(&mut self, peer: u64) -> Option<crate::wayland::AllowanceCheck> {
+        self.integrations.disconnect(peer);
         self.removals.disconnect(peer);
         self.discussions.remove(&peer);
         self.waiting_lists.remove(&peer);
@@ -420,7 +423,7 @@ impl Service {
         let refused = match tool {
             _ if mcp::DISCUSSION_TOOLS.contains(&tool) => ordinary && !self.may_discuss(thread),
             mcp::TOOL_DELEGATE | mcp::TOOL_DELEGATE_TARGETS => !self.may_delegate(thread),
-            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_REMOVE_TASK_COPIES => {
+            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_INTEGRATE_TASK | mcp::TOOL_REMOVE_TASK_COPIES => {
                 !self.may_have_delegates(thread)
             }
             _ => false,
@@ -440,6 +443,7 @@ impl Service {
             mcp::limited_tool_definitions(&[
                 mcp::TOOL_TASK_RESULT,
                 mcp::TOOL_CANCEL_TASK,
+                mcp::TOOL_INTEGRATE_TASK,
                 mcp::TOOL_REMOVE_TASK_COPIES,
             ])
         } else {
@@ -511,6 +515,7 @@ impl Service {
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
         if matches!(self.mcp.confirmations.get(&peer_id), Some(Confirmation::Removal(_)))
+            || self.mcp.integrations.active(peer_id)
             || self.mcp.removals.active(peer_id)
         {
             return RequestOutcome {
@@ -625,6 +630,9 @@ impl Service {
             });
         }
 
+        if tool == mcp::TOOL_INTEGRATE_TASK {
+            return self.agent_integrate_task(peer_id, owner_tid, &call);
+        }
         if tool == mcp::TOOL_REMOVE_TASK_COPIES {
             return self.agent_remove_copies(peer_id, &owner_tid, &call);
         }

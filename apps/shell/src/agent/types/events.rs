@@ -103,6 +103,10 @@ pub(crate) struct SendWorkspace {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CopyResponse {
+    Integration {
+        view: Box<crowbar_protocol::lever::IntegrationResult>,
+        check: Option<Box<crowbar_protocol::lever::ProjectScriptRun>>,
+    },
     Review(Box<crowbar_protocol::lever::CopyReview>),
     Removed(Vec<String>),
 }
@@ -571,6 +575,11 @@ pub(crate) enum AgentCommand {
     },
     Fork(crowbar_protocol::lever::ForkThread),
     Launch(Box<crowbar_protocol::lever::LaunchThread>),
+    Integrate {
+        key: String,
+        request: Box<crowbar_protocol::lever::IntegrateCopies>,
+    },
+    CancelIntegration(String),
     ManageCopies {
         key: String,
         target: crowbar_protocol::lever::ReviewCopies,

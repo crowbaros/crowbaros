@@ -29,6 +29,14 @@ pub(super) const MAX_METADATA: usize = 8 * 1024 * 1024;
 const MAX_TREES: u64 = 32 * 1024 * 1024;
 const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 
+pub(in crate::project) fn head(root: &Path) -> Result<Option<(Option<String>, Option<String>)>> {
+    let Some((admin, common)) = source::directories(root)? else {
+        return Ok(None);
+    };
+    let (branch, revision) = source::selection(&admin, &common, &CopyStart::Current)?;
+    Ok(Some((branch, revision.map(|id| id.to_string()))))
+}
+
 impl From<git2::Error> for ProjectError {
     fn from(error: git2::Error) -> Self {
         if error.message().ends_with(NO_SPACE_LEFT) {

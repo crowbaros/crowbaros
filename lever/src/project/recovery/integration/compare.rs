@@ -1,0 +1,537 @@
+use super::*;
+use crate::project::recovery::keep::Change;
+use similar::TextDiff;
+use std::time::{Duration, Instant};
+
+const AUTHOR: &str = "Lever can’t attribute this edit to the assignment alone. Only you can choose it.";
+const EXCLUDED: &str = "This file was left out of the copy. Check it separately.";
+const MAX_DETAIL: usize = 8192;
+
+struct File {
+    path: String,
+    source: usize,
+    before: Option<Entry>,
+    after: Option<Entry>,
+    original: Option<Entry>,
+    parts: Vec<(String, Option<merge::Hunk>)>,
+}
+
+pub(super) struct Comparison {
+    pub(super) shown: CopyComparison,
+    files: Vec<File>,
+    destination_head: String,
+    heads: Vec<String>,
+    remaining: usize,
+}
+
+pub(super) struct Selection {
+    pub(super) preview: IntegrationPreview,
+    pub(super) sources: Vec<IntegrationSource>,
+    pub(super) selected: Vec<CopyChange>,
+    pub(super) other_acts: u32,
+    pub(super) wanted: Vec<Wanted>,
+    pub(super) expected: BTreeMap<String, Option<Entry>>,
+    reads: Vec<(usize, String, Option<Entry>)>,
+    heads: Vec<String>,
+    pub(super) destination_head: String,
+    pub(super) destination_revision: String,
+}
+
+pub(super) fn head(folder: &CopyFolder) -> Result<String> {
+    copies::verify(folder)?;
+    Ok(fingerprint(copies::head(Path::new(&folder.path))?))
+}
+
+fn description(file: &Option<Found>) -> String {
+    match file {
+        Some(file) => format!("{} bytes · {:x}", file.bytes.len(), Sha256::digest(&file.bytes)),
+        None => "Absent".into(),
+    }
+}
+
+fn clipped(mut detail: String) -> String {
+    if detail.len() > MAX_DETAIL {
+        detail.truncate(detail.floor_char_boundary(MAX_DETAIL));
+        detail.push_str("\n… More in the file");
+    }
+    detail
+}
+
+pub(super) fn detail(before: &Option<Found>, after: &Option<Found>) -> String {
+    let as_text = |file: &Option<Found>| match file {
+        None => Some(String::new()),
+        Some(found) => text(found).map(str::to_owned),
+    };
+    if let (Some(old), Some(new)) = (as_text(before), as_text(after)) {
+        if old == new {
+            return if old.is_empty() {
+                "Empty file".into()
+            } else {
+                "Same contents".into()
+            };
+        }
+        return clipped(
+            TextDiff::configure()
+                .timeout(Duration::from_millis(100))
+                .diff_lines(&old, &new)
+                .unified_diff()
+                .to_string(),
+        );
+    }
+    format!("From {}\nTo {}", description(before), description(after))
+}
+
+fn parts(before: &Option<Found>, after: &Option<Found>) -> Vec<(String, Option<merge::Hunk>)> {
+    if let (Some(from), Some(to)) = (before, after)
+        && let (Some(old), Some(new)) = (text(from), text(to))
+        && let Some(hunks) = merge::split(old, new)
+        && !hunks.is_empty()
+        && hunks.len() <= MAX_CHANGES
+    {
+        return hunks
+            .into_iter()
+            .map(|hunk| {
+                let mut detail = String::new();
+                for (sign, lines) in [('-', &old[hunk.bytes.clone()]), ('+', hunk.replacement.as_str())] {
+                    for line in lines.split_inclusive('\n') {
+                        detail.push(sign);
+                        detail.push_str(line);
+                        if !line.ends_with('\n') {
+                            detail.push_str("\n\\ No final newline\n");
+                        }
+                    }
+                }
+                (clipped(detail), Some(hunk))
+            })
+            .collect();
+    }
+    vec![(detail(before, after), None)]
+}
+
+fn personal(path: &str, file: &File, source: &Source, evidence: &BTreeMap<String, Change>) -> Option<String> {
+    if file.after.is_none() {
+        return Some("Only you can select a deletion. Recovery keeps the file.".into());
+    }
+    if Path::new(path)
+        .components()
+        .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
+        || file.after.is_some_and(|entry| entry.mode & 0o111 != 0)
+        || file.original.is_some_and(|entry| entry.mode & 0o111 != 0)
+        || matches!(
+            Path::new(path).file_name().and_then(|name| name.to_str()),
+            Some(
+                "AGENTS.md"
+                    | "CLAUDE.md"
+                    | "GEMINI.md"
+                    | "Makefile"
+                    | "Cargo.toml"
+                    | "build.rs"
+                    | "package.json"
+                    | "pyproject.toml"
+                    | "Justfile"
+                    | "justfile"
+            )
+        )
+    {
+        return Some("Review this executable, instruction or settings file yourself.".into());
+    }
+    let Some(task) = &source.assignment else {
+        return Some("Choose this change yourself. It has no current assignment.".into());
+    };
+    let full = Path::new(&source.copy.working.path).join(path);
+    if !task.automatic
+        || !task.expected.iter().any(|given| full.starts_with(given))
+        || !full.to_str().is_some_and(|full| task.reported.contains(full))
+        || !evidence
+            .get(path)
+            .is_some_and(|change| change.before == file.before && change.after == file.after)
+    {
+        return Some(AUTHOR.into());
+    }
+    None
+}
+
+fn evidence(book: &Book, item: &Source) -> Result<BTreeMap<String, Change>> {
+    let Some(task) = item.assignment.as_ref().filter(|task| task.automatic) else {
+        return Ok(BTreeMap::new());
+    };
+    if let Some(point) = book.point(&task.point)?
+        && point.ended
+        && !point.partial
+        && point.scope == scope(&item.copy.working)
+    {
+        return Ok(book
+            .changes(&point.id)?
+            .into_iter()
+            .map(|change| (change.path.clone(), change))
+            .collect());
+    }
+    Ok(BTreeMap::new())
+}
+
+impl Comparison {
+    pub(super) fn read(book: &Book, plan: &Plan) -> Result<Self> {
+        let destination = plan.destination()?;
+        let scope = scope(destination);
+        let places = Places::open(Path::new(&destination.path), &scope, &scope, &plan.registered)?;
+        let mut comparison = Self {
+            shown: CopyComparison {
+                destination: destination.clone(),
+                sources: Vec::new(),
+                changes: Vec::new(),
+                incomplete: false,
+                other_acts: 0,
+            },
+            heads: Vec::new(),
+            destination_head: head(destination)?,
+            files: Vec::new(),
+            remaining: MAX_DETAILS,
+        };
+        for (index, item) in plan.sources.iter().enumerate() {
+            comparison.add(book, index, item, &places)?;
+        }
+        if plan.parent.is_some() {
+            if comparison.shown.incomplete {
+                return Err(lost(PERSON));
+            }
+            comparison
+                .shown
+                .changes
+                .retain(|change| change.needs_person.is_none() && change.blocked.is_none());
+            if comparison.shown.changes.is_empty() {
+                return Err(lost(PERSON));
+            }
+        }
+        Ok(comparison)
+    }
+
+    fn add(&mut self, book: &Book, index: usize, source: &Source, destination: &Places<'_>) -> Result<()> {
+        let copy = &source.copy;
+        copies::verify_launch(copy)?;
+        let saved = book.point(&start_id(copy))?.ok_or_else(|| lost(NO_START))?;
+        let working = scope(&copy.working);
+        if saved.scope != working {
+            return Err(stale());
+        }
+        let branch = head(&copy.working)?;
+        let current = history::capture(&working, &[], LOOK_LIMITS);
+        if current.skipped.contains(Path::new("")) || saved.missing.contains(Path::new("")) {
+            return Err(lost(NO_START));
+        }
+        let earlier = book.starting(&saved.id)?;
+        let now: BTreeMap<_, _> = current
+            .files
+            .iter()
+            .filter_map(|(path, contents)| {
+                if matches!(contents, history::Contents::WatcherProbe(_)) {
+                    return None;
+                }
+                Some((
+                    path.to_str()?.to_owned(),
+                    Entry {
+                        digest: contents.digest(),
+                        mode: *current.modes.get(path)?,
+                    },
+                ))
+            })
+            .collect();
+        let start = fingerprint((&saved.id, &earlier));
+        let revision = fingerprint((
+            &start,
+            &branch,
+            &now,
+            &source.assignment,
+            &source.thread,
+            &copy.project,
+            &copy.source,
+            &copy.working,
+        ));
+        self.shown.sources.push(IntegrationSource {
+            copy: copy.id.clone(),
+            folder: copy.working.clone(),
+            thread: source.thread.clone(),
+            task: source.assignment.as_ref().map(|task| task.task.clone()),
+            start,
+            revision: revision.clone(),
+        });
+        self.shown.incomplete |= current.is_partial() || saved.partial;
+        self.shown.other_acts = self.shown.other_acts.saturating_add(source.other_acts);
+        let original = Places::open(Path::new(&copy.working.path), &working, &working, &[])?;
+        let evidence = evidence(book, source)?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        for path in earlier.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
+            let name = Path::new(path);
+            let (before, after) = (earlier.get(path).copied(), now.get(path).copied());
+            if before == after {
+                continue;
+            }
+            if self.shown.changes.len() >= MAX_CHANGES || self.remaining == 0 || Instant::now() >= deadline {
+                self.shown.incomplete = true;
+                break;
+            }
+            if !current.covers(name)
+                || name.ancestors().any(|part| saved.missing.contains(part))
+                || before.is_none() && saved.stopped
+                || after.is_none() && current.is_stopped()
+                || path.contains(UpdateProject::unsafe_character)
+                || path.len() > 1024
+                || name
+                    .components()
+                    .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b".crowbar-restore-"))
+            {
+                self.shown.incomplete = true;
+                continue;
+            }
+            let new = original.look(path);
+            if !new.matches(after) {
+                return Err(stale());
+            }
+            let destination_now = destination.look(path);
+            let mut file = File {
+                path: path.clone(),
+                source: index,
+                before,
+                after,
+                original: destination_now.entry(),
+                parts: Vec::new(),
+            };
+            let kind = match (before, after) {
+                (None, _) => ChangeKind::Added,
+                (_, None) => ChangeKind::Deleted,
+                _ => ChangeKind::Modified,
+            };
+            let blocked = if matches!(destination_now, Now::Unusable) {
+                Some(UNAVAILABLE.to_owned())
+            } else if copy
+                .requested_exclusions
+                .iter()
+                .any(|excluded| name.starts_with(excluded))
+            {
+                Some(EXCLUDED.to_owned())
+            } else if matches!((before, after), (Some(left), Some(right)) if left.mode != right.mode) {
+                Some("The copy changed file permissions. Review those separately.".into())
+            } else {
+                None
+            };
+            let needs_person = personal(path, &file, source, &evidence);
+            let edits = parts(&kept(book, before)?, &contents(new)?);
+            for (detail, hunk) in edits {
+                let line = hunk.as_ref().map(|hunk| hunk.line);
+                let id = fingerprint((
+                    &revision,
+                    path,
+                    before,
+                    after,
+                    file.original,
+                    &self.destination_head,
+                    line,
+                    hunk.as_ref().map(|hunk| (&hunk.bytes, &hunk.replacement)),
+                ));
+                let id = id[..24].to_string();
+                let size = detail.len() + path.len();
+                if self.shown.changes.len() >= MAX_CHANGES || size > self.remaining {
+                    self.shown.incomplete = true;
+                    self.remaining = 0;
+                    break;
+                }
+                self.remaining -= size;
+                file.parts.push((id.clone(), hunk));
+                self.shown.changes.push(CopyChange {
+                    id,
+                    copy: copy.id.clone(),
+                    path: path.clone(),
+                    kind,
+                    line,
+                    detail,
+                    needs_person: needs_person.clone(),
+                    blocked: blocked.clone(),
+                });
+            }
+            self.files.push(file);
+        }
+        copies::verify_launch(copy)?;
+        if head(&copy.working)? != branch {
+            return Err(stale());
+        }
+        self.heads.push(branch);
+        Ok(())
+    }
+
+    pub(super) fn select(self, book: &Book, plan: &Plan, selected: &[String]) -> Result<Selection> {
+        let chosen: BTreeSet<_> = selected.iter().collect();
+        if chosen.is_empty() || chosen.len() > MAX_SELECTED || chosen.len() != selected.len() {
+            return Err(ProjectError::Invalid(NO_SELECTION.into()));
+        }
+        let selected: Vec<_> = self
+            .shown
+            .changes
+            .into_iter()
+            .filter(|change| chosen.contains(&change.id))
+            .collect();
+        if selected.len() != chosen.len() {
+            return Err(stale());
+        }
+        if selected.iter().any(|change| change.blocked.is_some()) {
+            return Err(lost(UNAVAILABLE));
+        }
+        if let Some(parent) = &plan.parent
+            && (selected.iter().any(|change| change.needs_person.is_some())
+                || plan
+                    .sources
+                    .iter()
+                    .any(|source| source.assignment.as_ref().is_none_or(|a| a.parent != *parent)))
+        {
+            return Err(lost(PERSON));
+        }
+        let mut grouped = BTreeMap::<_, Vec<_>>::new();
+        let mut reads = Vec::new();
+        for file in &self.files {
+            if file.parts.iter().any(|(id, _)| chosen.contains(id)) {
+                reads.push((file.source, file.path.clone(), file.after));
+                grouped.entry(&file.path).or_default().push(file);
+            }
+        }
+        let destination = &self.shown.destination;
+        let root = scope(destination);
+        let places = Places::open(Path::new(&destination.path), &root, &root, &plan.registered)?;
+        let (mut files, mut wanted, mut stamps) = (Vec::new(), Vec::new(), Vec::new());
+        for (path, sources) in grouped {
+            let now = contents(places.look(path))?;
+            let mut then = now.clone();
+            let mut conflict = None;
+            let starting = sources[0].before;
+            for source in sources {
+                if source.before != starting {
+                    conflict =
+                        Some("These copies started with different files. Review each version separately.".into());
+                    break;
+                }
+                if entry(&now) != source.original {
+                    return Err(stale());
+                }
+                let base = kept(book, source.before)?;
+                let incoming = source.keep(&plan.sources[source.source].copy, &base, &chosen)?;
+                match join(&base, &incoming, &then) {
+                    Ok(result) => then = result,
+                    Err(error) => {
+                        conflict = Some(error.message().to_owned());
+                        break;
+                    }
+                }
+            }
+            let unchanged = entry(&now) == entry(&then);
+            let changes = selected
+                .iter()
+                .filter(|c| c.path == *path)
+                .map(|c| c.id.clone())
+                .collect();
+            files.push(IntegrationFile {
+                path: path.clone(),
+                changes,
+                detail: if conflict.is_none() {
+                    detail(&now, &then)
+                } else {
+                    String::new()
+                },
+                conflict,
+                unchanged,
+            });
+            stamps.push((path, entry(&now), entry(&then)));
+            if !unchanged {
+                wanted.push(Wanted {
+                    path: path.clone(),
+                    now,
+                    then,
+                });
+            }
+        }
+        let sources: Vec<_> = self
+            .shown
+            .sources
+            .into_iter()
+            .filter(|s| selected.iter().any(|c| c.copy == s.copy))
+            .collect();
+        let generation: i64 = book.conn.query_row(
+            "SELECT coalesce(max(number),0) FROM integrations WHERE project=?1",
+            [&plan.project.id],
+            |row| row.get(0),
+        )?;
+        let digest = fingerprint((
+            generation,
+            &plan.project.id,
+            destination,
+            &self.destination_head,
+            &selected,
+            &stamps,
+            &plan.parent,
+            &sources,
+        ));
+        let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, entry)| (*path, *entry)).collect();
+        let destination_revision = fingerprint((&self.destination_head, result));
+        Ok(Selection {
+            preview: preview(destination, files, digest),
+            sources,
+            selected,
+            wanted,
+            expected: stamps.into_iter().map(|(path, now, _)| (path.clone(), now)).collect(),
+            reads,
+            heads: self.heads,
+            destination_head: self.destination_head,
+            destination_revision,
+            other_acts: self.shown.other_acts,
+        })
+    }
+}
+
+impl File {
+    fn keep(&self, copy: &ProjectCopy, base: &Option<Found>, chosen: &BTreeSet<&String>) -> Result<Option<Found>> {
+        let root = scope(&copy.working);
+        let places = Places::open(Path::new(&copy.working.path), &root, &root, &[])?;
+        let now = places.look(&self.path);
+        if !now.matches(self.after) {
+            return Err(stale());
+        }
+        let mut result = contents(now)?;
+        if matches!(self.parts.as_slice(), [(_, None)]) {
+            if self.before.is_none()
+                && let Some(added) = &mut result
+            {
+                added.entry.mode &= 0o700;
+            }
+            return Ok(result);
+        }
+        let base = base.as_ref().ok_or_else(stale)?;
+        let mut bytes = base.bytes.clone();
+        for (_, hunk) in self.parts.iter().rev().filter(|(id, _)| chosen.contains(id)) {
+            let hunk = hunk.as_ref().ok_or_else(stale)?;
+            bytes.splice(hunk.bytes.clone(), hunk.replacement.bytes());
+        }
+        Ok(Some(changed(bytes, base.entry.mode)))
+    }
+}
+
+impl Selection {
+    pub(super) fn matches(&self, plan: &Plan) -> bool {
+        let check = || -> Result<bool> {
+            if head(plan.destination()?)? != self.destination_head {
+                return Ok(false);
+            }
+            for (index, source) in plan.sources.iter().enumerate() {
+                let copy = &source.copy;
+                copies::verify_launch(copy)?;
+                let root = scope(&copy.working);
+                let places = Places::open(Path::new(&copy.working.path), &root, &root, &[])?;
+                if head(&copy.working)? != self.heads[index]
+                    || self
+                        .reads
+                        .iter()
+                        .any(|(i, name, after)| index == *i && !places.look(name).matches(*after))
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        check().unwrap_or(false)
+    }
+}

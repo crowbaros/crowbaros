@@ -2,6 +2,7 @@
 //! left, kept so that the person can put the turn's files back without losing
 //! what anyone did since.
 
+pub(crate) mod integration;
 mod keep;
 mod keeper;
 mod merge;

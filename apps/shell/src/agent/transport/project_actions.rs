@@ -82,6 +82,19 @@ impl LaunchControl {
 }
 
 #[derive(Default)]
+pub(super) struct IntegrationControl(Mutex<Submission>);
+
+impl IntegrationControl {
+    pub(super) fn stop(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Submission::Writing(peer) = &*state {
+            let _ = peer.shutdown(Shutdown::Both);
+        }
+        *state = Submission::Stopped;
+    }
+}
+
+#[derive(Default)]
 pub(super) struct CopyControl(Mutex<CopyRequest>);
 
 #[derive(Default, PartialEq, Eq)]
@@ -218,6 +231,45 @@ impl ProjectActions {
             Some(Reply::WorkFolder(folder)) => Ok(folder),
             Some(Reply::Error { message, .. }) => Err(message),
             _ => Err("Lever did not answer.".into()),
+        }
+    }
+
+    pub(super) fn integrate(
+        &self,
+        mut request: crowbar_protocol::lever::IntegrateCopies,
+        control: &IntegrationControl,
+    ) -> Result<CopyResponse, String> {
+        use crowbar_protocol::lever::IntegrationAction;
+        let start = Instant::now() + INIT_DEADLINE;
+        let mut stream = self.connect(start).ok_or(OFFLINE)?;
+        {
+            let mut state = control.0.lock().map_err(|_| OFFLINE)?;
+            if matches!(*state, Submission::Stopped) {
+                return Err("Cancelled.".into());
+            }
+            let peer = stream.as_fd().try_clone_to_owned().map_err(|_| OFFLINE)?;
+            *state = Submission::Writing(peer.into());
+        }
+        let deadline = start + Duration::from_secs(210);
+        let mut check = None;
+        let unknown = "Lever didn’t confirm the result. Review saved results before trying again.";
+        if let IntegrationAction::Check { point, script, .. } = &request.action {
+            let command = ClientRequest::IntegrateCopies(request.clone());
+            match exchange(&mut stream, &command, deadline) {
+                Some(Reply::ProjectScript(run))
+                    if run.project == request.project && run.script_id == *script && run.status.finished() =>
+                {
+                    check = Some(run)
+                }
+                Some(Reply::Error { message, .. }) => return Err(message),
+                _ => return Err(unknown.into()),
+            }
+            request.action = IntegrationAction::Review { point: point.clone() };
+        }
+        match exchange(&mut stream, &ClientRequest::IntegrateCopies(request), deadline) {
+            Some(Reply::CopyIntegration(view)) => Ok(CopyResponse::Integration { view, check }),
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err(unknown.into()),
         }
     }
 

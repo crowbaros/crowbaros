@@ -1,0 +1,420 @@
+use super::{
+    Caller, CheckedActions, McpCall, Operation, PendingProjectAction, Plan, RequestOutcome, Service, WireReply,
+    invalid, label, mcp_result, project_error, refused, respond, selected_project,
+};
+use crate::project::ProjectError;
+use crate::project::recovery::integration::{Check, Job, Plan as Selection};
+use crate::service::requests::task_scope;
+use crate::service::thread_access::acts_freely;
+use crate::service::unix_now;
+use crowbar_protocol::lever::{
+    INTEGRATION_STALE, IntegrateCopies, IntegrationAction, IntegrationResult, ReviewCopies, RunProjectScript,
+};
+use serde::Deserialize;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
+use std::time::Duration;
+
+const PERSON: &str =
+    "Only the person can select alternatives or work outside one finished assignment. Review the copies in the drawer.";
+const BUSY: &str = "Lever couldn’t finish this comparison. Check the saved results before trying again.";
+const LIMIT: usize = 4;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FromTask {
+    task: String,
+    selected: Option<Vec<String>>,
+    preview: Option<String>,
+}
+
+fn registered(service: &Service) -> Result<Vec<String>, RequestOutcome> {
+    service
+        .recorded()
+        .registered_identities()
+        .map_err(project_error)?
+        .ok_or_else(|| refused(INTEGRATION_STALE))
+}
+
+pub(super) fn check(
+    service: &mut Service,
+    point: String,
+    revision: String,
+    parent: Option<String>,
+) -> Result<Check, RequestOutcome> {
+    Ok(Check {
+        keeper: service.recovery_keeper().ok_or_else(|| refused(BUSY))?,
+        point,
+        parent,
+        registered: registered(service)?,
+        revision,
+        at: unix_now(),
+    })
+}
+
+fn valid(action: &IntegrationAction) -> bool {
+    let copies = action.copies();
+    if copies.len() > 3
+        || copies
+            .iter()
+            .enumerate()
+            .any(|(index, id)| !label(id, 128) || copies[..index].contains(id))
+    {
+        return false;
+    }
+    let hex = |text: &str, n| text.len() == n && text.bytes().all(|b| b.is_ascii_hexdigit());
+    match action {
+        IntegrationAction::Compare { .. } => !copies.is_empty(),
+        IntegrationAction::Apply { preview, .. } if !hex(preview, 64) => false,
+        IntegrationAction::Preview { selected, .. } | IntegrationAction::Apply { selected, .. } => {
+            !copies.is_empty() && (1..=64).contains(&selected.len()) && selected.iter().all(|id| hex(id, 24))
+        }
+        IntegrationAction::History { before } => before.as_ref().is_none_or(|id| label(id, 128)),
+        IntegrationAction::Review { point } => label(point, 128),
+        IntegrationAction::Recover { point, preview } => label(point, 128) && hex(preview, 64),
+        IntegrationAction::Check { .. } => false,
+    }
+}
+
+pub(super) fn prepare(
+    service: &Service,
+    caller: &Caller,
+    request: &IntegrateCopies,
+    task: Option<&str>,
+) -> Result<Plan, RequestOutcome> {
+    if !valid(&request.action) {
+        return Err(invalid(
+            "Choose up to three copies, then up to 64 changes from their comparison.",
+        ));
+    }
+    let project = selected_project(service, caller, &request.project)?;
+    if request.action.changes_files()
+        && std::iter::once(&project.primary)
+            .chain(&project.folders)
+            .any(|root| service.pending_actions.running_in_copy(&root.path))
+    {
+        return Err(refused("Wait for the project action to finish before changing files."));
+    }
+    let record = service.recorded();
+    let parent = match caller {
+        Caller::Person | Caller::Shell if task.is_none() => None,
+        Caller::Main(source)
+            if task.is_some()
+                && request.action.copies().len() == 1
+                && acts_freely(&source.mode)
+                && !source.needs_approval(service)?
+                && source.caller.action_mode(service, &source.thread).as_ref() == Some(&source.mode)
+                && !record.being_deleted(&source.thread)
+                && !record.stop_pending(Some(&source.thread))
+                && !service.began_as_delegate(&source.thread) =>
+        {
+            Some(source.thread.clone())
+        }
+        _ => return Err(refused(PERSON)),
+    };
+    let mut sources = Vec::new();
+    for id in request.action.copies() {
+        let target = match task {
+            Some(task) => ReviewCopies::Task { task: task.into() },
+            None => ReviewCopies::Copy {
+                project: project.id.clone(),
+                id: id.clone(),
+            },
+        };
+        let available = service
+            .available_copies(target, parent.as_deref())
+            .map_err(|error| if parent.is_some() { refused(PERSON) } else { error })?;
+        let ([row], [users]) = (available.review.copies.as_slice(), available.users.as_slice()) else {
+            return Err(refused(INTEGRATION_STALE));
+        };
+        if row.copy.id != *id || row.copy.project != project.id || row.blocked.is_some() {
+            return Err(refused(INTEGRATION_STALE));
+        }
+        let source = record.integration_source(&row.copy, users).map_err(project_error)?;
+        if let (Some(task), Some((thread, cwd))) = (task, caller.thread())
+            && (row.copy.source.path != cwd
+                || source
+                    .assignment
+                    .as_ref()
+                    .is_none_or(|a| !a.automatic || a.parent != thread || a.task != task || a.expected.is_empty()))
+        {
+            return Err(refused(PERSON));
+        }
+        sources.push(source);
+    }
+    Ok(Plan::Integrate(Box::new(Selection {
+        project,
+        sources,
+        parent,
+        registered: registered(service)?,
+    })))
+}
+
+enum Update {
+    Authorize(mpsc::Sender<bool>),
+    Finished(Box<Result<IntegrationResult, ProjectError>>),
+}
+
+struct Running {
+    peer: Option<u64>,
+    cancelled: bool,
+    pending: PendingProjectAction,
+    folders: CheckedActions,
+    wake: UnixStream,
+    worker: std::thread::JoinHandle<()>,
+    updates: mpsc::Receiver<Update>,
+}
+
+impl Running {
+    fn current(&mut self, service: &Service) -> bool {
+        self.peer.is_some()
+            && !self.cancelled
+            && service.project_settings_current(self.pending.revision)
+            && self.pending.caller.check(service, &self.folders).is_ok()
+            && self
+                .pending
+                .operation
+                .prepare(service, &self.pending.caller)
+                .is_ok_and(|plan| plan == self.pending.plan)
+    }
+
+    fn answer(&mut self, service: &mut Service, result: Result<IntegrationResult, ProjectError>) -> RequestOutcome {
+        let bridge = self.pending.caller.thread().is_some();
+        let result = match result {
+            Err(error) => return respond(project_error(error), bridge),
+            Ok(result) => result,
+        };
+        if (bridge || !matches!(result, IntegrationResult::Receipt(_))) && !self.current(service) {
+            return respond(refused(INTEGRATION_STALE), bridge);
+        }
+        let reply = if let Some((thread, _)) = self.pending.caller.thread() {
+            let Ok(value) = serde_json::to_value(&result) else {
+                return respond(refused(PERSON), true);
+            };
+            let text = value.to_string();
+            if text.len() > 64 * 1024 || !task_scope(service.secret_files(), thread, &value) {
+                return respond(refused(PERSON), true);
+            }
+            mcp_result(true, text, None)
+        } else {
+            WireReply::CopyIntegration(Box::new(result)).into()
+        };
+        RequestOutcome {
+            reply: Some(reply),
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::service::mcp_tools) struct Integrations(Vec<Running>);
+
+impl Integrations {
+    pub(in crate::service::mcp_tools) fn active(&self, peer: u64) -> bool {
+        self.0.iter().any(|job| job.peer == Some(peer))
+    }
+
+    pub(in crate::service::mcp_tools) fn disconnect(&mut self, peer: u64) {
+        for job in &mut self.0 {
+            if job.peer == Some(peer) {
+                job.peer = None;
+            }
+        }
+    }
+
+    pub(super) fn cancel(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        for job in &mut self.0 {
+            if thread.is_none()
+                || matches!(&job.pending.caller, Caller::Main(main)
+                if thread == Some(main.thread.as_str()) && turn.is_none_or(|turn| turn == main.caller.turn))
+            {
+                job.cancelled = true;
+            }
+        }
+    }
+
+    pub(super) fn in_project(&self, project: &str) -> bool {
+        self.0
+            .iter()
+            .any(|job| matches!(&job.pending.plan, Plan::Integrate(plan) if plan.project.id == project))
+    }
+
+    pub(in crate::service::mcp_tools) fn uses(&self, copy: &str) -> bool {
+        self.0.iter().any(|job| {
+            matches!(&job.pending.plan, Plan::Integrate(plan)
+            if plan.sources.iter().any(|source| source.copy.id == copy))
+        })
+    }
+}
+
+impl Service {
+    pub(in crate::service) fn integrate_copies(
+        &mut self,
+        peer: u64,
+        person: bool,
+        request: IntegrateCopies,
+    ) -> RequestOutcome {
+        let operation = match request.action {
+            IntegrationAction::Check {
+                point,
+                script,
+                revision,
+            } => Operation::Check(
+                RunProjectScript {
+                    project: request.project,
+                    script_id: script,
+                    expected_revision: Some(revision),
+                    copy_path: None,
+                    thread_id: None,
+                    setup: false,
+                },
+                point,
+            ),
+            _ => Operation::Integrate(request, None),
+        };
+        self.begin_project_action(peer, Caller::on_socket(person), operation)
+    }
+
+    pub(in crate::service::mcp_tools) fn agent_integrate_task(
+        &mut self,
+        peer: u64,
+        thread: String,
+        call: &McpCall<'_>,
+    ) -> RequestOutcome {
+        let Some(source) = self.main_source(thread.clone(), call) else {
+            return respond(self.not_main(&thread, PERSON), true);
+        };
+        let Ok(FromTask {
+            task,
+            selected,
+            preview,
+        }) = FromTask::deserialize(call.arguments)
+        else {
+            return respond(
+                invalid("Give one task ID, then selected change IDs and the preview digest."),
+                true,
+            );
+        };
+        if !label(&task, 128)
+            || !crate::mcp::valid_project_arguments(call.arguments)
+            || !acts_freely(&source.mode)
+            || !matches!(source.needs_approval(self), Ok(false))
+        {
+            return respond(refused(PERSON), true);
+        }
+        let target = ReviewCopies::Task { task: task.clone() };
+        let Ok(available) = self.available_copies(target, Some(&thread)) else {
+            return respond(refused(PERSON), true);
+        };
+        let [row] = available.review.copies.as_slice() else {
+            return respond(refused(PERSON), true);
+        };
+        let copies = vec![row.copy.id.clone()];
+        let action = match (selected, preview) {
+            (None, None) => IntegrationAction::Compare { copies },
+            (Some(selected), None) => IntegrationAction::Preview { copies, selected },
+            (Some(selected), Some(preview)) => IntegrationAction::Apply {
+                copies,
+                selected,
+                preview,
+            },
+            _ => return respond(invalid("Give the selected change IDs from your preview."), true),
+        };
+        let request = IntegrateCopies {
+            project: row.copy.project.clone(),
+            action,
+        };
+        self.begin_project_action(peer, Caller::Main(source), Operation::Integrate(request, Some(task)))
+    }
+
+    pub(super) fn start_integration(
+        &mut self,
+        peer: u64,
+        pending: PendingProjectAction,
+        checked: &CheckedActions,
+    ) -> Result<RequestOutcome, RequestOutcome> {
+        let (Operation::Integrate(request, _), Plan::Integrate(plan)) = (&pending.operation, &pending.plan) else {
+            return Err(refused(INTEGRATION_STALE));
+        };
+        if self.mcp.integrations.0.len() >= LIMIT || self.mcp.integrations.active(peer) {
+            return Err(refused(BUSY));
+        }
+        let job = Job {
+            keeper: self.recovery_keeper().ok_or_else(|| refused(BUSY))?,
+            reports: plan
+                .sources
+                .iter()
+                .enumerate()
+                .filter_map(|(i, source)| {
+                    let task = source.assignment.as_ref().filter(|task| task.automatic)?;
+                    Some((i, self.recorded().turn_reports(task.turn_id)))
+                })
+                .collect(),
+            plan: (**plan).clone(),
+            action: request.action.clone(),
+            at: unix_now(),
+        };
+        let (wake, mut signal) = UnixStream::pair().map_err(|_| refused(BUSY))?;
+        wake.set_nonblocking(true).map_err(|_| refused(BUSY))?;
+        let (tx, updates) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("copy-integration".into())
+            .spawn(move || {
+                let result = job.run(|| {
+                    let (send, answer) = mpsc::channel();
+                    tx.send(Update::Authorize(send)).is_ok()
+                        && signal.write_all(&[1]).is_ok()
+                        && answer.recv_timeout(Duration::from_secs(10)).unwrap_or(false)
+                });
+                let _ = tx.send(Update::Finished(Box::new(result)));
+            })
+            .map_err(|_| refused(BUSY))?;
+        self.mcp.integrations.0.push(Running {
+            peer: Some(peer),
+            pending,
+            folders: checked.clone(),
+            cancelled: false,
+            worker,
+            wake,
+            updates,
+        });
+        Ok(RequestOutcome::default())
+    }
+
+    pub(in crate::service) fn stop_integrations(&mut self) {
+        let workers: Vec<_> = self.mcp.integrations.0.drain(..).map(|job| job.worker).collect();
+        for worker in workers {
+            let _ = worker.join();
+        }
+    }
+
+    pub(in crate::service) fn integration_fds(&self) -> impl Iterator<Item = RawFd> {
+        self.mcp.integrations.0.iter().map(|job| job.wake.as_raw_fd())
+    }
+
+    pub(in crate::service) fn advance_integrations(&mut self) -> Vec<(u64, RequestOutcome)> {
+        let mut replies = Vec::new();
+        for mut job in std::mem::take(&mut self.mcp.integrations.0) {
+            let _ = job.wake.read(&mut [0; 64]);
+            let outcome = match job.updates.try_recv() {
+                Ok(Update::Authorize(send)) => {
+                    let _ = send.send(job.current(self));
+                    self.mcp.integrations.0.push(job);
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.mcp.integrations.0.push(job);
+                    continue;
+                }
+                Ok(Update::Finished(result)) => job.answer(self, *result),
+                Err(mpsc::TryRecvError::Disconnected) => respond(refused(BUSY), job.pending.caller.thread().is_some()),
+            };
+            if let Some(peer) = job.peer {
+                replies.push((peer, outcome));
+            }
+        }
+        replies
+    }
+}
