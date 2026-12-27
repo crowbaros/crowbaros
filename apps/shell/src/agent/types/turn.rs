@@ -1529,6 +1529,10 @@ fn flush_work_entries<'a>(pending: &mut Vec<WorkEntry<'a>>, out: &mut Vec<Timeli
 }
 
 impl Turn {
+    pub(crate) fn working_in(turns: &[Self]) -> Option<&Self> {
+        turns.iter().rev().find(|turn| turn.state == TurnState::Working)
+    }
+
     pub(crate) fn is_background_compaction(&self) -> bool {
         self.from_harness && self.message.trim() == "/compact"
     }
