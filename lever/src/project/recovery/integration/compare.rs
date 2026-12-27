@@ -149,6 +149,15 @@ fn personal(path: &str, file: &File, source: &Source, evidence: &BTreeMap<String
     None
 }
 
+fn same_permissions(copy: &ProjectCopy, before: Entry, after: Entry) -> bool {
+    before.mode == after.mode
+        || copy.git.is_some()
+            && matches!(
+                (before.mode, after.mode),
+                (0o600, 0o640 | 0o644) | (0o700, 0o750 | 0o755)
+            )
+}
+
 fn evidence(book: &Book, item: &Source) -> Result<BTreeMap<String, Change>> {
     let Some(task) = item.assignment.as_ref().filter(|task| task.automatic) else {
         return Ok(BTreeMap::new());
@@ -276,7 +285,9 @@ impl Comparison {
         for path in earlier.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
             let name = Path::new(path);
             let (before, after) = (earlier.get(path).copied(), now.get(path).copied());
-            if before == after {
+            let permissions_changed =
+                matches!((before, after), (Some(left), Some(right)) if !same_permissions(copy, left, right));
+            if !permissions_changed && before.map(|entry| entry.digest) == after.map(|entry| entry.digest) {
                 continue;
             }
             if self.shown.changes.len() >= MAX_CHANGES || self.remaining == 0 || Instant::now() >= deadline {
@@ -297,7 +308,8 @@ impl Comparison {
                 continue;
             }
             let new = original.look(path);
-            if !new.matches(after) {
+            let unavailable = matches!(new, Now::Unusable);
+            if !unavailable && !new.matches(after) {
                 return Err(stale());
             }
             let destination_now = destination.look(path);
@@ -314,7 +326,7 @@ impl Comparison {
                 (_, None) => ChangeKind::Deleted,
                 _ => ChangeKind::Modified,
             };
-            let blocked = if matches!(destination_now, Now::Unusable) {
+            let blocked = if unavailable || matches!(destination_now, Now::Unusable) {
                 Some(UNAVAILABLE.to_owned())
             } else if copy
                 .requested_exclusions
@@ -322,13 +334,17 @@ impl Comparison {
                 .any(|excluded| name.starts_with(excluded))
             {
                 Some(EXCLUDED.to_owned())
-            } else if matches!((before, after), (Some(left), Some(right)) if left.mode != right.mode) {
+            } else if permissions_changed {
                 Some("The copy changed file permissions. Review those separately.".into())
             } else {
                 None
             };
             let needs_person = personal(path, &file, source, &evidence);
-            let edits = parts(kept(book, before)?.as_ref(), contents(new)?.as_ref());
+            let edits = if unavailable {
+                vec![(UNAVAILABLE.to_owned(), None)]
+            } else {
+                parts(kept(book, before)?.as_ref(), contents(new)?.as_ref())
+            };
             for (detail, hunk) in edits {
                 let line = hunk.as_ref().map(|hunk| hunk.line);
                 let id = fingerprint((

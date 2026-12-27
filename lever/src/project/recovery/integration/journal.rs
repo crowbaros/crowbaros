@@ -111,7 +111,7 @@ fn same(receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
 fn project_files(destination: &CopyFolder, registered: &[String]) -> Option<String> {
     let before = compare::head(destination).ok()?;
     let snapshot = history::capture(&scope(destination), registered, LOOK_LIMITS);
-    if snapshot.is_partial() || compare::head(destination).ok()? != before {
+    if snapshot.is_partial() || !snapshot.skipped.is_empty() || compare::head(destination).ok()? != before {
         return None;
     }
     let files: BTreeMap<_, _> = snapshot

@@ -112,6 +112,9 @@ fn an_older_copy_started_at_a_commit_can_use_the_recorded_revision_without_trust
     fs::write(working.join("text"), "in the copy").unwrap();
     git(working, &["add", "text"]);
     git(working, &["commit", "-m", "Another edition"]);
+    for path in ["text", "remove"] {
+        fs::set_permissions(working.join(path), fs::Permissions::from_mode(0o644)).unwrap();
+    }
     lever.kill_and_wait();
     let book = rusqlite::Connection::open(dir.0.join("state/recovery.db")).unwrap();
     assert_eq!(book.execute("DELETE FROM points WHERE id LIKE 'c-%'", []).unwrap(), 1);
@@ -124,6 +127,8 @@ fn an_older_copy_started_at_a_commit_can_use_the_recorded_revision_without_trust
     assert!(compared["sources"][0]["basis"].as_str().unwrap().contains(&head));
     assert_eq!(compared["changes"].as_array().unwrap().len(), 1);
     assert!(compared["changes"][0]["detail"].as_str().unwrap().contains("-original"));
+    assert!(compared["changes"][0]["blocked"].is_null());
+    assert!(compared["changes"][0]["needs_person"].is_string());
     assert_eq!(fs::read(working.join("text")).unwrap(), b"in the copy");
     assert_eq!(fs::read(root.join("text")).unwrap(), b"original");
 }
@@ -209,10 +214,12 @@ fn a_git_stash_rewrite_keeps_content_selectable_and_preserves_the_destination_pe
     );
     assert!(preview["digest"].is_string(), "{preview}");
     let apply = json!({"type":"apply","copies":copies,"selected":selected,"preview":preview["digest"]});
-    fs::set_permissions(&text, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(call(&mut person, &project, apply.clone())["reply"], "error");
-    let protected = call(&mut person, &project, compare);
-    assert!(protected["changes"][0]["blocked"].is_string(), "{protected}");
+    for mode in [0o755, 0o664, 0o666, 0o400] {
+        fs::set_permissions(&text, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(call(&mut person, &project, apply.clone())["reply"], "error");
+        let protected = call(&mut person, &project, compare.clone());
+        assert!(protected["changes"][0]["blocked"].is_string(), "{protected}");
+    }
     fs::set_permissions(&text, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(call(&mut person, &project, apply)["state"], "applied");
     assert_eq!(fs::read(root.join("text")).unwrap(), b"in the copy");
