@@ -326,6 +326,33 @@ fn a_copy_made_before_start_revisions_were_recorded_keeps_its_unidentified_snaps
 }
 
 #[test]
+fn an_ignored_read_only_build_directory_can_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::repository();
+    put(&fixture.source, ".gitignore", "/out/\n");
+    fixture.commit("start");
+    let copy = made(&fixture);
+    put(at(&copy), "out/mod/file", "built");
+    fs::set_permissions(at(&copy).join("out/mod"), fs::Permissions::from_mode(0o555)).unwrap();
+    assert_eq!(checked(&copy).work, CopyWork::Clean);
+    assert!(matches!(remove(&approved(&[&copy])).as_slice(), [Outcome::Removed]));
+    fixture.empty();
+}
+
+#[test]
+fn a_linked_git_hook_is_named_and_its_target_is_kept() {
+    let fixture = Fixture::repository();
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let hook = ".git/hooks/pre-commit";
+    fs::create_dir_all(at(&copy).join(".git/hooks")).unwrap();
+    symlink(fixture.source.join("page"), at(&copy).join(hook)).unwrap();
+    assert_eq!(work(&copy).0, [hook]);
+    assert!(matches!(remove(&approved(&[&copy])).as_slice(), [Outcome::Removed]));
+    assert_eq!(fs::read(fixture.source.join("page")).unwrap(), b"original");
+}
+
+#[test]
 fn a_linked_worktree_created_in_a_plain_copy_keeps_its_repository() {
     let fixture = Fixture::new();
     let copy = made(&fixture);

@@ -83,7 +83,6 @@ impl Walk {
         let name = path.as_os_str().as_bytes();
         self.seal.update(name.len().to_le_bytes());
         self.seal.update(name);
-        self.seal.update(stat.st_dev.to_le_bytes());
         self.seal.update(stat.st_ino.to_le_bytes());
         self.seal.update(stat.st_mode.to_le_bytes());
         self.seal.update(stat.st_size.to_le_bytes());
@@ -141,7 +140,11 @@ impl Walk {
         if self.git.is_some() && !hidden {
             self.ignores.read(dir, at)?;
         }
-        for name in self.names(dir)? {
+        let names = self.names(dir)?;
+        if !names.is_empty() && (at.ends_with(".git/worktrees") || at.ends_with(".git/modules")) {
+            return Err(failure(super::OTHER_GIT_WORK));
+        }
+        for name in names {
             if Instant::now() >= self.until {
                 return Err(failure(UNCHECKED));
             }
@@ -151,7 +154,8 @@ impl Walk {
             let kind = FileType::from_raw_mode(stat.st_mode);
             let folder = kind == FileType::Directory;
             let git_meta = self.git.is_some() && path.starts_with(".git");
-            if git_meta && !matches!(kind, FileType::RegularFile | FileType::Directory) {
+            let hook = git_meta && path.starts_with(".git/hooks") && kind == FileType::Symlink;
+            if git_meta && !hook && !matches!(kind, FileType::RegularFile | FileType::Directory) {
                 return Err(failure(UNCHECKED));
             }
             let ignored = hidden || git_meta || self.ignores.matched(&path, folder);
@@ -164,7 +168,7 @@ impl Walk {
                 self.folder(&sub, &path, ignored)?;
             } else {
                 self.inventory.add(&path, &stat, None)?;
-                if !ignored || self.git.as_ref().is_some_and(|git| git.tracked.contains(&path)) {
+                if hook || !ignored || self.git.as_ref().is_some_and(|git| git.tracked.contains(&path)) {
                     self.check_file(dir, &name, &stat, &path)?;
                 }
             }

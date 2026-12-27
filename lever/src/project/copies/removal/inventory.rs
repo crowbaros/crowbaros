@@ -14,13 +14,13 @@ type Mark = [u8; WIDTH];
 
 fn mark(path: &Path, stat: &Stat, directory: Option<&str>, linked: bool) -> Mark {
     let mut hash = Sha256::new();
-    hash.update(stat.st_dev.to_le_bytes());
     hash.update(stat.st_ino.to_le_bytes());
-    hash.update(stat.st_mode.to_le_bytes());
     if let Some(identity) = directory {
+        hash.update(FileType::from_raw_mode(stat.st_mode).as_raw_mode().to_le_bytes());
         hash.update(identity.len().to_le_bytes());
         hash.update(identity);
     } else {
+        hash.update(stat.st_mode.to_le_bytes());
         hash.update(stat.st_size.to_le_bytes());
         hash.update(stat.st_mtime.to_le_bytes());
         hash.update(stat.st_mtime_nsec.to_le_bytes());

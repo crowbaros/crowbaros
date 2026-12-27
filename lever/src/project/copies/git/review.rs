@@ -3,7 +3,7 @@ use super::objects::Objects;
 use super::source::{self, MAX_INDEX, MAX_REFS};
 use super::{MAX_METADATA, Oid, Path, PathBuf, Result, failure, pinned};
 use crate::project::entries::IGNORE_BYTES;
-use git2::{Index, ObjectType};
+use git2::{Index, ObjectType, Reference};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -75,16 +75,10 @@ impl Repository {
             open_folder(&root.join(".git"))?;
         }
         let (admin, common) = source::directories(root)?.ok_or_else(invalid)?;
-        if own {
-            for entry in entries(&admin)? {
-                let name = entry.file_name();
-                if matches!(name.as_bytes(), b"worktrees" | b"modules") && !entries(&admin.join(name))?.is_empty() {
-                    return Err(failure(OTHER_GIT_WORK));
-                }
-            }
-        }
         if source::file_at(&common.join("objects/info/alternates"), 4096)?.is_some()
             || source::file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some()
+            || source::file_at(&admin.join("HEAD.lock"), MAX_REFS)?.is_some()
+            || source::file_at(&common.join("packed-refs.lock"), MAX_REFS)?.is_some()
         {
             return Err(invalid());
         }
@@ -228,6 +222,14 @@ impl Repository {
                 if entry.file_type()?.is_dir() {
                     dirs.push(path);
                 } else {
+                    let name = path
+                        .strip_prefix(&self.common)
+                        .ok()
+                        .and_then(Path::to_str)
+                        .ok_or_else(invalid)?;
+                    if !Reference::is_valid_name(name) {
+                        return Err(invalid());
+                    }
                     let value = source::line(&path)?;
                     if !value.starts_with("ref: ") {
                         refs.push(source::oid(&value)?);
@@ -238,6 +240,9 @@ impl Repository {
         if let Some(packed) = source::read(&self.common.join("packed-refs"), MAX_REFS)? {
             for line in packed.lines().filter(|line| !line.starts_with(['#', '^'])) {
                 let (value, name) = line.split_once(' ').ok_or_else(invalid)?;
+                if !name.starts_with("refs/") || !Reference::is_valid_name(name) {
+                    return Err(invalid());
+                }
                 if source::file_at(&self.common.join(path_for(name.as_bytes())?), MAX_REFS)?.is_none() {
                     refs.push(source::oid(value)?);
                 }

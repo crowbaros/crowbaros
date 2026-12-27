@@ -9,6 +9,7 @@ use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
 const INTERRUPTED: &str = "Lever couldn’t finish removing this copy. Check access to its folder and restart Lever.";
@@ -36,6 +37,10 @@ fn rename(parent: &File, from: &str, to: &str) -> Result<()> {
 fn empty(dir: &File, at: &Path, saved: &Saved) -> Result<()> {
     if at.components().count() > DEPTH {
         return Err(failure(INTERRUPTED));
+    }
+    let mode = dir.metadata()?.mode();
+    if mode & 0o300 != 0o300 {
+        dir.set_permissions(std::fs::Permissions::from_mode(mode | 0o300))?;
     }
     for entry in Dir::read_from(dir)? {
         let entry = entry?;
@@ -178,25 +183,22 @@ pub(crate) fn remove(approved: &[Approved]) -> Vec<Outcome> {
     });
     staged
         .into_iter()
-        .map(|step| {
-            if let Err(error) = &checked
-                && !matches!(&step, Ok(Some(folder)) if folder.erasing)
-            {
-                return match step {
-                    Ok(Some(folder)) => match folder.restore() {
+        .map(|step| match step {
+            Ok(None) => Outcome::Removed,
+            Err(error) => Outcome::Kept(error),
+            Ok(Some(folder)) => {
+                if let Err(error) = &checked
+                    && !folder.erasing
+                {
+                    return match folder.restore() {
                         Ok(()) => Outcome::Kept(error.clone()),
                         Err(_) => Outcome::Interrupted,
-                    },
-                    _ => Outcome::Kept(error.clone()),
-                };
-            }
-            match step {
-                Ok(None) => Outcome::Removed,
-                Ok(Some(folder)) => match folder.erase() {
+                    };
+                }
+                match folder.erase() {
                     Ok(()) => Outcome::Removed,
                     Err(_) => Outcome::Interrupted,
-                },
-                Err(error) => Outcome::Kept(error),
+                }
             }
         })
         .collect()
@@ -226,6 +228,33 @@ mod tests {
         let hidden = path.with_file_name(name);
         fs::remove_file(hidden.join("page")).unwrap();
         (fixture, entries, hidden)
+    }
+
+    #[test]
+    fn a_restart_checks_the_same_files_after_the_mount_number_changes() {
+        let (_fixture, entries, hidden) = interrupted();
+        let parent = parent(&entries[0].copy).unwrap().unwrap();
+        let saved = Saved::read(&parent, &entries[0].removal).unwrap().unwrap();
+        let root = File::open(&hidden).unwrap();
+        let out = under(&root, Path::new("out"), DIRECTORY).unwrap();
+        let id = identity(&out).unwrap();
+        let mut dir = statat(&root, "out", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        let mut file = statat(&out, "file", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        dir.st_dev += 1;
+        file.st_dev += 1;
+        saved.check(Path::new("out"), &dir, Some(&id)).unwrap();
+        saved.check(Path::new("out/file"), &file, None).unwrap();
+        assert!(saved.check(Path::new("out"), &dir, Some("other")).is_err());
+        file.st_ino += 1;
+        assert!(saved.check(Path::new("out/file"), &file, None).is_err());
+    }
+
+    #[test]
+    fn a_restart_can_finish_when_the_approved_folder_became_read_only() {
+        let (_fixture, entries, hidden) = interrupted();
+        fs::set_permissions(hidden.join("out"), fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(matches!(remove(&entries).as_slice(), [Outcome::Removed]));
+        assert!(!hidden.exists());
     }
 
     #[test]
