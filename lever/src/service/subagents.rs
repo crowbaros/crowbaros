@@ -161,7 +161,7 @@ impl Service {
         {
             return Effects::default();
         }
-        let origin = if from_launcher && matches!(state, Some(SubagentState::Working | SubagentState::Failed)) {
+        let origin = if from_launcher && state.is_some() {
             SubagentOrigin::Launch
         } else {
             SubagentOrigin::Update

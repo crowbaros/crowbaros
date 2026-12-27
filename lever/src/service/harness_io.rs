@@ -127,14 +127,6 @@ impl Service {
         wire::Effects::default()
     }
 
-    pub(super) fn cancel_late_subagent(&mut self, thread: &str, id: &str, session: &str) {
-        if let Some(stops) = self.in_harness_batch.as_mut() {
-            stops.insert(id.to_owned());
-        } else if let Some(harness) = self.thread_harness_mut(thread) {
-            harness.cancel_session(session);
-        }
-    }
-
     fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
         let before = self.harnesses.session_wait(key);
         let previous = self

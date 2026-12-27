@@ -536,7 +536,7 @@ fn own_session_ids_includes_fork_candidate_and_loading_session() {
     codex.protocol.session = Some("main-1".into());
     codex.protocol.loading = Some("loading-1".into());
     codex.protocol.fork_candidate = Some("candidate-1".into());
-    codex.protocol.child("child-1", "main-1", None, None, None);
+    codex.protocol.child("child-1", "main-1", None, None, None, None);
     let ids = codex.own_session_ids();
     assert!(ids.contains(&"main-1".to_string()));
     assert!(ids.contains(&"loading-1".to_string()));

@@ -3371,6 +3371,67 @@ fn launch(call: &str, prompt: &str, child: Option<&str>, end: &str) -> Vec<Value
 }
 
 #[test]
+fn goal_shutdown_an_unidentified_call_cannot_take_over_the_run_that_started_beside_it() {
+    for refused in [true, false] {
+        let mut launches = Launches::new();
+        launches.told(launch("first", "Plan", None, "completed"));
+        let mut events = Vec::new();
+        let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("completed")), &mut events);
+        let mut second = launch("second", "Work", Some("kid"), "completed");
+        second.pop();
+        launches.told(second);
+        let mut third = launch(
+            "third",
+            "Check",
+            Some("kid"),
+            if refused { "failed" } else { "completed" },
+        );
+        launches.told([third.remove(0)]);
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("running")), &mut events);
+        if !refused {
+            launches
+                .harness
+                .handle_child_update_notification(Some(&status("completed")), &mut events);
+        }
+        events.clear();
+        for update in third {
+            handle_message(
+                &mut launches.harness,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                &mut events,
+            );
+        }
+        if refused {
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e,HarnessEvent::Act{state:Some(s),..} if s=="failed")),
+                "{events:?}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e,HarnessEvent::SubagentUpdated{state:Some(s),..} if s=="failed")),
+                "{events:?}"
+            );
+        } else {
+            assert!(
+                events.iter().any(
+                    |e| matches!(e,HarnessEvent::SubagentUpdated{state:Some(s),launch:Some(_),..} if s=="working")
+                ),
+                "{events:?}"
+            );
+        }
+        launches.end();
+    }
+}
+
+#[test]
 fn goal_shutdown_a_pending_follow_up_can_start_after_the_previous_run_ends() {
     for next in [None, Some("running"), Some("created")] {
         let mut launches = Launches::new();
@@ -3441,6 +3502,54 @@ fn goal_shutdown_only_the_failed_launcher_ends_its_own_helper() {
         );
         launches.end();
     }
+}
+
+#[test]
+fn goal_shutdown_parallel_launches_that_name_children_late_only_deliver_their_own_prompts() {
+    let mut launches = Launches::new();
+    let mut replies = Vec::new();
+    for id in ["Index", "Names"] {
+        let mut call = launch(id, id, None, "completed");
+        let mut last = call.pop().unwrap();
+        last["rawOutput"]["metadata"]["sessionID"] = json!(id);
+        replies.push(last);
+        launches.told(call);
+    }
+    let mut events = Vec::new();
+    for id in ["Index", "Names"] {
+        for state in ["created", "completed"] {
+            launches.harness.handle_child_update_notification(Some(&json!({"childSessionId":id,"rootSessionId":"root","parentSessionId":"root","type":"status","status":state})),&mut events);
+        }
+    }
+    for update in replies.into_iter().rev() {
+        let id = update["toolCallId"].as_str().unwrap();
+        events.clear();
+        handle_message(
+            &mut launches.harness,
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+            &mut events,
+        );
+        let prompts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                HarnessEvent::SubagentMessage {
+                    harness_subagent_id,
+                    role,
+                    text,
+                    ..
+                } if role == "prompt" => Some((harness_subagent_id.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prompts, [(id, id)], "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e,HarnessEvent::SubagentUpdated{state:Some(s),..} if s=="working")),
+            "{events:?}"
+        );
+    }
+    launches.end();
 }
 
 #[test]

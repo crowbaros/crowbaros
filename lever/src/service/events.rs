@@ -325,7 +325,8 @@ impl Service {
                 if let Some(parent) = parent {
                     self.on_subagent_act(&thread_id, &parent, (None, Some(turn)), &harness_call_id, fields, log)
                 } else {
-                    self.on_act(&thread_id, &harness_call_id, false, Some(turn), fields, log)
+                    let previous = (self.turns.working_turn_number(&thread_id) != Some(turn)).then_some(turn);
+                    self.on_act(&thread_id, &harness_call_id, false, previous, fields, log)
                 }
             }
             HarnessEvent::SubagentMessage {
@@ -1787,7 +1788,7 @@ impl Service {
         };
         let image = title.is_some_and(|t| crate::mcp::image_tool_act(kind.unwrap_or("other"), t))
             && !self.recorded().has_subagent_act(&sub_id, harness_call_id);
-        let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub_id));
+        let call_key = (thread_id.to_string(), format!("{sub_id}:{harness_call_id}"));
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
             self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {

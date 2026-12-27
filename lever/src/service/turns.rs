@@ -1909,6 +1909,14 @@ impl TurnTracker {
 }
 
 impl Service {
+    pub(super) fn cancel_late_subagent(&mut self, thread: &str, id: &str, session: &str) {
+        if let Some(stops) = self.in_harness_batch.as_mut() {
+            stops.insert(id.to_owned());
+        } else if let Some(harness) = self.thread_harness_mut(thread) {
+            harness.cancel_session(session);
+        }
+    }
+
     pub(super) fn compact_idle_threads(&mut self, now: Instant, log: &mut Log) -> Vec<Broadcast> {
         self.due_compactions(now)
             .into_iter()

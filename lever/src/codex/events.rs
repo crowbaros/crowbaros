@@ -582,7 +582,7 @@ impl Codex {
                 && (p.session.as_deref() == Some(parent) || p.children.contains_key(parent))
             {
                 let state = p.helper_state(id, None);
-                p.child(id, parent, t["agentNickname"].as_str(), state, None);
+                p.child(id, parent, t["agentNickname"].as_str(), state, None, None);
             }
             return;
         }
@@ -733,7 +733,7 @@ impl Codex {
                     p.child_turns.remove(sid);
                     p.ended_helpers.insert(sid.into());
                     p.withdraw_child(sid);
-                    p.child(sid, "", None, Some(state), error);
+                    p.child(sid, "", None, Some(state), error, None);
                 } else {
                     p.finish(outcome);
                 }
@@ -893,7 +893,14 @@ impl Protocol {
         }
     }
 
-    fn helper_input(&mut self, sender: &str, receiver: &str, call: &str, item: &Value) {
+    fn helper_input(
+        &mut self,
+        sender: &str,
+        receiver: &str,
+        call: &str,
+        item: &Value,
+        claimed: bool,
+    ) -> Option<crate::harness::SubagentLaunch> {
         if sender == receiver
             || item["senderThreadId"].as_str() != Some(sender)
             || !matches!(
@@ -901,12 +908,10 @@ impl Protocol {
                 Some("sendInput" | "resumeAgent" | "followupTask")
             )
         {
-            return;
+            return None;
         }
-        let Some(turn) = self.sender_turn(sender) else { return };
-        let Some(helper) = self.children.get_mut(receiver) else {
-            return;
-        };
+        let turn = self.sender_turn(sender)?;
+        let helper = self.children.get_mut(receiver)?;
         let same = helper
             .input
             .as_ref()
@@ -922,16 +927,22 @@ impl Protocol {
                     sender: sender.into(),
                     turn,
                     call: call.into(),
-                    consumed: false,
+                    consumed: claimed,
                 });
             }
-            if running
-                && item["status"] == "completed"
+            if (claimed || running && item["status"] == "completed")
                 && let Some(input) = helper.input.as_mut()
             {
                 input.consumed = true;
             }
+            if claimed {
+                return Some(crate::harness::SubagentLaunch {
+                    turn: Some(turn),
+                    unfollowed: false,
+                });
+            }
         }
+        None
     }
 
     fn helper_state(&self, sid: &str, status: Option<&str>) -> Option<&'static str> {
@@ -946,11 +957,23 @@ impl Protocol {
         }
     }
 
-    fn child(&mut self, sid: &str, parent: &str, title: Option<&str>, state: Option<&str>, error: Option<String>) {
+    fn child(
+        &mut self,
+        sid: &str,
+        parent: &str,
+        title: Option<&str>,
+        state: Option<&str>,
+        error: Option<String>,
+        input: Option<(&str, &Value)>,
+    ) {
         if sid.is_empty() || self.session.as_deref() == Some(sid) {
             return;
         }
         let (mut state, mut error) = (state, error);
+        let claimed = self
+            .unclaimed_turns
+            .get(sid)
+            .is_some_and(|turn| turn.parent_turn == self.turn);
         if !self.children.contains_key(sid) {
             self.children.insert(
                 sid.into(),
@@ -970,6 +993,7 @@ impl Protocol {
                 }
             }
         }
+        let launch = input.and_then(|(call, item)| self.helper_input(parent, sid, call, item, claimed));
         if title.is_none() && state.is_none() && error.is_none() {
             return;
         }
@@ -979,7 +1003,7 @@ impl Protocol {
             title: title.map(str::to_owned),
             state: state.map(str::to_owned),
             error,
-            launch: None,
+            launch,
         });
     }
 
@@ -1042,8 +1066,7 @@ impl Protocol {
                     .filter_map(Value::as_str)
                 {
                     let state = self.helper_state(receiver, item["agentsStates"][receiver]["status"].as_str());
-                    self.child(receiver, sid, None, state, None);
-                    self.helper_input(sid, receiver, id, item);
+                    self.child(receiver, sid, None, state, None, Some((id, item)));
                 }
                 ("other", "Work with subagents".into(), None)
             }
