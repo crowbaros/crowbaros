@@ -835,20 +835,26 @@ impl Service {
         Some(LaterTurn { record, text })
     }
 
-    pub(super) fn retried_wait(&mut self, thread: &str, turn: u64, message: &str) {
+    pub(super) fn retried_wait(&mut self, thread: &str, turn: u64, message: &str, log: &mut Log) -> Vec<Broadcast> {
         let Some(tail) = message.lines().next_back() else {
-            return;
+            return Vec::new();
         };
-        for (id, live) in &mut self.later.live {
-            if live.thread_id == thread
+        self.load_later_waits(log);
+        let Some((id, _)) = self.later.live.iter().find(|(id, live)| {
+            live.thread_id == thread
                 && live.repeat
                 && matches!(live.on, On::Event(EventMatcher::FileChanged { .. }))
                 && tail == repeating_wait_tail(id)
-            {
-                live.started_turn = Some(turn);
-                break;
-            }
+        }) else {
+            return Vec::new();
+        };
+        let id = id.clone();
+        self.drain_machine_sources_fully();
+        let before = self.later_wait_came(&id, unix_now());
+        if let Some(live) = self.later.live.get_mut(&id) {
+            live.started_turn = Some(turn);
         }
+        before.map_or_else(Vec::new, |event| self.later_wait_has_event(&id, event, log))
     }
 
     pub(super) fn later_turn_sent(

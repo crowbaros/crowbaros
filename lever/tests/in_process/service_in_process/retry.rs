@@ -824,7 +824,7 @@ fn a_request_the_person_answered_is_asked_about_though_no_act_followed() {
 
 #[test]
 fn a_retried_file_wait_ignores_its_own_edits_even_after_restart() {
-    for restart in [false, true] {
+    for (restart, edit_before) in [(false, false), (true, false), (false, true)] {
         let dir = TempDir::new();
         let project = dir.0.join("project");
         std::fs::create_dir(&project).unwrap();
@@ -852,6 +852,10 @@ fn a_retried_file_wait_ignores_its_own_edits_even_after_restart() {
             drop(rig);
             rig = Rig::reopen(&dir, &thread);
         }
+        if edit_before {
+            std::fs::write(&path, "outside edit").unwrap();
+            rig.svc.frames_on_wait_fds_ready();
+        }
         assert_eq!(rig.retry(PERSON, 2, true)["turn"], 3);
         if restart {
             drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "watch", "full-access");
@@ -862,7 +866,7 @@ fn a_retried_file_wait_ignores_its_own_edits_even_after_restart() {
         let waits = json!({"op":"waits","thread":thread});
         let wait = &rig.ask(PERSON, &waits)["waits"][0];
         assert_eq!(wait["turns"], 1);
-        assert_ne!(wait["came"], true, "{wait}");
+        assert_eq!(wait["came"] == true, edit_before, "{wait}");
         finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, &thread, 3);
         std::fs::write(&path, "another edit").unwrap();
         rig.svc.frames_on_wait_fds_ready();

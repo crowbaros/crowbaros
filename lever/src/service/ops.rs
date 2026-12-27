@@ -2192,11 +2192,6 @@ impl Service {
             outcome
                 .broadcasts
                 .extend(self.message_accepted(thread, client.caller, log));
-            if request.origin == Some(TurnOrigin::Wait)
-                && let Some(WireReply::Sent { turn, .. }) = reply
-            {
-                self.retried_wait(thread, *turn, &request.text);
-            }
             if matches!(reply, Some(WireReply::Queued { .. }))
                 && client.caller == SendCaller::Person
                 && !self.thread_busy(thread)
@@ -4502,6 +4497,9 @@ impl Service {
         } = prepared;
         let mut broadcasts = std::mem::take(&mut target.pre_turn_broadcasts);
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
+        if request.retry.is_some() && request.origin == Some(TurnOrigin::Wait) {
+            broadcasts.extend(self.retried_wait(&target.thread_id, turn, &request.text, log));
+        }
         let msg_event = match origin {
             SendOrigin::Wait(wait) => EventFrame::WaitMessage(Box::new(WaitMessage {
                 thread: target.thread_id.clone(),
