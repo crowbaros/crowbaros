@@ -67,8 +67,11 @@ fn validate(path: &DefinitionPath, text: &str) -> Result<()> {
         || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
     {
         return Err(invalid(
-            "Use nonempty Markdown of up to 64 KiB without control characters.",
+            "Use a nonempty definition of up to 64 KiB without control characters.",
         ));
+    }
+    if path.kind() == DefinitionKind::Project {
+        crowbar_protocol::lever::ProjectPreferences::read(text).map_err(invalid)?;
     }
     if path.kind() == DefinitionKind::Skill {
         let mut lines = text.lines();

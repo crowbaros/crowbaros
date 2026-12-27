@@ -1,3 +1,4 @@
+mod preferences;
 mod projects;
 
 use crate::commands::confirm;
@@ -32,6 +33,8 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet reply LOCAL ID THREAD KEY MESSAGE
        crowbar-agent fleet resolve LOCAL ID KEY
        crowbar-agent fleet stop LOCAL ID THREAD TURN
+       crowbar-agent fleet save-project LOCAL [--action ACTION]... [--expect REV]
+       crowbar-agent fleet use-project LOCAL ID REV
 
 LOCAL is a project ID here. PROJECT and THREAD belong to the machine sharing the folder.
 Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.

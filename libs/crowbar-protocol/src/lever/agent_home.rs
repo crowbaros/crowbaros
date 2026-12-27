@@ -1,3 +1,7 @@
+mod project;
+
+pub use project::ProjectPreferences;
+
 use super::harness::is_valid_instance_id;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -22,6 +26,7 @@ pub enum DefinitionScope {
 pub enum DefinitionKind {
     Instruction,
     Skill,
+    Project,
 }
 
 /// A portable path. No part of it identifies a local folder.
@@ -34,6 +39,20 @@ pub struct DefinitionPath {
 }
 
 impl DefinitionPath {
+    pub fn project(id: &str) -> Result<Self, &'static str> {
+        Self::try_from(format!("project/{id}/project.json"))
+    }
+
+    pub fn in_project(&self, id: &str) -> Result<Self, &'static str> {
+        if !matches!(self.scope(), DefinitionScope::Project(_)) || !is_valid_instance_id(id) {
+            return Err("Choose a project definition and an existing project ID.");
+        }
+        Ok(Self {
+            scope: DefinitionScope::Project(id.to_owned()),
+            ..self.clone()
+        })
+    }
+
     pub fn kind(&self) -> DefinitionKind {
         self.kind
     }
@@ -51,7 +70,7 @@ impl TryFrom<String> for DefinitionPath {
     type Error = &'static str;
 
     fn try_from(path: String) -> Result<Self, Self::Error> {
-        let invalid = "Use a scope followed by instructions/NAME.md or skills/NAME/SKILL.md.";
+        let invalid = "Use a scoped instruction or skill, or project/ID/project.json.";
         if path.len() > 160 {
             return Err(invalid);
         }
@@ -64,6 +83,7 @@ impl TryFrom<String> for DefinitionPath {
             _ => return Err("Use global, machine/ID, harness/ID or project/ID as the scope."),
         };
         let (kind, name) = match rest {
+            ["project.json"] if matches!(scope, DefinitionScope::Project(_)) => (DefinitionKind::Project, "project"),
             ["instructions", file] => (DefinitionKind::Instruction, file.strip_suffix(".md").ok_or(invalid)?),
             ["skills", name, "SKILL.md"] => (DefinitionKind::Skill, *name),
             _ => return Err(invalid),
@@ -95,6 +115,7 @@ impl fmt::Display for DefinitionPath {
             DefinitionScope::Project(id) => write!(f, "project/{id}")?,
         }
         match self.kind {
+            DefinitionKind::Project => f.write_str("/project.json"),
             DefinitionKind::Instruction => write!(f, "/instructions/{}.md", self.name),
             DefinitionKind::Skill => write!(f, "/skills/{}/SKILL.md", self.name),
         }

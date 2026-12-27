@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 #[derive(Debug, PartialEq)]
 pub(crate) enum Action {
     List(Option<String>),
+    Save(super::preferences::Save),
     Share(MachineId, String, SocketAddr),
     Inspect(MachineId, SocketAddr),
     Link(String, MachineId, SocketAddr, String),
@@ -18,6 +19,7 @@ pub(crate) enum Action {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Visit {
     Unlink,
+    Use(String),
     Threads(String),
     Open(String, Option<u64>),
     Launch(String, String, bool),
@@ -45,6 +47,7 @@ pub(super) fn parse(words: &[&str]) -> Result<Action, String> {
         return Err(bad());
     }
     match words {
+        ["save-project", local, rest @ ..] => super::preferences::parse(local, rest).map(Action::Save),
         ["links"] => Ok(Action::List(None)),
         ["links", local] => Ok(Action::List(Some((*local).into()))),
         ["share-project", id, project, bind] => Ok(Action::Share(peer(id)?, (*project).into(), address(bind)?)),
@@ -57,6 +60,9 @@ pub(super) fn parse(words: &[&str]) -> Result<Action, String> {
         )),
         [action, local, id, rest @ ..] => {
             let operation = match (*action, rest) {
+                ("use-project", [revision]) if crowbar_protocol::lever::is_definition_revision(revision) => {
+                    Visit::Use((*revision).into())
+                }
                 ("unlink", []) => Visit::Unlink,
                 ("threads", []) => Visit::Threads(String::new()),
                 ("threads", [query]) => Visit::Threads((*query).into()),
@@ -187,6 +193,9 @@ fn inspect(lever: &mut Connection, destination: &FleetDestination) -> io::Result
 }
 
 pub(super) fn execute(lever: &mut Connection, action: &Action) -> io::Result<Ended> {
+    if let Action::Save(save) = action {
+        return super::preferences::save(lever, save);
+    }
     let local = match action {
         Action::Saved(local, ..) => Some(local.clone()),
         Action::List(local) => local.clone(),
@@ -196,6 +205,7 @@ pub(super) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
         return Ok(Ended::Failed);
     };
     let id = match action {
+        Action::Save(_) => return Ok(Ended::Refused),
         Action::List(_) => {
             if links.is_empty() {
                 println!("No linked projects. Inspect a project shared by a paired machine.");
@@ -311,6 +321,7 @@ fn run(lever: &mut Connection, link: &LinkedProject, action: &Visit) -> io::Resu
         thread: id.clone(),
     };
     let operation = match action {
+        Visit::Use(revision) => return super::preferences::apply(lever, link, revision),
         Visit::Unlink => return Ok(Ended::Refused),
         Visit::Threads(query) => {
             let mut offset = 0;

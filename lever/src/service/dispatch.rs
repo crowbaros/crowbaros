@@ -564,6 +564,12 @@ impl Service {
                         "Only the person can inspect or change definitions.",
                     );
                 }
+                if let crowbar_protocol::lever::AgentHomeRequest::Edit { path, text, .. } = &request
+                    && path.kind() == crowbar_protocol::lever::DefinitionKind::Project
+                    && self.secret_files().private_on_this_machine(text)
+                {
+                    return error_outcome(ErrorCode::Refused, "Keep private values out of the Agent’s home.");
+                }
                 self.agent_home(peer_id, request)
             }
             ClientRequest::Guidance(target) => {
