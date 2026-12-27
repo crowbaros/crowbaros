@@ -23,7 +23,7 @@ use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-pub(super) use unique::{CHECK_GIT, GitWork, OTHER_GIT_WORK, Version};
+pub(super) use unique::{CHECK_GIT, GitWork, OTHER_GIT_WORK, Tracked, Version};
 
 const NO_SPACE_LEFT: &str = "No space left on device";
 pub(super) const MAX_METADATA: usize = 8 * 1024 * 1024;

@@ -513,7 +513,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [alternatives](../README.md#trying-alternatives) need room to start
   together. Each gets its own writable copy and workspace. In a repository
   or an ordinary folder, Lever checks that they have the same starting
-  files. Use `--copy current --exclude PATH` to omit a path from all of them.
+  files. In a repository each copy gets its own branch. Leave out `--branch`.
+  Use `--copy current --exclude PATH` to omit a path from all of them.
 
   ```sh
   crowbar-agent alternatives t-book 2 --harness work --model work/one --effort high \
@@ -522,7 +523,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   Use the IDs in the receipt or `crowbar-agent tasks t-book`. Compare the
   answers, files and outcomes. Open one thread to read the full evidence
-  or ask for another pass. Compare again after it finishes.
+  or ask for another pass. Compare again after it finishes. Lever allows
+  20 seconds per version to check the files. In Git copies, rebuilding
+  ignored, untracked output leaves your choice current.
 
   ```sh
   crowbar-agent versions t-book g-endings

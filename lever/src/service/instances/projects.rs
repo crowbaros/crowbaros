@@ -656,7 +656,7 @@ fn check_task_copy(
         basis: compare_by
             .map(|until| version::revision(copy, until, true))
             .transpose()
-            .map_err(|_| version::UNVERIFIED)?,
+            .map_err(version::Unverified::message)?,
         folders,
         matches: check.matches,
     })

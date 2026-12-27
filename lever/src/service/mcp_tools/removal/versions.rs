@@ -22,7 +22,7 @@ pub(super) struct Review {
 pub(super) struct Comparison {
     pub(super) request: VersionsRequest,
     plan: Review,
-    revisions: Vec<Option<String>>,
+    revisions: Vec<Result<Option<String>, version::Unverified>>,
 }
 
 fn assignment(task: TaskSummary) -> Result<ProjectVersion, &'static str> {
@@ -150,7 +150,11 @@ impl Review {
         let revisions = self
             .copies
             .iter()
-            .map(|copy| version::revision(copy.as_ref()?, Instant::now() + version::CHECK_TIME, false).ok())
+            .map(|copy| {
+                copy.as_ref()
+                    .map(|copy| version::revision(copy, Instant::now() + version::CHECK_TIME, false))
+                    .transpose()
+            })
             .collect();
         Comparison {
             request,
@@ -201,15 +205,21 @@ impl Comparison {
             review: String::new(),
             versions: current.versions,
         };
+        let mut changed = CHANGED;
         for (row, revision) in review.versions.iter_mut().zip(self.revisions) {
-            if row.blocked.is_none() && revision.is_none() {
-                row.blocked = Some(version::UNVERIFIED.into());
+            match revision {
+                Ok(revision) => row.revision = revision,
+                Err(error) => {
+                    if error == version::Unverified::TimedOut {
+                        changed = error.message();
+                    }
+                    row.blocked = Some(error.message().into());
+                }
             }
-            row.revision = revision;
         }
         if let Some(tasks) = self.request.selected {
             if self.request.review.as_deref() != Some(&digest(&review)?) {
-                return Err(CHANGED);
+                return Err(changed);
             }
             choose(&mut review, &tasks)?;
         }

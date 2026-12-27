@@ -4249,8 +4249,11 @@ Lever checks all the prepared copies before giving out a single brief.
 It compares the paths, file modes and bytes, including untracked files
 that were copied. For Git it also checks the source revision, branch tip,
 starting reference and staged files. The copies have distinct identities
-and can have different branch names. If any version cannot start or the
-checks disagree, no assignment starts and Lever releases the unused copies.
+and can have different branch names. Each file check has 20 seconds per
+version, separate from the [copy deadline](#what-refuses-a-copy). If any
+version cannot start, a check times out or the checks disagree, no
+assignment starts and Lever releases the unused copies. For a large project,
+try leaving generated folders out of every copy with `exclude`.
 Ordinary copy exclusions and access rules still hold. A copy keeps edits
 apart. A child with Full access can still reach the original.
 
@@ -7386,10 +7389,20 @@ point and assigned outcome. `child.turn` identifies the assigned turn.
 what its harness reported, what else changed, the scope of the comparison
 and the number of paths left out. Open the thread for the full evidence.
 The file lists describe the turn. The `revision` identifies the working
-files at comparison time, including later edits.
+files at comparison time, including later edits. In a Git copy, Lever
+skips untracked output ignored by `.gitignore` or `.git/info/exclude`.
+Rebuilding that output leaves a choice current. Paths in the index, the
+current commit or the starting snapshot still count, even under an ignored
+folder. Lever checks the ignore rules themselves too.
 
-Only a finished, successful turn in a verified, idle copy can be chosen.
-A `blocked` row explains what needs attention. Check the folder for new
+Only successful work in a verified, idle copy can be chosen. If an
+assignment stops while waiting for another thread, its finished turn
+doesn’t make it successful. Ask for a revision in the same child. A
+successful later revision can be chosen and the assignment keeps its
+original outcome.
+
+A `blocked` row explains what needs attention. Comparing and saving each
+allow 20 seconds per version. Check the folder for new
 links, mounted folders, special files or output beyond the
 [copy limits](#what-refuses-a-copy) if Lever cannot verify all the files.
 Wait for writes to finish before checking again. A failure or interruption
@@ -7405,7 +7418,9 @@ choice. Use `"selected":[]` to clear it.
 ```
 
 Lever checks the group and its files again. A changed review requires a
-fresh comparison. A saved choice records the reviewed turn, outcome, file
+fresh comparison. The drawer and terminal confirm a save only when the
+reply names exactly the requested choices at their current revisions. A
+saved choice records the reviewed turn, outcome, file
 revision and time in `alternative.chosen`. The group’s `decision` advances
 together on all rows. If work continues, the earlier choice still names
 the version the person saw. Check again before relying on it.

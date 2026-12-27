@@ -141,16 +141,22 @@ impl Ignores {
             ));
         }
         let (file, meta) = open_entry(dir, OsStr::new(".gitignore"), READ_FILE, &stat)?;
+        self.read_file(&file, &meta, root)?;
+        Ok(())
+    }
+
+    pub(super) fn read_file(&mut self, file: &File, meta: &Metadata, root: &Path) -> Result<String> {
         if meta.len() > IGNORE_BYTES {
             return Err(failure("Each .gitignore must fit in 64 KiB. Review it before copying."));
         }
         let mut text = String::new();
-        let size = (&file).take(IGNORE_BYTES + 1).read_to_string(&mut text)?;
-        unchanged(&file, &meta)?;
+        let size = file.take(IGNORE_BYTES + 1).read_to_string(&mut text)?;
+        unchanged(file, meta)?;
         if size as u64 != meta.len() {
             return Err(changed());
         }
-        self.add(root, &text)
+        self.add(root, &text)?;
+        Ok(text)
     }
 
     pub(super) fn matched(&self, relative: &Path, is_dir: bool) -> bool {

@@ -69,6 +69,45 @@ fn version_review_excludes_ignored_output_but_counts_tracked_files_under_ignored
 }
 
 #[test]
+fn version_review_keeps_the_start_and_committed_paths_even_after_they_leave_the_index() {
+    let fixture = Fixture::repository();
+    fixture.commit("first");
+    put(&fixture.source, "notes/draft", "in the starting files");
+    let copy = made(&fixture, "start");
+    let root = at(&copy);
+    git(root, &["rm", "--cached", "page"]);
+    put(root, ".gitignore", "page\nnotes/\n");
+    let before = revision(&copy);
+    put(root, "page", "still in the commit");
+    let revised = revision(&copy);
+    assert_ne!(revised, before);
+    put(root, "notes/draft", "edited after starting");
+    assert_ne!(revision(&copy), revised);
+}
+
+#[test]
+fn version_review_respects_nested_ignore_exceptions_and_the_copys_own_exclusions() {
+    let fixture = Fixture::repository();
+    fixture.commit("first");
+    let copy = made(&fixture, "rules");
+    let root = at(&copy);
+    put(root, ".git/info/exclude", "*.tmp\n");
+    put(root, "chapter/.gitignore", "!draft.tmp\n");
+    let before = revision(&copy);
+    put(root, "chapter/out.tmp", "ignored");
+    symlink(&fixture.source, root.join("other.tmp")).unwrap();
+    assert_eq!(revision(&copy), before);
+    put(root, "chapter/draft.tmp", "keep this");
+    let with_draft = revision(&copy);
+    assert_ne!(with_draft, before);
+    put(root, "chapter/draft.tmp", "revised");
+    assert_ne!(revision(&copy), with_draft);
+    fs::remove_file(root.join("chapter/.gitignore")).unwrap();
+    symlink(&fixture.source, root.join("chapter/.gitignore")).unwrap();
+    assert!(version::revision(&copy, Instant::now() + TIME_LIMIT, false).is_err());
+}
+
+#[test]
 fn version_review_names_an_expired_check_separately_from_unreadable_source() {
     let fixture = Fixture::new();
     let copy = made(&fixture, "one");
