@@ -381,7 +381,7 @@ impl Store {
                  FROM request JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn>request.turn
                  JOIN turns h ON h.thread_id=g.parent_thread AND h.turn_number=g.parent_turn
                  JOIN tasks t ON t.group_id=g.id
-                 WHERE h.origin='harness' AND g.parent_turn IN results AND t.person_chose",
+                 WHERE h.origin='harness' AND h.continuation_ref<>'' AND g.parent_turn IN results AND t.person_chose",
             )
             .map_err(failed)?;
         let mut rows = query.query(params![thread, turn as i64]).map_err(failed)?;
