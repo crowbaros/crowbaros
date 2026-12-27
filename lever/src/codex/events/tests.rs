@@ -25,6 +25,39 @@ impl Drop for TempDir {
 }
 
 #[test]
+fn a_paragraph_before_a_question_survives_any_split_between_deltas() {
+    let message = "One detail.\n\n";
+    for split in 0..=message.len() {
+        let mut p = Protocol::default();
+        p.text("main", false, &message[..split]);
+        p.text("main", false, &message[split..]);
+        assert!(matches!(p.answer_end, AnswerEnd::Paragraph), "split at {split}");
+    }
+}
+
+#[test]
+fn a_paragraph_after_a_question_survives_any_split_between_deltas() {
+    let message = "\n\nReviewed.";
+    for split in 0..=message.len() {
+        let mut p = Protocol {
+            answer_end: AnswerEnd::Question,
+            ..Default::default()
+        };
+        p.text("main", false, &message[..split]);
+        p.text("main", false, &message[split..]);
+        let live: String = p
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::TextChunk { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(live, message, "split at {split}");
+    }
+}
+
+#[test]
 fn replay_and_identical_item_ids_in_two_sessions_do_not_mix() {
     let mut p = Protocol::default();
     let change = |path: &str| json!({"type":"fileChange","id":"x","changes":[{"path":path}]});
@@ -503,7 +536,7 @@ fn own_session_ids_includes_fork_candidate_and_loading_session() {
     codex.protocol.session = Some("main-1".into());
     codex.protocol.loading = Some("loading-1".into());
     codex.protocol.fork_candidate = Some("candidate-1".into());
-    codex.protocol.children.insert("child-1".into(), "main-1".into());
+    codex.protocol.child("child-1", "main-1", None, None, None);
     let ids = codex.own_session_ids();
     assert!(ids.contains(&"main-1".to_string()));
     assert!(ids.contains(&"loading-1".to_string()));

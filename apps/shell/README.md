@@ -800,7 +800,9 @@ exercise the choices and verify which prompts reach the harness.
     the question lists your selections, including when you go back to a
     previous question and return. Enter advances or submits.
     The drawer keeps the ordinary draft separate and leaves slash completion
-    closed. After you answer, the turn shows a read-only summary. Answering
+    closed. The turn shows each question with its answer or says it was
+    skipped or withdrawn. If an older thread kept only a summary, it appears
+    below the questions. This also applies in a subagent’s pane. Answering
     or stopping returns you to your draft. **Stop** stays clear of **Send**
     as the controls change.
   When a request is folded, Alt+1 through Alt+9 open it for review.

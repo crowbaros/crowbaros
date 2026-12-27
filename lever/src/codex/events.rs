@@ -821,6 +821,26 @@ impl Protocol {
         if text.is_empty() {
             return;
         }
+        use crowbar_protocol::lever::ANSWER_BREAK;
+        let end = self.answer_end(sid);
+        let text = match end {
+            AnswerEnd::Question if text == "\n" => {
+                *end = AnswerEnd::QuestionLine;
+                return;
+            }
+            AnswerEnd::Question if text.starts_with(ANSWER_BREAK) => text.to_owned(),
+            AnswerEnd::Question | AnswerEnd::QuestionLine => {
+                format!("{ANSWER_BREAK}{}", text.strip_prefix('\n').unwrap_or(text))
+            }
+            _ => text.to_owned(),
+        };
+        *end = if text.ends_with(ANSWER_BREAK) || (text == "\n" && !matches!(end, AnswerEnd::Text)) {
+            AnswerEnd::Paragraph
+        } else if text.ends_with('\n') {
+            AnswerEnd::Line
+        } else {
+            AnswerEnd::Text
+        };
         let thread_id = self.thread.clone();
         self.events.push(if child {
             Event::SubagentMessage {
@@ -828,14 +848,11 @@ impl Protocol {
                 harness_subagent_id: sid.into(),
                 title: None,
                 role: "answer".into(),
-                text: text.into(),
+                text,
                 begins: false,
             }
         } else {
-            Event::TextChunk {
-                thread_id,
-                text: text.into(),
-            }
+            Event::TextChunk { thread_id, text }
         });
     }
 
@@ -868,7 +885,13 @@ impl Protocol {
         }
         let (mut state, mut error) = (state, error);
         if !self.children.contains_key(sid) {
-            self.children.insert(sid.into(), parent.to_string());
+            self.children.insert(
+                sid.into(),
+                HelperSession {
+                    parent: parent.to_owned(),
+                    answer_end: AnswerEnd::default(),
+                },
+            );
             if let Some(mut turn) = self.unclaimed_turns.remove(sid) {
                 if let Some((end, reason)) = turn.ended.take() {
                     (state, error) = (Some(end), reason);

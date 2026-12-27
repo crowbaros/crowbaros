@@ -442,7 +442,10 @@ Harness instances are never passed on Lever's command line.
   Lever checks the policy before loading the session and again before each
   prompt. A policy that cannot be verified, such as extra writable roots or
   a custom permission profile, may require continuing directly in Codex.
-  Finish private questions there too. Lever records ordinary answers.
+  Finish private questions there too. Lever records ordinary questions
+  with their answers, including those a Codex subagent asks. When you
+  reopen an older thread, Lever leaves out the pending action that stood
+  for the question. The saved thread stays intact.
   A thread, Side, fork or delegate keeps its access while Codex allows at
   least as much by default as it did at the thread's last message. One that
   has had no message yet goes by the default at the last message of the thread
