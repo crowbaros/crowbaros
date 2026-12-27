@@ -1,3 +1,5 @@
+mod tasks;
+
 use super::{call, send, start};
 use crate::common::{RunningLever, TempDir, handshake, read_until, resume, text_of, turn_events, wait_until};
 use crowbar_protocol::lever::{
