@@ -59,6 +59,16 @@ CREATE TABLE IF NOT EXISTS restore_folders (
     PRIMARY KEY(point,path),
     FOREIGN KEY(point,path) REFERENCES restore_steps(point,path) ON DELETE CASCADE
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restore_access (
+    point TEXT NOT NULL,
+    path TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    mode INTEGER,
+    group_id INTEGER NOT NULL,
+    PRIMARY KEY(point,path,folder),
+    FOREIGN KEY(point,path) REFERENCES restore_steps(point,path) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS restore_groups (
     point TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
     path TEXT NOT NULL,

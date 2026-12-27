@@ -159,7 +159,7 @@ fn verified_result(book: &Book, receipt: &IntegrationReceipt, places: &Places<'_
                 && changes.iter().all(|change| {
                     change.temporary.is_none()
                         && receipt.written.contains(&change.path)
-                        && matches!(places.recovery_target(book, &apply, change), Ok(Some(_)))
+                        && matches!(restore::Target::review(places, book, &apply, change), Ok(Some(target)) if target.original_folder())
                 })
         })
 }
@@ -301,7 +301,7 @@ impl Job {
             folders: BTreeMap::new(),
             wanted: std::mem::take(&mut selection.wanted),
         };
-        let result = restore.run_checked(book, &places, |path, clear| {
+        let result = restore.run_checked(book, &places, |path, clear, _| {
             clear
                 && permit()
                 && self.reports_current()
@@ -343,8 +343,10 @@ impl Job {
         include_kept(book, &mut receipt)?;
         let places = Places::for_integration(&root, &self.plan.registered)?;
         let mut remaining = resume::remaining(book, &mut receipt, &places)?;
-        let current =
-            receipt.state == IntegrationState::Applied && remaining.held.is_empty() && same(&receipt, &places);
+        let current = receipt.state == IntegrationState::Applied
+            && remaining.held.is_empty()
+            && remaining.targets.values().all(restore::Target::original_folder)
+            && same(&receipt, &places);
         let (mut files, mut wanted, mut stamps) = (Vec::new(), Vec::new(), Vec::new());
         for change in std::mem::take(&mut remaining.files) {
             let path = change.path;
@@ -454,7 +456,7 @@ impl Job {
         };
         if recovery.digest.as_ref() != Some(preview)
             || !permit()
-            || !remaining.same_targets(&places)
+            || !remaining.same_targets(&places, None)
             || !unchanged(&expected, &places)
             || compare::head(&receipt.destination)? != head
         {
@@ -466,14 +468,14 @@ impl Job {
             parent: &receipt.point,
             at: self.at,
             scope: &root,
-            folders: BTreeMap::new(),
+            folders: remaining.targets.values().flat_map(restore::Target::modes).collect(),
             wanted,
         };
-        let done = restore.run_checked(book, &places, |path, clear| {
+        let done = restore.run_checked(book, &places, |path, clear, made| {
             clear
                 && permit()
                 && compare::head(&receipt.destination).is_ok_and(|current| current == head)
-                && remaining.same_targets(&places)
+                && remaining.same_targets(&places, Some(made))
                 && unchanged(&expected, &places)
                 && advance_expected(&mut expected, &restore, &places, path)
                 && remaining.targets.remove(path).is_some()

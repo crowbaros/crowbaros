@@ -1,8 +1,10 @@
 mod progress;
 mod settle;
+mod target;
 mod temporary;
 
 pub(super) use settle::settle;
+pub(super) use target::Target;
 
 use super::super::ProjectError;
 use super::super::copies;
@@ -104,17 +106,11 @@ pub(super) struct Place {
     progress: Progress,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Target {
-    folder: String,
-    file: Option<progress::Identity>,
-}
-
 impl Place {
     fn inherited_group(&self) -> Option<u32> {
         let folder = self.folder.metadata().ok()?;
         Some(if folder.mode() & 0o2000 != 0 {
-            folder.gid()
+            crate::project::entries::group_id(&folder)
         } else {
             rustix::process::getegid().as_raw()
         })
@@ -286,7 +282,16 @@ impl<'a> Places<'a> {
 
     /// The folder a file is in, or none when that folder is gone. With
     /// `made`, folders that are missing are made and listed there.
-    pub(super) fn place(&self, path: &str, mut made: Option<&mut Vec<Made>>) -> Result<Option<Place>, Trouble> {
+    pub(super) fn place(&self, path: &str, made: Option<&mut Vec<Made>>) -> Result<Option<Place>, Trouble> {
+        self.walk(path, made, |_, _| Ok(()))
+    }
+
+    fn walk(
+        &self,
+        path: &str,
+        mut made: Option<&mut Vec<Made>>,
+        mut visit: impl FnMut(&str, &File) -> Result<(), Trouble>,
+    ) -> Result<Option<Place>, Trouble> {
         let unsafe_place = || Trouble(lost("A file is no longer in a folder that Lever can change."));
         let full = self.base.join(path);
         if self.scope.excluded.iter().any(|other| full.starts_with(other)) {
@@ -305,6 +310,7 @@ impl<'a> Places<'a> {
         }
         let name = parts.pop().ok_or_else(unsafe_place)?.to_owned();
         let mut at = root.clone();
+        visit("", &folder)?;
         for part in parts {
             at.push(part);
             let next = match openat(&folder, part, FOLDER, Mode::empty()) {
@@ -338,6 +344,12 @@ impl<'a> Places<'a> {
             {
                 return Err(unsafe_place());
             }
+            let name = at
+                .strip_prefix(self.base)
+                .unwrap_or(&at)
+                .to_str()
+                .ok_or_else(unsafe_place)?;
+            visit(name, &folder)?;
         }
         Ok(Some(Place {
             folder,
@@ -448,46 +460,6 @@ impl<'a> Places<'a> {
     pub(super) fn keeps_group(&self, file: &Wanted) -> bool {
         file.group()
             .is_none_or(|group| self.inherited_group(&file.path) == Some(group))
-    }
-
-    pub(super) fn target(&self, path: &str) -> Option<Target> {
-        let place = self.place(path, None).ok()??;
-        Some(Target {
-            folder: DirectoryIdentity::of(&place.folder).ok()?.0,
-            file: progress::at(&place, &place.name).ok()?,
-        })
-    }
-
-    pub(super) fn recovery_target(
-        &self,
-        book: &Book,
-        point: &str,
-        change: &Change,
-    ) -> rusqlite::Result<Option<Target>> {
-        let Some(target) = self.target(&change.path) else {
-            return Ok(None);
-        };
-        let step = Progress::load(book, point, &change.path)?;
-        let created = step.as_ref().and_then(|step| step.created);
-        let finished = change.temporary.is_none() && step.as_ref().is_some_and(|step| step.written);
-        if step
-            .as_ref()
-            .and_then(|step| step.folder.as_ref())
-            .is_some_and(|saved| saved != &target.folder)
-            || target.file.is_some_and(|file| {
-                if change.before.is_none() {
-                    created != Some(file)
-                        && !change
-                            .group
-                            .is_some_and(|group| created == Some(file.with_group(group)))
-                } else {
-                    !finished && matches!(created, Some(progress::Identity::Local(_))) && created != Some(file)
-                }
-            })
-        {
-            return Ok(None);
-        }
-        Ok(Some(target))
     }
 
     pub(super) fn look(&self, path: &str) -> Now {
@@ -645,9 +617,12 @@ impl Restore<'_> {
             if places.integration && !places.keeps_layout(file, &self.wanted) {
                 return Err(lost(GIT_LAYOUT).into());
             }
-            let mut place = places
-                .place(&file.path, file.then.is_some().then_some(&mut *made))?
-                .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
+            let mut place = if places.integration && file.then.is_none() {
+                target::deletion(book, places, &self.id, &file.path)?
+            } else {
+                places.place(&file.path, file.then.is_some().then_some(&mut *made))?
+            }
+            .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
             place.progress.original = progress::at(&place, &place.name)?;
             let expected_group = file.group();
             if expected_group.is_some() && expected_group != place.inherited_group() {
@@ -734,14 +709,14 @@ impl Restore<'_> {
     /// Writes every file beside its place first, so that running out of space
     /// changes nothing, then swaps each in.
     pub(super) fn run(&self, book: &mut Book, places: &Places<'_>) -> Result<Done, ProjectError> {
-        self.run_checked(book, places, |_, _| true)
+        self.run_checked(book, places, |_, _, _| true)
     }
 
     pub(super) fn run_checked(
         &self,
         book: &mut Book,
         places: &Places<'_>,
-        mut current: impl FnMut(&str, bool) -> bool,
+        mut current: impl FnMut(&str, bool, &[Made]) -> bool,
     ) -> Result<Done, ProjectError> {
         self.record(book).map_err(|error| storage(&error))?;
         let (mut made, mut staged) = (Vec::new(), Vec::new());
@@ -773,7 +748,7 @@ impl Restore<'_> {
         let (mut done, mut beside_kept) = (Done::default(), Vec::new());
         for (index, place) in staged.iter().enumerate() {
             let path = self.wanted[index].path.clone();
-            let swapped = if current(&path, done.left.is_empty() && beside_kept.is_empty()) {
+            let swapped = if current(&path, done.left.is_empty() && beside_kept.is_empty(), &made) {
                 self.swap(book, places, index, place)
             } else {
                 let temporary = self.temporary(index);
@@ -793,6 +768,13 @@ impl Restore<'_> {
                 .map_err(uncertain)?;
         }
         remove_empty(&made);
+        if places.integration {
+            made.retain(|folder| {
+                done.restored
+                    .iter()
+                    .any(|path| Path::new(path).starts_with(&folder.path))
+            });
+        }
         self.open_up(&made);
         if finish(book, &self.id, &done, &beside_kept, Ended::Whole, places.integration).is_err() && places.integration
         {

@@ -49,10 +49,10 @@ impl Remaining {
         Ok(())
     }
 
-    pub(super) fn same_targets(&self, places: &Places<'_>) -> bool {
+    pub(super) fn same_targets(&self, places: &Places<'_>, staged: Option<&[restore::Made]>) -> bool {
         self.targets
             .iter()
-            .all(|(path, target)| places.target(path).as_ref() == Some(target))
+            .all(|(path, target)| target.matches(places, path, staged))
     }
 
     fn hold_related_rules(&mut self) {
@@ -93,7 +93,7 @@ pub(super) fn remaining(book: &Book, receipt: &mut IntegrationReceipt, places: &
         if completed.contains(&change.path) || remaining.held.contains(&change.path) {
             continue;
         }
-        let Some(target) = places.recovery_target(book, &apply, &change)? else {
+        let Some(target) = restore::Target::review(places, book, &apply, &change)? else {
             remaining.held.insert(change.path);
             continue;
         };
