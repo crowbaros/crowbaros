@@ -771,16 +771,21 @@ fn ordered_work_from_a_reviewer_or_its_helper_waits_for_the_shared_copy_to_settl
         task["continue_child"] = json!(child);
         fs::write(working.pair.project.join(INDEX_LOCK), "").unwrap();
         working.pair.begins(request("again", &[task, copying(&json!({}))]));
-        working.pair.until("the review is installed", |_| {
+        let replies = working.pair.until("the review is installed", |_| {
             root.join(".git/refs/lever-previous").exists()
         });
+        assert!(replies.is_empty(), "{replies:?}");
+        working.pair.service.hold_copies_for_test(true);
+        fs::remove_file(working.pair.project.join(INDEX_LOCK)).unwrap();
         working.done(first, 1);
         let lookup = "SELECT coalesce(child_thread,'') FROM tasks WHERE id=?1";
-        assert!(working.pair.wakes(30).is_empty());
+        let replies = working.pair.wakes(30);
+        assert!(replies.is_empty(), "{replies:?}");
         assert_eq!(fs::read(root.join("text")).unwrap(), b"fixed");
         assert_eq!(working.text(lookup, second), "");
         assert_eq!(working.text("SELECT state FROM tasks WHERE id=?1", second), "starting");
         working.pair.service.on_peer_gone(TOOL);
+        working.pair.service.hold_copies_for_test(false);
         working.rows_until(|w| !w.text(lookup, second).is_empty());
         let started = working.text(lookup, second);
         working.opens(&started, 1, MODEL);
