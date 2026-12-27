@@ -1,4 +1,4 @@
-use super::asking::{FULL, receipt, request};
+use super::asking::{FULL, by_person, receipt, request};
 use super::copies::{copying, project, working};
 use super::*;
 use std::fs;
@@ -21,8 +21,8 @@ fn report(work: &mut Working, child: &str, path: &Path) {
     work.done(child, 1);
     work.rows_until(|work| {
         work.text(
-            "SELECT (c.compared_at IS NOT NULL)||'' FROM turn_changes c
-        JOIN turns t ON t.id=c.turn_id WHERE t.thread_id=?1",
+            "SELECT EXISTS(SELECT 1 FROM turn_changes c JOIN turns t ON t.id=c.turn_id
+                WHERE t.thread_id=?1 AND c.compared_at IS NOT NULL)||''",
             child,
         ) == "1"
     });
@@ -74,6 +74,51 @@ fn a_verified_giver_can_preview_and_apply_its_reported_edit_and_cannot_replay_th
     assert!(!pair.project.join("elsewhere").exists());
     assert_eq!(fs::read(path.join("elsewhere")).unwrap(), b"private alternative");
     assert_eq!(integrate(pair, apply)["ok"], false);
+    let group = pair
+        ._dir
+        .0
+        .join("simulated-groups/threads")
+        .join(&parent)
+        .join("project-action");
+    fs::create_dir_all(&group).unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    fs::write(group.join("cgroup.kill"), "").unwrap();
+    let project = &saved["project"];
+    let update = by_person(
+        pair,
+        &json!({"op":"update-project", "project":project, "scripts":[
+            {"id":"check","name":"Check the result","command":"grep -qx 'from task' text && grep -qx later text && test ! -e elsewhere && pwd"},
+            {"id":"fail","name":"Second check","command":"exit 7"}
+        ]}),
+    );
+    assert_eq!(update["reply"], "project-updated", "{update}");
+    let review = json!({"op":"integrate-copies","project":project,"action":{"type":"review","point":saved["point"]}});
+    let before = by_person(pair, &review);
+    assert_eq!(before["checks"].as_array().unwrap().len(), 2);
+    assert_eq!(before["check_current"], false);
+    let check = |id: &str, point: &Value, revision: &Value| json!({"project":project,"script_id":id,"integration":point,"expected_revision":revision});
+    let mut run = |args| {
+        let call = tool(pair, "main", "run_project_script", args);
+        pair.response(&call)
+    };
+    let point = &saved["point"];
+    let revision = &update["revision"];
+    assert_eq!(run(check("check", point, &json!("stale")))["ok"], false);
+    assert_eq!(run(check("check", &json!("unknown"), revision))["ok"], false);
+    assert_eq!(run(check("fail", point, revision))["ok"], false);
+    let finished = run(check("check", point, revision));
+    assert_eq!(finished["ok"], true, "{finished}");
+    let verified = by_person(pair, &review);
+    assert_eq!(verified["receipt"]["check"]["status"], "succeeded", "{verified}");
+    assert_eq!(verified["receipt"]["earlier_checks"][0]["exit_code"], 7);
+    assert_eq!(verified["check_current"], true);
+    assert!(!verified.to_string().contains("stdout"));
+    fs::write(pair.project.join("dependency"), "new source").unwrap();
+    let stale = by_person(pair, &review);
+    assert_eq!(stale["current"], true);
+    assert_eq!(stale["check_current"], false);
+    assert_eq!(stale["receipt"]["state"], "applied");
 }
 
 #[test]

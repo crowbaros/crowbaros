@@ -1,5 +1,6 @@
 mod compare;
 mod journal;
+mod older;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +49,7 @@ pub(crate) struct Assignment {
 pub(crate) struct Source {
     pub(crate) copy: ProjectCopy,
     pub(crate) thread: Option<String>,
+    pub(crate) first_turn: Option<String>,
     pub(crate) assignment: Option<Assignment>,
     pub(crate) other_acts: u32,
 }
@@ -136,8 +138,8 @@ fn kept(book: &Book, entry: Option<Entry>) -> Result<Option<Found>> {
         .transpose()
 }
 
-fn entry(found: &Option<Found>) -> Option<Entry> {
-    found.as_ref().map(|file| file.entry)
+fn entry(found: Option<&Found>) -> Option<Entry> {
+    found.map(|file| file.entry)
 }
 
 fn text(found: &Found) -> Option<&str> {
@@ -159,13 +161,13 @@ fn changed(bytes: Vec<u8>, mode: u32) -> Found {
     }
 }
 
-fn join(base: &Option<Found>, incoming: &Option<Found>, current: &Option<Found>) -> Result<Option<Found>> {
-    let digest = |file: &Option<Found>| entry(file).map(|entry| entry.digest);
+fn join(base: Option<&Found>, incoming: Option<&Found>, current: Option<&Found>) -> Result<Option<Found>> {
+    let digest = |file: Option<&Found>| entry(file).map(|entry| entry.digest);
     if digest(incoming) == digest(current) || digest(incoming) == digest(base) {
-        return Ok(current.clone());
+        return Ok(current.cloned());
     }
     if digest(current) == digest(base) {
-        let mut result = incoming.clone();
+        let mut result = incoming.cloned();
         if let (Some(file), Some(destination)) = (&mut result, current) {
             file.entry.mode = destination.entry.mode;
         }
@@ -184,6 +186,8 @@ fn preview(destination: &CopyFolder, files: Vec<IntegrationFile>, digest: String
     let ready = files.iter().any(|file| !file.unchanged) && files.iter().all(|file| file.conflict.is_none());
     IntegrationPreview {
         destination: destination.clone(),
+        sources: Vec::new(),
+        other_acts: 0,
         files,
         digest: ready.then_some(digest),
     }
@@ -219,16 +223,31 @@ impl Plan {
     }
 }
 
+fn sole_reporter(reports: &super::Reported, path: &str) -> bool {
+    reports.own.contains(path) && !reports.since.contains_key(path) && !reports.during.contains_key(path)
+}
+
 impl Job {
     fn read_reports(&mut self) -> Result<()> {
+        if self.plan.parent.is_some() && (self.plan.sources.len() != 1 || !matches!(self.reports.as_slice(), [(0, _)]))
+        {
+            return Err(lost(PERSON));
+        }
         for (index, read) in &self.reports {
             let reports = read()?;
             let task = self.plan.sources[*index].assignment.as_mut().ok_or_else(stale)?;
-            task.reported.retain(|path| {
-                reports.own.contains(path) && !reports.since.contains_key(path) && !reports.during.contains_key(path)
-            });
+            task.reported.retain(|path| sole_reporter(&reports, path));
         }
         Ok(())
+    }
+
+    fn reports_current(&self) -> bool {
+        self.plan.parent.is_none()
+            || self.reports.iter().all(|(index, read)| {
+                self.plan.sources[*index].assignment.as_ref().is_some_and(|task| {
+                    read().is_ok_and(|reports| task.reported.iter().all(|path| sole_reporter(&reports, path)))
+                })
+            })
     }
 
     pub(crate) fn run(mut self, mut permit: impl FnMut() -> bool) -> Result<IntegrationResult> {
@@ -244,11 +263,12 @@ impl Job {
         let mut book = self.keeper.open()?;
         match &self.action {
             IntegrationAction::Compare { .. } => {
-                let comparison = compare::Comparison::read(&book, &self.plan)?;
+                let comparison = compare::Comparison::read(&mut book, &self.plan)?;
                 Ok(IntegrationResult::Compared(comparison.shown))
             }
             IntegrationAction::Preview { selected, .. } | IntegrationAction::Apply { selected, .. } => {
-                let selection = compare::Comparison::read(&book, &self.plan)?.select(&book, &self.plan, selected)?;
+                let selection =
+                    compare::Comparison::read(&mut book, &self.plan)?.select(&book, &self.plan, selected)?;
                 let IntegrationAction::Apply { preview, .. } = &self.action else {
                     return Ok(IntegrationResult::Preview(selection.preview));
                 };

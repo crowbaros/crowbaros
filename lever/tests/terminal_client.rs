@@ -3241,7 +3241,8 @@ fn a_task_from_the_terminal_gets_its_own_copy_and_every_row_says_where_its_child
     });
     let ended = gives.tasks();
     assert!(
-        row(&ended, copied).contains("\n    Changed made.\n    Its changes are in its own copy, not in the project.\n"),
+        row(&ended, copied)
+            .contains("\n    Changed made.\n    This task changed its copy. See Saved results for the project.\n"),
         "{ended}"
     );
     assert!(!row(&ended, shared).contains("copy"), "{ended}");

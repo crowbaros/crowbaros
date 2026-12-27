@@ -26,14 +26,12 @@ pub(super) struct Comparison {
 
 pub(super) struct Selection {
     pub(super) preview: IntegrationPreview,
-    pub(super) sources: Vec<IntegrationSource>,
     pub(super) selected: Vec<CopyChange>,
-    pub(super) other_acts: u32,
     pub(super) wanted: Vec<Wanted>,
     pub(super) expected: BTreeMap<String, Option<Entry>>,
     reads: Vec<(usize, String, Option<Entry>)>,
     heads: Vec<String>,
-    pub(super) destination_head: String,
+    destination_head: String,
     pub(super) destination_revision: String,
 }
 
@@ -42,7 +40,7 @@ pub(super) fn head(folder: &CopyFolder) -> Result<String> {
     Ok(fingerprint(copies::head(Path::new(&folder.path))?))
 }
 
-fn description(file: &Option<Found>) -> String {
+fn description(file: Option<&Found>) -> String {
     match file {
         Some(file) => format!("{} bytes · {:x}", file.bytes.len(), Sha256::digest(&file.bytes)),
         None => "Absent".into(),
@@ -57,8 +55,8 @@ fn clipped(mut detail: String) -> String {
     detail
 }
 
-pub(super) fn detail(before: &Option<Found>, after: &Option<Found>) -> String {
-    let as_text = |file: &Option<Found>| match file {
+pub(super) fn detail(before: Option<&Found>, after: Option<&Found>) -> String {
+    let as_text = |file: Option<&Found>| match file {
         None => Some(String::new()),
         Some(found) => text(found).map(str::to_owned),
     };
@@ -81,7 +79,7 @@ pub(super) fn detail(before: &Option<Found>, after: &Option<Found>) -> String {
     format!("From {}\nTo {}", description(before), description(after))
 }
 
-fn parts(before: &Option<Found>, after: &Option<Found>) -> Vec<(String, Option<merge::Hunk>)> {
+fn parts(before: Option<&Found>, after: Option<&Found>) -> Vec<(String, Option<merge::Hunk>)> {
     if let (Some(from), Some(to)) = (before, after)
         && let (Some(old), Some(new)) = (text(from), text(to))
         && let Some(hunks) = merge::split(old, new)
@@ -118,7 +116,7 @@ fn personal(path: &str, file: &File, source: &Source, evidence: &BTreeMap<String
         || file.after.is_some_and(|entry| entry.mode & 0o111 != 0)
         || file.original.is_some_and(|entry| entry.mode & 0o111 != 0)
         || matches!(
-            Path::new(path).file_name().and_then(|name| name.to_str()),
+            Path::new(path).file_name().and_then(std::ffi::OsStr::to_str),
             Some(
                 "AGENTS.md"
                     | "CLAUDE.md"
@@ -170,7 +168,7 @@ fn evidence(book: &Book, item: &Source) -> Result<BTreeMap<String, Change>> {
 }
 
 impl Comparison {
-    pub(super) fn read(book: &Book, plan: &Plan) -> Result<Self> {
+    pub(super) fn read(book: &mut Book, plan: &Plan) -> Result<Self> {
         let destination = plan.destination()?;
         let scope = scope(destination);
         let places = Places::open(Path::new(&destination.path), &scope, &scope, &plan.registered)?;
@@ -188,7 +186,7 @@ impl Comparison {
             remaining: MAX_DETAILS,
         };
         for (index, item) in plan.sources.iter().enumerate() {
-            comparison.add(book, index, item, &places)?;
+            comparison.add(book, index, item, &places, &plan.registered)?;
         }
         if plan.parent.is_some() {
             if comparison.shown.incomplete {
@@ -205,16 +203,26 @@ impl Comparison {
         Ok(comparison)
     }
 
-    fn add(&mut self, book: &Book, index: usize, source: &Source, destination: &Places<'_>) -> Result<()> {
+    fn add(
+        &mut self,
+        book: &mut Book,
+        index: usize,
+        source: &Source,
+        destination: &Places<'_>,
+        registered: &[String],
+    ) -> Result<()> {
         let copy = &source.copy;
         copies::verify_launch(copy)?;
-        let saved = book.point(&start_id(copy))?.ok_or_else(|| lost(NO_START))?;
+        let (saved, basis) = match book.point(&start_id(copy))? {
+            Some(point) => (point, None),
+            None => older::start(book, source)?,
+        };
         let working = scope(&copy.working);
         if saved.scope != working {
             return Err(stale());
         }
         let branch = head(&copy.working)?;
-        let current = history::capture(&working, &[], LOOK_LIMITS);
+        let current = history::capture(&working, registered, LOOK_LIMITS);
         if current.skipped.contains(Path::new("")) || saved.missing.contains(Path::new("")) {
             return Err(lost(NO_START));
         }
@@ -242,6 +250,7 @@ impl Comparison {
             &now,
             &source.assignment,
             &source.thread,
+            source.other_acts,
             &copy.project,
             &copy.source,
             &copy.working,
@@ -252,12 +261,17 @@ impl Comparison {
             thread: source.thread.clone(),
             task: source.assignment.as_ref().map(|task| task.task.clone()),
             start,
+            basis: basis.clone(),
             revision: revision.clone(),
         });
         self.shown.incomplete |= current.is_partial() || saved.partial;
         self.shown.other_acts = self.shown.other_acts.saturating_add(source.other_acts);
-        let original = Places::open(Path::new(&copy.working.path), &working, &working, &[])?;
-        let evidence = evidence(book, source)?;
+        let original = Places::open(Path::new(&copy.working.path), &working, &working, registered)?;
+        let evidence = if basis.is_none() {
+            evidence(book, source)?
+        } else {
+            BTreeMap::new()
+        };
         let deadline = Instant::now() + Duration::from_secs(3);
         for path in earlier.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
             let name = Path::new(path);
@@ -314,7 +328,7 @@ impl Comparison {
                 None
             };
             let needs_person = personal(path, &file, source, &evidence);
-            let edits = parts(&kept(book, before)?, &contents(new)?);
+            let edits = parts(kept(book, before)?.as_ref(), contents(new)?.as_ref());
             for (detail, hunk) in edits {
                 let line = hunk.as_ref().map(|hunk| hunk.line);
                 let id = fingerprint((
@@ -399,19 +413,14 @@ impl Comparison {
             let now = contents(places.look(path))?;
             let mut then = now.clone();
             let mut conflict = None;
-            let starting = sources[0].before;
             for source in sources {
-                if source.before != starting {
-                    conflict =
-                        Some("These copies started with different files. Review each version separately.".into());
-                    break;
-                }
-                if entry(&now) != source.original {
+                if entry(now.as_ref()) != source.original {
                     return Err(stale());
                 }
                 let base = kept(book, source.before)?;
-                let incoming = source.keep(&plan.sources[source.source].copy, &base, &chosen)?;
-                match join(&base, &incoming, &then) {
+                let incoming = source.keep(plan, base.as_ref(), &chosen)?;
+                let projected = join(base.as_ref(), incoming.as_ref(), now.as_ref());
+                match projected.and_then(|edit| join(now.as_ref(), edit.as_ref(), then.as_ref())) {
                     Ok(result) => then = result,
                     Err(error) => {
                         conflict = Some(error.message().to_owned());
@@ -419,7 +428,7 @@ impl Comparison {
                     }
                 }
             }
-            let unchanged = entry(&now) == entry(&then);
+            let unchanged = entry(now.as_ref()) == entry(then.as_ref());
             let changes = selected
                 .iter()
                 .filter(|c| c.path == *path)
@@ -429,14 +438,14 @@ impl Comparison {
                 path: path.clone(),
                 changes,
                 detail: if conflict.is_none() {
-                    detail(&now, &then)
+                    detail(now.as_ref(), then.as_ref())
                 } else {
                     String::new()
                 },
                 conflict,
                 unchanged,
             });
-            stamps.push((path, entry(&now), entry(&then)));
+            stamps.push((path, entry(now.as_ref()), entry(then.as_ref())));
             if !unchanged {
                 wanted.push(Wanted {
                     path: path.clone(),
@@ -468,9 +477,15 @@ impl Comparison {
         ));
         let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, entry)| (*path, *entry)).collect();
         let destination_revision = fingerprint((&self.destination_head, result));
+        let mut shown = preview(destination, files, digest);
+        shown.other_acts = plan
+            .sources
+            .iter()
+            .filter(|source| sources.iter().any(|s| s.copy == source.copy.id))
+            .fold(0u32, |total, source| total.saturating_add(source.other_acts));
+        shown.sources = sources;
         Ok(Selection {
-            preview: preview(destination, files, digest),
-            sources,
+            preview: shown,
             selected,
             wanted,
             expected: stamps.into_iter().map(|(path, now, _)| (path.clone(), now)).collect(),
@@ -478,15 +493,15 @@ impl Comparison {
             heads: self.heads,
             destination_head: self.destination_head,
             destination_revision,
-            other_acts: self.shown.other_acts,
         })
     }
 }
 
 impl File {
-    fn keep(&self, copy: &ProjectCopy, base: &Option<Found>, chosen: &BTreeSet<&String>) -> Result<Option<Found>> {
+    fn keep(&self, plan: &Plan, base: Option<&Found>, chosen: &BTreeSet<&String>) -> Result<Option<Found>> {
+        let copy = &plan.sources[self.source].copy;
         let root = scope(&copy.working);
-        let places = Places::open(Path::new(&copy.working.path), &root, &root, &[])?;
+        let places = Places::open(Path::new(&copy.working.path), &root, &root, &plan.registered)?;
         let now = places.look(&self.path);
         if !now.matches(self.after) {
             return Err(stale());
@@ -500,7 +515,7 @@ impl File {
             }
             return Ok(result);
         }
-        let base = base.as_ref().ok_or_else(stale)?;
+        let base = base.ok_or_else(stale)?;
         let mut bytes = base.bytes.clone();
         for (_, hunk) in self.parts.iter().rev().filter(|(id, _)| chosen.contains(id)) {
             let hunk = hunk.as_ref().ok_or_else(stale)?;
@@ -520,7 +535,7 @@ impl Selection {
                 let copy = &source.copy;
                 copies::verify_launch(copy)?;
                 let root = scope(&copy.working);
-                let places = Places::open(Path::new(&copy.working.path), &root, &root, &[])?;
+                let places = Places::open(Path::new(&copy.working.path), &root, &root, &plan.registered)?;
                 if head(&copy.working)? != self.heads[index]
                     || self
                         .reads

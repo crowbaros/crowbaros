@@ -59,6 +59,8 @@ fn source(from: &IntegrationSource, p: Palette) -> Div {
     column()
         .child(heading(words.join(" · "), p))
         .child(from.folder.path.clone())
+        .children(from.basis.clone())
+        .child(format!("Version {}", from.revision.get(..12).unwrap_or(&from.revision)))
 }
 
 fn limits(other: u32) -> Div {
@@ -81,6 +83,13 @@ fn receipt(saved: &IntegrationReceipt, p: Palette) -> Div {
         )
         .child(format!("Recovery point {}", saved.point))
         .child(format!("Destination {}", saved.destination.path))
+        .child(format!(
+            "Selected version {}",
+            saved
+                .destination_revision
+                .get(..12)
+                .unwrap_or(&saved.destination_revision)
+        ))
         .children(saved.sources.iter().map(|from| source(from, p)))
         .children(
             saved
@@ -89,7 +98,23 @@ fn receipt(saved: &IntegrationReceipt, p: Palette) -> Div {
                 .map(|parent| format!("Applied by parent {parent}")),
         );
     if let Some(check) = &saved.check {
-        body = body.child(format!("{} · {} · {:?}", check.name, check.run, check.status));
+        body = body.child(format!("{} · {} · {}", check.name, check.run, check.status.label()));
+    }
+    for earlier in &saved.earlier_checks {
+        body = body.child(format!(
+            "Earlier check · {} · {} · {}",
+            earlier.name,
+            earlier.run,
+            earlier.status.label()
+        ));
+    }
+    if saved.written.is_empty() && saved.state == IntegrationState::Interrupted {
+        body = body.child("Review this result to see which files changed.");
+    } else if !saved.written.is_empty() {
+        body = body.child(format!("Written · {}", saved.written.join(", ")));
+    }
+    if !saved.restored.is_empty() {
+        body = body.child(format!("Restored · {}", saved.restored.join(", ")));
     }
     if !saved.left.is_empty() {
         body = body.child(format!("Left for review · {}", saved.left.join(", ")));
@@ -215,7 +240,7 @@ impl AgentSurface {
                             item = item.child(reason.clone());
                         } else {
                             let take = button(label, Choice::Keep(edit.id.clone()), chosen || selected.len() < 64)
-                                .aria_label(format!("{label} {} · {}", edit.heading(), edit.copy))
+                                .aria_label(format!("{label} change · {} · {}", edit.heading(), edit.copy))
                                 .when(chosen, |b| b.child(icon("check", p.text, 14.)));
                             item = item.children(edit.needs_person.clone()).child(div().flex().child(take));
                         }
@@ -229,11 +254,10 @@ impl AgentSurface {
                 list = list.child(limits(comparison.other_acts));
             }
             View::Preview(shown) => {
-                let (other, sources) = picker.integration.preview_sources();
                 list = list
                     .child("Lever saves the files as they are just before applying this selection.")
-                    .children(sources.into_iter().map(|from| source(from, p)))
-                    .child(limits(other))
+                    .children(shown.sources.iter().map(|from| source(from, p)))
+                    .child(limits(shown.other_acts))
                     .child(preview(shown, p))
                     .child(div().flex().child(button("Change selection", Choice::Reselect, true)));
             }
@@ -260,6 +284,7 @@ impl AgentSurface {
             View::Review {
                 receipt: saved,
                 current,
+                check_current,
                 recovery,
                 checks,
                 revision,
@@ -267,11 +292,13 @@ impl AgentSurface {
                 list = list.child(receipt(saved, p));
                 if let Some(run) = &picker.integration.check {
                     list = list
-                        .child(heading(format!("{} · {:?}", run.name, run.status), p))
+                        .child(heading(format!("{} · {}", run.name, run.status.label()), p))
                         .children(run.diagnostic.clone());
                 }
                 if !current && saved.state == IntegrationState::Applied {
                     list = list.child("The files changed. Earlier checks describe only the saved result.");
+                } else if *current && saved.check.is_some() && !check_current {
+                    list = list.child("The last check can’t confirm the current project files and action.");
                 }
                 if !checks.is_empty() {
                     let mut actions = section("Check the result", p)

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 const PROJECT: &str = "/work/tide";
 const COPY: &str = "/state/copies/c-one";
 const PARENTS_COPY: &str = "/state/copies/c-parent";
-const ONLY_THERE: &str = "Its changes are in its own copy, not in the project.";
+const ONLY_THERE: &str = "This task changed its copy. See Saved results for the project.";
 const WHY: &str = "This project starts work in copies.";
 
 fn made(path: &str) -> Value {

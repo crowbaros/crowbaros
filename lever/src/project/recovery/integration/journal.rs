@@ -108,19 +108,45 @@ fn same(receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
     revision(receipt, places).is_ok_and(|current| current == receipt.destination_revision)
 }
 
+fn project_files(destination: &CopyFolder, registered: &[String]) -> Option<String> {
+    let before = compare::head(destination).ok()?;
+    let snapshot = history::capture(&scope(destination), registered, LOOK_LIMITS);
+    if snapshot.is_partial() || compare::head(destination).ok()? != before {
+        return None;
+    }
+    let files: BTreeMap<_, _> = snapshot
+        .files
+        .iter()
+        .filter(|(_, file)| !matches!(file, history::Contents::WatcherProbe(_)))
+        .map(|(path, file)| (path, file.digest()))
+        .collect();
+    Some(fingerprint((before, files, &snapshot.modes, &snapshot.folders)))
+}
+
 fn original(point: &str) -> String {
     format!("apply-{point}")
+}
+
+fn restored(book: &Book, point: &str) -> Result<BTreeSet<String>> {
+    Ok(book
+        .conn
+        .prepare_cached(
+            "SELECT DISTINCT f.path FROM points p JOIN files f ON f.point=p.id
+         WHERE p.parent=?1 AND p.id<>?2 AND p.ended AND f.after",
+        )?
+        .query_map(params![point, original(point)], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn unchanged(expected: &BTreeMap<String, Option<Entry>>, places: &Places<'_>) -> bool {
     expected.iter().all(|(path, value)| places.look(path).matches(*value))
 }
 
-fn next(expected: &mut BTreeMap<String, Option<Entry>>, restore: &Restore<'_>, path: &str) -> bool {
+fn advance_expected(expected: &mut BTreeMap<String, Option<Entry>>, restore: &Restore<'_>, path: &str) -> bool {
     let Some(file) = restore.wanted.iter().find(|file| file.path == path) else {
         return false;
     };
-    expected.insert(path.to_owned(), entry(&file.then));
+    expected.insert(path.to_owned(), entry(file.then.as_ref()));
     true
 }
 
@@ -135,7 +161,11 @@ impl Job {
         let destination = self.plan.destination()?;
         let root = scope(destination);
         let places = Places::open(Path::new(&destination.path), &root, &root, &self.plan.registered)?;
-        if !permit() || !selection.matches(&self.plan) || !unchanged(&selection.expected, &places) {
+        if !permit()
+            || !self.reports_current()
+            || !selection.matches(&self.plan)
+            || !unchanged(&selection.expected, &places)
+        {
             return Err(stale());
         }
         let mut receipt = IntegrationReceipt {
@@ -144,14 +174,16 @@ impl Job {
             destination: destination.clone(),
             destination_revision: selection.destination_revision.clone(),
             at: self.at,
-            sources: std::mem::take(&mut selection.sources),
+            sources: std::mem::take(&mut selection.preview.sources),
             selected: std::mem::take(&mut selection.selected),
             parent: self.plan.parent.clone(),
             state: IntegrationState::Interrupted,
             written: Vec::new(),
             left: selection.wanted.iter().map(|file| file.path.clone()).collect(),
-            other_acts: selection.other_acts,
+            restored: Vec::new(),
+            other_acts: selection.preview.other_acts,
             check: None,
+            earlier_checks: Vec::new(),
         };
         begin(book, &receipt, preview, &root)?;
         let restore = Restore {
@@ -166,9 +198,10 @@ impl Job {
         let done = restore.run_checked(book, &places, |path, clear| {
             clear
                 && permit()
+                && self.reports_current()
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
-                && next(&mut selection.expected, &restore, path)
+                && advance_expected(&mut selection.expected, &restore, path)
         })?;
         receipt.written = done.restored;
         receipt.left = done.left;
@@ -205,10 +238,23 @@ impl Job {
             &root,
             &self.plan.registered,
         )?;
-        let changes = book.changes(&original(point))?;
-        if receipt.state == IntegrationState::Interrupted && receipt.written.is_empty() {
-            receipt.written = changes.iter().map(|file| file.path.clone()).collect();
-            receipt.left.retain(|path| !receipt.written.contains(path));
+        let mut changes = book.changes(&original(point))?;
+        if receipt.state == IntegrationState::Interrupted {
+            let completed = restored(book, point)?;
+            if receipt.written.is_empty() {
+                receipt.written = changes.iter().map(|file| file.path.clone()).collect();
+                receipt.left.retain(|path| !receipt.written.contains(path));
+            }
+            if !completed.is_empty() {
+                changes.retain(|change| !completed.contains(&change.path));
+                receipt.restored = completed.into_iter().collect();
+                if changes.is_empty() {
+                    receipt.state = IntegrationState::Recovered;
+                }
+            }
+            save(book, &receipt)?;
+        } else if receipt.state == IntegrationState::Recovered {
+            changes.clear();
         }
         let current = receipt.state == IntegrationState::Applied && same(&receipt, &places);
         let (mut files, mut wanted, mut stamps) = (Vec::new(), Vec::new(), Vec::new());
@@ -218,7 +264,10 @@ impl Job {
             let earlier = kept(book, change.before)?;
             let actual = places.look(&path);
             let result = contents(actual).and_then(|now| {
-                let then = join(&expected, &earlier, &now)?;
+                if earlier.is_none() && now.is_some() && entry(now.as_ref()) != entry(expected.as_ref()) {
+                    return Err(lost(CONFLICT));
+                }
+                let then = join(expected.as_ref(), earlier.as_ref(), now.as_ref())?;
                 Ok((now, then))
             });
             let mut file = IntegrationFile {
@@ -230,9 +279,9 @@ impl Job {
             };
             match result {
                 Ok((now, then)) => {
-                    file.unchanged = entry(&now) == entry(&then);
-                    file.detail = compare::detail(&now, &then);
-                    stamps.push((path.clone(), entry(&now), entry(&then)));
+                    file.unchanged = entry(now.as_ref()) == entry(then.as_ref());
+                    file.detail = compare::detail(now.as_ref(), then.as_ref());
+                    stamps.push((path.clone(), entry(now.as_ref()), entry(then.as_ref())));
                     if !file.unchanged {
                         wanted.push(Wanted { path, now, then });
                     }
@@ -259,7 +308,16 @@ impl Job {
                 .cloned()
                 .collect();
             let revision = project.revision()?;
+            let check_current = current
+                && receipt.check.as_ref().is_some_and(|check| {
+                    !check.changed
+                        && check.status.finished()
+                        && check.revision == revision
+                        && check.files.is_some()
+                        && check.files == project_files(&receipt.destination, &self.plan.registered)
+                });
             return Ok(IntegrationResult::Review {
+                check_current,
                 receipt,
                 recovery,
                 current,
@@ -290,11 +348,15 @@ impl Job {
                 && permit()
                 && compare::head(&receipt.destination).is_ok_and(|current| current == head)
                 && unchanged(&expected, &places)
-                && next(&mut expected, &restore, path)
+                && advance_expected(&mut expected, &restore, path)
         })?;
-        receipt.left = done.left;
-        if receipt.left.is_empty() && unchanged(&expected, &places) && compare::head(&receipt.destination)? == head {
+        receipt.restored.extend(done.restored);
+        if done.left.is_empty() && unchanged(&expected, &places) && compare::head(&receipt.destination)? == head {
             receipt.state = IntegrationState::Recovered;
+        } else {
+            receipt
+                .left
+                .extend(done.left.into_iter().filter(|path| !receipt.written.contains(path)));
         }
         save(book, &receipt)?;
         Ok(IntegrationResult::Receipt(receipt))
@@ -325,12 +387,23 @@ impl Check {
             return Err(stale());
         }
         let root = scope(destination);
+        let files = project_files(destination, &self.registered);
         let changed = !Places::open(Path::new(&destination.path), &root, &root, &self.registered)
-            .is_ok_and(|places| same(&receipt, &places));
+            .is_ok_and(|places| same(&receipt, &places))
+            || run.status.finished() && receipt.check.as_ref().is_none_or(|check| check.files != files);
         if changed && !run.status.finished() {
             return Err(stale());
         }
+        if !run.status.finished()
+            && let Some(earlier) = receipt.check.take()
+        {
+            receipt.earlier_checks.push(earlier);
+            if receipt.earlier_checks.len() > 16 {
+                receipt.earlier_checks.remove(0);
+            }
+        }
         receipt.check = Some(IntegrationCheck {
+            files,
             run: run.run_id.clone(),
             name: run.name.clone(),
             script: run.script_id.clone(),

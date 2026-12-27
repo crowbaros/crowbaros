@@ -65,6 +65,8 @@ pub struct IntegrationSource {
     pub thread: Option<String>,
     pub task: Option<String>,
     pub start: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
     pub revision: String,
 }
 
@@ -87,7 +89,7 @@ impl CopyChange {
             ChangeKind::Modified => "Edit",
             ChangeKind::Deleted => "Delete",
         };
-        let line = self.line.map(|line| format!(" · line {line}")).unwrap_or_default();
+        let line = self.line.map_or_else(String::new, |line| format!(" · line {line}"));
         format!("{action} {}{line}", self.path)
     }
 }
@@ -113,6 +115,10 @@ pub struct IntegrationFile {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrationPreview {
     pub destination: CopyFolder,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<IntegrationSource>,
+    #[serde(default)]
+    pub other_acts: u32,
     pub files: Vec<IntegrationFile>,
     pub digest: Option<String>,
 }
@@ -135,6 +141,8 @@ pub struct IntegrationCheck {
     pub exit_code: Option<i32>,
     pub at: i64,
     pub changed: bool,
+    #[serde(default)]
+    pub files: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,8 +158,12 @@ pub struct IntegrationReceipt {
     pub state: IntegrationState,
     pub written: Vec<String>,
     pub left: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restored: Vec<String>,
     pub other_acts: u32,
     pub check: Option<IntegrationCheck>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_checks: Vec<IntegrationCheck>,
 }
 
 impl IntegrationReceipt {
@@ -162,6 +174,9 @@ impl IntegrationReceipt {
             IntegrationState::Applied => match &self.check {
                 None => "Applied · no project check",
                 Some(check) if check.changed => "Applied · files changed during the check",
+                Some(check) if check.files.is_none() && check.status == ProjectScriptStatus::Succeeded => {
+                    "Applied · check passed with incomplete file coverage"
+                }
                 Some(check) => match check.status {
                     ProjectScriptStatus::Succeeded => "Applied · project check passed",
                     ProjectScriptStatus::Failed => "Applied · project check failed",
@@ -188,6 +203,8 @@ pub enum IntegrationResult {
         receipt: IntegrationReceipt,
         recovery: IntegrationPreview,
         current: bool,
+        #[serde(default)]
+        check_current: bool,
         revision: String,
         checks: Vec<ProjectScript>,
     },

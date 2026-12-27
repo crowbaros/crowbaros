@@ -172,11 +172,10 @@ pub(super) fn prepare_check(
             "Review the saved action in the original project folder before checking this result.",
         ));
     }
-    if service.pending_actions.running_in_copy(&run.destination.path)
-        || service.mcp.integrations.in_project(&run.project)
+    if service.pending_actions.running_in_copy(&run.destination.path) || service.mcp.integrations.writing(&run.project)
     {
         return Err(refused(
-            "Wait for the project action or copy review to finish before checking this result.",
+            "Wait for the project action or file changes to finish before checking this result.",
         ));
     }
     run.integration = Some(point.into());

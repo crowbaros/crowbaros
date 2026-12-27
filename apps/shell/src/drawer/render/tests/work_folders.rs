@@ -686,7 +686,8 @@ fn keyboard_copy_choices_do_not_apply_until_confirmed_and_recovery_uses_its_own_
     let comparison = json!({"type":"compared","sources":[source],"changes":[change],
         "destination":destination,"other_acts":1,"incomplete":false});
     let file = json!({"path":"chapter.txt","changes":["one"],"detail":"-noon\n+nine\n","unchanged":false});
-    let preview = json!({"type":"preview","files":[file],"destination":destination,"digest":"apply"});
+    let preview = json!({"type":"preview","files":[file],"sources":[source],"other_acts":1,
+        "destination":destination,"digest":"apply"});
     let row = json!({
         "copy":{"id":"c-one","project":"one","key":"a","start":"current","created_at":1,"files":1,"bytes":26,
             "exclusions":[],"source":destination,"working":source["folder"]},
@@ -725,7 +726,7 @@ fn keyboard_copy_choices_do_not_apply_until_confirmed_and_recovery_uses_its_own_
         );
         hear(&view, win, reply(key, comparison.clone()));
         assert!(has(win, Role::Dialog, "Choose changes"));
-        choose(win, "Keep Edit chapter.txt · line 1 · c-one");
+        choose(win, "Keep change · Edit chapter.txt · line 1 · c-one");
         choose(win, "Preview (1)");
         let (key, action) = next();
         assert_eq!(

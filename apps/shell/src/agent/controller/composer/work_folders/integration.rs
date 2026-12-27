@@ -25,25 +25,6 @@ fn toggle(items: &mut Vec<String>, id: String, max: usize) -> bool {
     true
 }
 
-impl Selection {
-    pub(crate) fn preview_sources(&self) -> (u32, Vec<&crowbar_protocol::lever::IntegrationSource>) {
-        let Some(View::Compared(shown)) = self.previous.as_deref() else {
-            return (0, Vec::new());
-        };
-        let sources = shown
-            .sources
-            .iter()
-            .filter(|from| {
-                shown
-                    .changes
-                    .iter()
-                    .any(|change| change.copy == from.copy && self.selected.contains(&change.id))
-            })
-            .collect();
-        (shown.other_acts, sources)
-    }
-}
-
 impl FolderPicker {
     pub(crate) fn integration_status(&self) -> Option<&'static str> {
         let AgentCommand::Integrate { request, .. } = self.pending.as_ref()? else {

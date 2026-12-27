@@ -74,6 +74,10 @@ pub(crate) fn parse(name: &str, args: &[String]) -> Option<IntegrateCopies> {
 
 fn source(row: &IntegrationSource) {
     println!("Copy {}  {}", plain(&row.copy), plain(&row.folder.path));
+    println!("  Version {}", plain(&row.revision));
+    if let Some(basis) = &row.basis {
+        println!("  {}", plain(basis));
+    }
     if let Some(thread) = &row.thread {
         println!("  Thread {}", plain(thread));
     }
@@ -124,6 +128,7 @@ fn preview(view: &IntegrationPreview, flag: &str) -> bool {
 fn receipt(row: &IntegrationReceipt, full: bool) {
     println!("\n{}  {}", plain(&row.point), row.outcome());
     println!("Project {}  {}", plain(&row.project), plain(&row.destination.path));
+    println!("Selected version  {}", plain(&row.destination_revision));
     for from in &row.sources {
         source(from);
     }
@@ -132,19 +137,30 @@ fn receipt(row: &IntegrationReceipt, full: bool) {
     }
     if let Some(check) = &row.check {
         println!(
-            "Check {}  {}  {:?}  {}",
+            "Check {}  {}  {}  {}",
             plain(&check.script),
             plain(&check.run),
-            check.status,
+            check.status.label(),
             plain(&check.revision)
         );
     }
     if full {
+        for earlier in &row.earlier_checks {
+            println!(
+                "Earlier check  {}  {}  {}",
+                plain(&earlier.script),
+                plain(&earlier.run),
+                earlier.status.label()
+            );
+        }
         for edit in &row.selected {
             change(edit);
         }
         for path in &row.written {
             println!("Applied  {}", plain(path));
+        }
+        for path in &row.restored {
+            println!("Restored  {}", plain(path));
         }
         for path in &row.left {
             println!("Left for review  {}", plain(path));
@@ -174,7 +190,10 @@ fn show(result: &IntegrationResult) -> Ended {
             }
         }
         IntegrationResult::Preview(view) => {
-            limits(0);
+            for from in &view.sources {
+                source(from);
+            }
+            limits(view.other_acts);
             if !preview(view, "--apply") {
                 return Ended::Refused;
             }
@@ -205,12 +224,15 @@ fn show(result: &IntegrationResult) -> Ended {
             receipt: row,
             recovery,
             current,
+            check_current,
             revision,
             checks,
         } => {
             receipt(row, true);
             if !current && row.state == IntegrationState::Applied {
                 println!("The destination changed. Earlier checks describe only the saved result.");
+            } else if *current && row.check.is_some() && !check_current {
+                println!("The last check cannot confirm the current project files and action.");
             }
             for script in checks {
                 println!(
@@ -238,7 +260,7 @@ pub(crate) fn run(lever: &mut Connection, request: &IntegrateCopies) -> Result<E
     match reply {
         Reply::CopyIntegration(result) => Ok(show(&result)),
         Reply::ProjectScript(run) if matches!(request.action, Action::Check { .. }) => {
-            println!("{}  {:?}  {}", plain(&run.name), run.status, plain(&run.cwd));
+            println!("{}  {}  {}", plain(&run.name), run.status.label(), plain(&run.cwd));
             print!("{}", plain(&run.stdout));
             eprint!("{}", plain(&run.stderr));
             if let Some(reason) = &run.diagnostic {

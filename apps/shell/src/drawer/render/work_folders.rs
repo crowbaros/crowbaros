@@ -595,7 +595,13 @@ impl AgentSurface {
                 "work-folder-close",
                 if picker.integration_status().is_some() {
                     "Stop"
-                } else if picker.integration.view.is_some() {
+                } else if matches!(
+                    picker.integration.view.as_deref(),
+                    Some(
+                        crowbar_protocol::lever::IntegrationResult::Compared(_)
+                            | crowbar_protocol::lever::IntegrationResult::Preview(_)
+                    )
+                ) {
                     "Cancel"
                 } else if confirmation.is_some() {
                     "Keep"

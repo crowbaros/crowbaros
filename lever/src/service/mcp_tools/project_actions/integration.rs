@@ -235,6 +235,14 @@ impl Integrations {
         }
     }
 
+    pub(super) fn writing(&self, project: &str) -> bool {
+        self.0.iter().any(|job| {
+            matches!((&job.pending.operation, &job.pending.plan),
+            (Operation::Integrate(request, _), Plan::Integrate(plan))
+             if plan.project.id == project && request.action.changes_files())
+        })
+    }
+
     pub(super) fn in_project(&self, project: &str) -> bool {
         self.0
             .iter()

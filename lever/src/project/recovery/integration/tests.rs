@@ -77,6 +77,7 @@ impl Kit {
                     sources.push(Source {
                         copy: *copy,
                         thread: Some(format!("t-{index}")),
+                        first_turn: None,
                         assignment: None,
                         other_acts: 0,
                     });
@@ -115,10 +116,26 @@ impl Kit {
     }
 
     fn job(&self, action: Act) -> Job {
+        let reports = self
+            .plan
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, source)| {
+                let paths = source.assignment.as_ref()?.reported.clone();
+                let read: super::super::ReadReports = Arc::new(move || {
+                    Ok(super::super::Reported {
+                        own: paths.clone(),
+                        ..Default::default()
+                    })
+                });
+                Some((i, read))
+            })
+            .collect();
         Job {
             keeper: self.keeper.clone(),
             plan: self.plan.clone(),
-            reports: Vec::new(),
+            reports,
             action,
             at: 5,
         }
@@ -217,10 +234,12 @@ proptest! {
             Some(changed(lines.concat().into_bytes(), 0o600))
         };
         let (base, copy, mine, both) = (build(false,false),build(true,false),build(false,true),build(true,true));
-        let written = join(&base, &copy, &mine).unwrap();
-        prop_assert_eq!(entry(&written), entry(&both));
-        prop_assert_eq!(entry(&join(&base,&copy,&written).unwrap()), entry(&written));
-        prop_assert_eq!(entry(&join(&copy,&base,&written).unwrap()), entry(&mine));
+        let written = join(base.as_ref(), copy.as_ref(), mine.as_ref()).unwrap();
+        let twice = join(base.as_ref(), copy.as_ref(), written.as_ref()).unwrap();
+        let reversed = join(copy.as_ref(), base.as_ref(), written.as_ref()).unwrap();
+        prop_assert_eq!(entry(written.as_ref()), entry(both.as_ref()));
+        prop_assert_eq!(entry(twice.as_ref()), entry(written.as_ref()));
+        prop_assert_eq!(entry(reversed.as_ref()), entry(mine.as_ref()));
     }
 }
 
@@ -422,6 +441,104 @@ fn a_crash_between_swaps_leaves_the_remaining_files_and_recovers_only_the_one_wr
 }
 
 #[test]
+fn resuming_recovery_never_touches_an_already_restored_path_even_when_it_looks_applied_again() {
+    let mut kit = Kit::new(&[("a", b"first"), ("b", b"second")], 1);
+    kit.edit(0, "a", "A");
+    kit.edit(0, "b", "B");
+    let View::Receipt(applied) = kit.run(kit.all()) else {
+        panic!()
+    };
+    let point = applied.point;
+    let resume = Act::Recover {
+        point: point.clone(),
+        preview: kit.review(&point).1.digest.unwrap(),
+    };
+    let mut permits = 0;
+    let result = kit
+        .job(resume)
+        .run(|| {
+            permits += 1;
+            permits < 3
+        })
+        .unwrap();
+    let View::Receipt(stopped) = result else { panic!() };
+    assert_eq!(stopped.state, IntegrationState::Interrupted);
+    assert_eq!(stopped.restored, ["a"]);
+    assert_eq!(fs::read(kit.root.join("a")).unwrap(), b"first");
+    assert_eq!(fs::read(kit.root.join("b")).unwrap(), b"B");
+    fs::write(kit.root.join("a"), "A").unwrap();
+    kit.restart();
+    let preview = kit.review(&point).1;
+    assert_eq!(preview.files.len(), 1);
+    assert_eq!(preview.files[0].path, "b");
+    let result = kit.recover(&point);
+    assert_eq!(result.state, IntegrationState::Recovered);
+    assert_eq!(result.restored, ["a", "b"]);
+    assert_eq!(fs::read(kit.root.join("a")).unwrap(), b"A");
+    assert_eq!(fs::read(kit.root.join("b")).unwrap(), b"second");
+}
+
+#[test]
+fn an_older_plain_copy_needs_a_real_start_and_a_first_turn_is_for_personal_review_only() {
+    let mut kit = Kit::new(&[("page", b"at publication")], 1);
+    let copy = &kit.plan.sources[0].copy;
+    let mut book = kit.keeper.open().unwrap();
+    book.conn
+        .execute("DELETE FROM points WHERE id=?1", [start_id(copy)])
+        .unwrap();
+    kit.edit(0, "page", "first turn");
+    let scope = scope(&copy.working);
+    book.save_start(&Start {
+        point: "first".into(),
+        project: "p".into(),
+        at: 1,
+        snapshot: Arc::new(history::capture(&scope, &[], LOOK_LIMITS)),
+        scope,
+        large: Default::default(),
+    })
+    .unwrap();
+    kit.edit(0, "page", "finished");
+    let action = Act::Compare { copies: kit.copies() };
+    assert!(kit.job(action.clone()).run(|| true).is_err());
+    assert_eq!(fs::read(kit.copy(0).join("page")).unwrap(), b"finished");
+    kit.plan.sources[0].first_turn = Some("first".into());
+    let compared = kit.compare();
+    assert!(compared.sources[0].basis.as_ref().unwrap().contains("first turn"));
+    assert!(compared.changes[0].detail.contains("-first turn"));
+    assert!(compared.changes[0].needs_person.is_some());
+    assert!(kit.preview(&[compared.changes[0].id.clone()]).digest.is_none());
+    kit.plan.parent = Some("parent".into());
+    assert!(kit.job(action).run(|| true).is_err());
+}
+
+#[test]
+fn a_person_can_restore_a_deletion_and_recovery_never_removes_a_file_whose_permissions_changed() {
+    let kit = Kit::new(&[("old", b"book")], 1);
+    fs::remove_file(kit.copy(0).join("old")).unwrap();
+    kit.edit(0, "new", "chapter");
+    let proposed = kit.compare();
+    assert!(
+        proposed
+            .changes
+            .iter()
+            .any(|edit| edit.kind == ChangeKind::Deleted && edit.needs_person.is_some())
+    );
+    let View::Receipt(saved) = kit.run(kit.all()) else {
+        panic!()
+    };
+    assert_eq!(saved.state, IntegrationState::Applied);
+    assert!(!kit.root.join("old").exists());
+    let file = kit.root.join("new");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(kit.review(&saved.point).1.digest.is_none());
+    assert_eq!(fs::read(&file).unwrap(), b"chapter");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(kit.recover(&saved.point).state, IntegrationState::Recovered);
+    assert!(!file.exists());
+    assert_eq!(fs::read(kit.root.join("old")).unwrap(), b"book");
+}
+
+#[test]
 fn moving_the_destination_or_replacing_a_file_with_a_link_stops_an_apply() {
     let kit = Kit::new(&[("book/text", b"here")], 1);
     kit.edit(0, "book/text", "there");
@@ -487,6 +604,41 @@ fn only_an_assigned_reported_edit_with_matching_turn_evidence_can_be_selected_by
     assert_eq!(allowed.changes.len(), 1);
     assert_eq!(allowed.changes[0].path, "text");
     let apply = kit.all();
+    let mut without_reports = kit.job(apply.clone());
+    without_reports.reports.clear();
+    assert!(without_reports.run(|| true).is_err());
+    let mut disputed = kit.job(apply.clone());
+    disputed.reports.clear();
+    let contested = Arc::new(AtomicBool::new(false));
+    let reported = task.reported.clone();
+    let disputed_file = kit.copy(0).join("text").to_string_lossy().into_owned();
+    let late = contested.clone();
+    disputed.reports.push((
+        0,
+        Arc::new(move || {
+            let mut evidence = super::super::Reported {
+                own: reported.clone(),
+                ..Default::default()
+            };
+            if late.load(std::sync::atomic::Ordering::Acquire) {
+                evidence
+                    .since
+                    .entry(disputed_file.clone())
+                    .or_default()
+                    .insert("other".into());
+            }
+            Ok(evidence)
+        }),
+    ));
+    assert!(
+        disputed
+            .run(|| {
+                contested.store(true, std::sync::atomic::Ordering::Release);
+                true
+            })
+            .is_err()
+    );
+    assert_eq!(fs::read(kit.root.join("text")).unwrap(), b"before");
     task.automatic = false;
     kit.plan.sources[0].assignment = Some(task.clone());
     assert!(kit.job(apply.clone()).run(|| true).is_err());
