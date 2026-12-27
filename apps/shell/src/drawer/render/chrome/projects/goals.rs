@@ -23,7 +23,7 @@ pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
     if goals.saving() || !goals.ready {
         &["Esc close"]
     } else if goals.retry {
-        &["Enter retry", "Esc close"]
+        &["PgUp/Dn read", "Enter retry", "Esc close"]
     } else if goals.conflict().is_some() {
         &["Tab next", "Alt+C cancel draft", "Esc back"]
     } else if goals.edit.is_some() {
@@ -355,6 +355,43 @@ fn editor(
     parts
 }
 
+fn retry_wording(goals: &GoalsPanel, p: Palette) -> Option<Stateful<Div>> {
+    let mut body = div()
+        .id("goal-pending")
+        .w_full()
+        .min_w_0()
+        .px(px(14.))
+        .flex()
+        .flex_col()
+        .gap(px(8.));
+    let label = |id: &'static str, wording: String| {
+        line(wording.clone(), p.text, p)
+            .id(id)
+            .role(Role::Label)
+            .aria_label(wording)
+    };
+    if let Some(edit) = &goals.edit {
+        for (id, name, value) in [
+            ("goal-pending-text", "Goal", &edit.words.text),
+            ("goal-pending-done", "Done when", &edit.words.done_when),
+            ("goal-pending-stop", "Stop when", &edit.words.stop_when),
+        ] {
+            if !value.is_empty() {
+                body = body.child(label(id, format!("{name}  {value}")));
+            }
+        }
+    } else {
+        let (action, revision, goal) = goals.retry_transition()?;
+        body = body
+            .child(label(
+                "goal-pending-action",
+                format!("{action} · {} · Revision {revision}", goal.goal),
+            ))
+            .child(label("goal-pending-text", format!("Current wording  {}", goal.text)));
+    }
+    Some(body)
+}
+
 pub(super) fn panel(
     surface: &AgentSurface,
     controller: &AgentRenderSnapshot,
@@ -399,30 +436,7 @@ pub(super) fn panel(
             )
             .into_any_element(),
         );
-        if let Some(edit) = &goals.edit {
-            let mut body = div()
-                .id("goal-pending")
-                .w_full()
-                .min_w_0()
-                .px(px(14.))
-                .flex()
-                .flex_col()
-                .gap(px(8.));
-            for (id, label, value) in [
-                ("goal-pending-text", "Goal", &edit.words.text),
-                ("goal-pending-done", "Done when", &edit.words.done_when),
-                ("goal-pending-stop", "Stop when", &edit.words.stop_when),
-            ] {
-                if !value.is_empty() {
-                    let wording = format!("{label}  {value}");
-                    body = body.child(
-                        line(wording.clone(), p.text, p)
-                            .id(id)
-                            .role(Role::Label)
-                            .aria_label(wording),
-                    );
-                }
-            }
+        if let Some(body) = retry_wording(goals, p) {
             parts.push(surface.scrolling_form(body, p).into_any_element());
         }
         parts.push(

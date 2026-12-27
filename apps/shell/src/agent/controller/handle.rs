@@ -854,7 +854,12 @@ impl AgentController {
                 request: Some(request),
                 message,
                 code,
-            } if self.project.goal_request(&request) => {
+            } if request.starts_with("goals-") || self.project.goal_save_pending(&request) => {
+                let message = if matches!(code, ErrorCode::ProjectChanged) && self.project.goal_save_pending(&request) {
+                    "The conversation was unavailable when Lever checked this save.".into()
+                } else {
+                    message
+                };
                 let failed = GoalsEvent::Failed {
                     request,
                     message,

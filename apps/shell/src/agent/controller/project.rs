@@ -194,10 +194,8 @@ impl ProjectFormState {
         goals.act(action, key, &mut self.goal_drafts, effects)
     }
 
-    pub(super) fn goal_request(&self, request: &str) -> bool {
-        request.starts_with("goals-")
-            || self.goal_drafts.waiting_for(request)
-            || self.goals().is_some_and(|panel| panel.waiting_for(request))
+    pub(super) fn goal_save_pending(&self, request: &str) -> bool {
+        self.goal_drafts.waiting_for(request) || self.goals().is_some_and(|panel| panel.waiting_for(request))
     }
 
     pub(super) fn hear_goals(&mut self, event: GoalsEvent, state: &AgentState, effects: &mut Vec<AgentEffect>) {

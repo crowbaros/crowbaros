@@ -219,6 +219,22 @@ impl GoalsPanel {
         self.rows.get(self.selected()?)
     }
 
+    pub(crate) fn retry_transition(&self) -> Option<(&'static str, u64, &GoalRevision)> {
+        let (action, id, revision) = match &self.pending.as_ref()?.change {
+            GoalChange::Finish {
+                goal,
+                expected_revision,
+            } => ("Finish", goal, expected_revision),
+            GoalChange::Reopen {
+                goal,
+                expected_revision,
+            } => ("Reopen", goal, expected_revision),
+            _ => return None,
+        };
+        let goal = self.rows.iter().find(|row| row.goal == *id)?;
+        Some((action, *revision, goal))
+    }
+
     pub(crate) fn conflict(&self) -> Option<&GoalRevision> {
         let target = self.edit.as_ref()?.target.as_ref()?;
         self.rows

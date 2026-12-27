@@ -156,7 +156,11 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
         d.keys("up");
         assert!(has(d.win, Role::Label, expected));
         assert!(has(d.win, Role::Label, "Current wording  Use the south key"));
-        assert!(!has(d.win, Role::Alert, "Check the goal."));
+        assert!(has(
+            d.win,
+            Role::Alert,
+            "The conversation was unavailable when Lever checked this save."
+        ));
         d.keys("enter");
         assert_eq!(request(&d), original);
         let after = json!({"reply":"goal-changed","version":1,"key":original.key,"project":"one",
