@@ -302,6 +302,17 @@ impl Secrets {
             .flat_map(|entry| &entry.files)
             .any(|file| text.contains(&file.name))
     }
+
+    pub(super) fn private_on_this_machine(&self, text: &str) -> bool {
+        self.active.iter().any(|entry| {
+            entry.files.iter().any(|file| text.contains(&file.name))
+                || entry.patterns.iter().any(|pattern| {
+                    std::str::from_utf8(pattern.as_bytes())
+                        .ok()
+                        .is_none_or(|value| text.contains(value))
+                })
+        })
+    }
 }
 
 fn private_directory(runtime: &Path, thread: &str) -> Option<(OwnedFd, PathBuf)> {

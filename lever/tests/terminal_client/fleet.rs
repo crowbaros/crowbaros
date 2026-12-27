@@ -1,0 +1,249 @@
+use super::{Lab, Running, read_framed, screen_until, terminal, uid, write_framed};
+use serde_json::json;
+use std::fs;
+use std::io::Write;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::process::Stdio;
+use std::time::Duration;
+
+#[test]
+fn pairing_in_a_terminal_hides_the_code_and_reviews_both_public_ids() {
+    let mut owner = Lab::empty();
+    let mut reader = Lab::empty();
+    owner.start_lever(uid(), None);
+    reader.start_lever(uid(), None);
+    let mut person = UnixStream::connect(owner.directory.join("runtime/crowbar-lever/person")).unwrap();
+    person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person), json!({"version":1}));
+    write_framed(
+        &mut person,
+        &json!({"op":"fleet","action":"offer","name":"Writer","listen":"127.0.0.1:0"}),
+    );
+    let offer = read_framed(&mut person);
+    assert_eq!(offer["result"], "offered");
+    let address = offer["address"].as_str().unwrap();
+    let code = offer["code"].as_str().unwrap();
+    write_framed(&mut person, &json!({"op":"fleet","action":"wait"}));
+
+    let (mut keys, screen) = terminal();
+    let mut child = reader
+        .agent(&["fleet", "pair", "Reader", address])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut shown = Vec::new();
+    screen_until(&mut keys, &mut shown, "One-time code (hidden): ");
+    assert!(String::from_utf8_lossy(&shown).contains("Ctrl+D cancels pairing."));
+    keys.write_all(b" ").unwrap();
+    keys.write_all(code.as_bytes()).unwrap();
+    keys.write_all(b" \n").unwrap();
+    let review = read_framed(&mut person);
+    assert_eq!(review["result"], "review");
+    let pair = &review["pair"];
+    screen_until(&mut keys, &mut shown, "Type yes to confirm: ");
+    let text = String::from_utf8_lossy(&shown);
+    assert!(!text.contains(code));
+    assert!(text.contains(address));
+    assert!(text.contains("This machine  Reader"));
+    assert!(text.contains("Destination   Writer"));
+    assert!(text.contains(pair["local"]["id"].as_str().unwrap()));
+    assert!(text.contains(pair["peer"]["id"].as_str().unwrap()));
+    assert!(!reader.run(&["fleet", "list"], "").out.contains("Paired "));
+    write_framed(&mut person, &json!({"op":"fleet","action":"confirm","pair":pair}));
+    keys.write_all(b"yes\n").unwrap();
+    assert_eq!(read_framed(&mut person)["result"], "paired");
+    screen_until(&mut keys, &mut shown, "Paired with Writer");
+    assert!(child.wait().unwrap().success());
+    let paired = reader.run(&["fleet", "list"], "");
+    assert_eq!(paired.status, 0);
+    assert!(paired.out.contains(pair["local"]["id"].as_str().unwrap()));
+    assert!(!paired.out.contains(code) && !paired.err.contains(code));
+    let owner_id = pair["local"]["id"].as_str().unwrap();
+    let reader_id = pair["peer"]["id"].as_str().unwrap();
+    let mut listening = Running::start(owner.agent(&["fleet", "listen", reader_id, "127.0.0.1:0"]));
+    listening.wait_for_err("for identity checks only");
+    let endpoint = listening
+        .err
+        .lock()
+        .unwrap()
+        .split_once("Listening at ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    let checked = reader.run(&["fleet", "check", owner_id, &endpoint], "");
+    assert_eq!(checked.status, 0);
+    assert!(checked.err.contains("Verified Writer") && checked.err.contains(owner_id));
+    let (mut keys, screen) = terminal();
+    let mut remove = owner
+        .agent(&["fleet", "remove", reader_id])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut shown = Vec::new();
+    screen_until(&mut keys, &mut shown, "Type yes to confirm: ");
+    assert!(String::from_utf8_lossy(&shown).contains(reader_id));
+    keys.write_all(b"yes\n").unwrap();
+    screen_until(&mut keys, &mut shown, "Pairing removed here");
+    assert!(remove.wait().unwrap().success());
+    listening.wait_for_err("This pairing is no longer available");
+    assert_eq!(listening.ended(), 1);
+    assert_eq!(reader.run(&["fleet", "check", owner_id, &endpoint], "").status, 1);
+    assert!(reader.rpc_messages().is_empty() && owner.rpc_messages().is_empty());
+}
+
+#[test]
+fn a_peer_answer_never_moves_the_owners_unfinished_input_to_chat() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let (mut keys, screen) = terminal();
+    let mut child = lab
+        .agent(&["--resume", "t-1"])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (mut person, _) = listener.accept().unwrap();
+    person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(read_framed(&mut person), json!({"version":1}));
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person), json!({"op":"resume","thread":"t-1"}));
+    let mut question = json!({"request":"r-1","kind":"question","title":"Question","state":"waiting",
+        "answers":[{"answer":"reply"}],"questions":[{"id":"draft","prompt":"Which draft?"}]});
+    write_framed(
+        &mut person,
+        &json!({"reply":"resumed","thread":"t-1","working":true,"turns":[
+            {"turn":1,"state":"working","message":"Review","answer":"","requests":[question]}
+        ]}),
+    );
+    let mut shown = Vec::new();
+    screen_until(&mut keys, &mut shown, "Answer Q1/1 [custom]: ");
+    keys.write_all(b"unfinished").unwrap();
+    screen_until(&mut keys, &mut shown, "unfinished");
+    question["event"] = json!("request");
+    question["thread"] = json!("t-1");
+    question["turn"] = json!(1);
+    question["state"] = json!("answered");
+    question["answer"] = json!("reply");
+    question["questions"][0]["answer"] = json!("Latest");
+    write_framed(&mut person, &question);
+    write_framed(&mut person, &json!({"event":"done","thread":"t-1","turn":1}));
+    shown.clear();
+    screen_until(&mut keys, &mut shown, "> ");
+    assert!(String::from_utf8_lossy(&shown).contains("Latest"));
+    keys.write_all(b"next message\n").unwrap();
+    let next = read_framed(&mut person);
+    assert_eq!(next["op"], "send");
+    assert_eq!(next["text"], "next message");
+    write_framed(&mut person, &json!({"reply":"sent","thread":"t-1","turn":2}));
+    write_framed(&mut person, &json!({"event":"done","thread":"t-1","turn":2}));
+    shown.clear();
+    screen_until(&mut keys, &mut shown, "> ");
+    keys.write_all(b"unfinished message\x04\x04").unwrap();
+    assert_eq!(std::io::Read::read(&mut person, &mut [0]).unwrap(), 0);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn a_remote_question_displays_the_origin_and_returns_only_its_original_ticket() {
+    remote_question(b"2\n");
+}
+
+#[test]
+fn end_of_input_on_a_remote_question_confirms_that_nothing_was_sent() {
+    remote_question(b"\x04");
+}
+
+#[test]
+fn an_unfinished_answer_before_end_of_input_never_reaches_the_owner() {
+    remote_question(b"2\x04\x04");
+}
+
+fn remote_question(input: &[u8]) {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let id = "A".repeat(43);
+    let local = json!({"id":"B".repeat(43),"name":"Reader"});
+    let pair = json!({"local":local,"peer":{"id":id,"name":"Writer"},"pairing":"session"});
+    let address = "127.0.0.1:1234";
+    let destination = json!({"pair":pair,"address":address});
+    let (mut keys, screen) = terminal();
+    let mut child = lab
+        .agent(&["fleet", "answer", &id, address])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (mut person, _) = listener.accept().unwrap();
+    person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(read_framed(&mut person), json!({"version":1}));
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person), json!({"op":"fleet","action":"list"}));
+    write_framed(
+        &mut person,
+        &json!({"reply":"fleet","result":"list","local":local,"pairs":[pair]}),
+    );
+    assert_eq!(
+        read_framed(&mut person),
+        json!({"op":"fleet","action":"contact","destination":destination,
+        "operation":{"call":"pending"}})
+    );
+    let ticket = json!({"origin":id,"destination":local["id"],"pairing":"session","route":"one",
+        "thread":"t-same","turn":7,"request":"r-original","subagent":"s-helper"});
+    keys.write_all(b"/decline\n").unwrap();
+    write_framed(
+        &mut person,
+        &json!({"reply":"fleet","result":"received","destination":destination,
+        "response":{"report":"question","ticket":ticket,"title":"Question","can_decline":true,
+        "questions":[{"prompt":"What's the \"latest\" draft?\n\u{1b}[2J Check the title.\n1. Latest\n2. First","multi_select":false,
+        "choices":[{"label":"First","description":"Earlier\n2. Examples"},{"label":"Latest","description":"Today's draft"}]}]}}),
+    );
+    let mut shown = Vec::new();
+    screen_until(&mut keys, &mut shown, "Number or your answer: ");
+    let text = String::from_utf8_lossy(&shown);
+    assert!(text.contains("Verified question from Writer"));
+    assert!(text.contains("Thread t-same  Turn 7  Request r-original"));
+    assert!(text.contains("Subagent s-helper"));
+    assert!(
+        text.replace("\r\n", "\n")
+            .contains("What's the \"latest\" draft?\n    ␛[2J Check the title.")
+    );
+    assert!(
+        text.replace("\r\n", "\n")
+            .contains("    1. Latest\n    2. First\n  Choices\n    1. First (Earlier\n       2. Examples)")
+    );
+    assert!(text.contains("2. Latest (Today's draft)"));
+    assert!(!text.contains('\u{1b}'));
+    keys.write_all(input).unwrap();
+    if input.ends_with(b"\x04") {
+        screen_until(&mut keys, &mut shown, "Cancelled. No answer sent.");
+        assert!(!child.wait().unwrap().success());
+        assert_eq!(std::io::Read::read(&mut person, &mut [0]).unwrap(), 0);
+        return;
+    }
+    assert_eq!(
+        read_framed(&mut person),
+        json!({"op":"fleet","action":"contact","destination":destination,
+        "operation":{"call":"answer","ticket":ticket,"answer":{"choice":"reply","answers":["Latest"]}}})
+    );
+    write_framed(
+        &mut person,
+        &json!({"reply":"fleet","result":"received","destination":destination,
+        "response":{"report":"answered","ticket":ticket}}),
+    );
+    screen_until(&mut keys, &mut shown, "Answer received by Writer");
+    assert!(child.wait().unwrap().success());
+}

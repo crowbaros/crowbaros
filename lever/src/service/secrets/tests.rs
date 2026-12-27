@@ -83,6 +83,9 @@ fn expiry_clears_the_file_and_retry_without_inheriting_across_threads_or_turns()
     );
     assert_eq!(secrets.redact("t-first", "example-value"), "[redacted]");
     assert_eq!(secrets.redact("t-side", "example-value"), "example-value");
+    assert!(secrets.private_on_this_machine("Value: example-value"));
+    assert!(secrets.private_on_this_machine(path.to_str().unwrap()));
+    assert!(!secrets.private_on_this_machine("ordinary answer"));
     secrets.expire(deadline);
     erased(&path, reader, 13);
     assert!(secrets.next_expiry().is_none());

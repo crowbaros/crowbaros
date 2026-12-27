@@ -2,6 +2,7 @@
 //! request is routed to the part of the service that answers it, above every
 //! one of those parts.
 
+mod fleet;
 mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::delegation::TargetsQuery;
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 pub(super) struct PeerState {
     surface_peers: HashMap<u64, Option<String>>,
     searches: search::Searches,
+    fleet: crate::fleet::Fleet,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_sender: Option<RequestSender>,
@@ -33,8 +35,8 @@ pub(super) struct PeerState {
 }
 
 impl PeerState {
-    pub(super) fn search_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
-        self.searches.fds()
+    pub(super) fn peer_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
+        self.searches.fds().chain(self.fleet.fds())
     }
 
     pub(super) fn event_seq(&self) -> u64 {
@@ -562,6 +564,7 @@ impl Service {
                 self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
+            ClientRequest::Fleet(request) => self.handle_fleet(peer_id, *request),
             ClientRequest::AgentHome(request) => {
                 if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
                     return error_outcome(
@@ -883,6 +886,7 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
+        self.peers.fleet.disconnect(peer_id);
         self.peers.searches.cancel(peer_id);
         let was_surface = self.peers.forget_surface_peer(peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
@@ -926,6 +930,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
         op if capability_operation(op) => is_person,
         "agent-home"
+        | "fleet"
         | "delegate"
         | "set-project-delegation"
         | "set-project-start"
