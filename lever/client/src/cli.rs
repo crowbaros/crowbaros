@@ -749,7 +749,9 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         return Err(usage.into());
     };
     let options_end = rest
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take_while(|pair| pair[0].starts_with("--"))
         .count()
         * 2;

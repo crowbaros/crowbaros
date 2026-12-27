@@ -4227,8 +4227,8 @@ Both use the same assignments, approvals, project limits and retry key.
 
 ```json
 {"op":"delegate","thread":"t-book","turn":2,"key":"endings","purpose":"Try two endings","alternatives":true,"report":"group","assignments":[
-  {"instance":"work","model":"work/one","effort":"high","purpose":"Quiet","brief":"Close with a picture of the harbor.","files":["chapter.txt"]},
-  {"instance":"work","model":"work/one","effort":"high","purpose":"Practical","brief":"Close with the last ferry time.","files":["chapter.txt"]}
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Version 1","brief":"Close with a picture of the harbor.","files":["chapter.txt"],"workspace":{"type":"copy"}},
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Version 2","brief":"Close with the last ferry time.","files":["chapter.txt"],"workspace":{"type":"copy"}}
 ]}
 ```
 

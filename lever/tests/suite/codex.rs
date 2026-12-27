@@ -1318,7 +1318,7 @@ pub(super) fn delegate_parent_with_instances(dir: &Path, instances: Vec<Value>) 
     delegate_parent_in(dir, instances, Path::new("/tmp"))
 }
 
-fn delegate_parent_in(dir: &Path, instances: Vec<Value>, cwd: &Path) -> (RunningLever, UnixStream, String) {
+pub(super) fn delegate_parent_in(dir: &Path, instances: Vec<Value>, cwd: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
     let lever = start_with_instances(dir, instances);

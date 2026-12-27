@@ -2557,6 +2557,18 @@ mod tests {
             }),
             ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Group { group: "team".into() }),
             ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Task { task: "one".into() }),
+            ClientRequest::Versions(crowbar_protocol::lever::VersionsRequest {
+                thread: "parent".into(),
+                group: "team".into(),
+                review: None,
+                selected: None,
+            }),
+            ClientRequest::Versions(crowbar_protocol::lever::VersionsRequest {
+                thread: "parent".into(),
+                group: "team".into(),
+                review: Some("a".repeat(64)),
+                selected: Some(vec!["one".into(), "two".into()]),
+            }),
             ClientRequest::RemoveCopies(crowbar_protocol::lever::RemoveCopies {
                 confirmation: "choice".into(),
             }),

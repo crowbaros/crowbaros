@@ -1578,6 +1578,106 @@ fn project_definitions_keep_only_the_id_and_authored_text_in_git() {
     assert_eq!(blobs, [text.as_bytes()]);
 }
 
+fn try_documented_versions(
+    lab: &Lab,
+    listener: &std::os::unix::net::UnixListener,
+    blocks: &[Value],
+) -> std::collections::BTreeSet<String> {
+    let mut examples = blocks.iter().filter(|v| v["op"] == "versions").cloned();
+    let inspect = examples.next().unwrap();
+    let choose = examples.next().unwrap();
+    assert!(examples.next().is_none());
+    let endings = blocks
+        .iter()
+        .find(|v| v["op"] == "delegate" && v["alternatives"] == true)
+        .unwrap()
+        .clone();
+    let digest = choose["review"].as_str().unwrap().to_owned();
+    let listener = listener.try_clone().unwrap();
+    let server = std::thread::spawn(move || {
+        let connect = || {
+            let (mut peer, _) = listener.accept().unwrap();
+            assert_eq!(read_framed(&mut peer), json!({"version":1}));
+            write_framed(&mut peer, &json!({"version":1}));
+            peer
+        };
+        let mut peer = connect();
+        assert_eq!(read_framed(&mut peer), json!({"op":"list"}));
+        write_framed(&mut peer, &json!({"reply":"list","threads":[]}));
+        assert_eq!(read_framed(&mut peer), json!({"op":"projects"}));
+        write_framed(&mut peer, &json!({"reply":"projects","projects":[],"hidden":[]}));
+        assert_eq!(read_framed(&mut peer), endings);
+        write_framed(
+            &mut peer,
+            &json!({
+                "reply":"delegated","thread":"t-book","turn":2,"key":"endings","group":"g-endings",
+                "tasks":[
+                    {"task":"task-quiet","child":"t-first","access":"parent","mode":"full-access","overlaps":[]},
+                    {"task":"task-practical","child":"t-second","access":"parent","mode":"full-access","overlaps":[]}
+                ]
+            }),
+        );
+        let mut ops = std::collections::BTreeSet::new();
+        for example in [&inspect, &choose] {
+            let mut peer = connect();
+            let request = read_framed(&mut peer);
+            assert_eq!(&request, example);
+            ops.insert(request["op"].as_str().unwrap().to_owned());
+            write_framed(
+                &mut peer,
+                &json!({
+                    "reply":"versions","thread":"t-book","group":"g-endings","review":choose["review"],"versions":[]
+                }),
+            );
+        }
+        ops
+    });
+    let given = lab.run(
+        &[
+            "alternatives",
+            "t-book",
+            "2",
+            "--harness",
+            "work",
+            "--model",
+            "work/one",
+            "--effort",
+            "high",
+            "--key",
+            "endings",
+            "--purpose",
+            "Try two endings",
+            "--file",
+            "chapter.txt",
+            "Close with a picture of the harbor.",
+            "Close with the last ferry time.",
+        ],
+        "",
+    );
+    assert_eq!(given.status, 0, "{given:?}");
+    assert!(
+        given
+            .out
+            .contains("Compare with crowbar-agent versions t-book g-endings")
+    );
+    let args = ["versions", "t-book", "g-endings"];
+    let compared = lab.run(&args, "");
+    assert_eq!(compared.status, 0, "{compared:?}");
+    assert!(compared.out.contains(&digest));
+    let select = [
+        "--review",
+        &digest,
+        "--choose",
+        "task-quiet",
+        "--choose",
+        "task-practical",
+    ];
+    let saved = lab.run(&[&args[..], &select[..]].concat(), "");
+    assert_eq!(saved.status, 0, "{saved:?}");
+    assert!(saved.out.contains("No files were applied."));
+    server.join().unwrap()
+}
+
 #[test]
 fn client_speaks_and_reads_every_message_documented_in_readme() {
     use std::collections::BTreeSet;
@@ -1640,7 +1740,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let sock_path = sock_dir.join("person");
     let listener = UnixListener::bind(&sock_path).expect("bind mock Lever socket");
 
-    let sent_ops = Arc::new(Mutex::new(BTreeSet::<String>::new()));
+    let versions = try_documented_versions(&lab, &listener, &blocks);
+    let sent_ops = Arc::new(Mutex::new(versions));
     let ops_ref = sent_ops.clone();
     let delegates = blocks.iter().find(|block| block["delegates"].is_object()).unwrap()["delegates"].clone();
     let reply_status = find_reply("status");
@@ -1659,7 +1760,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
     let stop_command = blocks.iter().find(|v| v["op"] == "stop-command").unwrap().clone();
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
-    let requests: Vec<_> = blocks.iter().filter(|b| b["op"] == "delegate").cloned().collect();
+    let requests: Vec<_> = blocks
+        .iter()
+        .filter(|b| b["op"] == "delegate" && b["alternatives"] != true)
+        .cloned()
+        .collect();
     let [request, continued] = <[Value; 2]>::try_from(requests).unwrap();
     let both = find_reply("delegated");
     let member = |position: usize| {
