@@ -490,6 +490,78 @@ fn a_replacement_project_message_can_recover_its_receipt_in_the_prepared_copy() 
     assert!(client.err.lock().unwrap().contains("already accepted"));
 }
 
+#[test]
+fn a_project_receipt_in_a_reopened_copy_uses_the_copy_id_after_replacing_a_refused_line() {
+    let lab = books();
+    let mut query = person(&lab);
+    let folder = lab.directory.join("home/Notes");
+    fs::write(folder.join("index"), "Draft").unwrap();
+    let saved = query(json!({"op":"open-project","path":folder}));
+    let id = saved["project"].as_str().unwrap();
+    let args = [
+        "project", id, "--key", "first", "--copy", "current", "--model", "writer",
+    ];
+    let first = lab.run(&args, "the index\n");
+    assert_eq!(first.status, 0, "{first:?}");
+    let list = query(json!({"op":"list"}));
+    let copy = list["threads"][0]["copy_id"].as_str().unwrap();
+    let next = lab.run(&args, "different text\nthe appendix\n");
+    assert_eq!(next.status, 0, "{next:?}");
+    assert!(next.err.contains("/resend"), "{next:?}");
+    let hint = next.err.lines().rfind(|line| line.contains("--key ")).unwrap();
+    let key = hint.split_once("--key ").unwrap().1.split_whitespace().next().unwrap();
+    assert_ne!(key, "first");
+    assert!(hint.contains(&format!("--use-copy {copy}")), "{hint}");
+    let replay = lab.run(
+        &[
+            "project",
+            id,
+            "--key",
+            key,
+            "--use-copy",
+            copy,
+            "--model",
+            "writer",
+            "the appendix",
+        ],
+        "",
+    );
+    assert_eq!(replay.status, 0, "{replay:?}");
+    assert!(replay.err.contains("already accepted"), "{replay:?}");
+    assert_eq!(query(json!({"op":"list"}))["threads"][0]["turns"], 2);
+}
+
+#[test]
+fn a_project_receipt_survives_a_pending_choice_of_access_without_selecting_a_mode() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &["project", "Book", "--key", "index", "Read it"]);
+    project_list(
+        &mut connection,
+        json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"choose-access"}]),
+    );
+    let retry = read_framed(&mut connection);
+    assert_eq!(retry["op"], "send");
+    assert_eq!(retry["draft_key"], "index");
+    assert_eq!(retry["thread"], "t-1");
+    assert_eq!(retry["expected_mode"], "choose-access");
+    assert!(retry["mode"].is_null());
+    write_framed(
+        &mut connection,
+        &json!({"reply":"draft-resolved","key":"index","thread":"t-1"}),
+    );
+    assert_eq!(
+        read_framed(&mut connection),
+        json!({"op":"resume","thread":"t-1","conversation":"book"})
+    );
+    write_framed(
+        &mut connection,
+        &json!({"reply":"resumed","thread":"t-1","mode":"choose-access",
+        "turns":[{"turn":1,"message":"Read it","answer":"Done."}]}),
+    );
+    assert_eq!(client.ended(), 0);
+    assert!(client.err.lock().unwrap().contains("already accepted"));
+}
+
 fn changed_start_before_first_send(project_choice: bool) {
     let lab = books();
     let mut query = person(&lab);
