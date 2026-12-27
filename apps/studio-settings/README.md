@@ -936,8 +936,8 @@ these rules:
   waits for no write and holds none up, and Undo leaves it alone. A font or a
   pack that is chosen stays chosen when it is removed.
 - Closing the window waits for every choice, for the answer to **Lock Now**,
-  and for images that are still copied or moved to the Trash. A refusal keeps it open, and a reason that was
-  never on show brings the page forward first.
+  and for images that are still copied or moved to the Trash. A refusal keeps it
+  open, and a reason that was never on show brings the page forward first.
 
 When the control with the keyboard goes away, `Settings::restore_focus` asks
 the page on show for the nearest one that is left. If that one is not drawn

@@ -1279,9 +1279,9 @@ A second start of the person's own, or a stop with nothing recording, is
 window that is not there is `invalid-input`. A locked desktop, a nearly full
 disk or a missing service is `unavailable`. The catalog names these six in
 `person_only`, so Lever makes no tools of them. The recorder refuses every one
-from a thread as `permission-denied`. It refuses a program that the session bus started the same way,
-in a terminal the portal opened for the person too, since the bus does not say
-who asked for it.
+from a thread as `permission-denied`. It refuses a program that the session bus
+started the same way, in a terminal the portal opened for the person too, since
+the bus does not say who asked for it.
 
 ## Services
 
