@@ -2777,8 +2777,9 @@ The JSON input for `wallpaper pin` takes an absolute path, for example
 `{"path":"/tmp/portrait.png"}`. The terminal also accepts a relative
 filename. The source path stays out of replies and the saved record.
 The picture is kept across themes, as with `wallpaper adjust --keep on`.
-`wallpaper follow` takes `{}` and restores the applied theme's own
-picture, also after a color, a gradient or a picture of another theme. A missing or damaged picture leaves the pinned one intact. An
+`wallpaper follow` with `{}` restores the applied theme's own picture on the
+desktop, also after a color, a gradient or a picture of another theme. For the
+lock screen it takes a [`target`](#lock-screen). A missing or damaged picture leaves the pinned one intact. An
 unverified picture has the same protection as a personal photo.
 
 Naming a background with `wallpaper set BACKGROUND`,

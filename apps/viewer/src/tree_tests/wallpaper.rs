@@ -76,6 +76,8 @@ fn image_tools_pin_and_release_the_lock_screen_apart_from_the_desktop(cx: &mut T
     lock.click(win);
     let pinned = wait(win, |tree| offers(tree, FOLLOW_DESKTOP));
     pinned.assert_visible(Role::Status, "Pinned to the lock screen.");
+    let toast = |win: &VisualTestContext| view.read_with(win, |view, _| view.hud.text().map(str::to_owned));
+    assert_eq!(toast(win).as_deref(), Some("Pinned to the lock screen."));
     pinned.assert_visible(Role::Group, "Lock screen");
     assert!(pinned.find(Role::Button, FOLLOW_THEME).is_none());
     let turned = image::imageops::rotate90(&picture);
@@ -92,10 +94,16 @@ fn image_tools_pin_and_release_the_lock_screen_apart_from_the_desktop(cx: &mut T
     let newest = saved();
     view.update(win, |view, _| view.wallpaper_source = stale);
     win.simulate_keystrokes("ctrl-alt-k");
-    wait(win, |tree| {
-        let refused = "The desktop changed. Review the wallpaper and try again.";
-        tree.find(Role::Status, refused).is_some()
-    });
+    let refused = "The appearance changed. Review the wallpaper and try again.";
+    wait(win, |tree| tree.find(Role::Status, refused).is_some());
+    assert_eq!(toast(win).as_deref(), Some(refused), "the narrow footer cuts it short");
+    win.executor().advance_clock(quiet::HUD_DURATION);
+    win.run_until_parked();
+    assert_eq!(toast(win).as_deref(), Some(refused), "there is time to read it");
+    win.executor().advance_clock(quiet::reading_time(refused));
+    win.run_until_parked();
+    assert_eq!(toast(win), None);
+    assert_window_tree(win).assert_visible(Role::Status, refused);
     assert_eq!(saved(), newest);
     view.update(win, |view, _| view.wallpaper_source = Some(newest.wallpaper_status()));
 

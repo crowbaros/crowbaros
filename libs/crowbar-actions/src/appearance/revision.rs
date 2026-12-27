@@ -155,7 +155,7 @@ pub fn load_wallpaper_for_edit(
     let (current, _) = load_for_edit(paths)?;
     if current.choice().wallpaper_status() != shown {
         return Err(ActionError::conflict(
-            "The desktop changed. Review the wallpaper and try again.",
+            "The appearance changed. Review the wallpaper and try again.",
         ));
     }
     Ok(current)

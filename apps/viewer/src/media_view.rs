@@ -13,6 +13,9 @@ use crowbar_actions::{
 use crowbar_ui::quote::{self, QuoteRequest};
 use std::fmt::Write;
 
+pub(crate) const CONTROLS_HEIGHT: f32 = 44.;
+pub(crate) const TIMELINE_HEIGHT: f32 = 12.;
+
 pub(crate) struct Media {
     activity: MediaActivity,
     playback: Playback,
@@ -1039,7 +1042,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
     .aria_label("Playback position")
     .aria_keyshortcuts("F6 ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight")
     .aria_value(clock(media.position()))
-    .h(px(if timeline_hover { 32. } else { 12. }))
+    .h(px(if timeline_hover { 32. } else { TIMELINE_HEIGHT }))
     .w_full()
     .bg(rgb(p.line))
     .child(
@@ -1133,7 +1136,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         .justify_center()
         .gap(px(8.))
         .w_full()
-        .h(p.grow(44.))
+        .h(p.grow(CONTROLS_HEIGHT))
         .flex_shrink_0()
         .child(
             view.button("back-five", "Back 5 s", Previous, true, w)

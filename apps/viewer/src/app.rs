@@ -64,6 +64,7 @@ pub(crate) enum ImageScale {
 
 pub(crate) const INSPECTOR_WIDTH: f32 = 240.;
 pub(crate) const FOOTER_HEIGHT: f32 = 32.;
+pub(crate) const ROOMY_FOOTER_WIDTH: f32 = 900.;
 pub(crate) const ROOMY_WINDOW: f32 = 1000.;
 
 pub(crate) fn fitted_palette(chosen: UiPalette, width: Pixels) -> UiPalette {
@@ -2330,10 +2331,14 @@ impl Viewer {
 
     pub(crate) fn report(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         let message = message.into();
-        if !self.layers().chrome_shown() && !message.is_empty() {
-            self.show_hud(message.clone(), cx);
+        if !message.is_empty() && !(self.layers().chrome_shown() && self.has_roomy_footer()) {
+            self.show_hud_for(message.clone(), quiet::reading_time(&message), cx);
         }
         self.status = message;
+    }
+
+    pub(crate) fn has_roomy_footer(&self) -> bool {
+        self.viewport.width >= self.palette.grow(ROOMY_FOOTER_WIDTH)
     }
 
     fn flash_position(&mut self, cx: &mut Context<Self>) {
@@ -2349,8 +2354,12 @@ impl Viewer {
     }
 
     fn show_hud(&mut self, message: String, cx: &mut Context<Self>) {
+        self.show_hud_for(message, quiet::HUD_DURATION, cx);
+    }
+
+    fn show_hud_for(&mut self, message: String, duration: std::time::Duration, cx: &mut Context<Self>) {
         let serial = self.hud.show(message);
-        let timer = cx.background_executor().timer(quiet::HUD_DURATION);
+        let timer = cx.background_executor().timer(duration);
         cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |s, cx| {

@@ -1396,8 +1396,26 @@ impl Render for Viewer {
         } else {
             String::new()
         };
-        let has_room_for_source = footer_status.is_empty() || w.viewport_size().width >= p.grow(900.);
-        let hud = self.hud.text().map(str::to_owned);
+        let has_room_for_source = footer_status.is_empty() || self.has_roomy_footer();
+        let hud = self
+            .hud
+            .text()
+            .filter(|text| !chrome || *text == footer_status)
+            .map(|text| {
+                let bars = if !chrome {
+                    px(0.)
+                } else if playing_media {
+                    p.grow(FOOTER_HEIGHT) + p.grow(media_view::CONTROLS_HEIGHT) + px(media_view::TIMELINE_HEIGHT)
+                } else {
+                    p.grow(FOOTER_HEIGHT)
+                };
+                hud_toast(text.to_owned(), bars, p)
+            });
+        let shown_status = if chrome && hud.is_some() {
+            String::new()
+        } else {
+            footer_status.clone()
+        };
         let sheet = self.sheet.then(|| self.shortcut_sheet(w, cx));
         let content = root
             .child(body)
@@ -1437,11 +1455,16 @@ impl Render for Viewer {
                                 .id("viewer-status")
                                 .flex_1()
                                 .min_w_0()
-                                .overflow_hidden()
+                                .truncate()
                                 .when(!footer_status.is_empty(), |d| {
-                                    d.role(gpui::Role::Status).aria_label(footer_status.clone())
+                                    let full = footer_status.clone();
+                                    d.role(gpui::Role::Status)
+                                        .aria_label(footer_status)
+                                        .tooltip(move |w, cx| {
+                                            gpui_component::tooltip::Tooltip::new(full.clone()).build(w, cx)
+                                        })
                                 })
-                                .child(footer_status),
+                                .child(shown_status),
                         )
                         .when(self.trash.can_undo(), |footer| {
                             footer.child(
@@ -1587,16 +1610,17 @@ impl Render for Viewer {
                 !chrome && self.edge_controls && !self.sheet && self.prompt.is_none(),
                 |root| root.child(self.quiet_controls(w)),
             )
-            .when_some(hud, |root, text| root.child(hud_toast(text, p)));
+            .children(hud);
         let menu = self.menu.as_ref().map(|menu| menu.overlay(&cx.entity(), p, w));
         surface.child(content).children(sheet).children(menu).into_any_element()
     }
 }
 
-fn hud_toast(text: String, p: UiPalette) -> impl IntoElement {
+fn hud_toast(text: String, bars: Pixels, p: UiPalette) -> impl IntoElement {
     div()
         .absolute()
-        .bottom(px(24.))
+        .bottom(bars + px(24.))
+        .px(px(16.))
         .left_0()
         .right_0()
         .flex()
@@ -1604,8 +1628,10 @@ fn hud_toast(text: String, p: UiPalette) -> impl IntoElement {
         .child(
             div()
                 .id("hud")
-                .role(Role::Status)
-                .aria_label(text.clone())
+                .min_w_0()
+                .when(bars == px(0.), |toast| {
+                    toast.role(Role::Status).aria_label(text.clone())
+                })
                 .px(px(12.))
                 .py(px(6.))
                 .rounded(px(8.))
