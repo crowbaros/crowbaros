@@ -12,7 +12,7 @@ use crate::factory;
 use crate::observation::Observation;
 use crate::project::copies::{CopyPlan, CopySource, CopyTask};
 use crate::settings::to_harness_config;
-use crate::store::{CheckedFolder, CopyAdmission, DelegateGroup, PlacesTaken, TakenCopy};
+use crate::store::{CheckedFolder, CopyAdmission, DelegateGroup, PlacesTaken, TakenAlternative, TakenCopy};
 use crowbar_protocol::lever::{
     Assignment, CopyFolder, CreateProjectCopy, DelegateStatus, HarnessInstanceConfig, LaunchCopy, LaunchWorkspace,
     ProjectCopy,
@@ -375,17 +375,21 @@ impl Service {
         Ok(Box::new(TakenCopy {
             alternative: checked.basis.as_ref().map(|basis| {
                 let git = copy.git.as_ref();
-                Box::new(crowbar_protocol::lever::Alternative {
+                let details = crowbar_protocol::lever::Alternative {
                     project: copy.project.clone(),
                     source_identity: copy.source.identity.clone(),
                     working_identity: copy.working.identity.clone(),
-                    basis: basis.clone(),
+                    basis: basis.revision.clone(),
                     observed: read.as_ref().map_or(copy.created_at, |read| read.at),
                     source_revision: git.and_then(|git| git.source_revision.clone()),
                     start_revision: git
                         .and_then(|git| git.start_revision.clone().or_else(|| git.base_revision.clone())),
                     decision: 0,
                     chosen: None,
+                };
+                Box::new(TakenAlternative {
+                    details,
+                    paths: basis.paths.clone(),
                 })
             }),
             copy: copy.clone(),

@@ -1,6 +1,6 @@
 use super::{
-    File, MAX_BYTES, MAX_FILE, Path, PathBuf, ProjectCopy, Result, Visited, failure, git, stage::DIRECTORY, verify,
-    verify_launch,
+    CopyExclusion, File, MAX_BYTES, MAX_ENTRIES, MAX_FILE, Path, PathBuf, ProjectCopy, Result, Visited, excluded_name,
+    failure, git, stage::DIRECTORY, verify, verify_launch,
 };
 use crate::project::entries::{READ_FILE, changed, unchanged};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, openat2, statat};
@@ -12,6 +12,7 @@ use std::fs::Metadata;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const CHECK_TIME: Duration = Duration::from_secs(20);
@@ -34,12 +35,53 @@ impl Unverified {
     }
 }
 
-struct Files {
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct StartingPaths(Arc<[[u8; 32]]>);
+
+impl StartingPaths {
+    fn mark(path: &Path) -> [u8; 32] {
+        Sha256::digest(path.as_os_str().as_bytes()).into()
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        self.0.binary_search(&Self::mark(path)).is_ok()
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.0.as_flattened()
+    }
+
+    pub(crate) fn fingerprint(&self, basis: &str) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(basis)
+            .chain_update(self.bytes())
+            .finalize()
+            .into()
+    }
+
+    pub(crate) fn read(bytes: &[u8], basis: &str, fingerprint: &[u8]) -> Option<Self> {
+        let (marks, extra) = bytes.as_chunks::<32>();
+        if !extra.is_empty() || marks.len() > MAX_ENTRIES || !marks.is_sorted_by(|a, b| a < b) {
+            return None;
+        }
+        let paths = Self(marks.into());
+        (paths.fingerprint(basis) == fingerprint).then_some(paths)
+    }
+}
+
+pub(crate) struct Basis {
+    pub(crate) revision: String,
+    pub(crate) paths: StartingPaths,
+}
+
+struct Files<'a> {
     until: Instant,
     visited: Visited,
     bytes: u64,
     entries: BTreeMap<PathBuf, (Metadata, [u8; 32])>,
-    git: Option<git::Tracked>,
+    repository: bool,
+    tracked: git::Tracked,
+    starting: Option<&'a StartingPaths>,
 }
 
 fn open(dir: &File, path: &Path, flags: OFlags) -> Result<File> {
@@ -67,7 +109,7 @@ fn entry(dir: &File, name: &OsStr, stat: &Stat) -> Result<(File, Metadata)> {
     Ok((file, meta))
 }
 
-impl Files {
+impl Files<'_> {
     fn check(&self) -> Result<()> {
         if Instant::now() >= self.until {
             return Err(failure(TIMED_OUT));
@@ -112,8 +154,7 @@ impl Files {
         };
         let (file, meta) = entry(dir, name, &stat)?;
         self.charge(meta.len())?;
-        let git = self.git.as_mut().ok_or_else(changed)?;
-        let rules = git.ignores.read_file(&file, &meta, at)?;
+        let rules = self.tracked.ignores.read_file(&file, &meta, at)?;
         self.entries
             .insert(at.join(name), (meta, Sha256::digest(rules.as_bytes()).into()));
         Ok(())
@@ -121,15 +162,15 @@ impl Files {
 
     fn folder(&mut self, dir: &File, at: &Path, hidden: bool) -> Result<()> {
         let before = dir.metadata()?;
-        let level = self.git.as_ref().map_or(0, |git| git.ignores.stack.len());
-        if self.git.is_some() && !hidden {
+        let level = self.tracked.ignores.stack.len();
+        if !hidden {
             self.rules(dir, at)?;
         }
         for item in Dir::read_from(dir)? {
             self.check()?;
             let item = item?;
             let name = OsStr::from_bytes(item.file_name().to_bytes());
-            if name == "." || name == ".." || self.git.is_some() && at.as_os_str().is_empty() && name == ".git" {
+            if name == "." || name == ".." || self.repository && at.as_os_str().is_empty() && name == ".git" {
                 continue;
             }
             let path = at.join(name);
@@ -139,19 +180,20 @@ impl Files {
             }
             let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
             let kind = FileType::from_raw_mode(stat.st_mode);
-            let ignored = if let Some(git) = &mut self.git {
-                let ignored = hidden || git.ignores.matched(&path, kind == FileType::Directory);
-                if ignored && !git.at_or_below(&path, self.until)? {
-                    if !matches!(kind, FileType::RegularFile | FileType::Symlink | FileType::Directory) {
-                        return Err(failure(UNVERIFIED));
-                    }
-                    open(dir, name.as_ref(), OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW)?;
-                    continue;
+            let ignored = hidden
+                || !self.repository && excluded_name(&path) == Some(CopyExclusion::Generated)
+                || self.tracked.ignores.matched(&path, kind == FileType::Directory);
+            if ignored
+                && let Some(starting) = self.starting
+                && !starting.contains(&path)
+                && !self.tracked.at_or_below(&path, self.until)?
+            {
+                if !matches!(kind, FileType::RegularFile | FileType::Symlink | FileType::Directory) {
+                    return Err(failure(UNVERIFIED));
                 }
-                ignored
-            } else {
-                false
-            };
+                open(dir, name.as_ref(), OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW)?;
+                continue;
+            }
             let (file, meta) = entry(dir, name, &stat)?;
             let digest = if meta.is_dir() {
                 self.folder(&file, &path, ignored)?;
@@ -162,13 +204,12 @@ impl Files {
             unchanged(&file, &meta)?;
             self.entries.insert(path, (meta, digest));
         }
-        if let Some(git) = &mut self.git {
-            git.ignores.stack.truncate(level);
-        }
+        self.tracked.ignores.stack.truncate(level);
         unchanged(dir, &before)
     }
 
-    fn finish(&self, root: &File, mut digest: Sha256) -> Result<String> {
+    fn finish(&self, root: &File, mut digest: Sha256) -> Result<Basis> {
+        let mut marks = Vec::new();
         for (path, (before, contents)) in &self.entries {
             self.check()?;
             let file = open(root, path, OFlags::PATH | OFlags::CLOEXEC)?;
@@ -177,16 +218,42 @@ impl Files {
                 return Err(changed());
             }
             unchanged(&file, before)?;
+            if self.starting.is_none() {
+                marks.push(StartingPaths::mark(path));
+            }
             digest.update(path.as_os_str().as_bytes());
             digest.update([0]);
             digest.update(before.mode().to_le_bytes());
             digest.update(contents);
         }
-        Ok(format!("{:x}", digest.finalize()))
+        let paths = self.starting.cloned().unwrap_or_else(|| {
+            marks.sort_unstable();
+            StartingPaths(marks.into())
+        });
+        Ok(Basis {
+            revision: format!("{:x}", digest.finalize()),
+            paths,
+        })
     }
 }
 
-pub(crate) fn revision(copy: &ProjectCopy, until: Instant, starting: bool) -> std::result::Result<String, Unverified> {
+pub(crate) fn start(copy: &ProjectCopy, until: Instant) -> std::result::Result<Basis, Unverified> {
+    check(copy, until, None)
+}
+
+pub(crate) fn revision(
+    copy: &ProjectCopy,
+    until: Instant,
+    starting: &StartingPaths,
+) -> std::result::Result<String, Unverified> {
+    check(copy, until, Some(starting)).map(|basis| basis.revision)
+}
+
+fn check(
+    copy: &ProjectCopy,
+    until: Instant,
+    starting: Option<&StartingPaths>,
+) -> std::result::Result<Basis, Unverified> {
     let until = until.min(Instant::now() + CHECK_TIME);
     checked_revision(copy, until, starting).map_err(|_| {
         if Instant::now() >= until {
@@ -197,7 +264,7 @@ pub(crate) fn revision(copy: &ProjectCopy, until: Instant, starting: bool) -> st
     })
 }
 
-fn checked_revision(copy: &ProjectCopy, until: Instant, starting: bool) -> Result<String> {
+fn checked_revision(copy: &ProjectCopy, until: Instant, starting: Option<&StartingPaths>) -> Result<Basis> {
     verify_launch(copy)?;
     for giver in &copy.from {
         verify(giver)?;
@@ -209,16 +276,18 @@ fn checked_revision(copy: &ProjectCopy, until: Instant, starting: bool) -> Resul
         visited: Visited::default(),
         bytes: MAX_BYTES,
         entries: BTreeMap::new(),
-        git: copy.git.as_ref().map(|_| git::Tracked::default()),
+        repository: copy.git.is_some(),
+        tracked: git::Tracked::default(),
+        starting,
     };
     files.check()?;
     let mut digest = Sha256::new();
     let git = copy.git.as_ref();
     let index = |tracked: Option<&mut git::Tracked>| {
-        git.map(|info| git::version(Path::new(&copy.working.path), info, starting, tracked, until))
+        git.map(|info| git::version(Path::new(&copy.working.path), info, starting.is_none(), tracked, until))
             .transpose()
     };
-    let initial = index(files.git.as_mut())?;
+    let initial = index(Some(&mut files.tracked))?;
     if let Some(state) = initial {
         digest.update([1]);
         digest.update(state);

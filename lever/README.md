@@ -4247,13 +4247,14 @@ group before ordering copies. Try again when places open. An ordinary
 assignment can still [wait for its place](#waiting-for-a-project-place).
 
 Lever checks all the prepared copies before giving out a single brief.
-It compares the paths, file modes and bytes, including untracked files
-that were copied. For Git it also checks the source revision, branch tip,
-starting reference and staged files. The copies have distinct identities
-and can have different branch names. Each file check has 20 seconds per
-version, separate from the [copy deadline](#what-refuses-a-copy). If any
-version cannot start, a check times out or the checks disagree, no
-assignment starts and Lever releases the unused copies. For a large project,
+It compares the paths, file modes and bytes of every copied file, including
+untracked files and any ignored settings the harness needs. For Git it also
+checks the source revision, branch tip, starting reference and staged files.
+The copies have distinct identities and can have different branch names.
+Each file check has 20 seconds per version, separate from the
+[copy deadline](#what-refuses-a-copy). If any version cannot start,
+a check times out or the checks disagree, no assignment starts and
+Lever releases the unused copies. For a large project,
 try leaving generated folders out of every copy with `exclude`.
 Ordinary copy exclusions and access rules still hold. A copy keeps edits
 apart. A child with Full access can still reach the original.
@@ -4261,10 +4262,13 @@ apart. A child with Full access can still reach the original.
 The receipt and task rows keep `copy.alternative` with the project,
 source and working folder identities, the common `basis`, observation time
 and, for Git when available, `source_revision` and `start_revision`. Lever
-keeps the observation of the source with each assignment. To revise one
-version, send a message in that child or continue it in a new assignment
-without `workspace`. Its starting point stays fixed. A different starting
-commit needs a fresh copy.
+keeps the observation of the source with each assignment. It saves a
+fingerprint of each starting path, including directories, with the group
+in its own database.
+
+To revise one version, send a message in that child or continue it in a
+new assignment without `workspace`. Its starting point stays fixed. A
+different starting commit needs a fresh copy.
 
 ##### Where a delegate works
 
@@ -7391,17 +7395,22 @@ point and assigned outcome. `child.turn` identifies the assigned turn.
 what its harness reported, what else changed, the scope of the comparison
 and the number of paths left out. Open the thread for the full evidence.
 The file lists describe the turn. The `revision` identifies the working
-files at comparison time, including later edits. In a Git copy, Lever
-skips untracked output ignored by `.gitignore` or `.git/info/exclude`.
-Rebuilding that output leaves a choice current. Paths in the index, the
-current commit or the starting snapshot still count, even under an ignored
-folder. Lever checks the ignore rules themselves too.
+files at comparison time, including later edits. Lever skips new output
+ignored by `.gitignore`. In ordinary folders it also skips generated output
+such as `target` and `node_modules`. In Git copies it honors
+`.git/info/exclude` and always checks paths in the index, current commit
+or starting snapshot. In both kinds of copy, every path present at the
+start still counts, even if a later rule ignores a whole folder. Lever
+checks the ignore rules themselves too. Rebuilding ignored output leaves
+a choice current.
 
 Only successful work in a verified, idle copy can be chosen. If an
 assignment stops while waiting for another thread, its finished turn
 doesn’t make it successful. Ask for a revision in the same child. A
 successful later revision can be chosen and the assignment keeps its
-original outcome.
+original outcome. If the assignment was interrupted, choosing that
+revision leaves the group on hold. Resolve the group before removing
+the interrupted copy.
 
 A `blocked` row explains what needs attention. Comparing and saving each
 allow 20 seconds per version. Check the folder for new

@@ -145,7 +145,13 @@ impl Store {
         Ok(())
     }
 
-    fn uses_copy(&self, copy: &ProjectCopy, users: &[String], group: Option<&str>) -> Result<Option<String>> {
+    fn uses_copy(
+        &self,
+        copy: &ProjectCopy,
+        users: &[String],
+        group: Option<&str>,
+        revised_task: Option<&str>,
+    ) -> Result<Option<String>> {
         let reason: Option<i64> = self.conn.query_row(
             "WITH users AS (SELECT value AS id FROM json_each(?1))
              SELECT CASE
@@ -156,7 +162,7 @@ impl Store {
                WHEN EXISTS(SELECT 1 FROM acts WHERE state='background' AND thread_id IN users)
                  OR EXISTS(SELECT 1 FROM subagent_acts WHERE state='background' AND thread_id IN users) THEN 3
                WHEN EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                  WHERE (t.ended_at IS NULL OR t.state='interrupted' AND g.delivery='held')
+                  WHERE (t.ended_at IS NULL OR t.state='interrupted' AND g.delivery='held' AND t.id IS NOT ?5)
                     AND (t.child_thread IN users OR t.copy->>'$.copy_id'=?2 OR g.parent_thread IN users
                       OR t.cwd=?3 OR (t.cwd>?3||'/' AND t.cwd<?3||'0') OR g.id=?4 AND t.state='starting'))
                  OR EXISTS(SELECT 1 FROM task_groups WHERE parent_thread IN users AND delivery IN ('collecting','held','ready'))
@@ -167,7 +173,7 @@ impl Store {
                WHEN EXISTS(SELECT 1 FROM waits WHERE thread_id IN users) THEN 5
                WHEN EXISTS(SELECT 1 FROM queued WHERE thread_id IN users AND state IN ('queued','steering','confirming')) THEN 6
              END",
-            params![encode(&users)?,copy.id,copy.working.path,group], |row| row.get(0)
+            params![encode(&users)?,copy.id,copy.working.path,group,revised_task], |row| row.get(0)
         )?;
         Ok(reason.map(|reason| {
             match reason {
@@ -183,6 +189,18 @@ impl Store {
     }
 
     pub(crate) fn removal_plan(&self, target: ReviewCopies, caller: Option<&str>) -> Result<Plan> {
+        self.review_plan(target, caller, None)
+    }
+
+    pub(crate) fn version_plan(&self, parent: &str, task: &str, revised: bool) -> Result<Plan> {
+        self.review_plan(
+            ReviewCopies::Task { task: task.into() },
+            Some(parent),
+            revised.then_some(task),
+        )
+    }
+
+    fn review_plan(&self, target: ReviewCopies, caller: Option<&str>, revised_task: Option<&str>) -> Result<Plan> {
         let (copies, before) = self.copies_to_review(&target)?;
         let mut parents = BTreeSet::new();
         let mut rows = Vec::new();
@@ -223,6 +241,7 @@ impl Store {
                         ReviewCopies::Group { group } => Some(group),
                         _ => None,
                     },
+                    revised_task,
                 )?,
                 Some(CopySetup::Removed) => return Err(invalid(COPY_REMOVED)),
                 Some(CopySetup::Removing(_)) => Some(REMOVING.into()),

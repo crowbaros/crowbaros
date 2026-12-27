@@ -2949,11 +2949,15 @@ from what [Lever supports today](../lever/README.md#delegate).
   refuse it before ordering copies. Recheck room at admission. Compare the
   prepared working trees and Git state in the folder worker before saving
   any assignment. Require the same observed starting files, project, source
-  and exclusions. Keep the source observation and the identities of each
-  copy and its starting point with its task, including after a revision.
+  and exclusions. Save the starting path fingerprints once with the group.
+  A later ignore rule cannot hide a copied file, including settings left
+  out of Git. Keep the source observation and the identities of each copy
+  and its starting point with its task, including after a revision.
   Visits change no ownership or permissions. The [comparison](../lever/README.md#versions)
-  keeps assigned outcomes separate from later work. It stops at a promoted
-  child. Verify ownership, outcomes and working files again before saving a
+  keeps assigned outcomes separate from later work. A successful revision
+  of interrupted work can be chosen while the group remains on hold. The
+  hold still prevents removal. Comparison stops at a promoted child.
+  Verify ownership, outcomes and working files again before saving a
   choice. Save the entire selection together, naming the exact turn and
   revision of each version. An older event cannot reverse the decision.
   Selecting grants no authority to integrate or discard. Use the existing

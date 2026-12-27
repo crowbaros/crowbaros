@@ -6,7 +6,7 @@ use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint};
 use crate::store::{
     CheckedFolder, ChosenCopy, CopyAdmission, CopyRoot, DelegateGroup, DelegatePlan, DiscussionScope, NewTaskMessage,
-    PostResult, TakenCopy, TaskEvidence,
+    PostResult, TakenAlternative, TakenCopy, TaskEvidence,
 };
 use crowbar_protocol::lever::{
     CopyFolder, CreateProjectCopy, DelegateAccess, DelegateOutcome, LaunchCopy, LaunchWorkspace, ProjectCopies,
@@ -175,7 +175,7 @@ fn no_alternative_begins_if_one_copy_has_a_different_basis_or_shares_a_folder() 
     let drafts = ["c-a", "c-b", "c-c"].map(|id| copies.made(id, "top"));
     let version = |index: usize, draft: &ProjectCopy, basis: &str| {
         let mut copy = taken(draft, "", 7);
-        copy.alternative = Some(Box::new(crowbar_protocol::lever::Alternative {
+        let details = crowbar_protocol::lever::Alternative {
             project: draft.project.clone(),
             source_identity: draft.source.identity.clone(),
             working_identity: draft.working.identity.clone(),
@@ -185,6 +185,10 @@ fn no_alternative_begins_if_one_copy_has_a_different_basis_or_shares_a_folder() 
             start_revision: None,
             decision: 0,
             chosen: None,
+        };
+        copy.alternative = Some(Box::new(TakenAlternative {
+            details,
+            paths: Default::default(),
         }));
         plan(&format!("child-{index}"), None, Some(copy))
     };
@@ -199,8 +203,30 @@ fn no_alternative_begins_if_one_copy_has_a_different_basis_or_shares_a_folder() 
         assert_eq!(copies.count("threads WHERE id LIKE 'child-%'"), 0);
     }
     let plans = [0, 1, 2].map(|i| version(i, &drafts[i], "original"));
+    let store = &copies.tree.store;
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER full BEFORE INSERT ON task_version_paths BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(copies.begin(&request, &folder(), &plans).is_err());
+    assert_eq!(copies.count("task_groups"), 0);
+    assert_eq!(copies.count("tasks"), 0);
+    store.conn.execute_batch("DROP TRIGGER full").unwrap();
     let tasks = copies.begin(&request, &folder(), &plans).unwrap();
     assert_eq!(tasks.len(), 3);
+    assert_eq!(copies.count("task_version_paths"), 1);
+    let group = &tasks[0].group;
+    assert!(
+        store
+            .version_paths("top", group, "original")
+            .unwrap()
+            .bytes()
+            .is_empty()
+    );
+    assert!(store.version_paths("other", group, "original").is_err());
+    assert!(store.version_paths("top", group, "different").is_err());
     for (task, draft) in tasks.iter().zip(&drafts) {
         let alternative = task.alternative().unwrap();
         assert_eq!(alternative.basis, "original");

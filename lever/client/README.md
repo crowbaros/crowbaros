@@ -586,8 +586,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Use the IDs in the receipt or `crowbar-agent tasks t-book`. Compare the
   answers, files and outcomes. Open one thread to read the full evidence
   or ask for another pass. Compare again after it finishes. Lever allows
-  20 seconds per version to check the files. In Git copies, rebuilding
-  ignored, untracked output leaves your choice current.
+  20 seconds per version to check the files. Rebuilding ignored output
+  leaves your choice current. This includes new `target` and
+  `node_modules` folders in ordinary copies. A later ignore rule can’t
+  hide changes to files present at the start. If work was interrupted,
+  you can choose a successful later pass in that child while the group
+  stays on hold.
 
   ```sh
   crowbar-agent versions t-book g-endings

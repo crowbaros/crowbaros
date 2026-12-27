@@ -654,7 +654,7 @@ fn check_task_copy(
     )?;
     Ok(CheckedTaskCopy {
         basis: compare_by
-            .map(|until| version::revision(copy, until, true))
+            .map(|until| version::start(copy, until))
             .transpose()
             .map_err(version::Unverified::message)?,
         folders,
@@ -760,7 +760,7 @@ pub(in super::super) struct ProjectResult {
 }
 
 pub(in super::super) struct CheckedTaskCopy {
-    pub(in super::super) basis: Option<String>,
+    pub(in super::super) basis: Option<version::Basis>,
     pub(in super::super) folders: Vec<Folder>,
     pub(in super::super) matches: Vec<bool>,
 }

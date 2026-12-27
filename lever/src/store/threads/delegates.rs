@@ -6,6 +6,7 @@ use super::{
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
+use crate::project::copies::version::StartingPaths;
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
@@ -299,6 +300,24 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(|e| format!("could not check the child's starting files: {e}"))
+    }
+
+    pub(crate) fn version_paths(&self, parent: &str, group: &str, basis: &str) -> Result<StartingPaths, String> {
+        self.conn
+            .query_row(
+                "SELECT p.paths,p.fingerprint FROM task_version_paths p JOIN task_groups g ON g.id=p.group_id
+                 WHERE p.group_id=?1 AND g.parent_thread=?2",
+                params![group, parent],
+                |row| {
+                    Ok(StartingPaths::read(
+                        row.get_ref(0)?.as_blob()?,
+                        basis,
+                        row.get_ref(1)?.as_blob()?,
+                    ))
+                },
+            )
+            .map_err(|e| format!("could not read the starting paths: {e}"))?
+            .ok_or_else(|| "the starting paths do not match this group".into())
     }
 
     pub(crate) fn version_turn(&self, child: &str) -> Result<VersionTurn, String> {
@@ -915,6 +934,23 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
+            if request.alternatives {
+                let version = plans
+                    .first()
+                    .and_then(DelegatePlan::copy)
+                    .and_then(|copy| copy.alternative.as_ref())
+                    .ok_or("the group has no starting files")?;
+                self.conn
+                    .execute(
+                        "INSERT INTO task_version_paths (group_id,paths,fingerprint) VALUES (?1,?2,?3)",
+                        params![
+                            group,
+                            version.paths.bytes(),
+                            version.paths.fingerprint(&version.details.basis)
+                        ],
+                    )
+                    .map_err(|e| format!("could not save the starting paths: {e}"))?;
+            }
             if request.messages {
                 self.conn
                     .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])

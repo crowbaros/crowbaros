@@ -2,8 +2,8 @@ use crate::project::copies::{removal::Plan, version};
 use crate::service::record::Recorded;
 use crate::service::wire::unix_now;
 use crowbar_protocol::lever::{
-    ChosenVersion, MAX_ACTIVE_DELEGATES, ProjectCopy, ProjectVersion, ReviewCopies, TaskState, TaskSummary,
-    VersionReview, VersionsRequest,
+    ChosenVersion, MAX_ACTIVE_DELEGATES, ProjectCopy, ProjectVersion, TaskState, TaskSummary, TurnState, VersionReview,
+    VersionsRequest,
 };
 use sha2::{Digest, Sha256};
 use std::time::Instant;
@@ -17,6 +17,7 @@ const CHECK_FAILED: &str = "Lever couldn’t read the record of these versions. 
 pub(super) struct Review {
     versions: Vec<ProjectVersion>,
     copies: Vec<Option<ProjectCopy>>,
+    paths: version::StartingPaths,
 }
 
 pub(super) struct Comparison {
@@ -64,8 +65,22 @@ fn owned_copy(
     if !record.delegate_available(parent, &child.thread) {
         return Err("This thread is archived or being deleted.");
     }
-    let target = ReviewCopies::Task { task: row.task.clone() };
-    let mut plan = record.removal_plan(target, Some(parent)).map_err(|_| NO_COPY)?;
+    let latest = record.version_turn(&child.thread).map_err(|_| CHECK_FAILED)?;
+    if latest.turn < child.turn {
+        return Err(CHECK_FAILED);
+    }
+    let unsuccessful_revision = latest.turn > child.turn
+        && record
+            .task_for_child(&child.thread)
+            .map_err(|_| CHECK_FAILED)?
+            .is_some_and(|(_, task)| {
+                task.child.is_some_and(|assigned| assigned.turn == latest.turn) && task.state != TaskState::Done
+            });
+    let revised = row.assigned == TaskState::Interrupted
+        && latest.turn > child.turn
+        && latest.outcome == TurnState::Done
+        && !unsuccessful_revision;
+    let mut plan = record.version_plan(parent, &row.task, revised).map_err(|_| NO_COPY)?;
     check_users(&mut plan);
     let owner = plan.review.copies.pop().ok_or(NO_COPY)?;
     let copy = owner.copy;
@@ -79,18 +94,11 @@ fn owned_copy(
     {
         return Err(NO_COPY);
     }
-    let latest = record.version_turn(&child.thread).map_err(|_| CHECK_FAILED)?;
-    if latest.turn < child.turn {
-        return Err(CHECK_FAILED);
-    }
-    let unsuccessful_revision = latest.turn > child.turn
-        && record
-            .task_for_child(&child.thread)
-            .map_err(|_| CHECK_FAILED)?
-            .is_some_and(|(_, task)| {
-                task.child.is_some_and(|assigned| assigned.turn == latest.turn) && task.state != TaskState::Done
-            });
+    let needs_revision = row.assigned == TaskState::Interrupted && !revised && latest.outcome != TurnState::Working;
     row.latest = Some(latest);
+    if needs_revision {
+        return Err("The assignment was interrupted. Ask for another pass in the child thread before choosing it.");
+    }
     if owner.blocked.is_some() || row.assigned.is_active() {
         return Err("This copy is in use. Finish or stop the work before choosing it.");
     }
@@ -143,7 +151,14 @@ impl Review {
         }) {
             return Err(CHECK_FAILED);
         }
-        Ok(Self { versions, copies })
+        let paths = record
+            .version_paths(&request.thread, &request.group, &first.basis)
+            .map_err(|_| CHECK_FAILED)?;
+        Ok(Self {
+            versions,
+            copies,
+            paths,
+        })
     }
 
     pub(super) fn inspect(self, request: VersionsRequest) -> Comparison {
@@ -152,7 +167,7 @@ impl Review {
             .iter()
             .map(|copy| {
                 copy.as_ref()
-                    .map(|copy| version::revision(copy, Instant::now() + version::CHECK_TIME, false))
+                    .map(|copy| version::revision(copy, Instant::now() + version::CHECK_TIME, &self.paths))
                     .transpose()
             })
             .collect();
