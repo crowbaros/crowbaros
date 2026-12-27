@@ -43,7 +43,18 @@ fn goal_ordering_list_keeps_the_continuing_prompt_working_until_its_own_stop() {
         assert_eq!(row["state"], "working");
         assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
         assert_eq!(task_cancellations(&book.harness), ["book"]);
-        finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+        book.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 3,
+            outcome: TurnOutcome::Stopped,
+        });
+        let effects = book.svc.on_harness_readable(&mut book.log);
+        assert!(
+            effects
+                .broadcasts
+                .iter()
+                .any(|b| b.message["event"] == "stopped" && b.message["turn"] == 3)
+        );
         let row = &book.rows()[0];
         assert_eq!(row["state"], "stopped", "{row}");
         assert_eq!(row["working"], false);
@@ -78,7 +89,7 @@ fn goal_ordering_resume_and_live_steps_follow_the_prompt_after_the_report_ends()
         finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
         let after = book.call(json!({"op":"resume","thread":thread}));
         assert_eq!(after["working"], false, "{after}");
-        assert_eq!(after["turns"][2]["answer"], "Compare.ok-3");
+        assert_eq!(after["turns"][2]["answer"], "Compare.\n\nok-3");
     }
 }
 
