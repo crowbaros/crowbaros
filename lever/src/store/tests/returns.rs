@@ -127,6 +127,12 @@ fn begins_unsigned(store: &Store) -> u64 {
     ended(store, store.create_turn("parent", "Answer", None, 16).unwrap())
 }
 
+fn begins_verified_report(store: &Store) -> u64 {
+    let turn = begins(store, Some(TurnOrigin::Harness));
+    store.bind_turn_reference("parent", turn, "background-report").unwrap();
+    turn
+}
+
 fn ended(store: &Store, turn: u64) -> u64 {
     store.finish_turn("parent", turn, &TurnState::Done, None, 17).unwrap();
     turn
@@ -154,7 +160,7 @@ fn in_parent(name: &str, check: impl FnOnce(&Store)) {
 
 #[test]
 fn only_results_descended_from_a_report_keep_its_chosen_limit_until_the_person_writes() {
-    for source in [None, Some(TurnOrigin::Harness)] {
+    for source in ["person", "scheduled", "report"] {
         for chosen in [false, true] {
             for newer in [false, true] {
                 in_parent("report-limits", |store| {
@@ -172,7 +178,11 @@ fn only_results_descended_from_a_report_keep_its_chosen_limit_until_the_person_w
                             .unwrap();
                         end(store, child, &TurnState::Done).unwrap()
                     };
-                    let first = begins(store, source.clone());
+                    let first = match source {
+                        "person" => begins(store, None),
+                        "scheduled" => begins(store, Some(TurnOrigin::Harness)),
+                        _ => begins_verified_report(store),
+                    };
                     let ready = assign(first, "first", chosen);
                     if newer {
                         begins(store, None);
@@ -180,7 +190,7 @@ fn only_results_descended_from_a_report_keep_its_chosen_limit_until_the_person_w
                     let returned = report(store, &ready);
                     let again = report(store, &assign(returned, "next", false));
                     let other = report(store, &assign(1, "unrelated", true));
-                    let limited = source.is_some() && chosen && !newer;
+                    let limited = source == "report" && chosen && !newer;
                     for turn in [first, returned, again, other, begins(store, None)] {
                         let limits = store.report_limits("parent", turn).unwrap();
                         let applies = limited && (turn == returned || turn == again);
@@ -204,7 +214,7 @@ fn the_chosen_limit_covers_each_return_from_the_report_even_after_an_early_read_
             in_parent("report-siblings", |store| {
                 let target = r#"{"instance":"work","model":"example","effort":"high","access":"files-only"}"#;
                 store.set_turn_delegate("parent", 1, target).unwrap();
-                let source = begins(store, Some(TurnOrigin::Harness));
+                let source = begins_verified_report(store);
                 let mut first = task();
                 first.turn = source;
                 first.report = if delivery == "read" {
@@ -273,7 +283,7 @@ fn each_report_keeps_the_persons_choice_independently_of_what_one_assignment_got
                     serde_json::json!({"instance":"work","model":"example","effort":"high","access":chosen.id()});
                 store.set_turn_delegate("parent", 1, &target.to_string()).unwrap();
                 let mut request = task();
-                request.turn = begins(store, Some(TurnOrigin::Harness));
+                request.turn = begins_verified_report(store);
                 let plan = if actual.limited() {
                     super::limits::limited("child", actual)
                 } else {
@@ -310,7 +320,7 @@ fn a_result_read_during_a_different_groups_return_carries_its_report_limit_too()
         store.set_turn_delegate("parent", 1, target).unwrap();
         give(store, "earlier");
         let mut request = task();
-        request.turn = begins(store, Some(TurnOrigin::Harness));
+        request.turn = begins_verified_report(store);
         let task = super::limits::launch(store, &request, "later");
         let parent_turn = report(store, &end(store, "earlier", &TurnState::Done).unwrap());
         assert!(store.report_limits("parent", parent_turn).unwrap().is_empty());
