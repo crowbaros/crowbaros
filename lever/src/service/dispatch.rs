@@ -531,6 +531,15 @@ impl Service {
             ClientRequest::SetDefaultMode { mode } => self.handle_set_default_mode(&mode, log),
             ClientRequest::Watch => self.handle_watch(),
             ClientRequest::Status => self.handle_status(is_person),
+            ClientRequest::RemoteStatus => {
+                if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
+                    return error_outcome(ErrorCode::Unauthorized, "Only the person can read pending requests.");
+                }
+                wire::RequestOutcome {
+                    reply: Some(crowbar_protocol::lever::Reply::RemoteStatus(self.remote_status()).into()),
+                    ..wire::RequestOutcome::default()
+                }
+            }
             ClientRequest::List { watch, archived } => self.handle_list(watch, archived, !is_person && !from_thread),
             ClientRequest::FinishThread {
                 thread,
@@ -945,6 +954,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
         op if capability_operation(op) => is_person,
         "agent-home"
+        | "remote-status"
         | "fleet"
         | "delegate"
         | "set-project-delegation"

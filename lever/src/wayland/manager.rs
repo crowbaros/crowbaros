@@ -565,10 +565,12 @@ impl FulcrumWaylandManager {
         self.conn.is_some()
     }
 
+    pub(crate) fn asking_threads(&self) -> impl Iterator<Item = &str> {
+        self.conn.iter().flat_map(|conn| conn.thread_asks.lines())
+    }
+
     pub(crate) fn waiting_on_person(&self, thread: &str) -> bool {
-        self.conn
-            .as_ref()
-            .is_some_and(|conn| conn.thread_asks.lines().any(|id| id == thread))
+        self.asking_threads().any(|id| id == thread)
     }
 
     pub(crate) fn check_allowances(
