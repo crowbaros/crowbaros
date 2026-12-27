@@ -309,7 +309,6 @@ pub(crate) fn update(
     if stamp(&root, index)? != Some(original_index) {
         return Err(invalid("The copy’s index changed during preparation."));
     }
-    transfer_objects(&stage.directory, &root, &progress)?;
     install_files(&mut journal, &stage.directory, &from, &to, &checked, &progress)?;
     let mut installed = Progress::new(request, None, cancel, deadline);
     if let Some(rules) = git.exclude()? {
@@ -320,6 +319,7 @@ pub(crate) fn update(
     let copies = state.join("copies");
     let rules = settings::found(&original, &source, &copies, &mut progress)?;
     settings::confirm(&rules, &original, &source, &copies, &root, &mut progress)?;
+    transfer_objects(&stage.directory, &root, &progress)?;
     shallow(&root, &stage.directory, &mut journal)?;
     journal.replace(index, Some(original_index), Some((&stage.directory, index)))?;
     references(&git, saved, head)?;

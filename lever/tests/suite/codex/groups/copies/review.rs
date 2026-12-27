@@ -155,7 +155,7 @@ fn the_same_reviewer_keeps_its_build_and_both_diffs_while_an_independent_review_
     let (n, retry) = reviews.send("repeat", &[again(&first, &fix, "Run here: cat text")]);
     assert_eq!(retry["tasks"][0]["child"], child, "{retry}");
     assert_eq!(report(&mut reviews.peer, &reviews.parent, n)[0]["answer"], "corrected");
-    assert_eq!(git(copy, &["rev-parse", "lever-previous"]), reviews.first);
+    assert_eq!(git(copy, &["rev-parse", "--verify", "lever-previous"]), reviews.first);
     fs::write(reviews.book.join("skip"), "excluded").unwrap();
     let third = commit(&reviews.book, "another fix");
     let (n, receipt) = reviews.send("another", &[again(&first, &third, "Run here: cat text")]);
@@ -163,8 +163,8 @@ fn the_same_reviewer_keeps_its_build_and_both_diffs_while_an_independent_review_
     let results = report(&mut reviews.peer, &reviews.parent, n);
     assert_eq!(results[0]["answer"], "later local edit");
     assert!(!copy.join("skip").exists());
-    assert_eq!(git(copy, &["rev-parse", "lever-previous"]), fix);
-    assert_eq!(git(copy, &["rev-parse", "lever-base"]), reviews.base);
+    assert_eq!(git(copy, &["rev-parse", "--verify", "lever-previous"]), fix);
+    assert_eq!(git(copy, &["rev-parse", "--verify", "lever-base"]), reviews.base);
     assert_eq!(
         git(copy, &["diff", "--name-only", "lever-previous", "lever-start", "--"]),
         "text"

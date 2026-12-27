@@ -655,7 +655,7 @@ fn commit_fix(project: &std::path::Path) -> String {
         .to_string()
 }
 
-fn pending_review() -> (Working, PathBuf) {
+fn pending_review() -> (Working, PathBuf, usize) {
     let mut working = working(project(FULL));
     let base = repository(&working.pair.project);
     let parent = working.parent.clone();
@@ -670,6 +670,7 @@ fn pending_review() -> (Working, PathBuf) {
     let mut task = copying(&json!({"start":{"revision":fix}}));
     task["continue_child"] = json!(child);
     fs::write(pair.project.join(INDEX_LOCK), "").unwrap();
+    let idle = pair.service.wait_poll_fds().len();
     pair.begins(request("again", &[task, copying(&json!({}))]));
     assert!(
         pair.until("the review is installed", |_| path
@@ -680,21 +681,21 @@ fn pending_review() -> (Working, PathBuf) {
     assert!(pair.wakes(2).is_empty());
     assert_eq!(fs::read(path.join("text")).unwrap(), b"fixed");
     assert_eq!(pair.count("tasks"), 1);
-    (working, path)
+    (working, path, idle)
 }
 
 #[test]
 fn an_unsettled_review_refuses_a_recheck_and_an_ordinary_message() {
-    let (mut working, path) = pending_review();
+    let (mut working, path, idle) = pending_review();
     let check = recheck(&mut working);
     assert_eq!(check["reply"], "error", "{check}");
     let send = json!({"op":"send","thread":working.child,"text":"Go on."});
     let reply = person(&mut working.pair, &send);
     assert_eq!(reply["reply"], "error", "{reply}");
     working.pair.service.on_peer_gone(TOOL);
-    working
-        .pair
-        .until("the update rolls back", |_| !path.join(INDEX_LOCK).exists());
+    working.pair.until("the update rolls back", |pair| {
+        pair.service.wait_poll_fds().len() <= idle && !path.join(INDEX_LOCK).exists()
+    });
     assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
     fs::remove_file(working.pair.project.join(INDEX_LOCK)).unwrap();
     let allowed = recheck(&mut working);
@@ -703,7 +704,7 @@ fn an_unsettled_review_refuses_a_recheck_and_an_ordinary_message() {
 
 #[test]
 fn shutdown_waits_for_an_unsettled_review_to_roll_back() {
-    let (working, path) = pending_review();
+    let (working, path, _) = pending_review();
     let mut pair = working.pair;
     pair.service.shutdown(&mut pair.log).unwrap();
     assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
@@ -767,10 +768,12 @@ fn a_review_update_that_cannot_be_recorded_leaves_the_copy_and_the_child_at_thei
         .db
         .execute_batch("CREATE TRIGGER full BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT,'full'); END")
         .unwrap();
+    let idle = working.pair.service.wait_poll_fds().len();
     let reply = working.calls_tool(&parent, "delegate", request("again", std::slice::from_ref(&task)));
     assert_eq!(reply["ok"], false, "{reply}");
-    working.pair.until("the original copy is back", |_| {
-        fs::read(path.join("text")).is_ok_and(|data| data == b"original")
+    working.pair.until("the original copy is back", |pair| {
+        pair.service.wait_poll_fds().len() <= idle
+            && fs::read(path.join("text")).is_ok_and(|data| data == b"original")
             && !path.join(".git/refs/lever-previous").exists()
     });
     assert_eq!(working.text(sql, &id), initial);
