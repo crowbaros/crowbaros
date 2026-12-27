@@ -140,19 +140,38 @@ fn task_workspace_regression_the_worker_cannot_focus_a_window_moved_after_select
 #[test]
 fn task_workspace_regression_a_fresh_call_can_recover_its_thread_socket_after_reconnecting() {
     let dir = TempDir::new();
-    let (mut desk, _, task) = assigned(&dir.0, false);
-    let turn = begin(
-        &mut desk,
-        &dir.0,
-        json!([
-            {"name":"desktop_context","arguments":{}}, arrange(&task, "bring_here")
-        ]),
-    );
+    let (mut desk, child, task) = assigned(&dir.0, false);
+    let calls = json!([{"name":"desktop_context","arguments":{}}, arrange(&task, "bring_here")]);
+    let turn = begin(&mut desk, &dir.0, calls.clone());
     disconnect(&desk);
     fs::write(dir.0.join("placed"), "").unwrap();
-    let result = tool_results(&mut desk.peer, &desk.parent, turn);
+    let stale = tool_results(&mut desk.peer, &desk.parent, turn);
     assert!(desk.fulcrum.state.lock().unwrap().manager_connections >= 2);
+    assert_eq!(stale["replies"][0]["windows"][0]["thread"], child, "{stale}");
+    assert!(
+        stale["replies"][1]["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("live main session")),
+        "{stale}"
+    );
+    assert!(!dir.0.join("arranged").exists());
+
+    fs::remove_file(dir.0.join("placed")).unwrap();
+    fs::remove_file(dir.0.join("bridge-up")).unwrap();
+    let next = begin(&mut desk, &dir.0, calls);
+    let missing = desk.fulcrum.thread_socket_path(&desk.parent);
+    fs::remove_file(&missing).unwrap();
+    fs::write(dir.0.join("placed"), "").unwrap();
+    let result = tool_results(&mut desk.peer, &desk.parent, next);
+    assert_eq!(result["replies"][0]["windows"][0]["thread"], child, "{result}");
     assert_eq!(result["replies"][1]["arranged"], true, "{result}");
+    let socket = desk.fulcrum.thread_socket_path(&desk.parent);
+    assert_ne!(socket, missing);
+    let action: Value = serde_json::from_str(&fs::read_to_string(dir.0.join("arranged")).unwrap()).unwrap();
+    assert_eq!(
+        action,
+        json!([desk.parent, socket, ["windows","move"], {"window":"0x2","workspace":1,"expected":{"thread":child,"workspace":1}}])
+    );
 }
 
 fn review(change: &str) {
