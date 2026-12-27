@@ -2774,6 +2774,57 @@ fn a_stop_before_a_message_is_taken_drops_the_run_until_its_result() {
 }
 
 #[test]
+fn a_message_sent_while_claude_streams_a_run_gets_only_its_own_reply() {
+    use crate::harness::HarnessEvent::{PromptFinished, TextChunk, ThoughtChunk};
+    use crate::harness::TurnOutcome;
+    let delta =
+        |delta: serde_json::Value| json!({"type":"stream_event","event":{"type":"content_block_delta","delta":delta}});
+    let answer = |thought: &str, text: &str| {
+        json!({"type":"assistant","message":{"role":"assistant","content":[
+            {"type":"thinking","thinking":thought},{"type":"text","text":text}
+        ]}})
+    };
+    for (final_frame, separate_result) in [(true, true), (false, true), (false, false)] {
+        let mut harness = idle_claude();
+        heard(&mut harness, init());
+        let thinking = delta(json!({"type":"thinking_delta","thinking":"Checking."}));
+        let working = delta(json!({"type":"text_delta","text":"Working."}));
+        assert!(matches!(heard(&mut harness, thinking).as_slice(), [ThoughtChunk { text, .. }] if text == "Checking."));
+        assert!(matches!(heard(&mut harness, working).as_slice(), [TextChunk { text, .. }] if text == "Working."));
+
+        let uuid = send(&mut harness, 2);
+        if final_frame {
+            let copy = heard(&mut harness, answer("Checking.", "Working."));
+            assert!(copy.is_empty(), "{copy:?}");
+        }
+        if separate_result {
+            assert!(heard(&mut harness, reported("success")).is_empty());
+        }
+        heard(&mut harness, lifecycle(&uuid, "started"));
+        let result = if separate_result {
+            heard(&mut harness, init());
+            json!({"type":"result","subtype":"success"})
+        } else {
+            reported("success")
+        };
+        let reply = heard(&mut harness, answer("Checked.", "They pass."));
+        assert!(
+            matches!(reply.as_slice(), [ThoughtChunk { text: thought, .. }, TextChunk { text, .. }]
+                if thought == "Checked." && text == "They pass."),
+            "{reply:?}"
+        );
+        assert!(matches!(
+            heard(&mut harness, result).as_slice(),
+            [PromptFinished {
+                turn: 2,
+                outcome: TurnOutcome::Done,
+                ..
+            }]
+        ));
+    }
+}
+
+#[test]
 fn a_message_waiting_on_a_run_is_not_ended_by_that_runs_result() {
     use crate::harness::HarnessEvent;
     for result in [reported("success"), json!({"type":"result","subtype":"success"})] {
