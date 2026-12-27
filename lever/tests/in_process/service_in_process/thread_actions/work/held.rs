@@ -114,11 +114,19 @@ fn an_interrupted_result_the_assigned_turn_read_does_not_keep_its_answer_from_th
     working.finishes(&middle, 1);
     assert_eq!(working.task_of(&middle), "done");
     assert!(working.listed_as_waiting().is_empty());
+    assert_eq!(working.holding_results(), std::slice::from_ref(&middle));
+    let row = working.row_of(&middle, &bottom);
+    assert_eq!(row["state"], "interrupted");
+    assert!(matches!(
+        row["recovery"]["state"].as_str(),
+        Some("uncertain" | "unsent" | "held")
+    ));
     working.finishes(&top, 1);
     let report = working.prompt_in(&top, 2).unwrap();
     assert!(report.contains(&format!("Answer 1 of {middle}.")), "{report}");
 
     assert_eq!(working.brings_up(&middle, &bottom)["reply"], "ok");
+    assert!(working.holding_results().is_empty());
     let later = working.prompt_in(&middle, 2).unwrap();
     assert!(
         later.starts_with("Results for turn 1.") && !later.contains("Your answer"),

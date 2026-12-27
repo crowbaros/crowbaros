@@ -15,6 +15,7 @@ pub(crate) const PAGE_SIZE: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ActivityTarget {
     Request(RequestLink),
+    Holder(String),
     Thread(String, u64),
     Finished(String, FinishedTurn),
 }
@@ -34,7 +35,7 @@ impl ActivityTarget {
     pub(crate) fn thread(&self) -> &str {
         match self {
             Self::Request(link) => &link.thread,
-            Self::Thread(id, _) | Self::Finished(id, _) => id,
+            Self::Holder(id) | Self::Thread(id, _) | Self::Finished(id, _) => id,
         }
     }
 }
@@ -77,7 +78,7 @@ impl Activity {
             self.queued.push(target());
         }
         if thread.result_on_hold {
-            self.held.push(target());
+            self.held.push(ActivityTarget::Holder(thread.thread.clone()));
         }
     }
 
@@ -121,7 +122,7 @@ impl Activity {
                 if observed.contains(id) {
                     activity.include(thread, false, &controller.stopping);
                 } else if thread.result_on_hold {
-                    activity.held.push(ActivityTarget::Thread(id.clone(), thread.turns));
+                    activity.held.push(ActivityTarget::Holder(id.clone()));
                 }
             }
         }

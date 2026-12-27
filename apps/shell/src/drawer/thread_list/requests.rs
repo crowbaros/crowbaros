@@ -35,11 +35,11 @@ impl Kind {
     const LIVE: [Self; 4] = [Self::Waiting, Self::Working, Self::Queued, Self::Stopping];
     pub(super) const ALL: [Self; 7] = [
         Self::Waiting,
-        Self::Held,
         Self::Failed,
         Self::Working,
         Self::Queued,
         Self::Stopping,
+        Self::Held,
         Self::Unread,
     ];
 
@@ -257,8 +257,9 @@ impl AgentSurface {
             _ => return,
         };
         let targets = kind.targets(activity);
-        if let [ActivityTarget::Thread(thread, _) | ActivityTarget::Finished(thread, _)] = targets
-            && state.thread() == Some(thread)
+        if let [target] = targets
+            && !matches!(target, ActivityTarget::Request(_))
+            && state.thread() == Some(target.thread())
             && !state.list_view()
         {
             return;
@@ -300,7 +301,9 @@ impl AgentSurface {
         }
         let action = match target {
             ActivityTarget::Request(link) => ThreadAction::OpenRequest(link.clone()),
-            ActivityTarget::Thread(id, _) | ActivityTarget::Finished(id, _) if !state.list_view() => {
+            ActivityTarget::Holder(id) | ActivityTarget::Thread(id, _) | ActivityTarget::Finished(id, _)
+                if !state.list_view() =>
+            {
                 if state.thread() == Some(id) {
                     self.dismiss_requests(w, cx);
                     self.return_to_thread(w, cx);
@@ -308,7 +311,9 @@ impl AgentSurface {
                 }
                 ThreadAction::VisitActivity(id.clone())
             }
-            ActivityTarget::Thread(id, _) | ActivityTarget::Finished(id, _) => ThreadAction::Open(id.clone()),
+            ActivityTarget::Holder(id) | ActivityTarget::Thread(id, _) | ActivityTarget::Finished(id, _) => {
+                ThreadAction::Open(id.clone())
+            }
         };
         self.action(action, w, cx);
     }
@@ -403,7 +408,9 @@ impl AgentSurface {
         for choice in &mut choices {
             if let Some(hint) = hints.get(choice.target.thread()) {
                 let label = match choice.target {
-                    ActivityTarget::Thread(..) | ActivityTarget::Finished(..) => &mut choice.title,
+                    ActivityTarget::Holder(_) | ActivityTarget::Thread(..) | ActivityTarget::Finished(..) => {
+                        &mut choice.title
+                    }
                     ActivityTarget::Request(_) => &mut choice.source,
                 };
                 let _ = write!(label, " #{}", hint.number);
@@ -922,7 +929,9 @@ impl AgentSurface {
                     format!("{} · Turn {}", choice.source, link.turn),
                     format!("{} · {}", link.thread, link.request),
                 ),
-                ActivityTarget::Thread(thread, _) | ActivityTarget::Finished(thread, _) => (
+                ActivityTarget::Holder(thread)
+                | ActivityTarget::Thread(thread, _)
+                | ActivityTarget::Finished(thread, _) => (
                     format!("{}:{thread}", kind.name()),
                     if available {
                         choice.source.clone()

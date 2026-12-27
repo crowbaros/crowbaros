@@ -1421,6 +1421,36 @@ fn the_list_opens_one_held_result_at_its_owner_and_forgets_it_on_release(cx: &mu
 }
 
 #[gpui::test]
+fn the_hold_chooser_follows_the_owner_across_turns_until_release(cx: &mut TestAppContext) {
+    bind(cx);
+    for release in [false, true] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let mut rows = waiting_threads(false, false);
+        for i in [1, 2] {
+            rows["threads"][i]["turns"] = json!(1);
+            rows["threads"][i]["result_on_hold"] = json!(true);
+        }
+        deliver(&view, win, rows.clone());
+        win.simulate_keystrokes("ctrl-l");
+        click_drawer_control(&view, win, "held");
+        assert!(has(win, Role::Dialog, "Threads with results on hold"));
+        rows["threads"][1]["turns"] = json!(2);
+        rows["threads"][1]["working"] = json!(true);
+        rows["threads"][1]["result_on_hold"] = json!(!release);
+        deliver(&view, win, rows);
+        click_drawer_control(&view, win, "held:child");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().list_view(), release);
+            assert_eq!(m.agent.state().thread() == Some("child"), !release);
+        });
+    }
+}
+
+#[gpui::test]
 fn activity_opens_one_matching_thread_even_outside_the_filter(cx: &mut TestAppContext) {
     bind(cx);
     for (kind, title) in [
@@ -2088,12 +2118,14 @@ fn folded_activity_counts_only_open_work_in_the_named_project(cx: &mut TestAppCo
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
         deliver(&view, win, projects());
         let mut threads = waiting_threads(false, false);
+        threads["threads"][1]["result_on_hold"] = json!(true);
         for i in [0, 1, 2] {
             threads["threads"][i][kind] = json!(true);
         }
         deliver(&view, win, threads.clone());
         win.simulate_keystrokes("ctrl-l");
         assert!(has(win, Role::Button, &format!("Open 2 {kind} threads in work/Books")));
+        assert!(has(win, Role::Status, "1 on hold"));
         assert!(has(win, Role::Button, &format!("Open 1 {kind} thread in other/Books")));
         click_drawer_control(&view, win, &format!("project-{kind}:one"));
         assert!(control_bounds(&view, win, &format!("{kind}:child")).is_some());

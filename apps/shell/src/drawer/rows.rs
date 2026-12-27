@@ -506,11 +506,12 @@ impl ThreadRow {
 
     pub(crate) fn with_child_activity(mut self, activity: Option<&ChildActivity>, updated: i64, now: i64) -> Self {
         let Some(a) = activity else { return self };
-        if self.stand == Stand::Queued && (a.waiting > 0 || a.working > 0 || a.stopping > 0) {
-            self.prepend_note("Queued");
-        }
-        if self.stand == Stand::Held && (a.waiting > 0 || a.working > 0 || a.stopping > 0) {
-            self.prepend_note(Stand::Held.label());
+        if matches!(self.stand, Stand::Queued | Stand::Held) && (a.waiting > 0 || a.working > 0 || a.stopping > 0) {
+            self.prepend_note(if self.stand == Stand::Queued {
+                "Queued"
+            } else {
+                "Result on hold"
+            });
         }
         if a.waiting > 0 {
             self.stand = Stand::Waiting;
@@ -519,6 +520,12 @@ impl ThreadRow {
         } else if a.stopping > 0 && !matches!(self.stand, Stand::Waiting | Stand::Working) {
             self.stand = Stand::Stopping;
         } else if a.held > 0 && !self.stand.active() {
+            match self.stand {
+                Stand::Failed => self.prepend_note("Last turn failed"),
+                Stand::Interrupted => self.prepend_note("Last turn interrupted"),
+                Stand::Stopped => self.prepend_note("Last turn stopped"),
+                _ => {}
+            }
             self.stand = Stand::Held;
         } else if a.failed > 0 && !self.stand.active() && self.stand != Stand::Held {
             self.stand = Stand::Failed;
@@ -1058,10 +1065,7 @@ mod tests {
             assert_eq!(view.stand == Stand::Waiting, owner.waiting);
             assert!(view.name().to_lowercase().contains("result on hold"), "{view:?}");
             let targets = Activity::all([&owner], &HashSet::new());
-            assert_eq!(
-                targets.held,
-                [ActivityTarget::Thread(owner.thread.clone(), owner.turns)]
-            );
+            assert_eq!(targets.held, [ActivityTarget::Holder(owner.thread.clone())]);
             assert_eq!(targets.has_live_work(), active);
             owner.result_on_hold = false;
             assert!(Activity::all([&owner], &HashSet::new()).held.is_empty());
@@ -1161,7 +1165,7 @@ mod tests {
         assert!(row(&mixed[0]).name().contains("Independent"));
         let mut done = child("four", "done");
         done.updated = NOW - 120;
-        let entries = [done];
+        let mut entries = [done];
         let activity = child_activity(&entries, &drafts, &Default::default());
         assert_eq!(
             row(&parent)
@@ -1169,6 +1173,20 @@ mod tests {
                 .stand,
             Stand::Ago("2m".into())
         );
+        entries[0].result_on_hold = true;
+        let held = child_activity(&entries, &drafts, &Default::default());
+        for outcome in ["failed", "interrupted", "stopped"] {
+            parent.state = outcome.into();
+            let view = row(&parent).with_child_activity(held.as_ref(), parent.updated, NOW);
+            assert_eq!(view.stand, Stand::Held);
+            assert!(view.name().contains("1 task with a result on hold"));
+            assert!(view.name().contains(&format!("Last turn {outcome}")), "{}", view.name());
+        }
+        entries[0].working = true;
+        let busy = child_activity(&entries, &drafts, &Default::default());
+        let view = row(&parent).with_child_activity(busy.as_ref(), parent.updated, NOW);
+        assert_eq!(view.stand, Stand::Working);
+        assert!(view.name().contains("1 task with a result on hold"));
     }
 
     #[test]
