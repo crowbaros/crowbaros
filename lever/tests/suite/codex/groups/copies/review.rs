@@ -267,3 +267,46 @@ fn refuse(reviews: &mut Reviews, tasks: &[Value], fix: &str, reasons: &[&str]) {
         assert_eq!(history["turns"].as_array().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn a_hard_stop_while_waiting_for_the_group_leaves_backups_and_refuses_the_partial_copy_on_restart() {
+    let mut reviews = Reviews::new();
+    let first = reviews.first_round(1).remove(0);
+    let root = own(&first);
+    let fix = reviews.fix();
+    let lock = reviews.book.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let active = again(&first, &fix, "Run here: echo unexpected");
+    let pending = assignment(
+        "fixture",
+        "fixture",
+        "Run here: echo unexpected",
+        &json!({"type":"copy"}),
+    );
+    let call = in_copies("changing", &[active, pending]);
+    send_calls(&reviews.dir.0, &mut reviews.peer, &reviews.parent, json!([call]));
+    wait_until("the review has a provisional revision", || {
+        root.join(".git/refs/lever-previous").exists()
+    });
+    let (_service, mut peer) = super::super::recovery::restart(&reviews.dir.0, &mut reviews._lever);
+    fs::remove_file(lock).unwrap();
+    let marker = root.join(".git/lever-update");
+    assert!(marker.is_dir());
+    let saved = files(root);
+    let retry = json!({"instance":"fixture","model":"fixture","effort":"high","brief":"Run here: echo unexpected","continue_child":first["child"]});
+    let n = send_calls(
+        &reviews.dir.0,
+        &mut peer,
+        &reviews.parent,
+        json!([in_copies("retry", &[retry])]),
+    );
+    let result = tool_results(&mut peer, &reviews.parent, n);
+    assert!(
+        result["replies"][0]["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("interrupted")),
+        "{result}"
+    );
+    assert_eq!(files(root), saved);
+    assert_eq!(fs::read(root.join("target/output")).unwrap(), b"built\n");
+}
