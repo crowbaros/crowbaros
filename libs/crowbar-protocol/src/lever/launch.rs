@@ -24,6 +24,26 @@ pub enum LaunchWorkspace {
     },
 }
 
+impl LaunchWorkspace {
+    /// The one workspace choice for continuing a child in an updated copy.
+    pub fn update_revision(&self) -> Option<&str> {
+        let Self::Copy(copy) = self else { return None };
+        let LaunchCopy {
+            start: Some(CopyStart::Revision(id)),
+            folder: None,
+            base_ref: None,
+            start_from_origin: false,
+            branch: None,
+            exclude,
+            compare_with: None,
+        } = copy.as_ref()
+        else {
+            return None;
+        };
+        (exclude.is_empty() && id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchCopy {
@@ -110,6 +130,49 @@ pub struct ThreadLaunch {
 mod tests {
     use super::*;
     use crate::lever::{LinkTarget, thread_link};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn only_a_full_commit_without_other_choices_can_update_a_child(
+            id in prop_oneof!["[0-9a-fA-F]{40}", ".{0,80}"],
+            choices in prop_oneof![Just(0u8), 0u8..64],
+        ) {
+            let option = |bit: u8| (choices & bit != 0).then(String::new);
+            let workspace = LaunchWorkspace::Copy(Box::new(LaunchCopy {
+                start: Some(CopyStart::Revision(id.clone())),
+                folder: option(1),
+                base_ref: option(2),
+                start_from_origin: choices & 4 != 0,
+                branch: option(8),
+                exclude: option(16).into_iter().collect(),
+                compare_with: option(32),
+            }));
+            let valid = choices == 0 && id.len() == 40 && id.chars().all(|c| c.is_ascii_hexdigit());
+            prop_assert_eq!(workspace.update_revision(), valid.then_some(id.as_str()));
+        }
+    }
+
+    #[test]
+    fn other_starting_points_and_other_folders_cannot_move_a_child() {
+        for start in [
+            None,
+            Some(CopyStart::Current),
+            Some(CopyStart::RemoteDefault),
+            Some(CopyStart::Branch("main".into())),
+        ] {
+            let options = LaunchCopy {
+                start,
+                ..Default::default()
+            };
+            assert_eq!(LaunchWorkspace::Copy(Box::new(options)).update_revision(), None);
+        }
+        assert_eq!(LaunchWorkspace::Root { folder: None }.update_revision(), None);
+        assert_eq!(
+            LaunchWorkspace::ExistingCopy { id: None, path: None }.update_revision(),
+            None
+        );
+    }
 
     #[test]
     fn a_title_cannot_end_the_link_or_insert_a_second_destination() {

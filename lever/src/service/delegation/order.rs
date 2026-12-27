@@ -87,7 +87,7 @@ impl Service {
                     broadcasts.extend(self.copy_not_made(task, error, now, log));
                     continue;
                 }
-                Some(Slot::Ordered(_)) | None => None,
+                Some(Slot::Ordered(_) | Slot::Updated(_)) | None => None,
             };
             let waits = if copy.is_some() {
                 Ok(false)

@@ -642,6 +642,67 @@ fn a_delegate_in_its_own_copy_gives_work_there_or_in_a_copy_of_it() {
 }
 
 #[test]
+fn the_person_sees_the_revision_before_a_reviewer_gets_the_fix_and_both_diff_commands() {
+    let mut pair = project("ask-first");
+    let base = repository(&pair.project);
+    let first = copying(&json!({"compare_with":base}));
+    let call = tool(&pair, "main", "delegate", request("first", &[first]));
+    let card = asked(&mut pair, &call);
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    let given = receipt(&pair.next());
+    let child = given["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let path = std::path::PathBuf::from(given["tasks"][0]["copy"]["copy_path"].as_str().unwrap());
+    let mut working = working(pair);
+    working.opens(&child, 1, MODEL);
+    working.done(&child, 1);
+    let fix = {
+        let repo = git2::Repository::open(&working.pair.project).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let author = git2::Signature::now("Test", "test@example.org").unwrap();
+        fs::write(working.pair.project.join("text"), "fixed").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("text")).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        repo.commit(Some("HEAD"), &author, &author, "fix", &tree, &[&parent])
+            .unwrap()
+            .to_string()
+    };
+    let mut next = copying(&json!({"start":{"revision":fix}}));
+    next["continue_child"] = json!(child);
+    for decision in ["no", "once"] {
+        let call = tool(
+            &working.pair,
+            "main",
+            "delegate",
+            request(decision, std::slice::from_ref(&next)),
+        );
+        let card = asked(&mut working.pair, &call);
+        let detail = card["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(&format!("Updates the copy to commit {fix}")),
+            "{detail}"
+        );
+        assert!(detail.contains("keeps ignored build output"), "{detail}");
+        assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+        assert_eq!(working.pair.answer(&card, decision)["reply"], "ok");
+        let reply = working.pair.next();
+        if decision == "once" {
+            assert_eq!(receipt(&reply)["tasks"][0]["child"], child);
+        }
+    }
+    let brief = working.opens(&child, 2, MODEL);
+    for command in ["git diff lever-previous lever-start", "git diff lever-base lever-start"] {
+        assert!(brief.contains(command), "{brief}");
+    }
+    assert!(brief.contains(&fix), "{brief}");
+    assert!(!brief.contains("the first build takes longer"), "{brief}");
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"fixed");
+    assert_eq!(working.pair.count("project_copies"), 1);
+    assert_eq!(working.pair.count("tasks"), 2);
+}
+
+#[test]
 fn the_card_says_where_each_delegate_works_and_an_answer_covers_only_that() {
     let mut pair = project("ask-first");
     let project = pair.project.to_str().unwrap().to_owned();
@@ -713,7 +774,7 @@ fn a_request_for_a_copy_that_cannot_be_meant_is_refused_whole() {
         with("fake", &fields)
     };
     let place = "Give workspace as root for this thread’s folder or copy for a new copy of it.";
-    let stays = "A child stays in the folder it works in. Leave out workspace to continue it, or start a fresh one.";
+    let stays = "A child stays in the folder it works in. Leave out workspace, or give only copy and start.revision with a full commit ID to update its copy.";
     let full_id = "Give compare_with as a full commit ID, such as the one git merge-base main HEAD prints.";
     for (assignment, says) in [
         (

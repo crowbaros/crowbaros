@@ -14,7 +14,8 @@ use crate::project::copies::{CopyPlan, CopySource, CopyTask};
 use crate::settings::to_harness_config;
 use crate::store::{CheckedFolder, DelegateGroup, PlacesTaken, TakenCopy};
 use crowbar_protocol::lever::{
-    Assignment, CopyFolder, CreateProjectCopy, DelegateStatus, HarnessInstanceConfig, LaunchCopy, ProjectCopy,
+    Assignment, CopyFolder, CreateProjectCopy, DelegateStatus, HarnessInstanceConfig, LaunchCopy, LaunchWorkspace,
+    ProjectCopy,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ use std::time::Instant;
 pub(super) enum Taken {
     Folder,
     Copy(Box<TakenCopy>),
-    ToMake,
+    ToMake(Box<LaunchCopy>, Option<(String, Box<ProjectCopy>)>),
 }
 
 pub(super) struct Copied {
@@ -63,6 +64,12 @@ pub(super) fn no_copy(reason: &str, lever_chose: bool) -> String {
         format!("A copy could not be made. {reason}{stop} Nothing was sent."),
         lever_chose,
     )
+}
+
+fn update_refused(reason: &str) -> Refusal {
+    denied(format!(
+        "The child’s copy could not be updated. {reason} Nothing was sent. Start a fresh child in a new copy."
+    ))
 }
 
 pub(super) fn not_made(reason: &str, lever_chose: bool) -> Refusal {
@@ -193,6 +200,7 @@ impl Service {
             },
             state,
             launch: None,
+            update: None,
             until,
         }))
     }
@@ -265,29 +273,44 @@ impl Service {
         match place {
             Place::Folder => Ok(Taken::Folder),
             Place::Own(copy) => {
-                let holds = |child: &str, checked: &CheckedTaskCopy| {
-                    self.recorded().catalog_folder_matches(child, &checked.folders)
-                };
+                let child = choice.continue_child.as_ref().ok_or_else(|| denied(UNVERIFIED))?;
                 let checked = result
                     .task_copy(copy)
-                    .filter(|checked| {
-                        choice
-                            .continue_child
-                            .as_deref()
-                            .is_some_and(|child| holds(child, checked))
-                    })
-                    .ok_or_else(|| denied(COPY_CHANGED))?;
+                    .filter(|checked| self.recorded().catalog_folder_matches(child, &checked.folders))
+                    .ok_or_else(|| {
+                        if choice.workspace.is_some() {
+                            update_refused(COPY_CHANGED)
+                        } else {
+                            denied(COPY_CHANGED)
+                        }
+                    })?;
                 self.allowed_in(&check.folders, choice, checked)?;
+                let (copy, read) = if let Some(LaunchWorkspace::Copy(options)) = &choice.workspace {
+                    match self.slot(&check.request, member) {
+                        None if !check.prepared => {
+                            let mut options = options.clone();
+                            options.exclude.clone_from(&copy.requested_exclusions);
+                            return Ok(Taken::ToMake(options, Some((child.clone(), copy.clone()))));
+                        }
+                        Some(Slot::Updated(review)) if review.copy.id == copy.id => {
+                            (review.copy.clone(), review.read.clone())
+                        }
+                        Some(Slot::Failed(error)) => return Err(update_refused(error.message())),
+                        _ => return Err(denied(UNVERIFIED)),
+                    }
+                } else {
+                    ((**copy).clone(), None)
+                };
                 Ok(Taken::Copy(Box::new(TakenCopy {
-                    copy: (**copy).clone(),
+                    copy,
                     folder: FolderFingerprint::checked(&checked.folders),
-                    read: None,
+                    read,
                     why: None,
                 })))
             }
-            Place::Copy { why, .. } => match self.slot(&check.request, member) {
-                None if !check.prepared => Ok(Taken::ToMake),
-                None | Some(Slot::Ordered(_)) => Err(denied(UNVERIFIED)),
+            Place::Copy { why, options, .. } => match self.slot(&check.request, member) {
+                None if !check.prepared => Ok(Taken::ToMake(options.clone(), None)),
+                None | Some(Slot::Ordered(_) | Slot::Updated(_)) => Err(denied(UNVERIFIED)),
                 Some(Slot::Failed(error)) => Err(not_made(error.message(), why.is_some())),
                 Some(Slot::Made(copy, read)) => self
                     .take(&check.folders, choice, (copy, read), why.clone(), result)

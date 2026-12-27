@@ -356,6 +356,37 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store::threads) fn update_task_copy(
+        &self,
+        child: &str,
+        copy: &ProjectCopy,
+    ) -> Result<(), ProjectError> {
+        let old = self.thread_copy(child)?.ok_or_else(copy_mismatch)?;
+        let git = copy.git.as_ref().ok_or_else(copy_mismatch)?;
+        let previous = old.git.as_ref().ok_or_else(copy_mismatch)?;
+        if old.id != copy.id
+            || old.working != copy.working
+            || old.source != copy.source
+            || old.project != copy.project
+            || old.from != copy.from
+            || old.requested_exclusions != copy.requested_exclusions
+            || git.branch != previous.branch
+            || git.compared != previous.compared
+            || git.previous_revision.is_none()
+            || git.previous_revision != previous.base_revision
+        {
+            return Err(copy_mismatch());
+        }
+        let updated = self.conn.execute(
+            "UPDATE project_copies SET details=?1 WHERE id=?2 AND project=?3",
+            params![encode(copy)?, copy.id, copy.project],
+        )?;
+        if updated != 1 {
+            return Err(copy_mismatch());
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_task_copy(
         &self,
         request: &CreateProjectCopy,

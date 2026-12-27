@@ -260,7 +260,21 @@ impl Service {
             Ok(copied.root().to_owned())
         };
         let place = match (earlier, shown) {
-            (Some((child, _)), _) => self.own_place(child)?,
+            (Some((child, _)), _) => {
+                let place = self.own_place(child)?;
+                if choice.workspace.is_some() {
+                    if !writes {
+                        return Err(denied(ONLY_READS));
+                    }
+                    if !matches!(&place, Place::Own(copy) if copy.git.as_ref().is_some_and(|git| git.base_revision.is_some()))
+                    {
+                        return Err(denied(
+                            "This child has no copy with a Git commit to update. Start a fresh child in a new copy.",
+                        ));
+                    }
+                }
+                place
+            }
             (None, Some(shown)) => still_possible(shown, writes, copied)?,
             (None, None) => chosen_place(choice.workspace.as_ref(), writes, copied)?,
         };
@@ -343,11 +357,14 @@ impl Service {
                     match (self.taken(check, index, place, result)?, &mut plan) {
                         (Taken::Folder, _) => {}
                         (Taken::Copy(taken), DelegatePlan::Parent { copy, .. }) => *copy = Some(taken),
-                        (Taken::ToMake, DelegatePlan::Parent { .. }) => {
-                            if let Place::Copy { options, .. } = &*place {
-                                let order = self.copy_order(&request.thread, parent, folder, (choice, options), until);
-                                orders.push((index, order));
-                            }
+                        (Taken::ToMake(options, update), DelegatePlan::Parent { .. }) => {
+                            let order = self
+                                .copy_order(&request.thread, parent, folder, (choice, &options), until)
+                                .map(|mut order| {
+                                    order.update = update;
+                                    order
+                                });
+                            orders.push((index, order));
                         }
                         _ => return Err(denied(ONLY_READS)),
                     }
@@ -485,6 +502,19 @@ impl Service {
             .delegate_link(child)
             .map_err(storage)?
             .ok_or_else(|| denied(NOT_CONTINUED))
+    }
+
+    pub(in crate::service) fn can_update_copy(
+        &self,
+        parent: &str,
+        child: &str,
+        copy: &crowbar_protocol::lever::ProjectCopy,
+    ) -> bool {
+        self.idle_child(parent, child).is_ok()
+            && self
+                .recorded()
+                .thread_copy(child)
+                .is_ok_and(|found| found.as_deref() == Some(copy))
     }
 
     fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {

@@ -170,7 +170,7 @@ fn loose_reference(common: &Path, name: &str) -> Result<Option<Oid>> {
     Err(bad_git())
 }
 
-fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
+pub(super) fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
     if !text(name, 1024) || !Reference::is_valid_name(name) {
         return Err(invalid("Choose a valid Git branch name."));
     }

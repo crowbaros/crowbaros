@@ -4286,6 +4286,13 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
+        for (member, plan) in plans.iter().enumerate() {
+            if plan.copy().is_some()
+                && let Some(super::instances::Slot::Updated(review)) = self.slot(request, member)
+            {
+                review.accept();
+            }
+        }
         for (launch, turn) in launches.into_iter().zip(turns) {
             broadcasts.extend(self.launch_assignment(launch, turn, started_at, log));
         }

@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::Service;
+use super::{Service, Slot};
 use crate::log::{Event, Log};
 use crate::observation::Observation;
 use crate::project::ProjectError;
@@ -22,6 +22,8 @@ const MAX_TASK_WORKERS: usize = 3;
 const NO_TIME: &str = "There was no time left to make this copy. Give the work again.";
 
 enum Step {
+    Updating(String, Box<ProjectCopy>, mpsc::Sender<Result<(), ProjectError>>),
+    Updated(Arc<copies::Review>),
     Prepared(Box<ProjectCopy>, mpsc::Sender<Result<(), ProjectError>>),
     Finished(Result<Option<Observation>, ProjectError>),
 }
@@ -30,7 +32,7 @@ pub(in crate::service) enum CopyCompletion {
     Project(PeerReply),
     Launch(u64, Result<Box<ProjectCopy>, ProjectError>),
     RetryLaunch(u64),
-    Task(String, Result<(Box<ProjectCopy>, Option<Observation>), ProjectError>),
+    Task(String, Result<Slot, ProjectError>),
 }
 
 pub(in crate::service) struct CopyOrder {
@@ -38,6 +40,7 @@ pub(in crate::service) struct CopyOrder {
     pub(in crate::service) source: CopySource,
     pub(in crate::service) state: PathBuf,
     pub(in crate::service) launch: Option<CopyLaunch>,
+    pub(in crate::service) update: Option<(String, Box<ProjectCopy>)>,
     pub(in crate::service) until: Option<Instant>,
 }
 
@@ -61,6 +64,7 @@ struct Worker {
 }
 
 struct Waiting {
+    update: Option<(String, Box<ProjectCopy>)>,
     source: CopySource,
     state: PathBuf,
 }
@@ -97,7 +101,7 @@ impl PendingCopy {
         let peers = std::mem::take(&mut self.peers);
         if let Some(task) = &mut self.task {
             if !std::mem::replace(&mut task.answered, true) {
-                let made = result.clone().map(|copy| (copy, self.read.take()));
+                let made = result.clone().map(|copy| Slot::Made(copy, self.read.take()));
                 replies.push(CopyCompletion::Task(self.request.key.clone(), made));
             }
             return;
@@ -161,7 +165,7 @@ impl PendingCopy {
     }
 
     fn start(&mut self) -> Result<(), ProjectError> {
-        let Some(Waiting { source, state }) = self.waiting.take() else {
+        let Some(Waiting { source, state, update }) = self.waiting.take() else {
             return Ok(());
         };
         let failed = |_: std::io::Error| ProjectError::Filesystem("Lever could not start the copy.".into());
@@ -177,14 +181,34 @@ impl PendingCopy {
         );
         std::thread::Builder::new()
             .spawn(move || {
-                let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |copy| {
-                    let (permit, answer) = mpsc::channel();
-                    tx.send(Step::Prepared(copy, permit))
-                        .map_err(|_| ProjectError::Cancelled)?;
+                let mut ask = |step: Step, answer: mpsc::Receiver<Result<(), ProjectError>>| {
+                    tx.send(step).map_err(|_| ProjectError::Cancelled)?;
                     signal.write_all(&[1]).map_err(|_| ProjectError::Cancelled)?;
                     answer.recv().unwrap_or(Err(ProjectError::Cancelled))
-                });
-                let _ = tx.send(Step::Finished(result));
+                };
+                let (permit, answer) = mpsc::channel();
+                if let Some((child, old)) = update {
+                    let result = copies::update(&request, source, &state, (&cancel, deadline), &old, || {
+                        ask(Step::Updating(child, old.clone(), permit), answer)
+                    });
+                    match result {
+                        Ok(prepared) => {
+                            let (review, journal) = prepared;
+                            let _ = tx.send(Step::Updated(Arc::new(review)));
+                            drop(signal);
+                            journal.finish();
+                            return;
+                        }
+                        Err(error) => {
+                            let _ = tx.send(Step::Finished(Err(error)));
+                        }
+                    }
+                } else {
+                    let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |copy| {
+                        ask(Step::Prepared(copy, permit), answer)
+                    });
+                    let _ = tx.send(Step::Finished(result));
+                }
                 drop(signal);
             })
             .map_err(failed)?;
@@ -343,6 +367,7 @@ impl Service {
             source,
             state,
             launch,
+            update,
             until,
         } = order;
         let refused = |error: ProjectError| error_outcome(error.code(), error.message());
@@ -376,7 +401,7 @@ impl Service {
             cancel: Arc::new(AtomicBool::new(false)),
             changed: Arc::new(OnceLock::new()),
             until,
-            waiting: Some(Waiting { source, state }),
+            waiting: Some(Waiting { source, state, update }),
             worker: None,
             saved: None,
             read: None,
@@ -456,6 +481,33 @@ impl Service {
                 Err(ProjectError::Filesystem(
                     "The copy was interrupted. Check the project's copies.".into(),
                 ))
+            }
+            Ok(Step::Updating(child, copy, permit)) => {
+                let allowed = !job.cancelled()
+                    && job
+                        .task
+                        .as_ref()
+                        .is_some_and(|task| self.can_update_copy(&task.parent, &child, &copy));
+                let decision = if allowed {
+                    Ok(())
+                } else {
+                    Err(ProjectError::Invalid(
+                        "The child or its copy changed while Lever was preparing the update.".into(),
+                    ))
+                };
+                let _ = permit.send(decision);
+                return true;
+            }
+            Ok(Step::Updated(review)) => {
+                if job.awaited() {
+                    let result = if job.cancelled() {
+                        Err(ProjectError::Cancelled)
+                    } else {
+                        Ok(Slot::Updated(review))
+                    };
+                    replies.push(CopyCompletion::Task(job.request.key.clone(), result));
+                }
+                return false;
             }
             Ok(Step::Prepared(copy, permit)) => {
                 let decision = if job.cancelled() {

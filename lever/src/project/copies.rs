@@ -18,6 +18,7 @@ use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CopyUser, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
     ProjectCopy, ProjectCopyStatus, UpdateProject,
 };
+pub(crate) use git::review::{Review, update};
 pub(super) use git::{info_exclude, starts};
 use git2::Oid;
 pub use guards::texts_in;

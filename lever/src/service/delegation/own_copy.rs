@@ -80,6 +80,9 @@ impl OwnCopy<'_> {
                      Don’t use git diff lever-start alone: it shows files the parent never added to Git as deleted."
                 ));
             }
+            if git.previous_revision.is_some() {
+                lines.push("git diff lever-previous lever-start shows what changed since the last revision you were given. Ignored build output stays in this copy.".into());
+            }
             if let Some(compared) = &git.compared {
                 let commit = &compared.source_revision;
                 lines.push(format!(
@@ -219,6 +222,7 @@ mod tests {
                 source_branch: None,
                 source_revision: None,
                 base_revision: None,
+                previous_revision: None,
                 compared: None,
             }),
             created_at: 1,
