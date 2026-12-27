@@ -1,3 +1,5 @@
+mod ordering;
+
 use super::*;
 
 fn another_turn(h: &mut ClaudeHarness) {
