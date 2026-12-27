@@ -70,6 +70,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
         | ClientRequest::ProjectNotes(_)
+        | ClientRequest::LinkedProject(_)
         | ClientRequest::KeepNote(_)
         | ClientRequest::ForgetNote(_)
         | ClientRequest::RemoveProject { .. }
@@ -129,7 +130,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::AgentHome(_)
         | ClientRequest::Fleet(_)
-        | ClientRequest::LinkedProject(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -828,6 +828,7 @@ fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents
     let (_dir, mut service, mut log) = fixture();
     for request in [
         json!({"op":"fleet","action":"list"}),
+        json!({"op":"linked-project","action":"links"}),
         json!({"op":"fleet","action":"offer","name":"Other","listen":"127.0.0.1:0"}),
         json!({"op":"agent-home","action":"list"}),
         json!({"op":"agent-home","action":"edit","path":"global/instructions/rules.md","text":"Keep this."}),
