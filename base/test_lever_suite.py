@@ -39,6 +39,9 @@ class LeverSuite(unittest.TestCase):
             (root / directory).mkdir(parents=True)
         for file in ("lever/suite.py", "base/capacity.py", "base/config.json", "base/scratch.py"):
             shutil.copyfile(ROOT / file, root / file)
+        with (root / "base/capacity.py").open("a") as module:
+            module.write("\nfrom functools import partial\n"
+                         "reserve = partial(reserve, limits=lambda: Limits(1, 32 * GIB, 0.0))\n")
         (root / "third_party/gpui/packaging/prepare-gpui.py").write_text(
             'import os, pathlib\npathlib.Path("reservation").write_text(os.environ["CROWBAR_CAPACITY_HELD"])\n')
         (root / "Cargo.toml").write_text('[package]\nname = "crowbar-lever"\nversion = "0.1.0"\nedition = "2021"\n')
