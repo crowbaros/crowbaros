@@ -11,8 +11,8 @@ struct File {
     path: String,
     source: usize,
     before: Option<Entry>,
-    after: Option<Entry>,
-    original: Option<Entry>,
+    after: Version,
+    original: Version,
     parts: Vec<(String, Option<merge::Hunk>)>,
 }
 
@@ -28,8 +28,8 @@ pub(super) struct Selection {
     pub(super) preview: IntegrationPreview,
     pub(super) selected: Vec<CopyChange>,
     pub(super) wanted: Vec<Wanted>,
-    pub(super) expected: BTreeMap<String, Option<Entry>>,
-    reads: Vec<(usize, String, Option<Entry>)>,
+    pub(super) expected: BTreeMap<String, Version>,
+    reads: Vec<(usize, String, Version)>,
     heads: Vec<String>,
     destination_head: String,
     pub(super) destination_revision: String,
@@ -113,7 +113,7 @@ fn personal(
     protected: &BTreeSet<&'static str>,
 ) -> Option<String> {
     let path = &file.path;
-    if file.after.is_none() {
+    if file.after.entry.is_none() {
         return Some("Only you can select a deletion. Recovery keeps the file.".into());
     }
     if Path::new(path)
@@ -122,8 +122,8 @@ fn personal(
         || Path::new(path)
             .ancestors()
             .any(|part| protected.iter().any(|name| part.ends_with(name)))
-        || file.after.is_some_and(|entry| entry.mode & 0o111 != 0)
-        || file.original.is_some_and(|entry| entry.mode & 0o111 != 0)
+        || file.after.entry.is_some_and(|entry| entry.mode & 0o111 != 0)
+        || file.original.entry.is_some_and(|entry| entry.mode & 0o111 != 0)
         || matches!(
             Path::new(path).file_name().and_then(std::ffi::OsStr::to_str),
             Some("Makefile" | "Cargo.toml" | "build.rs" | "package.json" | "pyproject.toml" | "Justfile" | "justfile")
@@ -140,7 +140,7 @@ fn personal(
         || !full.to_str().is_some_and(|full| task.reported.contains(full))
         || !evidence
             .get(path)
-            .is_some_and(|change| change.before == file.before && change.after == file.after)
+            .is_some_and(|change| change.before == file.before && change.after == file.after.entry)
     {
         return Some(AUTHOR.into());
     }
@@ -256,6 +256,7 @@ impl Comparison {
             &start,
             &branch,
             &now,
+            &current.groups,
             &source.assignment,
             &source.thread,
             source.other_acts,
@@ -308,7 +309,11 @@ impl Comparison {
             }
             let new = original.look(path);
             let unavailable = matches!(new, Now::Unusable);
-            if !unavailable && !new.matches(after) {
+            let incoming = Version {
+                entry: after,
+                group: after.and_then(|_| current.groups.get(name).copied()),
+            };
+            if !unavailable && !incoming.matches(&new) {
                 return Err(stale());
             }
             let destination_now = destination.look(path);
@@ -316,8 +321,8 @@ impl Comparison {
                 path: path.clone(),
                 source: index,
                 before,
-                after,
-                original: destination_now.entry(),
+                after: incoming,
+                original: Version::observed(&destination_now),
                 parts: Vec::new(),
             };
             let kind = match (before, after) {
@@ -429,7 +434,7 @@ impl Comparison {
             let mut then = now.clone();
             let mut conflict = None;
             for source in sources {
-                if entry(now.as_ref()) != source.original {
+                if Version::of(now.as_ref()) != source.original {
                     return Err(stale());
                 }
                 let base = kept(book, source.before)?;
@@ -443,6 +448,7 @@ impl Comparison {
                     }
                 }
             }
+            group_for_addition(&places, path, now.as_ref(), then.as_mut())?;
             let unchanged = entry(now.as_ref()) == entry(then.as_ref());
             let changes = selected
                 .iter()
@@ -460,12 +466,7 @@ impl Comparison {
                 conflict,
                 unchanged,
             });
-            stamps.push((
-                path,
-                entry(now.as_ref()),
-                entry(then.as_ref()),
-                now.as_ref().and_then(|file| file.group),
-            ));
+            stamps.push((path, Version::of(now.as_ref()), Version::of(then.as_ref())));
             if !unchanged {
                 wanted.push(Wanted {
                     path: path.clone(),
@@ -495,7 +496,7 @@ impl Comparison {
             &plan.parent,
             &sources,
         ));
-        let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, entry, _)| (*path, *entry)).collect();
+        let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, version)| (*path, *version)).collect();
         let destination_revision = fingerprint((&self.destination_head, result));
         let mut shown = preview(destination, files, digest, &places, &wanted);
         shown.other_acts = plan
@@ -508,10 +509,7 @@ impl Comparison {
             preview: shown,
             selected,
             wanted,
-            expected: stamps
-                .into_iter()
-                .map(|(path, now, _, _)| (path.clone(), now))
-                .collect(),
+            expected: stamps.into_iter().map(|(path, now, _)| (path.clone(), now)).collect(),
             reads,
             heads: self.heads,
             destination_head: self.destination_head,
@@ -526,7 +524,7 @@ impl File {
         let root = scope(&copy.working);
         let places = Places::for_integration(&root, &plan.registered)?;
         let now = places.look(&self.path);
-        if !now.matches(self.after) {
+        if !self.after.matches(&now) {
             return Err(stale());
         }
         let mut result = contents(now)?;
@@ -564,7 +562,7 @@ impl Selection {
                     || self
                         .reads
                         .iter()
-                        .any(|(i, name, after)| index == *i && !places.look(name).matches(*after))
+                        .any(|(i, name, after)| index == *i && !after.matches(&places.look(name)))
                 {
                     return Ok(false);
                 }

@@ -147,6 +147,42 @@ fn entry(found: Option<&Found>) -> Option<Entry> {
     found.map(|file| file.entry)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Version {
+    entry: Option<Entry>,
+    group: Option<u32>,
+}
+
+impl Version {
+    fn of(file: Option<&Found>) -> Self {
+        Self {
+            entry: entry(file),
+            group: file.and_then(|file| file.group),
+        }
+    }
+
+    fn observed(now: &Now) -> Self {
+        Self {
+            entry: now.entry(),
+            group: now.group(),
+        }
+    }
+
+    fn matches(self, now: &Now) -> bool {
+        now.matches(self.entry) && self.group == now.group()
+    }
+}
+
+fn group_for_addition(places: &Places<'_>, path: &str, now: Option<&Found>, then: Option<&mut Found>) -> Result<()> {
+    if now.is_none()
+        && let Some(added) = then
+        && added.group.is_none()
+    {
+        added.group = Some(places.inherited_group(path).ok_or_else(|| lost(restore::GROUP))?);
+    }
+    Ok(())
+}
+
 fn text(found: &Found) -> Option<&str> {
     if found.bytes.len() > MAX_MERGED {
         return None;

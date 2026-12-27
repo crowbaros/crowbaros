@@ -292,18 +292,23 @@ pub(super) fn group_id(meta: &Metadata) -> u32 {
 #[cfg(test)]
 pub(super) mod group_fixture {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::RefCell;
 
     thread_local! {
-        static CHANGED: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+        static CHANGED: RefCell<Option<File>> = const { RefCell::new(None) };
     }
 
     pub(in crate::project) fn change(path: &Path) {
-        let meta = path.metadata().unwrap();
-        CHANGED.set(Some((meta.dev(), meta.ino())));
+        CHANGED.replace(Some(File::open(path).unwrap()));
     }
 
     pub(super) fn reported(meta: &Metadata, id: u32) -> u32 {
-        id ^ u32::from(CHANGED.get() == Some((meta.dev(), meta.ino())))
+        let changed = CHANGED.with_borrow(|file| {
+            file.as_ref().is_some_and(|file| {
+                let saved = file.metadata().unwrap();
+                (saved.dev(), saved.ino()) == (meta.dev(), meta.ino())
+            })
+        });
+        id ^ u32::from(changed)
     }
 }

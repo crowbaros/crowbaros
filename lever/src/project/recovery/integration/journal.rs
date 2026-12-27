@@ -136,7 +136,7 @@ fn revision(receipt: &IntegrationReceipt, places: &Places<'_>) -> Result<String>
             if matches!(now, Now::Unusable) {
                 return Err(stale());
             }
-            files.insert(&change.path, now.entry());
+            files.insert(&change.path, Version::observed(&now));
         }
     }
     Ok(fingerprint((&head, files)))
@@ -190,12 +190,12 @@ fn restored(book: &Book, point: &str) -> Result<BTreeSet<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn unchanged(expected: &BTreeMap<String, Option<Entry>>, places: &Places<'_>) -> bool {
-    expected.iter().all(|(path, value)| places.look(path).matches(*value))
+fn unchanged(expected: &BTreeMap<String, Version>, places: &Places<'_>) -> bool {
+    expected.iter().all(|(path, value)| value.matches(&places.look(path)))
 }
 
 fn advance_expected(
-    expected: &mut BTreeMap<String, Option<Entry>>,
+    expected: &mut BTreeMap<String, Version>,
     restore: &Restore<'_>,
     places: &Places<'_>,
     path: &str,
@@ -210,7 +210,7 @@ fn advance_expected(
     let Some(file) = restore.wanted.iter().find(|file| file.path == path) else {
         return false;
     };
-    expected.insert(path.to_owned(), entry(file.then.as_ref()));
+    expected.insert(path.to_owned(), Version::of(file.then.as_ref()));
     true
 }
 
@@ -358,7 +358,8 @@ impl Job {
                 if earlier.is_none() && now.is_some() && entry(now.as_ref()) != entry(expected.as_ref()) {
                     return Err(lost(CONFLICT));
                 }
-                let then = join(expected.as_ref(), earlier.as_ref(), now.as_ref())?;
+                let mut then = join(expected.as_ref(), earlier.as_ref(), now.as_ref())?;
+                group_for_addition(&places, &path, now.as_ref(), then.as_mut())?;
                 Ok((now, then))
             });
             let mut file = IntegrationFile {
@@ -372,12 +373,7 @@ impl Job {
                 Ok((now, then)) => {
                     file.unchanged = entry(now.as_ref()) == entry(then.as_ref());
                     file.detail = compare::detail(now.as_ref(), then.as_ref());
-                    stamps.push((
-                        path.clone(),
-                        entry(now.as_ref()),
-                        entry(then.as_ref()),
-                        now.as_ref().and_then(|file| file.group),
-                    ));
+                    stamps.push((path.clone(), Version::of(now.as_ref()), Version::of(then.as_ref())));
                     if !file.unchanged {
                         wanted.push(Wanted { path, now, then });
                     }
@@ -388,7 +384,7 @@ impl Job {
         }
         let head = compare::head(&receipt.destination)?;
         let digest = fingerprint((point, receipt.state, &head, &stamps));
-        let mut expected = stamps.into_iter().map(|(path, now, _, _)| (path, now)).collect();
+        let mut expected = stamps.into_iter().map(|(path, now, _)| (path, now)).collect();
         wanted.sort_by_key(|file| {
             Path::new(&file.path)
                 .ends_with(".gitignore")
