@@ -73,7 +73,9 @@ in the texture atlas.
 [`lock_screen`](src/lock_screen/mod.rs) draws the
 [lock screen](../../DESIGN.md#lock-screen) at any size. `Geometry::new` places
 the clock, the date and the sign-in card for one of the four layouts on a
-display, with room for the widest time and date. `Face::new` then reads the
+display, with room for the widest time and date. With the time to show,
+`Geometry::saying` leaves out the room of a second digit in the hour where the
+clock starts at an edge. `Face::new` then reads the
 wallpaper behind the clock and the date, after its fit, tint and dimming, and
 chooses their ink and the least shade that lets them be read. It reads every
 pixel there, so make it on a background thread and keep it until the

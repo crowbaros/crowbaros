@@ -72,6 +72,24 @@ fn each_layout_has_its_own_composition() {
 }
 
 #[test]
+fn a_short_time_at_an_edge_takes_less_room_and_moves_nothing() {
+    for layout in LockScreenLayout::ALL {
+        let whole = Geometry::new(layout, (1920., 1080.), TimeFormat::TwelveHour);
+        assert_eq!(whole.saying("10:09 AM"), whole);
+        let short = whole.saying("9:41 AM");
+        let mut widened = short;
+        widened.time.area.width = whole.time.area.width;
+        assert_eq!(widened, whole);
+        assert_eq!(
+            short.time.area.width < whole.time.area.width,
+            matches!(layout, Left | Split)
+        );
+        let day = Geometry::new(layout, (1920., 1080.), TimeFormat::TwentyFourHour);
+        assert_eq!(day.saying("09:41"), day);
+    }
+}
+
+#[test]
 fn the_clock_keeps_room_for_every_time_and_date_at_every_weight() {
     let text = gpui_wgpu::CosmicTextSystem::new_without_system_fonts(crate::FONT_UI);
     let faces = [
@@ -155,6 +173,10 @@ fn the_clock_keeps_room_for_every_time_and_date_at_every_weight() {
             (
                 widest([pairs(1..13, " AM"), pairs(1..13, " PM")].concat()),
                 TIME_12_HOUR,
+            ),
+            (
+                widest([pairs(1..10, " AM"), pairs(1..10, " PM")].concat()),
+                TIME_ONE_DIGIT,
             ),
             (
                 widest(pairs(0..24, "").into_iter().map(two_digits).collect()),

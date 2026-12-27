@@ -4,6 +4,7 @@ use crowbar_protocol::launcher::TimeFormat;
 use crowbar_theme::lock_screen::LockScreenLayout;
 
 const TIME_12_HOUR: f32 = 4.4;
+const TIME_ONE_DIGIT: f32 = 3.96;
 const TIME_24_HOUR: f32 = 2.92;
 const DATE: f32 = 12.95;
 const DATE_LINE: f32 = 1.35;
@@ -340,6 +341,16 @@ impl Geometry {
             date,
             card,
         }
+    }
+
+    /// Keep only the room that a time with as many digits in its hour as `time` can need, where the
+    /// clock starts at an edge. Nothing moves, and a shade stays off the picture beside the clock.
+    pub fn saying(mut self, time: &str) -> Self {
+        if self.along == Along::Start && time.find(':') == Some(1) {
+            let widest = self.time.size * TIME_ONE_DIGIT;
+            self.time.area.width = self.time.area.width.min(widest);
+        }
+        self
     }
 
     /// The same lock screen drawn at another size, for a preview of it.

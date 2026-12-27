@@ -10,6 +10,7 @@ use gpui::{AnyElement, BoxShadow, Div, FontWeight, SharedString, Svg, div, prelu
 
 /// The most characters of a password the field shows, each as a dot.
 pub const MOST_DOTS: usize = 22;
+const LEAST_BUTTON: f32 = 24.;
 
 /// What the lock screen says apart from its controls.
 #[derive(Clone, Debug, Default)]
@@ -239,7 +240,8 @@ impl Face {
     }
 
     fn inset(&self) -> f32 {
-        3. * self.scale
+        let widest = (self.drawn().card.field - LEAST_BUTTON * self.scale) / 2. - self.edge();
+        widest.min(3. * self.scale)
     }
 
     fn arrow_size(&self) -> f32 {
