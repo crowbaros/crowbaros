@@ -4,7 +4,7 @@ use super::{
     Visit, draft_key,
 };
 use crate::agent::types::{
-    AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, NoteReply, NotesEvent, RequestState, ThreadSource,
+    AgentCommand, AgentEvent, ErrorCode, GoalsEvent, HistoryDelivery, NoteReply, NotesEvent, RequestState, ThreadSource,
 };
 
 impl AgentController {
@@ -810,6 +810,7 @@ impl AgentController {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;
+                self.project.check_goals(&self.state, true, &mut effects);
                 if let Some(notes) = self.project.notes_mut() {
                     notes.ask(&mut effects);
                 }
@@ -843,6 +844,19 @@ impl AgentController {
             }
             AgentEvent::FilesEdited => {
                 self.composer.files_edited();
+                return effects;
+            }
+            AgentEvent::Goals(event) => {
+                self.project.hear_goals(event, &self.state, &mut effects);
+                return effects;
+            }
+            AgentEvent::Error {
+                request: Some(request),
+                message,
+                ..
+            } if self.project.goal_request(&request) => {
+                self.project
+                    .hear_goals(GoalsEvent::Refused { request, message }, &self.state, &mut effects);
                 return effects;
             }
             AgentEvent::Notes(event) => {
@@ -1105,6 +1119,13 @@ impl AgentController {
             self.leave_conversation(&mut effects);
         } else if missing_thread {
             self.state.enter_list_view();
+        }
+        if connected || is_disconnected || listing || activity || turn_ended || turn_update || leaving_thread {
+            self.project.check_goals(
+                &self.state,
+                connected || listing || turn_ended || turn_update,
+                &mut effects,
+            );
         }
         if activity || listing || turn_ended || history || is_sent || turn_update {
             self.in_hand.update_activity(&self.state, &self.asks);

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 mod drafts;
+mod goals;
 mod navigation;
 mod notes;
 
 pub(crate) use drafts::{DraftArchive, DraftPlace, DraftWorkspace, RecheckDraft, Submission};
+pub(crate) use goals::{GoalAction, GoalTarget, GoalWords};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;
@@ -267,6 +269,7 @@ pub(crate) enum ThreadAction {
     RecentProjects,
     RemoveProject(String),
     UpdateProject(Box<crowbar_protocol::lever::UpdateProject>),
+    Goal(GoalAction),
     Note(NoteAction),
     FindDestination {
         new_thread: bool,

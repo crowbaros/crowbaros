@@ -1,0 +1,127 @@
+use super::{AgentSurface, ThreadAction};
+use crate::agent::controller::{GoalAction, GoalTarget, GoalWords, GoalsPanel};
+use crate::composer::Composer;
+use crate::theme::Palette;
+use crowbar_protocol::lever::{GoalState, MAX_GOAL_BYTES};
+use gpui::{prelude::*, *};
+use std::{cell::Cell, rc::Rc};
+
+pub(super) struct GoalForm {
+    pub(super) fields: [Entity<Composer>; 3],
+    pub(super) placed: Rc<Cell<Option<(usize, Pixels)>>>,
+    _changed: [Subscription; 3],
+}
+
+impl GoalForm {
+    pub(super) fn new(palette: Palette, scroll: ScrollHandle, cx: &mut Context<AgentSurface>) -> Self {
+        let fields = [
+            ("Goal", "What do you want to accomplish?"),
+            ("Done when", "Optional completion condition"),
+            ("Stop when", "Optional stopping condition"),
+        ]
+        .map(|(name, hint)| {
+            cx.new(|cx| {
+                let mut field = Composer::for_note(name, hint, MAX_GOAL_BYTES, scroll.clone(), cx);
+                field.palette = palette;
+                field
+            })
+        });
+        Self {
+            _changed: fields.each_ref().map(|field| cx.observe(field, |_, _, cx| cx.notify())),
+            fields,
+            placed: Rc::default(),
+        }
+    }
+
+    pub(super) fn set_palette(&self, palette: Palette, cx: &mut App) {
+        for field in &self.fields {
+            field.update(cx, |field, _| field.palette = palette);
+        }
+    }
+
+    pub(super) fn fill(&self, words: GoalWords, cx: &mut App) {
+        for (field, text) in self.fields.iter().zip([words.text, words.done_when, words.stop_when]) {
+            field.update(cx, |field, cx| field.begin_note(text, cx));
+        }
+    }
+
+    pub(super) fn words(&self, cx: &App) -> GoalWords {
+        let [text, done_when, stop_when] = self.fields.each_ref().map(|field| field.read(cx).text());
+        GoalWords {
+            text,
+            done_when,
+            stop_when,
+        }
+    }
+
+    pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<&Entity<Composer>> {
+        self.fields
+            .iter()
+            .find(|field| field.focus_handle(cx).is_focused(window))
+    }
+}
+
+fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
+    if matches!(key, "up" | "down") {
+        return Some(GoalAction::Step { up: key == "up" });
+    }
+    if panel.retry && key == "enter" {
+        return Some(GoalAction::Retry);
+    }
+    if !panel.ready && key == "enter" {
+        return Some(GoalAction::Reload);
+    }
+    if !panel.can_change() {
+        return None;
+    }
+    if key == "n" {
+        return Some(GoalAction::Add(panel.latest.as_ref()?.turn));
+    }
+    let current = panel.current()?;
+    let target = GoalTarget::from(current);
+    match key {
+        "enter" if current.state == GoalState::Open => Some(GoalAction::Edit(target)),
+        "h" => Some(GoalAction::History(target)),
+        "f" if panel.idle && current.state == GoalState::Open => Some(GoalAction::Finish(target)),
+        "r" if panel.idle && current.state == GoalState::Finished => Some(GoalAction::Reopen(target)),
+        _ => None,
+    }
+}
+
+impl AgentSurface {
+    pub(super) fn goals_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.goals_panel(cx) else {
+            return false;
+        };
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let plain = !modifiers.modified();
+        if plain && matches!(key, "pageup" | "pagedown") {
+            return self.scroll_project_review(key, cx);
+        }
+        let action = if panel.edit.is_some() && !panel.retry && panel.ready {
+            let form = self.goal_form();
+            if key != "enter" || form.fields.iter().any(|f| f.read(cx).is_composing()) {
+                return false;
+            }
+            if modifiers == Modifiers::control() {
+                GoalAction::Save(form.words(cx))
+            } else if plain && let Some(field) = form.focused(window, cx) {
+                if !event.is_held {
+                    field.update(cx, Composer::insert_newline);
+                }
+                return true;
+            } else {
+                return false;
+            }
+        } else if plain && let Some(action) = list_key(panel, key) {
+            action
+        } else {
+            return false;
+        };
+        if !event.is_held || matches!(action, GoalAction::Step { .. }) {
+            self.action(ThreadAction::Goal(action), window, cx);
+        }
+        true
+    }
+}

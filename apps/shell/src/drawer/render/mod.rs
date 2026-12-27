@@ -1470,6 +1470,10 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                if this.goals_panel(cx).is_some() {
+                    this.project_back(w, cx);
+                    return;
+                }
                 if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) || this.dismiss_note(w, cx) {
                     return;
                 }
@@ -1632,9 +1636,14 @@ impl Render for AgentSurface {
                     && !modifiers.alt
                     && !modifiers.platform
                     && !event.is_held
-                    && matches!(key, "j" | "w" | "m")
+                    && matches!(key, "j" | "w" | "m" | "g")
                 {
                     let agent = &this.model.read(cx).agent;
+                    if key == "g" && agent::controller::goal_conversation(agent.state(), agent.project()).is_some() {
+                        cx.stop_propagation();
+                        this.action(ThreadAction::Goal(agent::controller::GoalAction::Open), w, cx);
+                        return;
+                    }
                     if key == "m" && agent.state().movable_thread().is_some() {
                         cx.stop_propagation();
                         this.action(ThreadAction::AskMove(None), w, cx);
@@ -1694,6 +1703,7 @@ impl Render for AgentSurface {
                     let mut taken = true;
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
+                        (ProjectStep::Goals, _) => taken = this.goals_key(event, w, cx),
                         (ProjectStep::Notes, _) => taken = this.notes_key(event, w, cx),
                         (ProjectStep::Sources, "up" | "down") => {
                             let query = this.project_search.read(cx).text();

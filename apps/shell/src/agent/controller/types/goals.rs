@@ -1,0 +1,64 @@
+use crowbar_protocol::lever::GoalRevision;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GoalWords {
+    pub(crate) text: String,
+    pub(crate) done_when: String,
+    pub(crate) stop_when: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GoalTarget {
+    pub(crate) id: String,
+    pub(crate) revision: u64,
+}
+
+impl From<&GoalRevision> for GoalTarget {
+    fn from(goal: &GoalRevision) -> Self {
+        Self {
+            id: goal.goal.clone(),
+            revision: goal.revision,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GoalAction {
+    Open,
+    Record { thread: String, turn: u64 },
+    Add(u64),
+    Select(GoalTarget),
+    Step { up: bool },
+    Edit(GoalTarget),
+    History(GoalTarget),
+    Save(GoalWords),
+    Finish(GoalTarget),
+    Reopen(GoalTarget),
+    Back,
+    Reload,
+    Retry,
+}
+
+impl GoalAction {
+    pub(crate) fn opens(&self) -> bool {
+        matches!(self, Self::Open | Self::Record { .. })
+    }
+
+    pub(crate) fn control(&self) -> String {
+        match self {
+            Self::Open => "project-goals".into(),
+            Self::Record { turn, .. } => format!("record-goal:{turn}"),
+            Self::Add(_) => "goal-add".into(),
+            Self::Select(target) => format!("goal:{}:{}", target.id, target.revision),
+            Self::Edit(_) => "goal-edit".into(),
+            Self::History(_) => "goal-history".into(),
+            Self::Save(_) => "goal-save".into(),
+            Self::Finish(_) => "goal-finish".into(),
+            Self::Reopen(_) => "goal-reopen".into(),
+            Self::Back => "goal-back".into(),
+            Self::Reload => "goal-reload".into(),
+            Self::Retry => "goal-retry".into(),
+            Self::Step { .. } => "goal-step".into(),
+        }
+    }
+}

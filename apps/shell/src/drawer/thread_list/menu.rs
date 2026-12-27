@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::agent::controller::NoteAction;
+use crate::agent::controller::{GoalAction, NoteAction};
 use crate::agent::{AgentEffect, types::AgentCommand};
 use crowbar_protocol::lever::HistoryQuery;
 
@@ -449,6 +449,16 @@ impl AgentSurface {
                 self.focus_composer(window, cx);
                 cx.notify();
                 return;
+            }
+            MenuItem::RecordGoal => {
+                let Some(ForkPoint {
+                    turn,
+                    message: ForkMessage::Message,
+                }) = menu.message
+                else {
+                    return;
+                };
+                ThreadAction::Goal(GoalAction::Record { thread, turn })
             }
             MenuItem::KeepNote => {
                 let Some(point) = menu.message else { return };

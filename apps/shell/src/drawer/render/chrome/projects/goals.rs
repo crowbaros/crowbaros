@@ -1,0 +1,419 @@
+use super::*;
+use crate::agent::controller::{GoalAction, GoalEdit, GoalTarget, GoalsPanel};
+use crate::drawer::focus::{reveal_chosen_row, reveal_on_focus};
+use crate::drawer::render::forks::relation;
+use crate::drawer::render::notes::{field_box, line};
+use crowbar_protocol::lever::{ForkMessage, ForkPoint, GoalRevision, GoalState};
+
+pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
+    if let Some(edit) = &goals.edit {
+        return if edit.target.is_some() { "Edit goal" } else { "New goal" }.into();
+    }
+    if goals.history.is_some() {
+        return "Goal history".into();
+    }
+    project
+        .get(&goals.project)
+        .map_or_else(|| "Goals".into(), |p| format!("Goals for {}", p.name))
+}
+
+pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
+    if goals.retry {
+        &["Enter retry", "Esc close"]
+    } else if goals.saving() {
+        &["Esc close"]
+    } else if goals.edit.is_some() {
+        &["Tab next", "Ctrl+Enter save", "Esc back"]
+    } else if goals.history.is_some() {
+        &["↑↓ revision", "PgUp/Dn read", "Esc back"]
+    } else if !goals.ready {
+        &["Esc close"]
+    } else if goals.rows.is_empty() {
+        &["N new", "Esc close"]
+    } else if goals.current().is_some_and(|r| r.state == GoalState::Finished) {
+        &["↑↓ move", "N new", "H history", "R reopen", "Esc close"]
+    } else if goals.idle {
+        &["↑↓ move", "N new", "Enter edit", "H history", "F finish", "Esc close"]
+    } else {
+        &["↑↓ move", "N new", "Enter edit", "H history", "Esc close"]
+    }
+}
+
+fn controls() -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .px(px(12.))
+        .py(px(8.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+}
+
+fn status(id: &'static str, text: impl Into<String>, p: Palette) -> Stateful<Div> {
+    let text = text.into();
+    line(text.clone(), p.muted, p)
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text)
+        .px(px(14.))
+        .py(px(6.))
+}
+
+fn revision_actions(surface: &AgentSurface, goals: &GoalsPanel, p: Palette, cx: &mut Context<AgentSurface>) -> Div {
+    let ready = goals.can_change();
+    let mut actions = controls();
+    if let Some(source) = &goals.latest {
+        let add = ThreadAction::Goal(GoalAction::Add(source.turn));
+        actions = actions.child(
+            surface
+                .primary_button("goal-add", "New goal", add, ready, p, cx)
+                .aria_keyshortcuts("N")
+                .aria_description(format!("From your message in turn {}", source.turn)),
+        );
+    }
+    if let Some(row) = goals.current() {
+        let target = GoalTarget::from(row);
+        let mut control = |id: &'static str, name: &'static str, shortcut: &'static str, action, enabled| {
+            surface
+                .button(id, name, ThreadAction::Goal(action), ready && enabled, p, cx)
+                .aria_keyshortcuts(shortcut)
+                .aria_description(format!("{} · Revision {}", row.text, row.revision))
+        };
+        if row.state == GoalState::Open {
+            actions = actions.child(control(
+                "goal-edit",
+                "Edit",
+                "Enter",
+                GoalAction::Edit(target.clone()),
+                true,
+            ));
+        }
+        actions = actions.child(control(
+            "goal-history",
+            "History",
+            "H",
+            GoalAction::History(target.clone()),
+            true,
+        ));
+        actions = match row.state {
+            GoalState::Open => actions.child(control(
+                "goal-finish",
+                "Finish",
+                "F",
+                GoalAction::Finish(target),
+                goals.idle,
+            )),
+            GoalState::Finished => actions.child(control(
+                "goal-reopen",
+                "Reopen",
+                "R",
+                GoalAction::Reopen(target),
+                goals.idle,
+            )),
+            _ => actions,
+        };
+    }
+    actions
+}
+
+fn row(
+    surface: &AgentSurface,
+    goals: &GoalsPanel,
+    index: usize,
+    p: Palette,
+    window: &mut Window,
+    cx: &mut Context<AgentSurface>,
+) -> Stateful<Div> {
+    let goal = &goals.rows[index];
+    let on = goals.selected() == Some(index);
+    let select = GoalAction::Select(GoalTarget::from(goal));
+    let id = select.control();
+    let scroll = surface.project_review_scroll();
+    let label = format!("{} · Revision {}", goal.state.label(), goal.revision);
+    let mut item = div()
+        .id(SharedString::from(id.clone()))
+        .role(Role::ListItem)
+        .aria_label(format!("{}\n{}\nSource message {}", label, goal.text, goal.turn))
+        .when(on, StatefulInteractiveElement::aria_active_descendant)
+        .relative()
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .px(px(10.))
+        .py(px(9.))
+        .rounded(px(style::RADIUS_M))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(surface.visible_control(id))
+        .child(line(label, p.muted, p))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex_none()
+                .text_size(p.interface.px(style::BODY))
+                .line_height(p.interface.line(20.))
+                .text_color(rgb(p.text))
+                .when(!on, |row| row.line_clamp(2))
+                .child(goal.text.clone()),
+        );
+    if !on {
+        return item
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(style::mix(p.elevated(), p.text, 0.04))))
+            .on_click(cx.listener(move |this, _, w, cx| this.action(ThreadAction::Goal(select.clone()), w, cx)));
+    }
+    for (name, text) in [("Done when", &goal.done_when), ("Stop when", &goal.stop_when)] {
+        if let Some(text) = text {
+            item = item.child(line(format!("{name}  {text}"), p.text, p));
+        }
+    }
+    let source = format!("goal-source:{}:{}", goal.goal, goal.revision);
+    let link =
+        relation(&source, format!("Source · Message {}", goal.turn), true, p).child(surface.visible_control(source));
+    let thread = goals.thread.clone();
+    let point = ForkPoint {
+        turn: goal.turn,
+        message: ForkMessage::Message,
+    };
+    let link = activate_button(
+        reveal_on_focus(link, &[scroll], window, cx),
+        move |this, w, cx| {
+            if this
+                .goals_panel(cx)
+                .is_some_and(|panel| panel.thread == thread && panel.ready)
+            {
+                this.action(ThreadAction::CancelMakeProject, w, cx);
+                this.open_thread_link(thread.clone(), Some(point), w, cx);
+            }
+        },
+        cx,
+    );
+    item.bg(rgb(style::popover_row_focus(p)))
+        .child(div().min_w_0().w_full().ml(px(-6.)).child(link))
+        .child(line(goal.source.clone(), p.text, p))
+        .child(line(attribution(goal), p.muted, p))
+        .child(line(goal.goal.clone(), p.muted, p))
+        .child(reveal_chosen_row(scroll, index, surface.goal_form().placed.clone()))
+}
+
+fn attribution(goal: &GoalRevision) -> String {
+    let ago = style::ago(agent::unix_now(), goal.changed);
+    let when = if ago == "now" {
+        "just now".to_owned()
+    } else {
+        format!("{ago} ago")
+    };
+    format!("{} · {} · {when}", goal.change.label(), goal.actor.label())
+}
+
+fn editor(
+    surface: &AgentSurface,
+    goals: &GoalsPanel,
+    edit: &GoalEdit,
+    p: Palette,
+    window: &mut Window,
+    cx: &mut Context<AgentSurface>,
+) -> Vec<AnyElement> {
+    let form = surface.goal_form();
+    let mut body = div()
+        .w_full()
+        .min_w_0()
+        .px(px(12.))
+        .py(px(6.))
+        .flex()
+        .flex_col()
+        .gap(px(10.));
+    let mut source = format!("From message {} · {}", edit.source.turn, edit.source.message);
+    if edit.source.shortened {
+        source.push('…');
+    }
+    body = body.child(line(source, p.muted, p).line_clamp(3));
+    if edit.source.shortened {
+        body = body.child(line(
+            "This message is long. Write the result you want below.",
+            p.text,
+            p,
+        ));
+    }
+    for (index, (name, id)) in [
+        ("Goal", "goal-text"),
+        ("Done when · optional", "goal-done"),
+        ("Stop when · optional", "goal-stop"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let field = &form.fields[index];
+        let focused = field.focus_handle(cx).is_focused(window);
+        body = body.child(
+            div()
+                .w_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(line(name, p.muted, p).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    field_box(focused, p)
+                        .min_h(p.grow(if index == 0 { 64. } else { 42. }))
+                        .py(px(6.))
+                        .flex()
+                        .child(field.clone())
+                        .child(surface.control(id.into(), false)),
+                ),
+        );
+    }
+    body = body.child(line("Saving a goal sends no message.", p.muted, p));
+    let mut parts = Vec::new();
+    if let Some(changed) = goals.conflict() {
+        let notice = format!(
+            "Revision {} was saved elsewhere. Copy your draft before going back.",
+            changed.revision
+        );
+        parts.push(status("goal-conflict", notice, p).role(Role::Alert).into_any_element());
+        body = body.child(line(format!("Current wording  {}", changed.text), p.text, p));
+    }
+    let words = form.words(cx);
+    let enabled = goals.can_change() && goals.conflict().is_none() && !words.text.trim().is_empty();
+    let save = ThreadAction::Goal(GoalAction::Save(words));
+    let label = if edit.target.is_some() {
+        "Save changes"
+    } else {
+        "Save goal"
+    };
+    parts.push(
+        surface
+            .scrolling_form(div().id("goal-editor").child(body), p)
+            .into_any_element(),
+    );
+    parts.push(
+        controls()
+            .child(
+                surface
+                    .primary_button("goal-save", label, save, enabled, p, cx)
+                    .aria_keyshortcuts("Control+Enter"),
+            )
+            .child(surface.button(
+                "goal-cancel",
+                "Cancel",
+                ThreadAction::Goal(GoalAction::Back),
+                true,
+                p,
+                cx,
+            ))
+            .into_any_element(),
+    );
+    parts
+}
+
+pub(super) fn panel(
+    surface: &AgentSurface,
+    controller: &AgentRenderSnapshot,
+    goals: &GoalsPanel,
+    p: Palette,
+    window: &mut Window,
+    cx: &mut Context<AgentSurface>,
+) -> Vec<AnyElement> {
+    let mut parts = Vec::new();
+    if let Some(error) = &goals.error {
+        parts.push(
+            status("goal-error", error.clone(), p)
+                .role(Role::Alert)
+                .into_any_element(),
+        );
+    }
+    if goals.saving() {
+        parts.push(status("goal-saving", "Saving goal…", p).into_any_element());
+    } else if !goals.ready && !goals.reading() {
+        if controller.state.connected() {
+            parts.push(
+                controls()
+                    .child(surface.button(
+                        "goal-reload",
+                        "Read again",
+                        ThreadAction::Goal(GoalAction::Reload),
+                        true,
+                        p,
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
+    } else if goals.retry && goals.ready {
+        parts.push(
+            status(
+                "goal-unconfirmed",
+                "Lever disconnected before confirming. Retry the same change to check it.",
+                p,
+            )
+            .into_any_element(),
+        );
+        parts.push(
+            controls()
+                .child(surface.primary_button(
+                    "goal-retry",
+                    "Retry save",
+                    ThreadAction::Goal(GoalAction::Retry),
+                    true,
+                    p,
+                    cx,
+                ))
+                .into_any_element(),
+        );
+    } else if let Some(edit) = &goals.edit {
+        parts.extend(editor(surface, goals, edit, p, window, cx));
+    } else if !goals.ready {
+        parts.push(status("goal-loading", "Reading goals…", p).into_any_element());
+    } else {
+        let history = goals.history.is_some();
+        let mut list = div()
+            .id("goals")
+            .role(Role::List)
+            .aria_label(if history { "Goal revisions" } else { "Project goals" })
+            .px(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(3.));
+        if !history {
+            if let Some(source) = &goals.latest {
+                let label = format!("Your latest message · {}\n{}", source.turn, source.message);
+                list = list.child(
+                    line(label.clone(), p.muted, p)
+                        .id("goal-latest")
+                        .role(Role::Label)
+                        .aria_label(label)
+                        .line_clamp(3)
+                        .px(px(10.))
+                        .py(px(6.)),
+                );
+            }
+            if !goals.idle {
+                list = list.child(status(
+                    "goals-busy",
+                    "Wait for the conversation to be idle to finish or reopen a goal.",
+                    p,
+                ));
+            }
+        }
+        if goals.rows.is_empty() {
+            let hint = if goals.latest.is_some() {
+                "No goals yet. Choose New goal to record a result from your latest message."
+            } else {
+                "Send a message in this project conversation before recording a goal."
+            };
+            list = list.child(status("goals-empty", hint, p));
+        }
+        for index in 0..goals.rows.len() {
+            list = list.child(row(surface, goals, index, p, window, cx));
+        }
+        parts.push(surface.scrolling_form(list, p).into_any_element());
+        if !history {
+            parts.push(revision_actions(surface, goals, p, cx).into_any_element());
+        }
+    }
+    parts
+}

@@ -9,10 +9,12 @@ use crowbar_protocol::lever::{DirectoryIdentity, MoveToProject, ProjectSummary, 
 use std::sync::Arc;
 
 mod clone;
+mod goals;
 mod moves;
 mod note_drafts;
 mod notes;
 
+pub(crate) use goals::{GoalEdit, GoalsPanel, goal_conversation, goal_message};
 pub(crate) use note_drafts::{NoteDrafts, NoteEdit};
 pub(crate) use notes::NotesPanel;
 
@@ -65,6 +67,7 @@ pub(crate) enum ProjectPanel {
         preview: Option<Box<crowbar_protocol::lever::ProjectArchivePreview>>,
     },
     Clone(CloneStep),
+    Goals(Box<GoalsPanel>),
     Notes(Box<NotesPanel>),
     Inspect(String),
     Action {
@@ -90,6 +93,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) archive_request: Option<(String, String)>,
     pub(crate) waiting_archives: Vec<(String, String)>,
     pub(crate) archive_sequence: u64,
+    pub(crate) goal_sequence: u64,
     pub(crate) note_drafts: NoteDrafts,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
@@ -371,6 +375,7 @@ impl ProjectFormState {
             archive_request: self.archive_request.take(),
             waiting_archives: std::mem::take(&mut self.waiting_archives),
             archive_sequence: self.archive_sequence,
+            goal_sequence: self.goal_sequence,
             folder_request: self.folder_request,
             browse_loading: self.browse_loading,
             ..Self::default()
