@@ -189,8 +189,9 @@ and the recording goes on.
 
 Fulcrum decides what a recording can show. Asks, the lock screen, notification
 cards, Screenshot's controls and the recording's own are never in it. Locking
-the desktop ends a recording and saves it, and the microphone and the camera are
-let go of before the lock screen appears.
+the desktop ends a recording and saves it. The lock screen waits for the
+microphone and the camera to be let go of, but a stuck recorder holds it back
+for only a moment.
 
 The Agent can record too, a window or a display, to show the person what it
 did or to look into how something moves. It needs the same share as a capture,
@@ -296,7 +297,8 @@ asked. Suggestions start on. With them off no lookup is made.
    machine, YOLO mode, to let acts as root through without an ask and `sudo`
    take no password, for a time or until turned off; only a yes turns either
    on. Neither lets the Agent record the person's microphone: that takes a yes
-   each time.
+   each time. Nothing lets the Agent click or type in the windows of an app
+   that keeps the person's secrets, such as 1Password.
    A person can take a thread back to before any of its turns. Lever keeps
    the thread's project as it was before each one.
 7. **Hands of its own.** The Agent can use any app, as a person does. A

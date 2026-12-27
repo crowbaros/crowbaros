@@ -1,7 +1,8 @@
 mod objects;
-mod review;
+pub(super) mod review;
 mod source;
 mod start;
+mod unique;
 
 use super::{
     Committed, CopyExclusion, CopySource, CopyStart, File, MAX_BLOB, Path, PathBuf, Progress, ProjectError, Result,
@@ -13,7 +14,6 @@ use git2::{
     Signature,
 };
 use objects::{LooseObject, Objects};
-pub(super) use review::{CHECK_GIT, GitWork, OTHER_GIT_WORK, Version};
 use source::GitSource;
 pub(super) use source::verify_branch;
 pub(in crate::project) use source::{info_exclude, starts};
@@ -22,6 +22,7 @@ use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+pub(super) use unique::{CHECK_GIT, GitWork, OTHER_GIT_WORK, Version};
 
 const NO_SPACE_LEFT: &str = "No space left on device";
 pub(super) const MAX_METADATA: usize = 8 * 1024 * 1024;
@@ -491,6 +492,7 @@ pub(super) fn prepare(
         source_revision: git.revision.map(|oid| oid.to_string()),
         base_revision: base.map(|base| base.id.to_string()),
         start_revision,
+        previous_revision: None,
         compared: compared.map(|(commit, _)| commit),
     }))
 }

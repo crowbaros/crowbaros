@@ -113,7 +113,7 @@ impl State {
             self.leave_client_pointer(client_id);
             let serial = self.next_serial();
             self.agent_input.record_serial(serial, thread);
-            for pointer in self.objects_of(client_id, false) {
+            for pointer in self.objects_an_agent_reaches(client_id, false) {
                 if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                     client.send(
@@ -133,7 +133,7 @@ impl State {
             self.agent_input
                 .set_pointer_focus(client_id, hit_surface, FocusHolder::Agent(thread.to_string()));
         } else {
-            for pointer in self.objects_of(client_id, false) {
+            for pointer in self.objects_an_agent_reaches(client_id, false) {
                 if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                     client.send(
@@ -182,7 +182,7 @@ impl State {
             self.leave_client_pointer(client_id);
             let serial = self.next_serial();
             self.agent_input.record_serial(serial, thread);
-            for pointer in self.objects_of(client_id, false) {
+            for pointer in self.objects_an_agent_reaches(client_id, false) {
                 if let Some(client) = self.client_mut(client_id) {
                     let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                     client.send(
@@ -228,7 +228,7 @@ impl State {
             let fx = Fixed::from_f64(f64::from(desktop.0 - grabbed_origin.0));
             let fy = Fixed::from_f64(f64::from(desktop.1 - grabbed_origin.1));
             if self.ensure_agent_grabbed_pointer_focus(thread, target.client_id, grabbed_surface, fx, fy) {
-                for pointer in self.objects_of(target.client_id, false) {
+                for pointer in self.objects_an_agent_reaches(target.client_id, false) {
                     if let Some(client) = self.client_mut(target.client_id) {
                         let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                         client.send(
@@ -272,7 +272,7 @@ impl State {
         } else {
             wl_pointer::button_state::RELEASED
         };
-        for pointer in self.objects_of(client_id, false) {
+        for pointer in self.objects_an_agent_reaches(client_id, false) {
             if let Some(client) = self.client_mut(client_id) {
                 let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                 client.send(
@@ -294,7 +294,7 @@ impl State {
 
     pub(super) fn send_agent_pointer_scroll(&mut self, client_id: ClientId, dx: i32, dy: i32) {
         let time = self.start_time.elapsed().as_millis() as u32;
-        for pointer in self.objects_of(client_id, false) {
+        for pointer in self.objects_an_agent_reaches(client_id, false) {
             if let Some(client) = self.client_mut(client_id) {
                 let version = client.objects.get(&pointer).map_or(1, |o| o.version);
                 if version >= 5 {
@@ -366,7 +366,7 @@ impl State {
         } else {
             wl_keyboard::key_state::RELEASED
         };
-        for keyboard in self.objects_of(client_id, true) {
+        for keyboard in self.objects_an_agent_reaches(client_id, true) {
             if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,
@@ -422,7 +422,7 @@ impl State {
         } else {
             wl_keyboard::key_state::RELEASED
         };
-        for keyboard in self.objects_of(client_id, true) {
+        for keyboard in self.objects_an_agent_reaches(client_id, true) {
             if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     keyboard,

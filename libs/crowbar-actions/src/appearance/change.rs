@@ -48,6 +48,7 @@ impl From<AppearanceSetArgs> for AppearanceChange {
                 cursor: args.cursor,
                 text_size: args.text_size,
                 reduced_motion: args.reduced_motion,
+                lock_layout: None,
             },
             setup: SetupEdits::default(),
             expected_revision: args.expected_revision,

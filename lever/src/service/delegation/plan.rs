@@ -140,7 +140,7 @@ impl Service {
                     .iter()
                     .find(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
                     .map(|target| target.access);
-                match self.propose_one(&giving, parent, request, (choice, place), chosen) {
+                match self.propose_one(&giving, parent, request, (index, place), chosen) {
                     Ok(Proposed::Start {
                         given: Given::Limited(access, Some(why)),
                         ..
@@ -179,9 +179,10 @@ impl Service {
         giving: &Giving<'_>,
         parent: &ThreadMeta,
         request: &DelegateGroup,
-        (choice, shown): (&Assignment, Option<&Place>),
+        (member, shown): (usize, Option<&Place>),
         chosen: Option<DelegateAccess>,
     ) -> Result<Proposed, Refusal> {
+        let choice = &request.assignments[member];
         self.delegate_permission(&choice.instance, Some(&[]))
             .map_err(Refusal::Status)?;
         let inst = self
@@ -191,6 +192,7 @@ impl Service {
             return Err(Refusal::Status(DelegateStatus::Off));
         }
         let earlier = match &choice.continue_child {
+            Some(child) if self.review_reserved(child, self.slot(request, member)) => return Err(denied(BUSY)),
             Some(child) => Some((child, self.idle_child(&request.thread, child)?)),
             None => None,
         };
@@ -260,7 +262,21 @@ impl Service {
             Ok(copied.root().to_owned())
         };
         let place = match (earlier, shown) {
-            (Some((child, _)), _) => self.own_place(child)?,
+            (Some((child, _)), _) => {
+                let place = self.own_place(child)?;
+                if choice.workspace.is_some() {
+                    if !writes {
+                        return Err(denied(ONLY_READS));
+                    }
+                    if !matches!(&place, Place::Own(copy) if copy.git.as_ref().is_some_and(|git| git.base_revision.is_some()))
+                    {
+                        return Err(denied(
+                            "This child has no copy with a Git commit to update. Start a fresh child in a new copy.",
+                        ));
+                    }
+                }
+                place
+            }
             (None, Some(shown)) => still_possible(shown, writes, copied)?,
             (None, None) => chosen_place(choice.workspace.as_ref(), writes, copied)?,
         };
@@ -343,11 +359,14 @@ impl Service {
                     match (self.taken(check, index, place, result)?, &mut plan) {
                         (Taken::Folder, _) => {}
                         (Taken::Copy(taken), DelegatePlan::Parent { copy, .. }) => *copy = Some(taken),
-                        (Taken::ToMake, DelegatePlan::Parent { .. }) => {
-                            if let Place::Copy { options, .. } = &*place {
-                                let order = self.copy_order(&request.thread, parent, folder, (choice, options), until);
-                                orders.push((index, order));
-                            }
+                        (Taken::ToMake(options, update), DelegatePlan::Parent { .. }) => {
+                            let order = self
+                                .copy_order(&request.thread, parent, folder, (choice, &options), until)
+                                .map(|mut order| {
+                                    order.update = update;
+                                    order
+                                });
+                            orders.push((index, order));
                         }
                         _ => return Err(denied(ONLY_READS)),
                     }
@@ -487,6 +506,34 @@ impl Service {
             .ok_or_else(|| denied(NOT_CONTINUED))
     }
 
+    pub(in crate::service) fn can_update_copy(
+        &self,
+        parent: &str,
+        child: &str,
+        copy: &crowbar_protocol::lever::ProjectCopy,
+    ) -> bool {
+        let record = self.recorded();
+        self.idle_child(parent, child).is_ok()
+            && record
+                .thread_copy(child)
+                .is_ok_and(|found| found.as_deref() == Some(copy))
+            && record.copy_threads(copy).is_ok_and(|users| {
+                users.iter().all(|user| {
+                    let id = &user.thread;
+                    id == child
+                        || !(self.thread_busy(id)
+                            || self.has_work_to_stop(id)
+                            || self.checking_thread_send(id)
+                            || self.pending_discovery_send(id)
+                            || self.checking_automatic_start(id)
+                            || self.session_wait(id).is_some()
+                            || record.holds_work(id)
+                            || record.task_pending(id)
+                            || record.has_moved_command(id))
+                })
+            })
+    }
+
     fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {
         let record = self.recorded();
         if child == parent
@@ -510,7 +557,7 @@ impl Service {
         {
             return Err(denied(NOT_CONTINUED));
         }
-        if task.ended.is_none() || !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
+        if task.ended.is_none() || !self.free_for_assignment(child) || record.return_waits_for_work(child) {
             return Err(denied(BUSY));
         }
         Ok(task.access)

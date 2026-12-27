@@ -64,7 +64,7 @@ Then each row:
    - Suspend with `sudo zzz`, then resume.
    - The displays show the desktop again, the `frames=` count grows when something moves, and the pointer is drawn.
    - Also switch to the first console with Ctrl+Alt+F1 and back with Ctrl+Alt+F2, which seatd handles the same way.
-6. **Lock:** zzz's suspend hook locks the desktop before the machine sleeps. With a second monitor attached, suspend and resume: every display shows the lock screen or black, and no app hears a key before you unlock. Super+L locks too, and Ctrl+Alt+Enter neither locks nor unlocks.
+6. **Lock:** zzz's suspend hook locks the desktop before the machine sleeps. With a second monitor attached, suspend and resume: every display shows the lock screen or black, and no app hears a key before you unlock. Repeat it with the second monitor unplugged while the machine sleeps, and again with it plugged in while the machine sleeps: no display shows the desktop, and you can still type your password and unlock. Super+L locks too, and Ctrl+Alt+Enter neither locks nor unlocks.
 
 To stop or restart the compositor, from SSH as root: `sv restart crowbar-compositor`. It comes back locked.
 

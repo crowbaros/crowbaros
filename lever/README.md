@@ -35,7 +35,24 @@ This workspace also holds:
 
 ## Build and test
 
-From this directory (builds and tests `crowbar-lever`, and the terminal client as a program against it; the client's own unit tests are `cargo test -p crowbar-agent`):
+From the repository root, run a single suite test by its full name with
+`--exact`. This works in a fresh checkout.
+
+```sh
+python3 lever/suite.py --exact claude_code::claude_ask_user_question_supports_single_select_multi_question_and_decline
+```
+
+[The runner](suite.py) prepares GPUI, builds the suite and its example
+programs together under Cargo's test profile, then runs the suite with
+the arguments you gave it. All three steps share one
+[reservation](../docs/architecture.md#sharing-a-machine). It keeps Cargo's
+output and intermediate files in this checkout's `target/`, even when
+several checkouts are configured to share a directory. Use a shorter name
+without `--exact` to run every matching suite test.
+
+For the full checks, work from `lever/` with GPUI prepared. These check
+`crowbar-lever` and the terminal client as a program against it. Run the
+client’s own unit tests with `cargo test -p crowbar-agent`.
 
 ```sh
 cargo fmt --check
@@ -71,7 +88,7 @@ Model. When you change how Lever starts Codex, checks its tools or offers it
 the bridge, run
 
 ```sh
-CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored real_codex
+CROWBAR_CODEX=~/.local/bin/codex python3 suite.py --ignored real_codex
 ```
 
 The real Claude Code has checks of the same kind for its
@@ -84,8 +101,8 @@ Pull requests do not run them, so run them by hand when you change
 how Lever starts, checks or sets either harness:
 
 ```sh
-CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
-CROWBAR_OPENCODE=/usr/local/bin/opencode cargo test --locked --test suite -- --ignored real_opencode
+CROWBAR_CLAUDE=~/.local/bin/claude python3 suite.py --ignored real_claude
+CROWBAR_OPENCODE=/usr/local/bin/opencode python3 suite.py --ignored real_opencode
 ```
 
 The first command also checks that a read-only delegate can run
@@ -104,7 +121,7 @@ three programs at once, so no workflow runs it:
 
 ```sh
 CROWBAR_CODEX=~/.local/bin/codex CROWBAR_CLAUDE=~/.local/bin/claude CROWBAR_OPENCODE=/usr/local/bin/opencode \
-  cargo test --locked --test suite -- --ignored three_real_harnesses
+  python3 suite.py --ignored three_real_harnesses
 ```
 
 The [result return checks](tests/in_process/service_in_process/review_returns/README.md)
@@ -116,16 +133,21 @@ What only the tests use of Lever's library is behind its `test-support`
 feature. The tests turn it on through the package's dev-dependency on itself,
 and Base builds Lever without it.
 
-The two stubs and `terminal-client` are Cargo examples of this package, so no
-build of Lever's programs makes them. `cargo test` builds them into
-`target/<profile>/examples/`, where the tests start them. A run of one test
-target alone (`cargo test --test suite`) does not rebuild them, and a test
-that finds one older than its source stops and names this command, which
-rebuilds all three:
+The three stubs and `terminal-client` are Cargo examples. Building Lever's
+programs alone leaves them out. With Cargo 1.101, where you put the filter
+matters. These commands run from `lever/` after GPUI is prepared.
 
-```sh
-cargo build --locked -p crowbar-lever --examples
-```
+| Command | What Cargo builds |
+| --- | --- |
+| `cargo test` or `cargo test --no-run` | The test programs and all four runnable examples |
+| `cargo test -- question` | The same programs and examples. Each test program gets the filter. |
+| `cargo test question` | The test programs without the examples |
+| `cargo test --test suite` | The suite and Lever's binaries without the examples |
+| `cargo test --test suite --examples` | The suite and test harnesses for the examples. Those harnesses cannot stand in for the programs. |
+
+For a direct run of the suite, build the examples first with
+`cargo build --locked --profile test --examples`. A test that finds a missing
+example or one older than its source stops before starting it.
 
 ## Invocation
 
@@ -619,7 +641,7 @@ command runs on. The check reads its exit code and waits for the idle
 harness to stop.
 
 ```sh
-cargo test --locked -p crowbar-lever --test suite -- --ignored --test-threads=1 command_without_a_socket
+python3 lever/suite.py --ignored --test-threads=1 command_without_a_socket
 ```
 
 A command can also leave a server behind. A worker checks the thread's
@@ -658,7 +680,7 @@ stopping it first.
 The [OpenCode listener checks](tests/suite/codex/running_commands.rs)
 run a shell that starts a server and exits. Set `CROWBAR_OPENCODE` to
 the installed binary and run
-`cargo test --locked -p crowbar-lever --test suite -- --ignored opencode_keeps_a_listener`
+`python3 lever/suite.py --ignored opencode_keeps_a_listener`
 where a control group is delegated. The release sandbox has no delegated
 group and runs the fallback check with the `real_opencode` filter.
 A control group identifies the server even if it starts a new
@@ -1774,7 +1796,10 @@ ACP today:
   check the target before deciding. Lever continues the same turn when the
   shell sends `answer-share`. For a yes, the shell first shares the target
   in Fulcrum. Lever returns an error for `locked`, `in_use`, `not_visible`,
-  `not_found`, `stepped_in` —
+  `not_found`, `person_only` —
+  telling the Agent that [only the person uses that
+  app](../compositor/README.md#apps-only-the-person-uses) and that no share
+  changes it, with no card — `stepped_in` —
   telling the Agent the person stepped in, that some or all of its input may
   already have reached the window, and to look again before going on —
   `stopped` — telling the Agent the person stopped its hands across every window
@@ -4078,7 +4103,8 @@ when
 - `earlier_turns` comes without `messages`, or with a `context`
 - an assignment names `files` and asks for less access
 - `workspace` names a folder or an existing copy, asks for a copy together with
-  less access, or comes with `continue_child`
+  less access, or comes with `continue_child` and more than a copy's
+  `start.revision` with a full commit ID
 - an option of a copy is malformed, such as a `compare_with` that is no full
   commit ID
 - one child gets two assignments
@@ -4110,7 +4136,33 @@ refuses the assignment.
 {"op":"delegate","thread":"t-01a2b3c4d5e6","turn":2,"key":"restart","assignments":[{"instance":"work","model":"work/one","effort":"high","brief":"Also check the count after a restart.","continue_child":"t-abcdef012345"}]}
 ```
 
-It keeps the access it has and never gets more. Asking for its own access is
+Leave out `workspace` to keep the files as they are. To review a fix in the
+same Git copy, give a new key and just the full local commit ID in the copy's
+`start.revision`. The same child can run a focused check with its earlier
+ignored build output. For example, one assignment might be
+
+```json
+{"instance":"work","model":"work/one","effort":"high","brief":"Check your findings against this fix and rerun the count test.","continue_child":"t-abcdef012345","workspace":{"type":"copy","start":{"revision":"617e132f5300cfb39cf6fa847e7d9c666d99d77b"}}}
+```
+
+Lever keeps the folder, branch, exclusions and original `compare_with`.
+It checks the last starting commit, index and files, including untracked
+files outside Git's ignore rules. If the copy has edits or commits of its
+own, started with uncommitted work, or an ignored file would be replaced,
+Lever refuses and offers a new copy. For an independent review leave out
+`continue_child` and give a new copy the new revision and the original base.
+That child starts without the earlier conversation.
+
+Wait for the update to finish before sending the reviewer a message or a
+recheck, or giving work from any thread sharing the copy. Tasks waiting
+on earlier work can start once the update settles.
+
+Lever rolls back an unaccepted update when it shuts down. If a sudden
+exit leaves an interrupted update, Lever keeps
+the folder for inspection and refuses to run in it. Start a new child in a
+new copy. Keep the files in the old copy, including its Git folder.
+
+The returning child keeps the access it has and never gets more. Asking for its own access is
 fine and any other is refused. A child with its parent's access keeps the mode
 the person picked in it, as far as the parent allows now. If the two modes
 differ in when they ask the person, so that no access keeps to both, Lever
@@ -4212,8 +4264,12 @@ trust the command as far as you trust the child, like any other command in its
 copy.
 
 `git diff lever-start` alone shows files that Git never tracked as deleted. With
-`compare_with`, `git diff lever-base lever-start` shows the work as it was
-given, new files included. A copy has no history from before it was made, so
+`compare_with`, `git diff lever-base lever-start --` shows the work as it was
+given, new files included. After an update, `git diff lever-previous lever-start --`
+shows just what changed since the previous revision. Each distinct revision
+moves `lever-previous` to the last `lever-start` and leaves `lever-base` in
+place. Giving the same revision again keeps both comparisons.
+A copy has no history from before it was made, so
 `git merge-base main HEAD` works only in the project. Files over 64 MiB, and
 everything past 256 MiB of edited and untracked files, stay out of
 `lever-start`. `left_out` names them as too large to compare. A copy of a plain
@@ -6958,8 +7014,9 @@ The copy then holds that commit as `refs/lever-base`. `git.compared` has its
 filtered commit was needed. Neither commit has its history in the copy, so
 name both sides of a diff: `git diff lever-base HEAD` shows what was
 committed since. A [delegate's copy](#where-a-delegate-works) also has
-`refs/lever-start`. A commit that
-isn't in the folder's repository gives `invalid-request`. Lever doesn't
+`refs/lever-start`. When a returning child takes a new revision,
+`git.previous_revision` names the commit at `refs/lever-previous`.
+A commit that isn't in the folder's repository gives `invalid-request`. Lever doesn't
 fetch it.
 
 ```json

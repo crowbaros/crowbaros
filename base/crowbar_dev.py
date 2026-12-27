@@ -5,7 +5,7 @@
 Builds CrowbarOS natively on a running CrowbarOS machine and applies changes
 live without rebuilding a disk image. Uses only the Python standard library.
 
-    crowbar_dev.py setup [--no-vm] [--dry-run]
+    crowbar_dev.py setup [kani] [--no-vm] [--dry-run]
     crowbar_dev.py apply [WHAT...] [--changed] [--all] [--since REF] [--dev]
                          [--test] [--no-restart] [--restart-now] [--no-snapshot]
                          [--lever-timeout SECONDS] [--include-lab] [--dry-run]
@@ -58,15 +58,9 @@ MAX_FRAME_BYTES = 4 * 1024 * 1024
 
 LAYERS = ("assets", "skills", "services", "system", "spelling", "void-apps", "opencode", "packages")
 RUST_DEV_COMPONENTS = ("clippy-preview", "rustfmt-preview")
-RUST_BIN_LINKS = (
-    "cargo",
-    "rustc",
-    "rustdoc",
-    "rustfmt",
-    "cargo-fmt",
-    "cargo-clippy",
-    "clippy-driver",
-)
+KANI_BIN_LINKS = ("cargo-kani", "kani")
+RUST_DEV_TOOLS = ("rustfmt", "cargo-fmt", "cargo-clippy", "clippy-driver")
+RUST_BIN_LINKS = ("cargo", "rustc", "rustdoc", *RUST_DEV_TOOLS)
 VM_PACKAGES = (
     "qemu-system-amd64",
     "qemu-img",
@@ -1415,7 +1409,8 @@ def write_plan_file(plan):
 def ensure_rust_dev_components(toolchain, archive_fn=None, runner=None):
     """Install clippy and rustfmt from the pinned Rust archive into toolchain."""
     toolchain = Path(toolchain)
-    if (toolchain / "bin/cargo-clippy").exists() and (toolchain / "bin/rustfmt").exists():
+    tools = (toolchain / "bin" / tool for tool in RUST_DEV_TOOLS)
+    if all(tool.is_file() and os.access(tool, os.X_OK) for tool in tools):
         return False
     name = CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
     archive = (
@@ -1437,15 +1432,43 @@ def ensure_rust_dev_components(toolchain, archive_fn=None, runner=None):
     return True
 
 
+def link_dev_tool(source, destination):
+    if destination.is_symlink():
+        if destination.readlink() == source:
+            return
+    elif destination.exists():
+        die(f"cannot link {source} at {destination}. Move the existing file first.")
+    with tempfile.TemporaryDirectory(dir=destination.parent) as work:
+        staged = Path(work) / destination.name
+        staged.symlink_to(source)
+        staged.replace(destination)
+
+
+def tool_path_available(destination, rust_link):
+    if destination.is_symlink():
+        return destination.readlink() in (rust_link / "bin" / destination.name, rust_link.parent / "dev-cargo")
+    return not destination.exists()
+
+
+def cargo_launcher(directory):
+    source = HERE / "host/dev-cargo.sh"
+    launcher = directory / "dev-cargo"
+    if launcher.is_file() and os.access(launcher, os.X_OK) and launcher.read_bytes() == source.read_bytes():
+        return launcher
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        staged = Path(work) / launcher.name
+        shutil.copy(source, staged)
+        staged.replace(launcher)
+    return launcher
+
+
 def link_rust_toolchain(toolchain, home=None):
     """Link the pinned Rust toolchain under ~/.local/share/crowbaros/rust and ~/.local/bin."""
     toolchain = Path(toolchain)
     base_home = Path(home) if home is not None else Path.home()
     link = base_home / ".local/share/crowbaros/rust"
     link.parent.mkdir(parents=True, exist_ok=True)
-    if link.is_symlink() or link.exists():
-        link.unlink()
-    link.symlink_to(toolchain)
+    link_dev_tool(toolchain, link)
 
     bin_dir = base_home / ".local/bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -1456,29 +1479,26 @@ def link_rust_toolchain(toolchain, home=None):
         if not src.exists():
             continue
         dest = bin_dir / tool
-        if dest.exists() and not dest.is_symlink():
+        if not tool_path_available(dest, link):
             skipped.append(tool)
             continue
-        if dest.is_symlink():
-            dest.unlink()
-        dest.symlink_to(link / "bin" / tool)
+        target = cargo_launcher(link.parent) if tool == "cargo" else link / "bin" / tool
+        link_dev_tool(target, dest)
         linked.append(tool)
     return link, linked, skipped
 
 
-def cmd_setup(args):
-    packages = list(dict.fromkeys([*CFG["build_packages"], *(VM_PACKAGES if not args.no_vm else ())]))
+def setup_packages(args, install_vm):
+    packages = list(dict.fromkeys([*CFG["build_packages"], *(VM_PACKAGES if install_vm else ())]))
     username = pwd.getpwuid(os.getuid()).pw_name
     plan = {
         "packages": packages,
         "person": username,
-        "install_vm": not args.no_vm,
+        "install_vm": install_vm,
     }
     if args.dry_run:
         print(f"[dry-run] Void packages ({len(packages)}): {' '.join(packages)}")
-        print(f"[dry-run] Pinned Rust: {CFG['rust_url']} (+ {', '.join(RUST_DEV_COMPONENTS)})")
-        print(f"[dry-run] Link Rust tools into ~/.local/bin: {', '.join(RUST_BIN_LINKS)}")
-        if not args.no_vm:
+        if install_vm:
             print(f"[dry-run] Configure /etc/subuid, /etc/subgid, OVMF symlinks, and kvm group for {username}")
         return
 
@@ -1492,6 +1512,27 @@ def cmd_setup(args):
     finally:
         plan_path.unlink(missing_ok=True)
 
+
+def cmd_setup(args):
+    kani = args.component == "kani"
+    if kani:
+        import dev_kani
+
+        home = Path.home()
+        for tool in ("cargo", *KANI_BIN_LINKS):
+            destination = home / ".local/bin" / tool
+            if not args.dry_run and not tool_path_available(destination, home / ".local/share/crowbaros/rust"):
+                die(f"Keeping the existing {destination}. Move it before running setup kani.")
+    if not kani or not all(shutil.which(tool) for tool in ("gcc", "patch")):
+        setup_packages(args, install_vm=not (kani or args.no_vm))
+    if args.dry_run:
+        print(f"[dry-run] Pinned Rust: {CFG['rust_url']} (+ {', '.join(RUST_DEV_COMPONENTS)})")
+        print(f"[dry-run] Link Rust tools into ~/.local/bin: {', '.join(RUST_BIN_LINKS)}")
+        if kani:
+            print(f"[dry-run] Install Kani {dev_kani.KANI_VERSION} with {dev_kani.KANI_TOOLCHAIN}")
+            print("[dry-run] Prepare GPUI and check cargo, cargo fmt, cargo clippy and cargo kani")
+        return
+
     toolchain = image.rust_toolchain()
     ensure_rust_dev_components(toolchain)
     link, linked, skipped = link_rust_toolchain(toolchain)
@@ -1500,9 +1541,20 @@ def cmd_setup(args):
         print(f"Linked into ~/.local/bin: {', '.join(linked)}")
     if skipped:
         print(
-            f"Skipped existing non-symlink files in ~/.local/bin: {', '.join(skipped)}",
+            f"Skipped existing tools in ~/.local/bin: {', '.join(skipped)}",
             file=sys.stderr,
         )
+    if kani:
+        try:
+            rootfs.run(sys.executable, ROOT / "third_party/gpui/packaging/prepare-gpui.py")
+            folder = dev_kani.install(toolchain)
+            link_dev_tool(folder, link.parent / "kani")
+            for tool in KANI_BIN_LINKS:
+                link_dev_tool(link.parent / "dev-cargo", home / ".local/bin" / tool)
+        except (OSError, subprocess.CalledProcessError, tarfile.TarError) as error:
+            detail = f"Exit code {error.returncode}." if isinstance(error, subprocess.CalledProcessError) else str(error)
+            die(f"Kani setup stopped. {detail}\nRun base/crowbar_dev.py setup kani to try again.")
+        dev_kani.check_tools(toolchain)
 
 
 def cmd_apply(args):
@@ -1774,6 +1826,8 @@ def build_parser():
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     setup_p = sub.add_parser("setup", help="bootstrap native build dependencies, pinned Rust, and VM tooling")
+    setup_p.add_argument("component", nargs="?", choices=["kani"],
+                         help="install the pinned verifier and its private nightly without VM tooling")
     setup_p.add_argument("--no-vm", action="store_true", help="skip QEMU, OVMF, subuid/subgid, and kvm setup")
     setup_p.add_argument("--no-snapshot", action="store_true", help="skip automatic pre-setup Btrfs snapshot")
     setup_p.add_argument("--dry-run", action="store_true", help="print what setup would do without changing anything")

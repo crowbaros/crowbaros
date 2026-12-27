@@ -131,13 +131,23 @@ this folder unless you ask for a copy, since a check doesn't see what is only
 in a copy. You can ask for a copy for the check alone. The change then stays in
 this folder and is in that copy. The receipt says where each delegate works.
 
-A copy has the project's files as they are now, uncommitted and untracked
+A new copy has the project's files as they are now, uncommitted and untracked
 ones included. It has no ignored files, build output, history or remote, so
 the first build takes longer. `left_out` in the receipt says what else is
 missing. `compare_with` gives it a commit to diff against, by full ID. For a
 branch use what `git merge-base main HEAD` prints. In a project copy use
 `git -C SOURCE merge-base main $(git rev-list --max-parents=0 HEAD)`, with the
 `source` that `copies` names in the targets. If that fails, leave it out.
+
+To give the same child a newer commit in its own Git copy, use a new key,
+`continue_child` and
+`"workspace":{"type":"copy","start":{"revision":"FULL_COMMIT_ID"}}`.
+Leave out all other copy options. Ignored build output stays.
+`git diff lever-previous lever-start --` shows the fix. If the first assignment
+gave `compare_with`, `git diff lever-base lever-start --` shows the whole
+change. Leave out `workspace` to keep the files as they are. If Lever finds
+edits or commits in the copy, leave them alone and offer a fresh child in
+a new copy.
 
 `copies` also says when no copy is possible here. If Lever refuses one, that
 work wasn't sent. Do what the reason says. If the person didn't ask for a copy,

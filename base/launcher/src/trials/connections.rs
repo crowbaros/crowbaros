@@ -299,6 +299,7 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
             ..Default::default()
         },
         text_size: crowbar_theme::typography::TextSize::new(16),
+        lock_layout: Some(crowbar_theme::lock_screen::LockScreenLayout::Split),
     });
     assert_eq!(next(&mut watch)["revision"], saved.revision);
     let shown = d.snapshot();
@@ -315,6 +316,8 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         ),
         ("cursor", serde_json::json!({"family":"solid","size":40})),
     ];
+    assert_eq!(shown["preferences"]["lock_layout"], "split");
+    assert_eq!(shown["active"]["lock_screen"]["layout"], "split");
     for (name, value) in &choices {
         assert_eq!(shown["active"][name], *value, "{name}");
         assert_eq!(shown["preferences"][name], *value, "{name}");
@@ -398,6 +401,59 @@ fn binary_wallpaper_records_match_the_preview_and_save_and_refuse_stale_revision
     });
     assert_eq!(next(&mut stale)["ok"], false);
     assert_eq!(stale.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn the_shell_reads_the_lock_screens_own_picture_before_anyone_unlocks_and_during_a_preview() {
+    use crowbar_theme::{store::LockEdit, wallpaper::Origin};
+    use std::io::Read;
+    let d = Desktop::new();
+    let store = d.home.store();
+    let picture = Origin::Personal.encode(2, 1, [0xcd; 16], &[5; 8]).unwrap();
+    let source = crowbar_theme::wallpaper::Source::Added("photo.jpg".into());
+    d.home.commit_lock_screen(
+        &store,
+        LockEdit::Picture {
+            source: &source,
+            pixels: &picture,
+        },
+    );
+    let read = |revision: &str| {
+        let mut stream = d.shell(Request::WallpaperPixels {
+            revision: revision.into(),
+        });
+        assert_eq!(next(&mut stream)["ok"], true);
+        let mut record = Vec::new();
+        stream.read_to_end(&mut record).unwrap();
+        record
+    };
+    assert_eq!(d.command(preview(false))["ok"], false, "nothing has unlocked yet");
+    let locked = d.snapshot();
+    assert!(locked["wallpaper"].is_null());
+    assert_eq!(locked["lock_wallpaper"]["revision"], "cd".repeat(16));
+    assert_eq!(
+        locked["active"]["lock_screen"]["wallpaper"]["setup"]["source"],
+        "@added/photo.jpg"
+    );
+    assert!(!locked.to_string().contains(d.home.path().to_str().unwrap()));
+    assert_eq!(read(&"cd".repeat(16)), picture);
+
+    let _watch = d.watch();
+    assert_eq!(d.command(preview(false))["ok"], true);
+    let shown = d.snapshot();
+    assert_eq!(shown["active"]["theme_id"], "harbor");
+    assert_eq!(shown["lock_wallpaper"], locked["lock_wallpaper"]);
+    assert_eq!(shown["active"]["lock_screen"], locked["active"]["lock_screen"]);
+    assert_eq!(read(&"cd".repeat(16)), picture);
+
+    d.home.save_wallpaper([0xab; 16]);
+    d.home.commit_lock_screen(&store, LockEdit::FollowDesktop);
+    d.home.commit_lock_screen(&store, LockEdit::Own);
+    let desktop = read(&"ab".repeat(16));
+    d.home.commit_wallpaper(crowbar_theme::store::WallpaperEdit::Builtin);
+    assert_eq!(d.command(preview(false))["ok"], true);
+    assert_eq!(d.snapshot()["active"]["theme_id"], "harbor");
+    assert_eq!(read(&"ab".repeat(16)), desktop);
 }
 
 #[test]

@@ -137,6 +137,11 @@ A wallpaper that stays when the theme changes, because the person turned
 **Keep across theme changes** on or another program pinned a picture. The
 actions and other apps call it pinned.
 
+**Lock screen wallpaper**:
+What the lock screen shows behind the sign-in controls. It follows the
+desktop until the person gives it one of its own, which then stays when the
+theme or the desktop's wallpaper changes.
+
 **Hidden theme**:
 A shipped or installed theme the person deleted. It is no longer offered,
 and restoring it lists it again.
@@ -152,7 +157,8 @@ style instead.
 
 **Personalization**:
 The person's own choices that hold for every theme: style, density, fonts,
-text size, icons, cursor, reduced motion and a kept wallpaper.
+text size, icons, cursor, reduced motion, the lock screen's layout and
+wallpaper, and a kept wallpaper.
 
 **Display scale**:
 How large one display draws everything on it, as a percentage. Each
@@ -344,7 +350,7 @@ A workspace that belongs to one thread, where the windows that thread opens live
 _Avoid_: Sandbox, virtual desktop
 
 **Agent's pointer**:
-The pointer, keyboard, and clipboard the compositor gives a thread to work in apps with, apart from the person's. It reaches the thread's own windows and the windows under a use share and no others, the compositor draws it, and the person's own input in a window comes before it. Its input is never the person's, so it can answer no ask.
+The pointer, keyboard, and clipboard the compositor gives a thread to work in apps with, apart from the person's. It reaches the thread's own windows and the windows under a use share and no others, and never those of an app that keeps the person's secrets, such as 1Password. The compositor draws it, and the person's own input in a window comes before it. Its input is never the person's, so it can answer no ask.
 _Avoid_: Synthetic input, fake input
 
 **Mode**:
@@ -406,7 +412,7 @@ _Avoid_: Authentication prompt, polkit prompt
 Ctrl+Alt+Enter. The compositor takes it before any app hears it. It answers the ask that is showing once ready, and with none showing it does nothing.
 
 **YOLO mode**:
-A switch for the whole machine, a shield in the bar left of the clock, apart from any thread's mode, turned on for 15 minutes, 1 hour, 1 day, or until the person turns it off. While it is on, one thing still raises an ask: a recording by the Agent with the microphone. The Agent may act as root, and may take the clipboard and captures, record what the person sees and hears of the desktop, and use any app's window without a share. `sudo` and the root helper take no password, at a console and over SSH too, so anything running as the person has full root. A sudoers rule the root helper writes is its record. Each take and each use still shows as it does under an allowance, and the shield stays amber while it is on, and a persistent YOLO state shows over fullscreen windows, each with one-click off. Only a yes turns it on; turning it off needs none. A timed one ends at its deadline or at the next boot; one until turned off goes on through every restart, a reboot included. Either goes on through a restart of the compositor. While the desktop is locked, captures, the clipboard, and use of the person's windows are refused, while acts as root continue.
+A switch for the whole machine, a shield in the bar left of the clock, apart from any thread's mode, turned on for 15 minutes, 1 hour, 1 day, or until the person turns it off. While it is on, one thing still raises an ask: a recording by the Agent with the microphone. The Agent may act as root, and may take the clipboard and captures, record what the person sees and hears of the desktop, and use any app's window without a share, except one that only the person may use, such as 1Password's. `sudo` and the root helper take no password, at a console and over SSH too, so anything running as the person has full root. A sudoers rule the root helper writes is its record. Each take and each use still shows as it does under an allowance, and the shield stays amber while it is on, and a persistent YOLO state shows over fullscreen windows, each with one-click off. Only a yes turns it on; turning it off needs none. A timed one ends at its deadline or at the next boot; one until turned off goes on through every restart, a reboot included. Either goes on through a restart of the compositor. While the desktop is locked, captures, the clipboard, and use of the person's windows are refused, while acts as root continue.
 
 **Root helper**:
 The Base service that carries out acts as root for the person's account: typed OS actions, explicit commands, or an ordered list of them, plus read-only root queries with no ask. On the desktop it acts only on the compositor's word: the person's yes to that exact act, a live root allowance for that thread, or YOLO mode being on. It sends the compositor each act in its own words, a title, a sentence, and rows of label and value, whose titles and labels are fixed phrases and never a caller's text, and a yes counts only when the compositor echoes every word back unchanged. Lever's word is never enough. The person's own change of time zone on the desktop is the one act that needs no word. Off the desktop — at a text console, over SSH, or when the compositor is absent — a non-thread caller authenticates with the person's password instead, unless YOLO mode is on. It keeps YOLO mode's record, the sudoers rule that lets `sudo` take no password.

@@ -30,7 +30,7 @@ impl State {
         }
         let wait_ids = self
             .agent_input
-            .wait_ids_where(|p| p.abort_on_step_in && self.app_surface_process_key(p.surface) == Some(pkey));
+            .wait_ids_where(|p| p.is_input && self.app_surface_process_key(p.surface) == Some(pkey));
         for id in wait_ids {
             if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
@@ -90,6 +90,20 @@ impl State {
         self.control_event("stop_agent");
     }
 
+    pub(crate) fn agent_input_client_is_the_persons(&mut self, client: ClientId) {
+        let windows: Vec<SurfaceId> = self
+            .windows
+            .iter()
+            .map(|window| window.surface)
+            .filter(|&window| self.surface(window).is_some_and(|surface| surface.client == client))
+            .collect();
+        for window in windows {
+            self.shares.end_use_of(window);
+        }
+        self.withdraw_agent_selection(client);
+        self.agent_input_reconcile_owners();
+    }
+
     /// Clears the global stop latch on a shell-trusted request (e.g. when the
     /// person sends their next message from the Agent's surface).
     pub(crate) fn resume_agent_input(&mut self) -> Result<(), String> {
@@ -143,7 +157,8 @@ impl State {
         });
         for id in unauthorized_paced {
             if let Some(pending) = self.agent_input.take_paced(id) {
-                self.abort_paced_op(pending, Some(("not_shared", message)));
+                let why = self.why_denied(pending.target.surface, message);
+                self.abort_paced_op(pending, Some(why));
             }
         }
     }
@@ -155,16 +170,14 @@ impl State {
             {
                 return false;
             }
-            matches!(
-                self.authorize_window_use(&p.thread, p.surface),
-                UseAuthorization::Denied
-            )
+            self.authorize_op(&p.thread, p.surface, p.is_input) == UseAuthorization::Denied
         });
         for id in unauthorized_waits {
             if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
-                self.finish_agent_op(pending.reply, Err(("not_shared", message)));
+                let why = self.why_denied(pending.surface, message);
+                self.finish_agent_op(pending.reply, Err(why));
             }
         }
     }
@@ -203,16 +216,15 @@ impl State {
     /// as when its use share ends. A hold, a stop, or the lock leave it,
     /// since the Agent goes on there afterwards.
     fn reconcile_agent_keyboard_windows(&mut self) {
-        let ended: Vec<(String, SurfaceId)> = self
+        let ended: Vec<String> = self
             .agent_input
             .keyboard_windows()
             .into_iter()
             .filter(|(thread, window)| matches!(self.authorize_window_use(thread, *window), UseAuthorization::Denied))
+            .map(|(thread, _)| thread)
             .collect();
-        for (thread, window) in ended {
-            self.release_held_agent_keys(&thread, Some(window));
-            self.agent_input.set_thread_keyboard_window(&thread, None);
-            self.captures.request_reconcile();
+        for thread in ended {
+            self.agent_keyboard_in_no_window(&thread);
         }
     }
 

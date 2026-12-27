@@ -1,372 +1,344 @@
-use super::super::{CopyStart, Ignores, MAX_DEPTH, MAX_ENTRIES, MAX_PATH, ProjectCopy, open_folder};
-use super::objects::Objects;
-use super::source::{self, MAX_INDEX, MAX_REFS};
-use super::{MAX_METADATA, Oid, Path, PathBuf, Result, failure, pinned};
-use crate::project::entries::IGNORE_BYTES;
-use git2::{Index, ObjectType, Reference};
+mod journal;
+
+use super::super::{
+    CopySource, CopyStart, CreateProjectCopy, File, MAX_BLOB, Path, PathBuf, Progress, ProjectCopy, Result, files,
+    invalid, prepare, settings, stage, verify,
+};
+use super::{CopyGit, GitSource, Index, Objects, Oid, Repository, Snapshot, source};
+use crate::observation::Observation;
+use crate::project::entries::{open_entry, unchanged};
+use journal::{Journal, Lock, Stamp, folder, read, stamp};
+use rustix::fs::{AtFlags, Dir, FileType, RenameFlags, renameat_with, statat};
+use rustix::io::Errno;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::sync::{atomic::AtomicBool, mpsc};
 use std::time::Instant;
 
-pub(in super::super) const CHECK_GIT: &str =
-    "Lever couldn’t check all the Git work. Check the repository and try again.";
-pub(in super::super) const OTHER_GIT_WORK: &str =
-    "A Git worktree or submodule depends on this copy. Move that work before removing it.";
+const EDITED: &str = "The copy has edits of its own. Keep that work in this copy.";
+const COMMITTED: &str = "The copy has a different commit from the one it was given. Keep those commits in this copy.";
+const MOVED: &str = "The copy’s Git branch or comparison commits changed.";
+const COLLISION: &str = "A file in the copy, possibly ignored build output, is in the way of the new revision.";
+const UNCOMMITTED: &str = "The copy starts with uncommitted work. Keep that work in this copy.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in super::super) struct Version {
-    pub(in super::super) id: Oid,
-    pub(in super::super) mode: u32,
+type Tree = BTreeMap<PathBuf, (Oid, u32)>;
+
+pub(crate) struct Review {
+    pub(crate) copy: ProjectCopy,
+    pub(crate) read: Option<Observation>,
+    accept: mpsc::Sender<()>,
 }
 
-type Files = BTreeMap<PathBuf, Version>;
-
-#[derive(Default)]
-pub(in super::super) struct GitWork {
-    pub(in super::super) commits: BTreeSet<Oid>,
-    pub(in super::super) tracked: BTreeSet<PathBuf>,
-    head: Files,
-    index: Files,
-    original: Files,
-    start: Files,
+impl Review {
+    pub(crate) fn accept(&self) {
+        let _ = self.accept.send(());
+    }
 }
 
-struct Repository {
-    admin: PathBuf,
-    common: PathBuf,
-    head: Option<Oid>,
-    objects: Objects,
-    until: Instant,
+fn paths(index: &Index) -> Result<Tree> {
+    let mut files = Tree::new();
+    for entry in index.iter() {
+        let extra = git2::IndexEntryExtendedFlag::from_bits_retain(entry.flags_extended);
+        let flags = git2::IndexEntryFlag::from_bits_retain(entry.flags);
+        if extra.is_skip_worktree()
+            || extra.is_intent_to_add()
+            || flags.is_valid()
+            || !matches!(entry.mode, 0o100644 | 0o100755)
+        {
+            return Err(invalid("The copy has staged edits or special index entries."));
+        }
+        let path = PathBuf::from(OsStr::from_bytes(&entry.path));
+        if files.insert(path, (entry.id, entry.mode)).is_some() {
+            return Err(invalid(EDITED));
+        }
+    }
+    Ok(files)
 }
 
-fn invalid() -> super::ProjectError {
-    failure(CHECK_GIT)
+fn untracked(dir: &File, relative: &Path, tracked: &Tree, progress: &mut Progress<'_>) -> Result<()> {
+    let before = dir.metadata()?;
+    let depth = progress.ignores.stack.len();
+    progress.ignores.read(dir, relative)?;
+    for item in Dir::read_from(dir)? {
+        let item = item?;
+        let name = OsStr::from_bytes(item.file_name().to_bytes());
+        if name == "." || name == ".." || relative.as_os_str().is_empty() && name == ".git" {
+            continue;
+        }
+        let path = relative.join(name);
+        progress.visit(&path)?;
+        if tracked.contains_key(&path) {
+            continue;
+        }
+        let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let is_dir = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
+        if progress.ignores.matched(&path, is_dir) {
+            continue;
+        }
+        if !is_dir || stat.st_dev != before.dev() {
+            return Err(invalid(
+                "The copy has untracked files of its own. Keep those files in this copy.",
+            ));
+        }
+        let child = open_entry(dir, name, stage::DIRECTORY, &stat)?.0;
+        untracked(&child, &path, tracked, progress)?;
+    }
+    progress.ignores.stack.truncate(depth);
+    unchanged(dir, &before)
 }
 
-fn check(until: Instant) -> Result<()> {
-    if Instant::now() >= until {
-        return Err(invalid());
+fn clean(root: &File, tree: &Tree, progress: &mut Progress<'_>) -> Result<BTreeMap<PathBuf, Stamp>> {
+    let mut checked = BTreeMap::new();
+    for (path, &(id, mode)) in tree {
+        progress.check()?;
+        let Some((was, data)) = read(root, path, MAX_BLOB)? else {
+            return Err(invalid(EDITED));
+        };
+        progress.charge(data.len() as u64)?;
+        if was.id != id || was.executable() != (mode == 0o100755) {
+            return Err(invalid(EDITED));
+        }
+        checked.insert(path.clone(), was);
+    }
+    untracked(root, Path::new(""), tree, progress)?;
+    Ok(checked)
+}
+
+fn references(git: &GitSource, saved: &CopyGit, head: Oid) -> Result<()> {
+    let reference = |name: &str| source::reference(&git.common, name);
+    if git.branch.as_ref() != Some(&saved.branch) {
+        return Err(invalid(MOVED));
+    }
+    if git.revision != Some(head) || reference(&format!("refs/heads/{}", saved.branch))? != Some(head) {
+        return Err(invalid(COMMITTED));
+    }
+    if reference("refs/lever-start")? != Some(head) {
+        return Err(invalid(UNCOMMITTED));
+    }
+    let compared = saved.compared.as_ref().map(|base| &base.revision);
+    if reference("refs/lever-base")?.map(|id| id.to_string()).as_ref() != compared
+        || reference("refs/lever-previous")?.map(|id| id.to_string()) != saved.previous_revision
+    {
+        return Err(invalid(MOVED));
     }
     Ok(())
 }
 
-fn path_for(path: &[u8]) -> Result<&Path> {
-    if path.len() > MAX_PATH || path.split(|c| *c == b'/').any(|p| matches!(p, b"" | b"." | b"..")) {
-        return Err(invalid());
+fn committed(git: &GitSource, stage: &File, repo: &Repository, head: Oid, progress: &mut Progress<'_>) -> Result<Tree> {
+    let objects = Objects::open(git, stage, "lever-prior", progress)?;
+    let mut snapshot = Snapshot::new(&objects, repo, Index::new()?, false)?;
+    if snapshot.base(progress, repo, head, None)?.id != head {
+        return Err(invalid(MOVED));
     }
-    Ok(Path::new(OsStr::from_bytes(path)))
+    let tree = paths(&snapshot.index)?;
+    drop(snapshot);
+    objects.close()?;
+    Ok(tree)
 }
 
-fn entries(path: &Path) -> Result<Vec<std::fs::DirEntry>> {
-    let dir = open_folder(path)?;
-    let entries = std::fs::read_dir(pinned(&dir))?
-        .take(MAX_ENTRIES + 1)
-        .collect::<std::io::Result<Vec<_>>>()?;
-    if entries.len() > MAX_ENTRIES {
-        return Err(invalid());
-    }
-    Ok(entries)
-}
-
-impl Repository {
-    fn open(root: &Path, view: PathBuf, own: bool, until: Instant) -> Result<Self> {
-        if own {
-            open_folder(&root.join(".git"))?;
+fn transfer_objects(stage: &File, root: &File, progress: &Progress<'_>) -> Result<()> {
+    let top = Path::new(".git/objects");
+    let incoming = folder(stage, top, false)?;
+    let objects = folder(root, top, false)?;
+    let hex = |name: &OsStr, n| name.len() == n && name.as_bytes().iter().all(u8::is_ascii_hexdigit);
+    for entry in Dir::read_from(&incoming)? {
+        let entry = entry?;
+        let prefix = OsStr::from_bytes(entry.file_name().to_bytes());
+        if !hex(prefix, 2) {
+            continue;
         }
-        let (admin, common) = source::directories(root)?.ok_or_else(invalid)?;
-        if source::file_at(&common.join("objects/info/alternates"), 4096)?.is_some()
-            || source::file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some()
-            || source::file_at(&admin.join("HEAD.lock"), MAX_REFS)?.is_some()
-            || source::file_at(&common.join("packed-refs.lock"), MAX_REFS)?.is_some()
-        {
-            return Err(invalid());
-        }
-        let (_, head) = source::selection(&admin, &common, &CopyStart::Current)?;
-        let objects = Objects::view(common.join("objects"), view, || check(until))?;
-        Ok(Self {
-            admin,
-            common,
-            head,
-            objects,
-            until,
-        })
-    }
-
-    fn index(&self) -> Result<Files> {
-        let mut files = Files::new();
-        let Some(file) = source::file_at(&self.admin.join("index"), MAX_INDEX)? else {
-            if self.head.is_some() {
-                return Err(invalid());
-            }
-            return Ok(files);
-        };
-        let index = Index::open(&pinned(&file))?;
-        if index.has_conflicts() || index.len() > MAX_ENTRIES {
-            return Err(invalid());
-        }
-        for item in index.iter() {
-            let path = path_for(&item.path)?;
-            let version = Version {
-                id: item.id,
-                mode: item.mode,
-            };
-            if files.insert(path.to_owned(), version).is_some() {
-                return Err(invalid());
-            }
-        }
-        Ok(files)
-    }
-
-    fn kind(&self, id: Oid) -> Result<ObjectType> {
-        let (bytes, kind) = self.objects.repository.odb()?.read_header(id)?;
-        if kind != ObjectType::Blob && bytes > MAX_METADATA {
-            return Err(invalid());
-        }
-        Ok(kind)
-    }
-
-    fn tree(&self, id: Oid, path: &Path, files: &mut Files, left: &mut usize) -> Result<()> {
-        check(self.until)?;
-        if path.components().count() > MAX_DEPTH || path.as_os_str().len() > MAX_PATH {
-            return Err(invalid());
-        }
-        let _pin = self.objects.pin(id)?;
-        if self.kind(id)? != ObjectType::Tree {
-            return Err(invalid());
-        }
-        let tree = self.objects.repository.find_tree(id)?;
-        drop(_pin);
-        for entry in &tree {
-            *left = left.checked_sub(1).ok_or_else(invalid)?;
-            let name = path_for(entry.name_bytes())?;
-            let path = path.join(name);
-            if entry.kind() == Some(ObjectType::Tree) {
-                self.tree(entry.id(), &path, files, left)?;
-            } else {
-                let version = Version {
-                    id: entry.id(),
-                    mode: entry.filemode_raw() as u32,
-                };
-                if files.insert(path, version).is_some() {
-                    return Err(invalid());
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn files(&self, commit: Option<Oid>) -> Result<Files> {
-        let mut files = Files::new();
-        if let Some(id) = commit {
-            let _pin = self.objects.pin(id)?;
-            if self.kind(id)? != ObjectType::Commit {
-                return Err(invalid());
-            }
-            let tree = self.objects.repository.find_commit(id)?.tree_id();
-            self.tree(tree, Path::new(""), &mut files, &mut { MAX_ENTRIES })?;
-        }
-        Ok(files)
-    }
-
-    fn commits(&self) -> Result<BTreeSet<Oid>> {
-        let mut objects = BTreeSet::new();
-        self.objects.repository.odb()?.foreach(|id| {
-            objects.insert(*id);
-            objects.len() <= MAX_ENTRIES
-        })?;
-        let folder = self.common.join("objects");
-        for entry in entries(&folder)? {
-            let prefix = entry.file_name();
-            if prefix.len() != 2 || !prefix.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        let from = folder(&incoming, Path::new(prefix), false)?;
+        let to = folder(&objects, Path::new(prefix), true)?;
+        for item in Dir::read_from(&from)? {
+            progress.check()?;
+            let item = item?;
+            let name = OsStr::from_bytes(item.file_name().to_bytes());
+            if !hex(name, 38) {
                 continue;
             }
-            check(self.until)?;
-            for entry in entries(&folder.join(&prefix))? {
-                let leaf = entry.file_name();
-                if leaf.len() == 38 {
-                    let name = format!("{}{}", prefix.to_string_lossy(), leaf.to_string_lossy());
-                    objects.insert(source::oid(&name)?);
-                }
-                if objects.len() > MAX_ENTRIES {
-                    return Err(invalid());
-                }
+            match renameat_with(&from, name, &to, name, RenameFlags::NOREPLACE) {
+                Ok(()) => {}
+                Err(Errno::EXIST) if matches!(settings::look(&to, Path::new(name))?, settings::Found::File(..)) => {}
+                Err(err) => return Err(err.into()),
             }
         }
-        let mut commits = BTreeSet::new();
-        for id in objects {
-            check(self.until)?;
-            let _pin = self.objects.pin(id)?;
-            if self.kind(id)? == ObjectType::Commit {
-                commits.insert(id);
-            }
-        }
-        if self.head.is_some_and(|id| !commits.contains(&id)) {
-            return Err(invalid());
-        }
-        Ok(commits)
     }
-
-    fn references(&self) -> Result<Vec<Oid>> {
-        let mut refs = Vec::new();
-        let mut dirs = vec![self.common.join("refs")];
-        let mut left = MAX_ENTRIES;
-        while let Some(dir) = dirs.pop() {
-            check(self.until)?;
-            if dir.components().count() > self.common.components().count() + MAX_DEPTH {
-                return Err(invalid());
-            }
-            for entry in entries(&dir)? {
-                left = left.checked_sub(1).ok_or_else(invalid)?;
-                let path = dir.join(entry.file_name());
-                if entry.file_type()?.is_dir() {
-                    dirs.push(path);
-                } else {
-                    let name = path
-                        .strip_prefix(&self.common)
-                        .ok()
-                        .and_then(Path::to_str)
-                        .ok_or_else(invalid)?;
-                    if !Reference::is_valid_name(name) {
-                        return Err(invalid());
-                    }
-                    let value = source::line(&path)?;
-                    if !value.starts_with("ref: ") {
-                        refs.push(source::oid(&value)?);
-                    }
-                }
-            }
-        }
-        if let Some(packed) = source::read(&self.common.join("packed-refs"), MAX_REFS)? {
-            for line in packed.lines().filter(|line| !line.starts_with(['#', '^'])) {
-                let (value, name) = line.split_once(' ').ok_or_else(invalid)?;
-                if !name.starts_with("refs/") || !Reference::is_valid_name(name) {
-                    return Err(invalid());
-                }
-                if source::file_at(&self.common.join(path_for(name.as_bytes())?), MAX_REFS)?.is_none() {
-                    refs.push(source::oid(value)?);
-                }
-            }
-        }
-        refs.extend(self.head);
-        Ok(refs)
-    }
-
-    fn reachable(&self, commits: &BTreeSet<Oid>) -> Result<BTreeSet<Oid>> {
-        let mut sought = BTreeSet::new();
-        for &id in commits {
-            check(self.until)?;
-            if self.objects.has_commit(id)? {
-                sought.insert(id);
-            }
-        }
-        let mut found = BTreeSet::new();
-        if sought.is_empty() {
-            return Ok(found);
-        }
-        let mut refs = self.references()?;
-        let mut seen = BTreeSet::new();
-        while let Some(id) = refs.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            if sought.remove(&id) {
-                found.insert(id);
-                if sought.is_empty() {
-                    break;
-                }
-            }
-            check(self.until)?;
-            if seen.len() > MAX_ENTRIES {
-                break;
-            }
-            let _pin = self.objects.pin(id)?;
-            let repo = &self.objects.repository;
-            match self.kind(id)? {
-                ObjectType::Commit => refs.extend(repo.find_commit(id)?.parent_ids()),
-                ObjectType::Tag => refs.push(repo.find_tag(id)?.target_id()),
-                _ => {}
-            }
-        }
-        Ok(found)
-    }
+    Ok(())
 }
 
-impl GitWork {
-    pub(in super::super) fn read(
-        copy: &ProjectCopy,
-        working: &Path,
-        ignores: &mut Ignores,
-        until: Instant,
-    ) -> Result<Self> {
-        let git = copy.git.as_ref().ok_or_else(invalid)?;
-        let temp = tempfile::tempdir()?;
-        let own = Repository::open(working, temp.path().join("copy"), true, until)?;
-        let source = Repository::open(Path::new(&copy.source.path), temp.path().join("project"), false, until)?;
-        if let Some(rules) = source::read(&own.common.join("info/exclude"), IGNORE_BYTES)? {
-            ignores.add(Path::new(""), &source::without_own_rules(&rules))?;
+fn shallow(root: &File, stage: &File, journal: &mut Journal) -> Result<()> {
+    let path = Path::new(".git/shallow");
+    let Some((_, new)) = read(stage, path, 1024)? else {
+        return Ok(());
+    };
+    let old = read(root, path, 1024 * 1024)?;
+    let mut ids = BTreeSet::new();
+    for bytes in old.iter().map(|(_, data)| data).chain([&new]) {
+        for line in std::str::from_utf8(bytes).map_err(|_| invalid(MOVED))?.lines() {
+            ids.insert(source::oid(line)?);
         }
-        let mut commits = own.commits()?;
-        let base = git.base_revision.as_deref().map(source::oid).transpose()?;
-        let start = git
-            .start_revision
-            .as_deref()
-            .map(source::oid)
-            .transpose()?
-            .filter(|id| commits.contains(id));
-        if let Some(start) = start {
-            commits.remove(&start);
-        }
-        let mut compare = commits.clone();
-        let mut filtered = Vec::new();
-        for (original, version) in git
-            .source_revision
-            .as_ref()
-            .zip(git.base_revision.as_ref())
-            .into_iter()
-            .chain(git.compared.iter().map(|c| (&c.source_revision, &c.revision)))
-        {
-            if original != version {
-                let original = source::oid(original)?;
-                compare.insert(original);
-                filtered.push((original, source::oid(version)?));
-            }
-        }
-        let reachable = source.reachable(&compare)?;
-        commits.retain(|id| !reachable.contains(id));
-        for (original, version) in filtered {
-            if reachable.contains(&original) {
-                commits.remove(&version);
-            }
-        }
-        let head = own.files(own.head)?;
-        let index = own.index()?;
-        let original = source.index()?;
-        let mut initial = own.files(start)?;
-        if start.is_some() {
-            let base = own.files(base)?;
-            initial.retain(|path, value| base.get(path) != Some(value));
-        }
-        let tracked = index.keys().chain(head.keys()).chain(initial.keys()).cloned().collect();
-        Ok(Self {
-            head,
-            index,
-            original,
-            commits,
-            tracked,
-            start: initial,
-        })
     }
+    let data: String = ids.into_iter().map(|id| format!("{id}\n")).collect();
+    journal.put(path, old.map(|(stamp, _)| stamp), data.as_bytes())
+}
 
-    pub(in super::super) fn differs(&mut self, path: &Path, file: Option<Version>, source: Option<Version>) -> bool {
-        self.tracked.remove(path);
-        let head = self.head.get(path).copied();
-        let index = self.index.get(path).copied();
-        let original = self.original.get(path).copied();
-        let new = |value: Option<Version>| value != source && (value.is_none() || value != original);
-        (index != head && index != original && new(index))
-            || (file != index && file != head && new(file))
-            || (file.is_none() && head.is_some() && source.is_some())
-            || self.start.get(path).is_some_and(|&version| new(Some(version)))
+fn install_files(
+    journal: &mut Journal,
+    stage: &File,
+    from: &Tree,
+    to: &Tree,
+    checked: &BTreeMap<PathBuf, Stamp>,
+    progress: &Progress<'_>,
+) -> Result<()> {
+    let mut pruned = BTreeSet::new();
+    for (path, item) in from {
+        if to.get(path) != Some(item) {
+            progress.check()?;
+            let before = checked.get(path).copied().ok_or_else(|| invalid(EDITED))?;
+            let incoming = to.contains_key(path).then_some((stage, path.as_path()));
+            journal.replace(path, Some(before), incoming)?;
+            if incoming.is_none() {
+                pruned.extend(path.ancestors().skip(1).filter(|path| !path.as_os_str().is_empty()));
+            }
+        }
     }
+    for directory in pruned.into_iter().rev() {
+        progress.check()?;
+        if !to
+            .range(directory.to_owned()..)
+            .next()
+            .is_some_and(|(file, _)| file != directory && file.starts_with(directory))
+        {
+            journal.prune(directory)?;
+        }
+    }
+    for path in to.keys().filter(|path| !from.contains_key(*path)) {
+        progress.check()?;
+        journal.replace(path, None, Some((stage, path)))?;
+    }
+    Ok(())
+}
+
+fn lock(root: &File, branch: &str) -> Result<Vec<Lock>> {
+    [
+        ".git/HEAD",
+        ".git/index",
+        ".git/shallow",
+        ".git/packed-refs",
+        ".git/refs/lever-base",
+        ".git/refs/lever-start",
+        ".git/refs/lever-previous",
+        branch,
+    ]
+    .iter()
+    .map(|name| Lock::take(root, Path::new(&format!("{name}.lock"))))
+    .collect()
+}
+
+pub(crate) fn update(
+    request: &CreateProjectCopy,
+    source: CopySource,
+    state: &Path,
+    (cancel, deadline): (&AtomicBool, Instant),
+    old: &ProjectCopy,
+    permit: impl FnOnce() -> Result<()>,
+) -> Result<(Review, Journal)> {
+    if old.project != request.project
+        || old.source != source.project
+        || old.from != source.givers()
+        || old.requested_exclusions != request.exclude
+        || source.task.is_none()
+        || !matches!(&request.start, CopyStart::Revision(id) if source::oid(id).is_ok())
+    {
+        return Err(invalid(
+            "This child’s copy belongs to a different project or starting folder.",
+        ));
+    }
+    let saved = old.git.as_ref().ok_or_else(|| invalid(MOVED))?;
+    let head = source::oid(saved.base_revision.as_deref().ok_or_else(|| invalid(MOVED))?)?;
+    let state = std::path::absolute(state)?;
+    let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
+    let (stage, mut copy, read) = prepare(&source, &state, &mut progress)?;
+    let repo = Repository::open(stage::pinned(&stage.directory))?;
+    let next = copy.git.as_mut().ok_or_else(|| invalid(MOVED))?;
+    let tip = source::oid(next.base_revision.as_deref().ok_or_else(|| invalid(MOVED))?)?;
+    if repo.refname_to_id("refs/lever-start")? != tip {
+        return Err(invalid("The new revision needs uncommitted settings or files."));
+    }
+    let to = paths(&repo.index()?)?;
+    let root = verify(&old.working)?;
+    let path = Path::new(&old.working.path);
+    source::verify_branch(path, &saved.branch)?;
+    let mut checking = Progress::new(request, None, cancel, deadline);
+    let git = GitSource::open(path, &CopyStart::Current, &next.branch, &checking)?.ok_or_else(|| invalid(MOVED))?;
+    references(&git, saved, head)?;
+    let from = committed(&git, &stage.directory, &repo, head, &mut checking)?;
+    drop(repo);
+    let mut checking = Progress::new(request, None, cancel, deadline);
+    let index = Path::new(".git/index");
+    let original_index = stamp(&root, index)?.ok_or_else(|| invalid(EDITED))?;
+    let actual = git.index(&mut checking)?.ok_or_else(|| invalid(EDITED))?;
+    if paths(&actual)? != from {
+        return Err(invalid("The copy has staged edits. Keep those edits in this copy."));
+    }
+    let checked = clean(&root, &from, &mut checking)?;
+    permit()?;
+    progress.check()?;
+    source.verify()?;
+    verify(&old.working)?;
+    let branch = format!(".git/refs/heads/{}", saved.branch);
+    let (accept, decision) = mpsc::channel();
+    let mut journal = Journal::new(root.try_clone()?, decision)?;
+    journal.lock(lock(&root, &branch)?);
+    let refs = [
+        (".git/refs/lever-previous", head),
+        (".git/refs/lever-start", tip),
+        (&branch, tip),
+    ]
+    .into_iter()
+    .skip(usize::from(head == tip))
+    .map(|(name, id)| {
+        let path = Path::new(name);
+        Ok((path, id, stamp(&root, path)?))
+    })
+    .collect::<Result<Vec<_>>>()?;
+    source::verify_branch(path, &saved.branch)?;
+    references(&git, saved, head)?;
+    if stamp(&root, index)? != Some(original_index) {
+        return Err(invalid("The copy’s index changed during preparation."));
+    }
+    install_files(&mut journal, &stage.directory, &from, &to, &checked, &progress)?;
+    let mut installed = Progress::new(request, None, cancel, deadline);
+    if let Some(rules) = git.exclude()? {
+        installed.ignores.add(Path::new(""), &rules)?;
+    }
+    clean(&root, &to, &mut installed)?;
+    let original = source.verify()?;
+    let copies = state.join("copies");
+    let rules = settings::found(&original, &source, &copies, &mut progress)?;
+    settings::confirm(&rules, &original, &source, &copies, &root, &mut progress)?;
+    transfer_objects(&stage.directory, &root, &progress)?;
+    shallow(&root, &stage.directory, &mut journal)?;
+    journal.replace(index, Some(original_index), Some((&stage.directory, index)))?;
+    references(&git, saved, head)?;
+    for (path, id, before) in refs {
+        journal.put(path, before, format!("{id}\n").as_bytes())?;
+    }
+    verify(&old.working)?;
+    source::verify_branch(path, &saved.branch)?;
+    progress.check()?;
+    next.previous_revision.clone_from(if head == tip {
+        &saved.previous_revision
+    } else {
+        &saved.base_revision
+    });
+    next.compared.clone_from(&saved.compared);
+    next.branch.clone_from(&saved.branch);
+    copy.working.clone_from(&old.working);
+    copy.id.clone_from(&old.id);
+    copy.key.clone_from(&old.key);
+    copy.created_at = old.created_at;
+    Ok((Review { copy, read, accept }, journal))
 }

@@ -101,6 +101,9 @@ pub struct CopyGit {
     /// Lever’s snapshot of the starting files when they differed from the base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_revision: Option<String>,
+    /// The last assignment's starting commit in this copy, named by refs/lever-previous after an update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_revision: Option<String>,
     /// The commit to compare with, which `refs/lever-base` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compared: Option<ComparedCommit>,
@@ -506,6 +509,7 @@ mod tests {
                 source_revision: None,
                 base_revision: None,
                 start_revision: None,
+                previous_revision: None,
                 compared: None,
             }),
             created_at: 1,

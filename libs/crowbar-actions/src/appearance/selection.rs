@@ -223,6 +223,7 @@ impl Selection {
                 wallpaper,
                 setup,
                 preferences,
+                ..DesktopChange::default()
             })
             .map_err(revision::store_error)?;
         Ok(finish(paths, lock, changed, false))

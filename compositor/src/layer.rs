@@ -306,6 +306,7 @@ impl State {
         }
         let output = layer.output;
         let takes_keys = layer.takes_keys();
+        let asks_for_every_key = layer.asks_for_every_key();
         if newly_mapped
             && layer.namespace == CAPTURE_NAMESPACE
             && let Some(ScreenshotOutput::Preview(_, since)) = &mut self.screenshot_output
@@ -339,10 +340,13 @@ impl State {
             if !takes_keys && self.desktop_keyboard_focus() == Some(surface) {
                 self.forget_desktop_keyboard_focus();
             }
+            if asks_for_every_key && self.is_lock_screen(surface) {
+                self.set_keyboard_focus(Some(surface));
+            }
             self.refresh_keyboard_focus();
+            self.lock_layer_shown(surface);
         }
         if newly_mapped {
-            self.lock_layer_shown(surface);
             self.layer_shown(surface);
         }
         self.queue_redraw(output);

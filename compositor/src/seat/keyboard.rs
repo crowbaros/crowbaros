@@ -1,15 +1,15 @@
 use crate::{State, model::ids::SurfaceId};
 
 impl State {
-    /// Changes the desktop's focus. While locked, only a lock screen may
-    /// take focus, without changing the desktop's focus underneath it.
+    /// Changes the desktop's focus. While locked, only a lock surface that
+    /// asks for every key may take focus, without changing the desktop's focus
+    /// underneath it.
     pub(crate) fn set_keyboard_focus(&mut self, surface: Option<SurfaceId>) {
-        let lock_screen = surface.is_some_and(|surface| self.is_lock_screen(surface));
         if self.locked() {
-            if lock_screen {
+            if surface.is_some_and(|surface| self.lock_surfaces_that_ask().any(|asks| asks == surface)) {
                 self.apply_keyboard_focus(surface);
             }
-        } else if !lock_screen {
+        } else if !surface.is_some_and(|surface| self.is_lock_screen(surface)) {
             let agent = self.agent_surface();
             self.agent
                 .keyboard_goes_to(surface, agent, self.seat.desktop_keyboard_focus());
@@ -62,7 +62,7 @@ impl State {
     /// and has it back, with the keys still held, when the ask ends.
     pub(crate) fn refresh_keyboard_focus(&mut self) {
         let focus = if self.locked() {
-            self.lock_screen()
+            self.lock_screen_with_keys()
         } else if self.ask_takes_keyboard() {
             None
         } else {
@@ -186,7 +186,7 @@ mod tests {
             modes::Mode,
             surface::{Current, Pending, Role, Surface},
             windows::Window,
-            xdg::{ToplevelRequests, XdgRole, XdgSurface},
+            xdg::{ProgramKnown, ToplevelRequests, XdgRole, XdgSurface},
         },
     };
 
@@ -248,6 +248,7 @@ mod tests {
                 sent_mode: None,
                 sent_size: None,
                 mapped: true,
+                program: ProgramKnown::Told,
             },
         );
         state.windows.push(Window {

@@ -1,4 +1,4 @@
-use super::{CopySetup, CopyUser, PAGE_SIZE, ProjectCopy, ProjectError, Store, encode, invalid, read_copy};
+use super::{CopySetup, PAGE_SIZE, ProjectCopy, ProjectError, Store, encode, invalid, read_copy};
 use crate::project::copies::removal::{Approved, CHANGED, Outcome, Plan, REMOVING, Recovery, Settled};
 use crowbar_protocol::lever::{COPY_REMOVED, CopyReview, CopyWork, ReviewCopies, ReviewedCopy};
 use rusqlite::{OptionalExtension, params};
@@ -143,20 +143,6 @@ impl Store {
             return Err(invalid(UNAVAILABLE));
         }
         Ok(())
-    }
-
-    fn copy_threads(&self, copy: &ProjectCopy) -> Result<Vec<CopyUser>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id,title FROM threads WHERE copy_id=?1 OR cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')
-             ORDER BY copy_id IS NULL,archived,id",
-        )?;
-        let rows = stmt.query_map(params![copy.id, copy.working.path], |r| {
-            Ok(CopyUser {
-                thread: r.get(0)?,
-                title: r.get(1)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn uses_copy(&self, copy: &ProjectCopy, users: &[String], group: Option<&str>) -> Result<Option<String>> {

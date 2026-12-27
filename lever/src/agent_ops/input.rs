@@ -73,11 +73,14 @@ fn map_button(button: &str) -> Result<u32, FulcrumError> {
     }
 }
 
+const PERSON_ONLY: &str = "Only the person can use this app's windows, because the app keeps their secrets. No share or YOLO mode changes that. Tell the person what the window asks and leave it to them.";
+
 fn map_op_refusal(reason: u32, message: String) -> FulcrumError {
     use crowbar_agent_op_v1::reason as r;
     match reason {
         r::LOCKED => FulcrumError::Locked,
         r::NOT_SHARED => FulcrumError::NotShared,
+        r::PERSON_ONLY => FulcrumError::PersonOnly(PERSON_ONLY.to_string()),
         r::NOT_FOUND => FulcrumError::NotFound(message),
         r::NOT_VISIBLE => FulcrumError::NotVisible(message),
         r::IN_USE => FulcrumError::InUse(message),

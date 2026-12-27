@@ -384,7 +384,7 @@ fn the_ask_for_yolo_mode_says_what_it_opens_and_when_it_ends_in_the_words_of_its
                 (AskFace::Words, "\u{2022}"),
                 (
                     AskFace::Words,
-                    "The Agent may take the clipboard and captures, record the screen with what it plays, and use any app's window, with no share."
+                    "The Agent may take the clipboard and captures, record the screen with what it plays, and use any app's window, with no share. Only you can use an app that keeps your secrets, such as 1Password."
                 ),
                 (AskFace::Heading, "Still shown"),
                 (

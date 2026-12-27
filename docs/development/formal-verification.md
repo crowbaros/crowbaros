@@ -22,17 +22,35 @@ and bounds.
 
 CrowbarOS pins Kani in [`.github/workflows/verify.py`](../../.github/workflows/verify.py)
 and [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (`kani-verifier`
-`0.68.0`, toolchain `nightly-2026-08-21`). Ordinary `cargo build`, `cargo clippy`,
-and `cargo test` require neither Kani nor its toolchain.
+`0.68.0`, toolchain `nightly-2026-08-21`). When changing either version,
+update its archive hash in [`base/dev_kani.py`](../../base/dev_kani.py) as
+well. Ordinary `cargo build`, `cargo clippy` and `cargo test` require neither
+Kani nor its toolchain.
 
-Install the pinned release locally:
+On x86_64 CrowbarOS, run this from the repository root.
+
+```sh
+base/crowbar_dev.py setup kani
+```
+
+This [developer setup](../../base/README.md#developing-crowbaros-on-crowbaros)
+prepares GPUI and checks the SHA-256 of the Kani release bundle, the
+`kani-verifier` crate and the nightly Rust archive before installing them.
+Only Kani uses the nightly. Setup leaves `~/.cargo/bin` and any rustup
+default alone. It checks the pinned `cargo`, `cargo fmt` and `cargo clippy`
+both with and without Cargo's bin directory on `PATH`. Keep `~/.local/bin`
+first. Run the same command again to finish an interrupted install.
+
+On other systems with rustup, install the pinned release with these commands.
 
 ```sh
 cargo install --locked kani-verifier --version 0.68.0
 cargo kani setup
 ```
 
-Run verification through the repository runner:
+In each new checkout, prepare GPUI with
+`python3 third_party/gpui/packaging/prepare-gpui.py` if `setup kani` has
+not already done so. Run verification through the repository runner.
 
 ```sh
 python3 .github/workflows/verify.py                      # every crate with #[kani::proof] harnesses

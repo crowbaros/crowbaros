@@ -220,8 +220,8 @@ fn changed() -> ActionError {
     ActionError::conflict("A picture changed. Choose it again before saving.")
 }
 
-/// Backgrounds this theme had when the desktop showed it. Another picture under one of these names
-/// would pass for the one the desktop has.
+/// Backgrounds this theme had when the desktop or the lock screen showed it. Another picture under one
+/// of these names would pass for the one they have.
 pub(super) fn shown_names(store: &ThemeStore, id: &str) -> Vec<String> {
     store
         .display_appearance()

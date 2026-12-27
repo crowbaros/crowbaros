@@ -15,6 +15,7 @@ fn op_reason_code(code: &str) -> u32 {
     use crowbar_agent_op_v1::reason;
     match code {
         "not_shared" => reason::NOT_SHARED,
+        "person_only" => reason::PERSON_ONLY,
         "stepped_in" => reason::STEPPED_IN,
         "in_use" => reason::IN_USE,
         "locked" => reason::LOCKED,

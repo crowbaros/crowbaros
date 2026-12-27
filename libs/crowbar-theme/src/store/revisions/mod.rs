@@ -10,22 +10,24 @@ use super::{MAX_JSON_BYTES, ThemeStore, collection};
 use crate::{
     ActiveTheme, Appearance, Theme, ThemeColors,
     accessibility::{self, DisplayColors},
+    lock_screen::LockWallpaper,
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
     validate_filename, validate_slug,
     wallpaper::{self, Source},
 };
+use backdrop::SavedWallpaper;
 use desktop::Desktop;
 use files::invalid;
 pub use receipts::Application;
 pub(super) use receipts::Receipt;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::{
     cmp::Ordering,
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
-pub use writer::{AppearanceLock, DesktopChange, WallpaperEdit};
+pub use writer::{AppearanceLock, DesktopChange, LockEdit, WallpaperEdit};
 
 const VERSION: u32 = 5;
 const REVISION_LIMIT: u64 = 1 << 53;
@@ -35,7 +37,7 @@ pub const APPEARANCE_DIRECTORY: &str = "appearance";
 pub const ACTIVE_FILE_NAME: &str = "active.json";
 pub const APPEARANCE_LOCK: &str = "appearance.lock";
 
-/// The desktop as it was last saved, and the one before it for Undo.
+/// The desktop and the lock screen as they were last saved, and those before them for Undo.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedAppearance {
     schema_version: u32,
@@ -52,10 +54,15 @@ pub struct SavedAppearance {
 }
 
 fn readable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Desktop>, D::Error> {
+    usable(deserializer, Desktop::validate)
+}
+
+fn usable<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+    deserializer: D,
+    check: impl FnOnce(&T) -> io::Result<()>,
+) -> Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value)
-        .ok()
-        .filter(|previous: &Desktop| previous.validate().is_ok()))
+    Ok(serde_json::from_value(value).ok().filter(|value| check(value).is_ok()))
 }
 
 impl Default for SavedAppearance {
@@ -172,8 +179,8 @@ impl SavedAppearance {
             .map(|chosen| chosen.filename.as_str())
     }
 
-    /// Every background of this theme that the desktop shows, with this theme or another one, showed
-    /// before the last change or last showed with the theme.
+    /// Every background of this theme that the desktop or the lock screen shows, with this theme or
+    /// another one, showed before the last change or that the desktop last showed with the theme.
     pub fn shown_backgrounds(&self, id: &str) -> Vec<String> {
         let elsewhere = self.wallpaper_sources().filter_map(|source| match source {
             Source::Theme { id: theme, file } => (theme == id).then_some(file),
@@ -210,7 +217,18 @@ impl SavedAppearance {
     }
 
     pub fn wallpaper_info(&self) -> Option<&wallpaper::Info> {
-        self.desktop.wallpaper.picture.as_ref().map(|picture| &picture.info)
+        self.desktop.wallpaper.info()
+    }
+
+    /// The lock screen's own wallpaper, or none while it follows the desktop.
+    pub fn lock_wallpaper(&self) -> Option<LockWallpaper> {
+        self.desktop.lock_wallpaper()
+    }
+
+    /// The header of the lock screen's own pixels. None while it follows the desktop, or shows
+    /// built-in artwork or a plain color.
+    pub fn lock_wallpaper_info(&self) -> Option<&wallpaper::Info> {
+        self.desktop.lock_wallpaper.as_ref()?.info()
     }
 
     /// Whether the wallpaper stays when the theme changes.
@@ -235,18 +253,29 @@ impl SavedAppearance {
 
     /// Read and verify the exact header and pixels this revision references.
     pub fn wallpaper_bytes(&self, store: &ThemeStore) -> io::Result<Option<Vec<u8>>> {
+        self.desktop.wallpaper.bytes(&store.appearance_directory())
+    }
+
+    /// Read and verify the lock screen's own header and pixels. An error here says nothing about the
+    /// desktop, which loads and changes without them.
+    pub fn lock_wallpaper_bytes(&self, store: &ThemeStore) -> io::Result<Option<Vec<u8>>> {
         self.desktop
-            .wallpaper
-            .picture
+            .lock_wallpaper
             .as_ref()
-            .map(|picture| picture.bytes(&store.appearance_directory()))
-            .transpose()
+            .map_or(Ok(None), |own| own.bytes(&store.appearance_directory()))
     }
 
     /// The file of the pixels this revision references, without reading it.
     pub fn wallpaper_file(&self, store: &ThemeStore) -> Option<PathBuf> {
-        let picture = self.desktop.wallpaper.picture.as_ref()?;
-        Some(picture.path(&store.appearance_directory()))
+        self.desktop.wallpaper.file(&store.appearance_directory())
+    }
+
+    /// The file of the lock screen's own pixels, without reading it.
+    pub fn lock_wallpaper_file(&self, store: &ThemeStore) -> Option<PathBuf> {
+        self.desktop
+            .lock_wallpaper
+            .as_ref()?
+            .file(&store.appearance_directory())
     }
 
     pub fn active(&self, store: &ThemeStore) -> ActiveTheme {
@@ -299,18 +328,21 @@ impl SavedAppearance {
         self.revision != 0 && self.last_reset == self.revision
     }
 
-    /// Where the wallpapers of this desktop and of the one Undo returns to came from.
+    /// Where the wallpapers of this desktop and its lock screen, and of those Undo returns to, came from.
     pub fn wallpaper_sources(&self) -> impl Iterator<Item = &Source> {
-        let desktops = [Some(&self.desktop), self.previous.as_ref()];
-        let sources = desktops.into_iter().flatten();
-        sources.filter_map(|desktop| desktop.wallpaper.setup.source.as_ref())
+        self.wallpapers().filter_map(|shown| shown.setup.source.as_ref())
     }
 
-    fn pictures(&self) -> Vec<String> {
+    fn wallpapers(&self) -> impl Iterator<Item = &SavedWallpaper> {
         [Some(&self.desktop), self.previous.as_ref()]
             .into_iter()
             .flatten()
-            .filter_map(|desktop| Some(desktop.wallpaper.picture.as_ref()?.filename()))
+            .flat_map(Desktop::wallpapers)
+    }
+
+    fn pictures(&self) -> Vec<String> {
+        self.wallpapers()
+            .filter_map(|shown| Some(shown.picture.as_ref()?.filename()))
             .collect()
     }
 

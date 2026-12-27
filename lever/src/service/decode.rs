@@ -586,9 +586,9 @@ fn check_workspace(choice: &crowbar_protocol::lever::Assignment) -> Result<(), R
     let Some(workspace) = &choice.workspace else {
         return Ok(());
     };
-    if choice.continue_child.is_some() {
+    if choice.continue_child.is_some() && workspace.update_revision().is_none() {
         return invalid(
-            "A child stays in the folder it works in. Leave out workspace to continue it, or start a fresh one.",
+            "A child stays in the folder it works in. Leave out workspace, or give only copy and start.revision with a full commit ID to update its copy.",
         );
     }
     match workspace {

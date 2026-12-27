@@ -390,9 +390,13 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **Lock**: the shell's `lock` request,
   the shell request or `--lock-after` seconds without input lock the session, unless
   a shown surface inhibits idle. Locked, the shell's lock screen (its layer
-  surface of namespace `crowbaros-lock`) is all that is drawn, every other
-  display is blank, and input goes to it alone, at once: the person types
-  their password with nothing first. An unlock authority ends it: a part of
+  surfaces of namespace `crowbaros-lock`, at most one for each display) is all
+  that is drawn, a display without one is blank, and input goes to it alone, at once:
+  the person types their password with nothing first. The pointer reaches the
+  lock surface under it. The keyboard goes to the one that asks for exclusive
+  keyboard interactivity. Where several ask, that is the last mapped as the
+  session locks, and then the one that asked or was clicked last. Where none
+  does, it is nobody. An unlock authority ends it: a part of
   Base at `--unlock-socket`, checked against `--unlock-uid`, that checks the
   person's password and says `unlock`. With one, the shell's `unlock` is
   refused, and `--start-locked` starts the session locked; without one, the
@@ -499,9 +503,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   at its deadline, read against the wall clock. While YOLO mode is on, every act as root passes at once with
   `"decision":"yes","reason":"yolo-mode"`, the person's own too, locked or
   not, and the `yolo_mode` checks below let the Agent take captures and the
-  clipboard and use any window with no share, each take and use still
-  outlined; while the desktop is locked those stay refused and no ask is
-  drawn. A thread's root allowance lets that thread's acts through, with
+  clipboard and use any window with no share, but those [only the person
+  uses](#apps-only-the-person-uses), each take and use still outlined; while
+  the desktop is locked those stay refused and no ask is drawn. A thread's root allowance lets that thread's acts through, with
   `"reason":"root-allowance"`, and no other thread's or the person's. It
   ends when the shell ends it, when Lever ends the thread's shares (the
   thread ends, or is archived or deleted), and when Lever goes, which also
@@ -947,8 +951,9 @@ the ask down and gives that reason. A window's title in the ask is cut to 80 cha
 Where `--unlock-socket` is given, the unlock authority has a socket of its
 own, which takes `--unlock-uid` alone. It speaks the same framing and the
 same version, and is served by the same code. The authority may send `lock`
-and `unlock`, with no other field, and the three requests of an
-[identity check](#identity-checks), and nothing else. It is sent no events.
+and `unlock`, with no other field, the three requests of an
+[identity check](#identity-checks), and the two that tell [which programs only
+the person uses](#apps-only-the-person-uses), and nothing else. It is sent no events.
 Every message is in
 [`tests/fixtures/unlock-authority/`](tests/fixtures/unlock-authority/README.md).
 Base's `crowbar-unlock` is its one peer.
@@ -983,6 +988,46 @@ ask, and no ask can pass for it:
   seconds whatever is typed. At forty words a minute that is time for some thirty more
   characters of a password, and no app can hold the keyboard by leaving. A check
   that was left before a display showed it is dropped, and never shows.
+
+### Apps only the person uses
+
+An app that keeps the person's secrets asks in windows of its own, and one click there
+can hand them out. So no thread's pointer, keyboard, drag or clipboard reaches a window of
+such an app: not under a use share, an allowance or YOLO mode, and not in a window the
+thread opened. The person uses it as any other. What a thread may see of it, close or
+arrange is unchanged. Today 1Password is the one such app.
+
+- **The program that runs decides**, never a title, an app ID or a process's name. Fulcrum
+  runs as an account of its own and cannot read which program a process of the person's
+  runs, so the unlock authority reads it, against the list its identity checks have
+  (`crowbar_ipc::identity_check`).
+- The authority keeps one connection open for it and sends `tell_programs`. The reply waits
+  until Fulcrum has a client to ask about, and gives its process: the one that connected, as
+  the kernel reports it. `program` answers with `person_only`, and its reply is the next
+  process. One question is out at a time, and a client waits for one at most, so a program
+  that opens many connections or windows fills neither end.
+- Fulcrum asks each time a client makes a window, before the client can show it. So a
+  process that connected and then became the program is caught at the program's first
+  window. An answer counts for the windows its client had when it was asked. A client once
+  told of as `person_only` stays so until it goes, in all its windows, and is not asked
+  about again.
+- **Input never waits for an answer.** Until a window's program is told, a thread's op there
+  is refused `unavailable` at once, a virtual event is dropped, and `grant_share` refuses
+  `use_window`. The answer mostly comes before the window shows. While the authority is
+  away, windows already told of go on as before, and new ones can be used once it is back.
+- `person_only` comes before `not_shared`, so that no thread is led to ask for a share.
+  `grant_share` and `grant_shares` refuse `use_window` for such a window. A `use_display`
+  share leaves the window out.
+- `wait` sends the app nothing. With the use share it needs in any window, it is never
+  refused for this.
+- When a client turns out to be one while a thread uses its window, the use ends there, and
+  so do the use shares of its windows. The app hears the Agent's pointer and keyboard leave,
+  and not the release of a button or key, which could finish a click. The thread's clipboard
+  and primary selection are withdrawn from it.
+
+Where no unlock authority listens, as in a nested Fulcrum, nothing tells the programs and no
+window is held back. This is no wall against a program of the person's that is made to get
+around it ([what is not separated](../docs/architecture.md#what-is-not-separated)).
 
 ### The root helper's ask socket
 
@@ -1192,8 +1237,10 @@ is offered the first three, without the shares), Fulcrum offers:
   - **Input ops** (`pointer_move`, `pointer_button`, `click`, `drag`, `scroll`,
     `key`, `text`, `wait`): each creates a `crowbar_agent_op_v1` object that
     completes with `done(drawn)` or `refused(reason, message)` using fixed
-    machine reasons (`not_shared`, `stepped_in`, `in_use`, `locked`, `stopped`,
-    `not_found`, `not_visible`, `invalid_request`, `unavailable`, `busy`).
+    machine reasons (`not_shared`, `person_only`, `stepped_in`, `in_use`, `locked`,
+    `stopped`, `not_found`, `not_visible`, `invalid_request`, `unavailable`, `busy`).
+    `person_only` is a window of [an app that keeps the person's
+    secrets](#apps-only-the-person-uses), and no share changes it.
     Drives a shared app window with the Agent's own pointer, keyboard, drag
     state, and clipboard/primary selection in window-local logical coordinates
     without moving the person's pointer, keyboard focus, or clipboard, and
@@ -1295,7 +1342,9 @@ is offered the first three, without the shares), Fulcrum offers:
     `unavailable` (no bridge, the bridge's reason, or no tree in time),
     `invalid_request`, or `busy` (16 live reads a client, or more than
     768 KiB waiting for it). Nothing in this protocol gives an act to an app:
-    a tree carries the acts each control takes, for Milestone 4 (#548).
+    a tree carries the acts each control takes, for Milestone 4 (#548). A
+    request that gives one has to refuse the windows [only the person
+    uses](#apps-only-the-person-uses), as the input ops do.
   - **The Agent's keyboard** (`give_keyboard`, version 2, #541): gives a
     window this thread's Agent's keyboard, by the ID its lists give, without
     moving the person's. A thread's virtual keyboards type there, and a
@@ -1305,7 +1354,13 @@ is offered the first three, without the shares), Fulcrum offers:
     go where they were aimed. The window is entered with the first key, and
     a key held down in the window that had the keyboard is let go there. The
     keyboard leaves a window when the thread's use of it ends, and stays
-    through a hold, a stop, or the lock.
+    through a hold, a stop, or the lock. When another window was to have it
+    and does not get it, the keyboard is in no window, so the keys meant for
+    that one are dropped. That holds for a `give_keyboard` that is refused,
+    for `activate` on a handle whose window has closed, and for a virtual
+    pointer's press that is dropped, and also where it is not known which
+    window was meant. A press over no app's window leaves the keyboard where
+    it is.
   - **Spontaneous events**: `share_take`, `hold`, and `stop` keep thread
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
@@ -1357,7 +1412,8 @@ is offered the first three, without the shares), Fulcrum offers:
     either kind of pointer, and the release goes there too. A move that is
     refused, at once or partway through its glide, leaves the Agent's pointer
     in no window, so the click after it is dropped. A press gives its window
-    the Agent's keyboard. A pointer made with no output finds the window with
+    the Agent's keyboard, and one that is dropped leaves it as a refused
+    `give_keyboard` does. A pointer made with no output finds the window with
     the Agent's keyboard when each motion runs, so a `give_keyboard` sent
     before it counts.
 - **`zwlr_foreign_toplevel_manager_v1`** (version 3, `src/wlr_toplevels.rs`): the windows `ext_foreign_toplevel_list_v1` lists, for tools
@@ -1497,7 +1553,7 @@ alike.
 | `protocols/` | The protocol XML Fulcrum speaks, each file with its own license. [Where each came from](protocols/README.md) |
 | `src/main.rs`, `src/lib.rs` | The program `crowbar-compositor`, which reads the flags and starts a backend, and the library it and the tests are built on |
 | `src/event_loop.rs` | One thread on `epoll`, with timers in the loop and a waker for other threads |
-| `src/state/` | The compositor as one struct, `State`: `mod.rs` (everything it keeps, the backend it draws through, its timers, and its queue of redraws), `questions.rs` (the plain questions every module asks of it: whose a surface is, where a window is, whether the session is locked), `placement.rs` (where a window may go), `events.rs` (events to the shell), and `seat.rs`, `ask.rs`, and `agent_input.rs` (what the modules outside the seat, the asks, and the Agent's input ask of each) |
+| `src/state/` | The compositor as one struct, `State`: `mod.rs` (everything it keeps, the backend it draws through, its timers, and its queue of redraws), `questions.rs` (the plain questions every module asks of it: whose a surface is, where a window is, whether the session is locked), `placement.rs` (where a window may go), `events.rs` (events to the shell, and what the unlock authority is asked and has told: which windows only the person uses), and `seat.rs`, `ask.rs`, and `agent_input.rs` (what the modules outside the seat, the asks, and the Agent's input ask of each) |
 | `src/model/` | What each part keeps: its types and constants, in a file named for the part (`surface.rs` for `src/surface/`, `shares.rs` for `src/shares/`), with `ids.rs` for the IDs the parts name each other's things by and `limits.rs` for the number each limit is |
 | `src/dispatch/` | How each request reaches the code that carries it out: `turn.rs` (one turn of the loop: what is ready is read, and what is queued is sent), `mod.rs` (a request checked, decoded, and handed to its protocol's code), `registry.rs` (`wl_registry.bind`), `agent_ops.rs` (requests on `crowbar_agent_ops_v1`), and `wlr_toplevels.rs` (requests on `zwlr_foreign_toplevel_handle_v1`) |
 | `src/connections.rs` | Every way a client can connect: the shell's socket, the apps' socket, Lever's Wayland manager socket, the person's actions socket, the recorder's socket, and per-thread Wayland sockets |

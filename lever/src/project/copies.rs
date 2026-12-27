@@ -19,6 +19,7 @@ use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CopyUser, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
     ProjectCopy, ProjectCopyStatus, UpdateProject,
 };
+pub(crate) use git::review::{Review, update};
 pub(super) use git::{info_exclude, starts};
 use git2::Oid;
 pub use guards::texts_in;
@@ -36,6 +37,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const INTERRUPTED_UPDATE: &str =
+    "A review update was interrupted. Keep this copy for inspection and start a fresh child in a new copy.";
 pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try again or choose another place to work.";
 pub(crate) const BRANCH_TAKEN: &str = "Another copy already uses this branch. Choose a different name.";
 pub(crate) const SHOW_CHANGES: &str = "(export GIT_INDEX_FILE=.git/lever-changes && git read-tree lever-start $(git rev-parse -q --verify HEAD) && { git add -A --ignore-errors; git diff --cached lever-start; })";

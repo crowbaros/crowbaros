@@ -552,7 +552,7 @@ impl Service {
 pub(super) fn act_failed_text(kind: &str, tree: bool, err: FulcrumError) -> String {
     match err {
         FulcrumError::Locked => share_locked_message(kind).to_string(),
-        FulcrumError::NotFound(msg) | FulcrumError::NotVisible(msg) => msg,
+        FulcrumError::NotFound(msg) | FulcrumError::NotVisible(msg) | FulcrumError::PersonOnly(msg) => msg,
         FulcrumError::InUse(msg)
         | FulcrumError::SteppedIn(msg)
         | FulcrumError::Stopped(msg)

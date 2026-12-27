@@ -25,6 +25,13 @@ KANI_LINUX_X86_64_URL = (
     f"kani-{KANI_VERSION}/kani-{KANI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 )
 KANI_LINUX_X86_64_SHA256 = "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3"
+KANI_SETUP = (
+    "On CrowbarOS, run\n"
+    "  base/crowbar_dev.py setup kani\n"
+    "On other systems with rustup, run\n"
+    f"  cargo install --locked kani-verifier --version {KANI_VERSION}\n"
+    "  cargo kani setup"
+)
 
 DEFAULT_HARNESS_TIMEOUT = 120
 DEFAULT_PACKAGE_TIMEOUT = 600
@@ -122,11 +129,7 @@ def parse_kani_summary(output):
 
 def check_kani_available(allow_version_mismatch=False):
     if not shutil.which("cargo-kani"):
-        return (
-            f"Kani {KANI_VERSION} is required for formal verification. Install it with:\n"
-            f"  cargo install --locked kani-verifier --version {KANI_VERSION}\n"
-            "  cargo kani setup"
-        )
+        return f"Kani {KANI_VERSION} is required for formal verification.\n{KANI_SETUP}"
     try:
         version_run = subprocess.run(
             ["cargo", "kani", "--version"],
@@ -136,18 +139,16 @@ def check_kani_available(allow_version_mismatch=False):
         )
     except subprocess.TimeoutExpired:
         return "Timed out checking `cargo kani --version`."
+    except OSError as error:
+        return f"Could not run `cargo kani --version`. {error}\n{KANI_SETUP}"
     if version_run.returncode != 0:
         detail = (version_run.stderr or version_run.stdout).strip()
-        return f"`cargo kani --version` failed (exit {version_run.returncode}): {detail}"
+        return f"`cargo kani --version` failed (exit {version_run.returncode}): {detail}\n{KANI_SETUP}"
     found = parse_kani_version(version_run.stdout)
     if found is None:
-        return f"Could not determine Kani version from: {version_run.stdout.strip()!r}"
+        return f"Could not determine Kani version from: {version_run.stdout.strip()!r}\n{KANI_SETUP}"
     if not allow_version_mismatch and found != KANI_VERSION:
-        return (
-            f"Expected Kani {KANI_VERSION}, found {found}. Install the pinned release with:\n"
-            f"  cargo install --locked kani-verifier --version {KANI_VERSION}\n"
-            "  cargo kani setup"
-        )
+        return f"Expected Kani {KANI_VERSION}, found {found}.\n{KANI_SETUP}"
     return None
 
 

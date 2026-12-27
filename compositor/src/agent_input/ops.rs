@@ -509,6 +509,15 @@ impl State {
         self.captures.request_reconcile();
     }
 
+    pub(crate) fn agent_keyboard_in_no_window(&mut self, thread: &str) {
+        let Some(window) = self.agent_input.thread(thread).and_then(|st| st.keyboard_window) else {
+            return;
+        };
+        self.release_held_agent_keys(thread, Some(window));
+        self.agent_input.set_thread_keyboard_window(thread, None);
+        self.captures.request_reconcile();
+    }
+
     /// Ends the glides of these virtual event queues, when their thread's
     /// socket closes.
     pub(crate) fn cancel_virtual_paced_ops(&mut self, queues: &[u64]) {

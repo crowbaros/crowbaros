@@ -675,6 +675,12 @@ impl Shares {
         self.recordings.revoke_spent(Some(thread), |(share, _)| share == target);
     }
 
+    pub(crate) fn end_use_of(&mut self, window: SurfaceId) {
+        let used = ShareTarget::UseWindow(window);
+        self.once.retain(|(_, target, _), _| *target != used);
+        self.allowances.retain(|(_, target), _| *target != used);
+    }
+
     /// What `from` holds is `thread`'s from now.
     pub(crate) fn rebind_thread(&mut self, from: &str, thread: &str) {
         let moved_once: Vec<(ShareTarget, Option<String>, ShareGrant)> = self

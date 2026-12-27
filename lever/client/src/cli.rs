@@ -729,8 +729,12 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
         existing: None,
     };
     let workspace = place.workspace()?;
-    if workspace.is_some() && values.contains_key("--child") {
-        return Err("A child stays in the folder it works in. Leave out --copy to continue it.".into());
+    if values.contains_key("--child")
+        && workspace
+            .as_ref()
+            .is_some_and(|place| place.update_revision().is_none())
+    {
+        return Err("A child stays in the folder it works in. Leave out --copy, or use --copy commit=SHA with a full commit ID to update its copy.".into());
     }
     if matches!(workspace, Some(LaunchWorkspace::Copy(_))) && access.is_some_and(DelegateAccess::limited) {
         return Err("This asks for a copy and for read-only access. Leave out --copy or --access.".into());
@@ -1829,6 +1833,14 @@ mod tests {
             let launched = launch.workspace.map(|place| serde_json::to_value(place).unwrap());
             assert!(launched.is_some());
             assert_eq!(place(&["--copy", from]), Ok(launched), "{from}");
+        }
+        let commit = format!("commit={base}");
+        assert_eq!(
+            place(&["--copy", &commit, "--child", "t-child"]),
+            Ok(Some(serde_json::json!({"type":"copy","start":{"revision":base}})))
+        );
+        for extra in [["--compare-with", base], ["--branch", "other"], ["--exclude", "text"]] {
+            assert!(place(&["--child", "t-child", "--copy", &commit, extra[0], extra[1]]).is_err());
         }
         let all = [
             ("--copy", "branch=edition"),

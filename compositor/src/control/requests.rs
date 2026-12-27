@@ -45,9 +45,9 @@ fn replied(result: Result<(), String>) -> String {
 }
 
 impl State {
-    /// A request on the unlock authority's connection: `lock`, `unlock`, or
-    /// one of an identity check's. `None` while its reply waits for the
-    /// person.
+    /// A request on the unlock authority's connection: `lock`, `unlock`, one
+    /// of an identity check's, or what a client's program is. `None` while its
+    /// reply waits for the person, or for the next program to ask about.
     pub(super) fn authority_request(&mut self, id: u64, request: &str) -> Option<String> {
         let mut request = match parse_object(request) {
             Ok(request) => request,
@@ -58,7 +58,19 @@ impl State {
         };
         let result = match op.as_str() {
             "check" => check_words(request).and_then(|words| self.open_identity_check(id, words)),
+            "program" => match (request.remove("person_only"), request.is_empty()) {
+                (Some(Value::Bool(person_only)), true) => self.program_told(id, person_only).map(|the_persons| {
+                    if let Some(client) = the_persons {
+                        self.agent_input_client_is_the_persons(client);
+                    }
+                }),
+                _ => Err("program says person_only, true or false, and nothing else".into()),
+            },
             _ if !request.is_empty() => Err(format!("{op} is a request's op, and nothing else")),
+            "tell_programs" => {
+                self.authority_tells_programs(id);
+                Ok(())
+            }
             "check_again" => self.identity_check_was_wrong(id),
             "check_passed" => return Some(replied(self.identity_check_passed(id))),
             "lock" => {
@@ -71,7 +83,7 @@ impl State {
                 return Some(ok_reply());
             }
             _ => Err(format!(
-                "the unlock authority may lock, unlock, and check who the person is, and not {op:?}"
+                "the unlock authority may lock, unlock, check who the person is, and tell programs, and not {op:?}"
             )),
         };
         result.err().map(|message| error_reply(&message))
