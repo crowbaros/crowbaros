@@ -14,11 +14,35 @@ impl Store {
         self.conn
             .prepare_cached(
                 "SELECT CASE WHEN t.project_choices IS NULL AND t.project_state IN ('chosen','matched','pending')
-                             AND p.archive_id IS NULL AND p.visibility IN ('visible','removed') THEN t.project_id END
+                             AND p.archive_id IS NULL THEN p.id END
                  FROM threads t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?1",
             )
             .and_then(|mut q| q.query_row([origin], |row| row.get(0)))
             .map_err(failed)
+    }
+
+    pub(super) fn check_assignment_project(&self, child: &str, turn: u64) -> Result<(), String> {
+        let binding: Option<(String, String)> = self
+            .conn
+            .prepare_cached(
+                "SELECT g.parent_thread,b.value FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 JOIN meta b ON b.key='task_project:'||g.id
+                 JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                 WHERE t.child_thread=?1 AND t.child_turn=?2 AND c.assignment_start='initial'
+                 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_row(params![child, turn as i64], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .optional()
+            })
+            .map_err(failed)?;
+        if let Some((parent, project)) = binding
+            && self.delegation_project(&parent)?.as_ref() != Some(&project)
+        {
+            return Err("The parent’s project changed. Give the work again.".into());
+        }
+        Ok(())
     }
 
     pub(super) fn group_project(&self, group: &str, parent: &str) -> Result<Option<String>, String> {

@@ -363,6 +363,7 @@ impl Store {
                 {
                     return Ok(None);
                 }
+                self.bind_group_project(&waiting.task.group, project)?;
             } else if waiting.assignment.after.is_empty() {
                 return Err("This task has no project admission.".into());
             }

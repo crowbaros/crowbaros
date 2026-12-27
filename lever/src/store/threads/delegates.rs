@@ -532,6 +532,13 @@ impl Store {
     }
 
     pub(crate) fn record_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
+        self.all_or_none("record what the task started from", || {
+            self.check_assignment_project(thread, turn)?;
+            self.save_delegate_source(thread, turn, source)
+        })
+    }
+
+    fn save_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
         let saved = self
             .conn
             .execute(
