@@ -1,10 +1,16 @@
 use super::{ParentCalls, Prompt, main_event, main_only};
 use crate::claude::format::from_claude_mode;
-use crate::harness::BackgroundRequest;
+use crate::harness::{BackgroundRequest, OwnTurnSource};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const MAX_PENDING_TASKS: usize = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    Turn(u64),
+    Scheduled,
+}
 
 enum Work {
     Command,
@@ -21,7 +27,7 @@ impl Work {
 }
 
 struct Task {
-    turn: u64,
+    origin: Origin,
     work: Work,
     call: String,
     run: String,
@@ -38,7 +44,7 @@ impl Task {
 }
 
 struct Notification {
-    turn: u64,
+    origin: Origin,
     header: String,
     run: String,
 }
@@ -61,7 +67,7 @@ pub(super) struct Reports {
 
 #[derive(Default)]
 pub(super) struct Origins {
-    turn: Option<u64>,
+    current: Option<Origin>,
     launches: HashMap<String, Work>,
     tasks: HashMap<String, Task>,
     notifications: HashMap<String, Notification>,
@@ -75,13 +81,13 @@ fn identifier(field: &Value) -> Option<&str> {
 
 impl Origins {
     pub(super) fn end_prompt(&mut self) {
-        self.turn = None;
+        self.current = None;
         self.launches.clear();
         self.tasks.retain(|_, task| task.background);
     }
 
     pub(super) fn launch(&mut self, id: &str, block: &Value) {
-        if self.turn.is_none() || self.launches.len() >= MAX_PENDING_TASKS {
+        if self.current.is_none() || self.launches.len() >= MAX_PENDING_TASKS {
             return;
         }
         let work = match block["name"].as_str() {
@@ -103,7 +109,7 @@ impl Origins {
         {
             return false;
         }
-        let Some(turn) = self.turn else { return false };
+        let Some(origin) = self.current else { return false };
         let Some(call) = identifier(&value["tool_use_id"]) else {
             return false;
         };
@@ -128,7 +134,7 @@ impl Origins {
         self.tasks.insert(
             task.into(),
             Task {
-                turn,
+                origin,
                 work,
                 call: call.into(),
                 run: run.into(),
@@ -162,7 +168,7 @@ impl Origins {
         self.notifications.insert(
             id.into(),
             Notification {
-                turn: task.turn,
+                origin: task.origin,
                 header,
                 run: task.run,
             },
@@ -211,7 +217,7 @@ impl Reports {
             let Some(task) = origins.tasks.get(id) else {
                 return false;
             };
-            if !task.background || task.turn != self.request.turn {
+            if !task.background || task.origin != Origin::Turn(self.request.turn) {
                 return false;
             }
             let kind = match task.work {
@@ -280,10 +286,10 @@ impl ParentCalls {
         }
     }
 
-    pub(super) fn submit_report(&mut self, input: &Value) -> Option<u64> {
+    pub(super) fn submit_report(&mut self, input: &Value) -> Option<Origin> {
         let (id, notification) = self.origins.submitted(input)?;
         if let Some(reports) = &mut self.reports
-            && reports.request.turn == notification.turn
+            && notification.origin == Origin::Turn(reports.request.turn)
             && reports.phase == Phase::Waiting
             && reports.mode_matches(&input["permission_mode"])
             && reports.pending.remove(id)
@@ -292,11 +298,11 @@ impl ParentCalls {
         } else {
             self.revoke_background_request(None);
         }
-        Some(notification.turn)
+        Some(notification.origin)
     }
 
     pub(in crate::claude) fn reporting_request(&self) -> Option<&BackgroundRequest> {
-        let Prompt::Reporting(_, turn) = self.prompt else {
+        let Prompt::Reporting(_, Origin::Turn(turn)) = self.prompt else {
             return None;
         };
         let reports = self.reports.as_ref()?;
@@ -310,7 +316,7 @@ impl ParentCalls {
                     if one_command(&value["user_message_uuids"], command)
                         && value.get("user_message_uuid").is_none_or(|id| id == command) =>
                 {
-                    self.origins.turn = Some(turn);
+                    self.origins.current = Some(Origin::Turn(turn));
                     if let Some(reports) = &mut self.reports
                         && reports.request.turn == turn
                         && reports.command == command
@@ -323,10 +329,11 @@ impl ParentCalls {
                     }
                     return;
                 }
-                (Prompt::Submitted(id, turn), None)
+                (Prompt::Submitted(id, origin), None)
                     if value.get("user_message_uuid").is_none() && value.get("user_message_uuids").is_none() =>
                 {
-                    self.prompt = Prompt::Reporting(id.clone(), *turn);
+                    self.origins.current = Some(*origin);
+                    self.prompt = Prompt::Reporting(id.clone(), *origin);
                     if self
                         .reports
                         .as_ref()
@@ -345,11 +352,22 @@ impl ParentCalls {
         }
     }
 
-    pub(in crate::claude) fn report_reference(&self) -> Option<(u64, String)> {
-        let Prompt::Reporting(_, turn) = self.prompt else {
+    pub(in crate::claude) fn scheduled(&mut self) {
+        self.end();
+        self.origins.current = Some(Origin::Scheduled);
+    }
+
+    pub(in crate::claude) fn report_source(&self) -> Option<OwnTurnSource> {
+        let Prompt::Reporting(_, origin) = self.prompt else {
             return None;
         };
-        Some((turn, self.turn_digests.last()?.clone()))
+        Some(match origin {
+            Origin::Turn(turn) => OwnTurnSource::Report {
+                turn,
+                reference: self.turn_digests.last()?.clone(),
+            },
+            Origin::Scheduled => OwnTurnSource::Scheduled,
+        })
     }
 
     pub(in crate::claude) fn stop_hook(&mut self, input: &Value) {
@@ -391,7 +409,7 @@ impl ParentCalls {
         } else if let Some(background) = patch.get("is_backgrounded") {
             if self.session.as_deref() == value["session_id"].as_str()
                 && task.matches_run(value)
-                && self.origins.turn == Some(task.turn)
+                && self.origins.current == Some(task.origin)
             {
                 task.background = background == true;
             } else {

@@ -851,7 +851,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn abandon_own_turn(&mut self, session_id: &str) {
-        self.cancel_session(session_id);
+        self.cancel_prompt(session_id);
         self.drop_own_turn();
     }
 
@@ -1144,6 +1144,9 @@ impl Harness for ClaudeHarness {
     }
 
     fn cancel_prompt(&mut self, _session_id: &str) {
+        if self.active_turn.is_none() && !matches!(self.own_turn, OwnTurn::Starting | OwnTurn::Working) {
+            return;
+        }
         self.stop_requested = true;
         self.interrupt();
         if let Some((active, _)) = self.active_turn {
@@ -1159,6 +1162,7 @@ impl Harness for ClaudeHarness {
 
     fn cancel_session(&mut self, session_id: &str) {
         if !self.task_to_thread.contains_key(session_id) {
+            self.caller.revoke_background_request(None);
             self.cancel_prompt(session_id);
             self.stop_moved_tasks(None);
             return;

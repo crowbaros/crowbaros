@@ -33,8 +33,8 @@ enum Prompt {
     Sent(String),
     Started,
     Active(String),
-    Submitted(String, u64),
-    Reporting(String, u64),
+    Submitted(String, reports::Origin),
+    Reporting(String, reports::Origin),
 }
 
 enum Call {
@@ -95,7 +95,6 @@ impl ParentCalls {
             self.finish(id);
             let fresh = seen.insert(id.into());
             if fresh
-                && (matches!(self.prompt, Prompt::Active(_)) || self.reporting_request().is_some())
                 && self.session.as_deref() == value["session_id"].as_str()
                 && value.get("parent_tool_use_id") == Some(&Value::Null)
                 && main_event(value)
@@ -109,8 +108,10 @@ impl ParentCalls {
                     .and_then(crowbar_mcp_tool_name)
                     .filter(|t| mcp::is_main_tool(t))
                 {
-                    self.calls
-                        .insert(id.into(), Call::Observed(tool.into(), block["input"].clone()));
+                    if matches!(self.prompt, Prompt::Active(_)) || self.reporting_request().is_some() {
+                        self.calls
+                            .insert(id.into(), Call::Observed(tool.into(), block["input"].clone()));
+                    }
                 } else {
                     self.origins.launch(id, block);
                 }
@@ -137,16 +138,16 @@ impl ParentCalls {
             }
             Prompt::Active(current) if current == id => {}
             Prompt::Idle if fresh => {
-                if let Some(turn) = self.submit_report(input) {
+                if let Some(origin) = self.submit_report(input) {
                     self.turn_digests.clear();
-                    self.prompt = Prompt::Submitted(id.into(), turn);
+                    self.prompt = Prompt::Submitted(id.into(), origin);
                 } else {
                     self.end();
                 }
             }
-            Prompt::Submitted(current, turn) | Prompt::Reporting(current, turn) if current == id => {
-                let turn = *turn;
-                if self.submit_report(input) != Some(turn) {
+            Prompt::Submitted(current, origin) | Prompt::Reporting(current, origin) if current == id => {
+                let origin = *origin;
+                if self.submit_report(input) != Some(origin) {
                     self.end();
                 }
             }

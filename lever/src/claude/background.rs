@@ -29,24 +29,20 @@ struct Moved {
     stop_asked: bool,
 }
 
-pub(super) struct EndedCommand {
+pub(super) struct CommandUpdate {
     pub(super) call_id: String,
     pub(super) state: ActState,
     pub(super) detail: String,
 }
 
 impl StepWork {
-    pub(super) fn started(&mut self, task: &Value) {
-        let Some(call) = task["tool_use_id"].as_str().filter(|s| !s.is_empty()) else {
-            return;
-        };
-        let Some(task_id) = task["task_id"].as_str().filter(|s| !s.is_empty()) else {
-            return;
-        };
+    pub(super) fn started(&mut self, task: &Value) -> Option<CommandUpdate> {
+        let call = task["tool_use_id"].as_str().filter(|s| !s.is_empty())?;
+        let task_id = task["task_id"].as_str().filter(|s| !s.is_empty())?;
         let command = task["task_type"] == "local_bash";
         let helper = task["owned_by_subagent"] == true || !task["parent_task_id"].is_null();
         if command && task["is_backgrounded"] == true {
-            self.in_background(call, task_id);
+            return self.in_background(call, task_id);
         } else if task["is_backgrounded"] == false && (command || !helper) {
             self.waited_on.insert(
                 call.to_owned(),
@@ -57,29 +53,37 @@ impl StepWork {
                 },
             );
         }
+        None
     }
 
-    pub(super) fn updated(&mut self, task: &Value) {
+    pub(super) fn updated(&mut self, task: &Value) -> Option<CommandUpdate> {
         if task["patch"]["is_backgrounded"] != true {
-            return;
+            return None;
         }
-        let Some(id) = task["task_id"].as_str() else { return };
-        if let Some(call) = self
+        let id = task["task_id"].as_str()?;
+        let call = self
             .waited_on
             .iter()
-            .find_map(|(call, work)| (work.command && work.task_id == id).then(|| call.clone()))
-        {
-            self.in_background(&call, id);
-        }
+            .find_map(|(call, work)| (work.command && work.task_id == id).then(|| call.clone()))?;
+        self.in_background(&call, id)
     }
 
-    fn in_background(&mut self, call: &str, task: &str) {
+    fn in_background(&mut self, call: &str, task: &str) -> Option<CommandUpdate> {
         self.waited_on.remove(call);
-        self.moved.entry(call.to_owned()).or_insert_with(|| Moved {
-            reason: "Running in the background. Its output shows here once it ends.",
+        let std::collections::hash_map::Entry::Vacant(slot) = self.moved.entry(call.to_owned()) else {
+            return None;
+        };
+        let reason = "Running in the background. Its output shows here once it ends.";
+        slot.insert(Moved {
+            reason,
             task_id: task.to_owned(),
             stop_asked: false,
         });
+        Some(CommandUpdate {
+            call_id: call.to_owned(),
+            state: ActState::Background,
+            detail: reason.into(),
+        })
     }
 
     pub(super) fn answered(&mut self, call_id: &str) {
@@ -120,7 +124,7 @@ impl StepWork {
             .collect()
     }
 
-    pub(super) fn ended(&mut self, notification: &Value) -> Option<EndedCommand> {
+    pub(super) fn ended(&mut self, notification: &Value) -> Option<CommandUpdate> {
         let task_id = notification["task_id"].as_str()?;
         let call_id = self
             .moved
@@ -148,7 +152,7 @@ impl StepWork {
             .flatten()
             .collect::<Vec<_>>()
             .join("\n");
-        Some(EndedCommand {
+        Some(CommandUpdate {
             call_id,
             state,
             detail: if detail.is_empty() {

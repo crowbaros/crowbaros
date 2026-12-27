@@ -864,12 +864,11 @@ impl ClaudeHarness {
                 }}));
                 return;
             }
-            let rejected = self.stop_requested
-                || !caller::main_event(value)
+            let rejected = !caller::main_event(value)
                 || value
                     .get("session_id")
                     .is_some_and(|id| id != &req["input"]["session_id"]);
-            if rejected {
+            if rejected || self.stop_requested {
                 self.caller.end();
             }
             let (response, reference) = self.caller.callback(req);
@@ -1635,12 +1634,13 @@ impl ClaudeHarness {
             }
             "task_started" => {
                 self.caller.task_started(value);
-                if value["is_backgrounded"] != true
+                if (value["is_backgrounded"] != true
                     || value["tool_use_id"]
                         .as_str()
-                        .is_some_and(|id| self.emitted_tool_ids.contains(id))
+                        .is_some_and(|id| self.emitted_tool_ids.contains(id)))
+                    && let Some(update) = self.step_work.started(value)
                 {
-                    self.step_work.started(value);
+                    self.command_update(&thread_id, update, events);
                 }
                 self.free_step();
                 if value.get("task_type").and_then(Value::as_str).is_some_and(|task_type| {
@@ -1726,7 +1726,9 @@ impl ClaudeHarness {
                 if subtype == "task_updated" {
                     self.caller.task_updated(value);
                 }
-                self.step_work.updated(value);
+                if let Some(update) = self.step_work.updated(value) {
+                    self.command_update(&thread_id, update, events);
+                }
                 let raw_task_id = value.get("task_id").and_then(Value::as_str).unwrap_or("");
                 if raw_task_id.is_empty() {
                     return;
@@ -1762,9 +1764,8 @@ impl ClaudeHarness {
             }
             "task_notification" => {
                 self.caller.task_notification(value);
-                if let Some(ended) = self.step_work.ended(value) {
-                    let detail = self.redact_for_thread(Some(&thread_id), &ended.detail);
-                    self.command_ended(&thread_id, ended.call_id, ended.state, detail, events);
+                if let Some(update) = self.step_work.ended(value) {
+                    self.command_update(&thread_id, update, events);
                 }
                 let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
                 let task_id = value
@@ -1941,17 +1942,12 @@ impl ClaudeHarness {
         }
     }
 
-    fn command_ended(
-        &self,
-        thread_id: &str,
-        call_id: String,
-        state: crowbar_protocol::lever::ActState,
-        detail: String,
-        events: &mut Vec<HarnessEvent>,
-    ) {
+    fn command_update(&self, thread_id: &str, update: background::CommandUpdate, events: &mut Vec<HarnessEvent>) {
+        let background::CommandUpdate { call_id, state, detail } = update;
         if !self.emitted_tool_ids.contains(&call_id) {
             return;
         }
+        let detail = self.redact_for_thread(Some(thread_id), &detail);
         let state = Some(state.into());
         events.push(if let Some(owner) = self.tool_owner_subagent.get(&call_id) {
             HarnessEvent::SubagentAct {
@@ -2115,11 +2111,13 @@ impl ClaudeHarness {
         self.forget_context_request();
         self.api_failure = super::failure::ApiFailure::default();
         let (message, source) = if let Some(heading) = self.schedule.heading() {
+            self.caller.scheduled();
             (heading, OwnTurnSource::Scheduled)
-        } else if let Some((turn, reference)) = self.caller.report_reference() {
-            (String::new(), OwnTurnSource::Report { turn, reference })
         } else {
-            (String::new(), OwnTurnSource::Callback)
+            (
+                String::new(),
+                self.caller.report_source().unwrap_or(OwnTurnSource::Callback),
+            )
         };
         events.push(HarnessEvent::OwnTurnBegan {
             thread_id,
