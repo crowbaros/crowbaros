@@ -4222,3 +4222,35 @@ fn a_send_behind_messages_that_wait_for_the_person_says_so() {
         );
     }
 }
+
+#[test]
+fn the_person_can_follow_and_reply_to_a_thread_while_fulcrum_is_locked() {
+    let mut pair = Pair::new("full-access");
+    pair.fulcrum.set_locked(true);
+    let clipboard = json!({"op":"mcp-call","auth":pair.auth,"session":pair.token,"meta_session":"main",
+        "tool":"read_clipboard","arguments":{}});
+    let refused = pair.response(&clipboard);
+    assert!(
+        refused["text"].as_str().is_some_and(|text| text.contains("locked")),
+        "{refused}"
+    );
+    let mut person = |request| {
+        pair.service
+            .handle_request(15, true, false, &request, &mut pair.log)
+            .reply
+            .unwrap()
+    };
+    let list = person(json!({"op":"list","watch":true,"archived":true}));
+    assert!(
+        list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["thread"] == pair.target && t["working"] == true)
+    );
+    assert_eq!(person(json!({"op":"remote-status"}))["reply"], "remote-status");
+    let reply = person(json!({"op":"send","thread":pair.target,"text":"Check the last paragraph."}));
+    assert_eq!(reply["reply"], "queued", "{reply}");
+    let history = person(json!({"op":"resume","thread":pair.target}));
+    assert_eq!(history["turns"][0]["queued"][0]["text"], "Check the last paragraph.");
+}
