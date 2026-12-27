@@ -742,7 +742,7 @@ impl ShellServer {
         };
         if let Request::WallpaperPixels { revision } = parsed {
             drop(reader);
-            let result = person_state::desktop_picture(
+            let result = person_state::wallpaper_picture(
                 &self.person.dir,
                 self.person.uid,
                 &revision,
@@ -1140,7 +1140,7 @@ mod tests {
     use super::*;
     use crowbar_theme::{
         Theme, ThemeStore, builtin,
-        store::{DesktopChange, WallpaperEdit},
+        store::{DesktopChange, LockEdit, WallpaperEdit},
         wallpaper,
     };
     use serde_json::json;
@@ -1335,6 +1335,14 @@ mod tests {
                 ..Default::default()
             };
             self.store().lock_appearance().unwrap().publish(change).unwrap();
+        }
+
+        pub(super) fn commit_lock_screen(&self, store: &ThemeStore, lock: LockEdit<'_>) {
+            let change = DesktopChange {
+                lock,
+                ..Default::default()
+            };
+            assert!(store.lock_appearance().unwrap().publish(change).unwrap());
         }
 
         pub(super) fn save_wallpaper(&self, revision: [u8; 16]) -> Vec<u8> {
@@ -1860,7 +1868,7 @@ mod tests {
     }
 
     fn saved_picture(person: &Account, revision: &str) -> Result<Vec<u8>, String> {
-        person_state::desktop_picture(&person.dir, person.uid, revision, None, |header, bytes| {
+        person_state::wallpaper_picture(&person.dir, person.uid, revision, None, |header, bytes| {
             assert_eq!(header.bytes, bytes.len());
             bytes.to_vec()
         })

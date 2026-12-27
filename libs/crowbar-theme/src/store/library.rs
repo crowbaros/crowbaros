@@ -6,7 +6,7 @@ use super::{
     revisions::{APPEARANCE_LOCK, files},
 };
 #[cfg(feature = "images")]
-use crate::{ActiveTheme, wallpaper};
+use crate::wallpaper;
 use crate::{
     SCHEMA_VERSION, Theme,
     builtin::{builtin_order, builtin_themes},
@@ -237,16 +237,13 @@ impl ThemeStore {
         self.library().into_iter().find(|entry| entry.theme.id == id)
     }
 
-    /// Match a bundled wallpaper to its installed original, including the published pixels.
+    /// Match the bundled wallpaper `file` of the theme `id` to its installed original, including the
+    /// published pixels.
     #[cfg(feature = "images")]
-    pub fn original_family(&self, active: &ActiveTheme, info: &wallpaper::Info, rgba: &[u8]) -> Option<String> {
-        let (id, file) = active.artwork(info)?;
+    pub fn original_family(&self, id: &str, file: &str, info: &wallpaper::Info, rgba: &[u8]) -> Option<String> {
         let theme = self.get_theme(id)?;
         let family = self.collection_family(&theme, file)?;
         let path = self.resolve_background_path(&theme, Some(file))?;
-        if active.background_path.as_ref() != Some(&path) {
-            return None;
-        }
         let image = crate::images::load(&path).ok()?;
         if image.dimensions() != (info.width, info.height) || image.as_raw() != rgba {
             return None;

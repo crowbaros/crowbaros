@@ -137,6 +137,11 @@ A wallpaper that stays when the theme changes, because the person turned
 **Keep across theme changes** on or another program pinned a picture. The
 actions and other apps call it pinned.
 
+**Lock screen wallpaper**:
+What the lock screen shows behind the sign-in controls. It follows the
+desktop until the person gives it one of its own, which then stays when the
+theme or the desktop's wallpaper changes.
+
 **Hidden theme**:
 A shipped or installed theme the person deleted. It is no longer offered,
 and restoring it lists it again.
@@ -152,7 +157,8 @@ style instead.
 
 **Personalization**:
 The person's own choices that hold for every theme: style, density, fonts,
-text size, icons, cursor, reduced motion and a kept wallpaper.
+text size, icons, cursor, reduced motion, the lock screen's layout and
+wallpaper, and a kept wallpaper.
 
 **Display scale**:
 How large one display draws everything on it, as a percentage. Each

@@ -91,9 +91,12 @@ links none of what is here (`xtask` checks it,
   confirms that the watch is armed. Each carries a connection sequence, the
   saved revision and a number that changes with the person's icon packs. The shell sends `TrialLock` lines on the open watch
   as Fulcrum reports the lock state. The shell reads `appearance` on a separate connection
-  to get an `AppearanceSnapshot` with preferences, the `Themes` catalog
-  and a picture header. The snapshot and catalog take the theme
-  library's types as parameters. For `wallpaper_pixels`, a successful
+  to get an `AppearanceSnapshot` with preferences, the `Themes` catalog,
+  a picture header and, in `lock_wallpaper`, the header of the lock screen's
+  own picture. That one is left out while the lock screen follows the desktop
+  or shows no pixels of its own. The snapshot and catalog take the theme
+  library's types as parameters. `wallpaper_pixels` takes the revision of
+  either header. A successful
   `Reply<WallpaperPixels>` line gives the length of the binary wallpaper
   record that follows. A refusal has no payload. An optional `OriginalArtwork`
   in the reply names the theme ID, family and file of a verified system

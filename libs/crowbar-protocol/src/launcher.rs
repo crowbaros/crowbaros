@@ -429,7 +429,8 @@ pub enum Request {
     WatchUpdates {},
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
-    /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
+    /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record. The
+    /// revision is that of the desktop's picture or of the lock screen's own.
     WallpaperPixels {
         revision: String,
     },
