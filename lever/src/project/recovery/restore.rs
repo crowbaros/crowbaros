@@ -67,6 +67,13 @@ impl Now {
         }
     }
 
+    pub(super) fn group(&self) -> Option<u32> {
+        match self {
+            Self::File(found) => found.group,
+            Self::Absent | Self::Unusable => None,
+        }
+    }
+
     pub(super) fn holds(&self, entry: Option<Entry>) -> bool {
         match (self, entry) {
             (Self::Absent, None) => true,
@@ -93,14 +100,12 @@ pub(super) struct Place {
 }
 
 impl Place {
-    fn inherits(&self, group: u32) -> bool {
-        self.folder.metadata().is_ok_and(|folder| {
-            let inherited = if folder.mode() & 0o2000 != 0 {
-                folder.gid()
-            } else {
-                rustix::process::getegid().as_raw()
-            };
-            inherited == group
+    fn inherited_group(&self) -> Option<u32> {
+        let folder = self.folder.metadata().ok()?;
+        Some(if folder.mode() & 0o2000 != 0 {
+            folder.gid()
+        } else {
+            rustix::process::getegid().as_raw()
         })
     }
 
@@ -382,13 +387,18 @@ impl<'a> Places<'a> {
         })
     }
 
-    pub(super) fn keeps_group(&self, file: &Wanted) -> bool {
-        let Some(group) = file.group() else { return true };
-        match self.place(&file.path, None) {
-            Ok(Some(place)) => place.inherits(group),
-            Ok(None) => true,
-            Err(_) => false,
+    pub(super) fn inherited_group(&self, path: &str) -> Option<u32> {
+        for name in Path::new(path).ancestors() {
+            if let Some(place) = self.place(name.to_str()?, None).ok()? {
+                return place.inherited_group();
+            }
         }
+        None
+    }
+
+    pub(super) fn keeps_group(&self, file: &Wanted) -> bool {
+        file.group()
+            .is_none_or(|group| self.inherited_group(&file.path) == Some(group))
     }
 
     pub(super) fn look(&self, path: &str) -> Now {
@@ -546,7 +556,7 @@ impl Restore<'_> {
                 .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
             place.progress.original = progress::at(&place, &place.name)?;
             let expected_group = file.group();
-            if expected_group.is_some_and(|group| !place.inherits(group)) {
+            if expected_group.is_some() && expected_group != place.inherited_group() {
                 return Err(lost(GROUP).into());
             }
             staged.push(place);
@@ -557,10 +567,10 @@ impl Restore<'_> {
                 #[cfg(test)]
                 super::tests::staging::reached(super::tests::staging::Stop::Created);
                 place.progress.created = Some(progress::opened(&place.folder, &output.file)?);
-                place.progress.save(book, &self.id, &file.path)?;
+                place.progress.save(book, &self.id, &file.path, &place.folder)?;
                 Some(output.fill(place, &name, then, expected_group)?)
             } else {
-                place.progress.save(book, &self.id, &file.path)?;
+                place.progress.save(book, &self.id, &file.path, &place.folder)?;
                 expected_group
             };
             if let Some(group) = group {

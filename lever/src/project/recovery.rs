@@ -78,6 +78,7 @@ enum Then {
 struct Planned {
     shown: RecoveryFile,
     now: Option<Entry>,
+    group: Option<u32>,
     then: Then,
 }
 
@@ -208,10 +209,14 @@ impl RecoveryJob {
             ..before
         });
         let mut then = Then::Kept(before);
-        let (outcome, conflict) = if matches!(now, Now::Unusable) {
-            (RecoveryOutcome::Conflict, Some(RecoveryConflict::Unavailable))
-        } else if now.holds(file.before) {
+        let (outcome, conflict) = if now.holds(file.before) {
             (RecoveryOutcome::Unchanged, None)
+        } else if matches!(now, Now::Unusable)
+            || now
+                .group()
+                .is_some_and(|group| places.inherited_group(&file.path) != Some(group))
+        {
+            (RecoveryOutcome::Conflict, Some(RecoveryConflict::Unavailable))
         } else if !kept {
             (RecoveryOutcome::Conflict, Some(RecoveryConflict::NotKept))
         } else {
@@ -265,6 +270,7 @@ impl RecoveryJob {
                     .collect(),
             },
             now: now.entry(),
+            group: now.group(),
             then,
         })
     }
@@ -300,7 +306,7 @@ impl RecoveryJob {
                 Then::Kept(entry) => entry.map(|entry| entry.digest),
                 Then::Joined(text, _) => Some(Sha256::digest(text).into()),
             };
-            hash.update(format!("{:?}", (&file.shown, file.now, then)));
+            hash.update(format!("{:?}", (&file.shown, file.now, file.group, then)));
         }
         let preview = RecoveryPreview {
             thread: self.thread.clone(),
@@ -358,7 +364,7 @@ impl RecoveryJob {
             .filter(chosen)
             .map(|file| {
                 let now = match places.look(&file.shown.path) {
-                    Now::File(found) if Some(found.entry) == file.now => Some(found),
+                    Now::File(found) if Some(found.entry) == file.now && found.group == file.group => Some(found),
                     Now::Absent if file.now.is_none() => None,
                     _ => return Err(changed()),
                 };

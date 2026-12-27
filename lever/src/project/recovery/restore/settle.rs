@@ -50,10 +50,19 @@ fn settle_file(book: &Book, places: &Places<'_>, change: &Change, point: &Point)
         return Ok(Swapped::Done);
     };
     let step = Progress::load(book, &point.id, &change.path)?;
+    let missing =
+        || lost("The folder for this file is missing or was replaced. Return the original folder and review again.");
     let Some(mut place) = places.place(&change.path, None)? else {
-        let legacy = point.staged && (!places.integration || change.after.is_some());
-        return Ok(preserved(step.map_or(legacy, |step| step.written), false));
+        if point.staged {
+            return Err(missing().into());
+        }
+        return Ok(Swapped::Left);
     };
+    if let Some(folder) = step.as_ref().and_then(|step| step.folder.as_ref())
+        && *folder != DirectoryIdentity::of(&place.folder)?.0
+    {
+        return Err(missing().into());
+    }
     if !point.staged {
         if let Some(step) = step
             && let Some(after) = change.after
@@ -70,7 +79,13 @@ fn settle_file(book: &Book, places: &Places<'_>, change: &Change, point: &Point)
     }
     let beside = place.read(temporary);
     let now = place.read(&place.name);
-    let written = change.before.is_some() && beside.matches(change.before)
+    let deleted = !places.integration
+        && change.before.is_some()
+        && change.after.is_none()
+        && matches!(now, Now::Absent)
+        && matches!(beside, Now::Absent);
+    let written = deleted
+        || change.before.is_some() && beside.matches(change.before)
         || change.after.is_some() && !now.holds(change.before) && !beside.matches(change.after);
     Ok(preserved(written, !matches!(beside, Now::Absent)))
 }

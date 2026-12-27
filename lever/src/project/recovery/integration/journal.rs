@@ -292,7 +292,7 @@ impl Job {
         )?;
         if still_open {
             return Err(lost(
-                "A file is unavailable. Check the project folders before recovering this change.",
+                "A file or folder is unavailable. Return any moved folders to the project and review again.",
             ));
         }
         let places = Places::for_integration(&root, &self.plan.registered)?;

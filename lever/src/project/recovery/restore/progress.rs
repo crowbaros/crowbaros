@@ -1,4 +1,4 @@
-use super::{Book, Errno, File, MetadataExt, Mode, OFlags, OsStr, Place, Trouble, openat};
+use super::{Book, DirectoryIdentity, Errno, File, MetadataExt, Mode, OFlags, OsStr, Place, Trouble, openat};
 use rusqlite::types::{FromSql, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io;
@@ -64,6 +64,7 @@ pub(super) fn earlier_inode(saved: Option<Identity>, actual: Option<Identity>) -
 
 #[derive(Default)]
 pub(super) struct Progress {
+    pub(super) folder: Option<String>,
     pub(super) original: Option<Identity>,
     pub(super) created: Option<Identity>,
     pub(super) written: bool,
@@ -76,14 +77,18 @@ impl Progress {
         Ok(())
     }
 
-    pub(super) fn save(&self, book: &Book, point: &str, path: &str) -> rusqlite::Result<()> {
-        let rows = book
-            .conn
+    pub(super) fn save(&self, book: &Book, point: &str, path: &str, folder: &File) -> Result<(), Trouble> {
+        let identity = DirectoryIdentity::of(folder)?;
+        let tx = book.conn.unchecked_transaction()?;
+        let rows = tx
             .prepare_cached("UPDATE restore_steps SET original=?3,created=?4 WHERE point=?1 AND path=?2")?
             .execute(params![point, path, self.original, self.created])?;
         if rows != 1 {
-            return Err(rusqlite::Error::QueryReturnedNoRows);
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
         }
+        tx.prepare_cached("INSERT INTO restore_folders(point,path,identity) VALUES (?1,?2,?3)")?
+            .execute(params![point, path, identity.0])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -100,12 +105,16 @@ impl Progress {
 
     pub(super) fn load(book: &Book, point: &str, path: &str) -> rusqlite::Result<Option<Self>> {
         book.conn
-            .prepare_cached("SELECT original,created,written FROM restore_steps WHERE point=?1 AND path=?2")?
+            .prepare_cached(
+                "SELECT s.original,s.created,s.written,f.identity FROM restore_steps s
+                 LEFT JOIN restore_folders f USING(point,path) WHERE s.point=?1 AND s.path=?2",
+            )?
             .query_row(params![point, path], |row| {
                 Ok(Self {
                     original: row.get(0)?,
                     created: row.get(1)?,
                     written: row.get(2)?,
+                    folder: row.get(3)?,
                 })
             })
             .optional()
@@ -123,6 +132,7 @@ mod tests {
             let here = at(self, &self.name).ok().unwrap();
             let beside = at(self, OsStr::new(temporary)).ok().unwrap();
             self.progress = Progress {
+                folder: None,
                 original: if swapped { beside } else { here },
                 created: if swapped { here } else { beside },
                 written: swapped && beside.is_none(),
@@ -131,7 +141,7 @@ mod tests {
 
         pub(in crate::project::recovery) fn save_step(&self, book: &Book, point: &str, path: &str) {
             Progress::begin(&book.conn, point, path).unwrap();
-            self.progress.save(book, point, path).unwrap();
+            self.progress.save(book, point, path, &self.folder).ok().unwrap();
             if self.progress.written {
                 Progress::mark_written(book, point, path).unwrap();
             }

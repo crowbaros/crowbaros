@@ -134,7 +134,8 @@ fn older_device_numbers_can_identify_a_swap_but_never_authorize_cleanup() {
                 "UPDATE restore_steps SET
              original=CAST(x'5a00000000000000'||substr(original,1,8) AS BLOB),
              created=CAST(x'5a00000000000000'||substr(created,1,8) AS BLOB);
-             DELETE FROM restore_groups;",
+             DELETE FROM restore_groups;
+             DELETE FROM restore_folders;",
             )
             .unwrap();
         drop(book);
