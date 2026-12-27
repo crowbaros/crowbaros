@@ -268,7 +268,7 @@ fn an_automatic_retry_checks_the_original_project_before_its_first_prompt() {
     );
 }
 
-fn mark_missing(working: &Working) {
+pub(super) fn mark_missing(working: &Working) {
     working
         .pair
         .db

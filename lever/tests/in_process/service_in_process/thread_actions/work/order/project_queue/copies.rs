@@ -1,4 +1,4 @@
-use super::super::super::copies::{copying, repository};
+use super::super::super::copies::{copying, repository, thread_in};
 use super::*;
 
 fn writer() -> Working {
@@ -55,6 +55,150 @@ fn a_project_copy_already_admitted_survives_removal_but_new_ones_do_not() {
         "Original."
     );
     assert_eq!(plan.working.pair.copies().len(), 1);
+}
+
+#[test]
+fn a_restored_folder_allows_its_admitted_copy_before_the_next_scan() {
+    let mut plan = waiting_copy();
+    recovery::mark_missing(&plan.working);
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    plan.open(1);
+    let (_, path) = plan.working.copy_of(&plan.child(1).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(path).join("text")).unwrap(),
+        "Original."
+    );
+}
+
+#[test]
+fn a_managed_copy_can_only_finish_work_already_admitted_when_its_project_is_removed() {
+    let mut working = writer();
+    settings(&mut working, json!({"per_project":1}));
+    let top = working.parent.clone();
+    let (child, _) = working.child_of(&top, "first", &copy());
+    let (_, path) = working.copy_of(&child);
+    std::fs::write(PathBuf::from(path).join("text"), "Edited.").unwrap();
+    let waiting = receipt(&working.passes_on(&child, "approved", &copy()));
+    let task = waiting["tasks"][0]["task"].as_str().unwrap();
+    assert_eq!(waiting["tasks"][0]["project_limit"], 1);
+    recovery::remove(&mut working);
+    let new = working.passes_on(&child, "new", &copy());
+    assert_eq!(new["ok"], false, "{new}");
+    assert_eq!(working.pair.count("tasks"), 2);
+    assert_eq!(working.pair.copies().len(), 1);
+    working.finishes(&child, 1);
+    working.rows_until(|working| !child_of(working, task).is_empty());
+    let nested = child_of(&working, task);
+    working.opens(&nested, 1, MODEL);
+    let (_, path) = working.copy_of(&nested);
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(path).join("text")).unwrap(),
+        "Edited."
+    );
+}
+
+fn queued_copy_from_a_subfolder(restart: bool) {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    settings(&mut working, json!({"per_project":1}));
+    let part = working.pair.project.join("part");
+    let nested = thread_in(&mut working.pair, &part, FULL);
+    std::fs::write(working.pair.project.join("text"), "Book").unwrap();
+    std::fs::write(part.join("notes.txt"), "Leave out").unwrap();
+    std::fs::write(part.join("keep.txt"), "Keep").unwrap();
+    let top = working.parent.clone();
+    let member = give_to(&mut working, &top, "first");
+    let first = member["child"].as_str().unwrap();
+    working.opens(first, 1, MODEL);
+    let assignment = copying(&json!({"exclude":["part/notes.txt"]}));
+    let ask = json!({"op":"delegate","thread":nested,"turn":1,"key":"copy","assignments":[assignment]});
+    let given = by_person(&mut working.pair, &ask);
+    assert_eq!(given["reply"], "delegated", "{given}");
+    assert_eq!(given["tasks"][0]["project_limit"], 1);
+    let task = given["tasks"][0]["task"].as_str().unwrap();
+    let project = working.text("SELECT project_id FROM threads WHERE id=?1", &nested);
+    let add = json!({"op":"add-project-folder","project":project,"path":part});
+    let added = by_person(&mut working.pair, &add);
+    assert_eq!(added["reply"], "project-saved", "{added}");
+    if restart {
+        working = working.restart_with_every_harness(HarnessKind::OpenCode);
+    } else {
+        working.finishes(first, 1);
+    }
+    working.rows_until(|working| {
+        !child_of(working, task).is_empty() || !working.text("SELECT error FROM tasks WHERE id=?1", task).is_empty()
+    });
+    let child = child_of(&working, task);
+    assert!(
+        !child.is_empty(),
+        "{}",
+        working.text("SELECT error FROM tasks WHERE id=?1", task)
+    );
+    let (_, folder) = working.copy_of(&child);
+    let folder = PathBuf::from(folder);
+    assert!(
+        !folder.join("notes.txt").exists(),
+        "the copy exposed an excluded file at its root"
+    );
+    assert!(!folder.join("part/notes.txt").exists());
+    assert_eq!(std::fs::read_to_string(folder.join("text")).unwrap(), "Book");
+    assert_eq!(std::fs::read_to_string(folder.join("part/keep.txt")).unwrap(), "Keep");
+    working.opens(&child, 1, MODEL);
+    assert_eq!(working.pair.copies().len(), 1);
+}
+
+#[test]
+fn a_queued_copy_keeps_exclusions_relative_to_its_approved_folder_when_a_subfolder_is_added() {
+    queued_copy_from_a_subfolder(false);
+}
+
+#[test]
+fn a_restart_keeps_the_approved_copy_folder_and_exclusions_when_a_subfolder_is_added() {
+    queued_copy_from_a_subfolder(true);
+}
+
+#[test]
+fn a_named_copy_that_loses_its_place_during_preparation_queues_once_and_releases_its_branch() {
+    let mut working = writer();
+    settings(&mut working, json!({"per_project":1}));
+    let group = request("group", &[copying(&json!({"branch":"draft"}))]);
+    let pair = &mut working.pair;
+    pair.service.hold_copies_for_test(true);
+    pair.begins(group.clone());
+    assert!(
+        pair.until("the named copy begins", |pair| !pair.copies().is_empty())
+            .is_empty()
+    );
+    let other = working.pair.target.clone();
+    let member = give_to(&mut working, &other, "first");
+    let first = member["child"].as_str().unwrap();
+    let pair = &mut working.pair;
+    pair.service.hold_copies_for_test(false);
+    let waiting = receipt(&pair.next());
+    let task = waiting["tasks"][0]["task"].as_str().unwrap();
+    assert_eq!(waiting["tasks"][0]["project_limit"], 1);
+    assert_eq!(waiting["tasks"][0]["copy"], json!({}));
+    assert!(waiting["tasks"][0].get("child").is_none());
+    pair.nothing_left();
+    let again = tool(pair, "main", "delegate", group);
+    assert_eq!(receipt(&pair.response(&again)), waiting);
+    working.opens(first, 1, MODEL);
+    std::fs::write(working.pair.project.join("text"), "Ready.").unwrap();
+    working.finishes(first, 1);
+    working.rows_until(|working| !child_of(working, task).is_empty());
+    let child = child_of(&working, task);
+    working.opens(&child, 1, MODEL);
+    let (id, path) = working.copy_of(&child);
+    let repo = git2::Repository::open(&path).unwrap();
+    assert_eq!(repo.head().unwrap().shorthand().unwrap(), "draft");
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(path).join("text")).unwrap(),
+        "Ready."
+    );
+    let same = receipt(&working.pair.response(&again));
+    assert_eq!(same["tasks"][0]["task"], task);
+    assert_eq!(same["tasks"][0]["copy"]["copy_id"], id);
+    assert_eq!(working.pair.count("tasks"), 2);
+    assert_eq!(working.pair.copies().len(), 1);
 }
 
 #[test]
@@ -147,4 +291,52 @@ fn a_queued_copy_reports_preparation_and_can_still_be_withdrawn() {
     assert_eq!(ended["state"], "stopped");
     assert!(ended["copy"].get("preparing").is_none());
     assert!(plan.child(1).is_none());
+}
+
+#[test]
+fn preparation_stays_visible_through_the_last_folder_check() {
+    let mut plan = waiting_copy();
+    plan.working.pair.service.hold_copies_for_test(true);
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    plan.until("the queued copy starts", |plan| !plan.working.pair.copies().is_empty());
+    plan.wake();
+    assert_eq!(plan.row(1)["copy"]["preparing"], true);
+    plan.told.clear();
+    plan.working.pair.service.hold_copies_for_test(false);
+    plan.started(1);
+    for row in plan
+        .told
+        .iter()
+        .filter(|row| row["id"] == plan.ids[1] && row["project_limit"] == 1)
+    {
+        assert_eq!(row["copy"]["preparing"], true, "{row}");
+    }
+    plan.open(1);
+    let copy = plan.row(1)["copy"].clone();
+    assert!(copy["copy_id"].is_string(), "{copy}");
+    assert!(copy.get("preparing").is_none());
+}
+
+#[test]
+fn a_queued_copy_shows_the_project_wait_again_if_it_loses_its_place() {
+    let mut working = writer();
+    settings(&mut working, json!({"per_project":2}));
+    let mut plan = Plan::on(working, "group", &[assign("fake"), assign("fake"), copy()]);
+    plan.open(0);
+    plan.open(1);
+    plan.working.pair.service.hold_copies_for_test(true);
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    plan.until("the queued copy starts", |plan| !plan.working.pair.copies().is_empty());
+    plan.wake();
+    assert_eq!(plan.row(2)["copy"]["preparing"], true);
+    settings(&mut plan.working, json!({"per_project":1}));
+    plan.working.pair.service.hold_copies_for_test(false);
+    plan.until("the task waits for a project place again", |plan| {
+        let row = plan.row(2);
+        row["project_limit"] == 1 && row["copy"] == json!({})
+    });
+    assert!(plan.child(2).is_none());
+    plan.ends(1, "Done.", TurnOutcome::Done);
+    plan.open(2);
+    assert_eq!(plan.working.pair.copies().len(), 1);
 }

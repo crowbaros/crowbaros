@@ -3362,6 +3362,51 @@ fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
 }
 
 #[test]
+fn repeating_a_delegate_key_shows_copy_preparation_as_soon_as_a_project_place_opens() {
+    let lab = Lab::empty();
+    let person = lab.directory.join("runtime/crowbar-lever/person");
+    fs::create_dir_all(person.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&person).unwrap();
+    let args = [
+        "delegate",
+        "t-1",
+        "1",
+        "--harness",
+        "work",
+        "--model",
+        "one",
+        "--effort",
+        "high",
+        "--key",
+        "once",
+        "Go",
+    ];
+    let mut original = None;
+    for (copy, expected) in [
+        (
+            json!({}),
+            "task-a · Waiting for a place in this project. Limit of 1 delegate at once.",
+        ),
+        (json!({"preparing":true}), "task-a · Preparing its copy"),
+    ] {
+        let mut client = Running::start(lab.agent(&args));
+        let (mut lever, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut lever)["version"], 1);
+        write_framed(&mut lever, &json!({"version":1}));
+        let request = read_framed(&mut lever);
+        assert_eq!(request["op"], "delegate");
+        assert_eq!(request["key"], "once");
+        assert_eq!(original.get_or_insert_with(|| request.clone()), &request);
+        let reply = json!({"reply":"delegated","thread":"t-1","turn":1,"key":"once","group":"g-1",
+            "tasks":[{"task":"task-a","after":[],"project_limit":1,"access":"parent","mode":"full-access","copy":copy}]});
+        write_framed(&mut lever, &reply);
+        assert_eq!(client.ended(), 0, "{}", client.err.lock().unwrap());
+        let out = client.out.lock().unwrap();
+        assert_eq!(out.lines().skip(1).collect::<Vec<_>>(), [expected], "{out}");
+    }
+}
+
+#[test]
 fn a_task_that_gets_no_answer_at_once_says_that_it_is_being_prepared_and_can_be_cancelled() {
     let lab = Lab::empty();
     let person = lab.directory.join("runtime/crowbar-lever/person");
