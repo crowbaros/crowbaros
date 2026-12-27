@@ -499,6 +499,7 @@ impl AgentController {
             } else {
                 AgentCommand::Send {
                     conversation: None,
+                    expected_mode: None,
                     request: Some(self.state.begin_sending(&text, None)),
                     draft_key: None,
                     project: None,
@@ -659,6 +660,7 @@ impl AgentController {
                 effects,
             );
         }
+        let expected_mode = conversation.as_ref().and_then(|_| self.state.shown_mode());
         let request = Some(self.state.begin_sending(&text, draft_key.clone()));
         let (mode, model, effort) = if self.state.draft_project().is_some() {
             let picks = self.state.draft_picks();
@@ -716,6 +718,7 @@ impl AgentController {
         } else {
             AgentCommand::Send {
                 conversation,
+                expected_mode,
                 draft_key,
                 request,
                 project: self.state.draft_project().cloned().map(|mut project| {

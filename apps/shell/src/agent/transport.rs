@@ -88,6 +88,7 @@ impl CommandSender {
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
             conversation: None,
+            expected_mode: None,
             draft_key: None,
             request: None,
             project: None,
@@ -783,11 +784,13 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ResolveDraft { key } => ClientRequest::ResolveDraft { key },
                 AgentCommand::Retry {
                     conversation,
+                    expected_mode,
                     thread,
                     retry,
                     request,
                 } => ClientRequest::Send {
                     conversation,
+                    expected_mode,
                     draft_key: None,
                     request,
                     expected_start: None,
@@ -809,6 +812,7 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::Send {
                     conversation,
+                    expected_mode,
                     draft_key,
                     request,
                     project,
@@ -826,6 +830,7 @@ pub(super) fn start_with_stream_clone(
                     delegate,
                 } => ClientRequest::Send {
                     conversation,
+                    expected_mode,
                     draft_key,
                     request,
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),

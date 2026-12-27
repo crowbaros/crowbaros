@@ -304,6 +304,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             conversation: None,
             request: None,
             draft_key: None,
+            expected_mode: None,
             expected_start: None,
             project: None,
             thread: Some(thread()),

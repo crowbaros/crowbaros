@@ -3,6 +3,16 @@ use crate::store::{ConversationSend, ConversationTarget, ThreadProject};
 use crowbar_protocol::lever::{CONFIGURED_ACCESS, LaunchWorkspace, QueuedState};
 use sha2::{Digest, Sha256};
 
+pub(super) fn check_access(request: &super::SendRequest, mode: &str) -> Result<(), RequestOutcome> {
+    if request.expected_mode.as_deref().is_some_and(|shown| shown != mode) {
+        return Err(error_outcome(
+            ErrorCode::InvalidMode,
+            "Project access changed. Check the access before sending this message again.",
+        ));
+    }
+    Ok(())
+}
+
 fn changed() -> RequestOutcome {
     error_outcome(
         ErrorCode::ProjectError,

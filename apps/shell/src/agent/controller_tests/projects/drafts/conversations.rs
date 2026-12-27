@@ -26,7 +26,7 @@ fn conversation() -> ThreadAction {
 
 fn opened() -> AgentEvent {
     crate::agent::wire::parse_agent_event(&serde_json::json!({
-        "reply":"resumed","thread":"main","title":"Index","cwd":"/work/Books",
+        "reply":"resumed","thread":"main","title":"Index","cwd":"/work/Books","mode":"ask-first",
         "turns":[{"turn":1,"message":"Check the index","state":"done","answer":"Ready."}]
     }))
     .unwrap()
@@ -147,8 +147,8 @@ fn a_project_message_only_continues_after_a_folder_check_with_access_already_in_
         };
         let sent = ctrl.handle_event(saved_event(&pending, true));
         assert!(has_command(&sent, |cmd| matches!(cmd,
-            AgentCommand::Send { conversation: Some(project), mode: Some(mode), text, .. }
-                if project == "one" && mode == "read-only" && text == "Check the map"
+            AgentCommand::Send { conversation: Some(project), mode: Some(mode), expected_mode: Some(shown), text, .. }
+                if project == "one" && mode == "read-only" && shown == mode && text == "Check the map"
         )));
     }
 }
@@ -192,8 +192,8 @@ fn a_conversation_send_waits_for_storage_and_a_lost_reply_only_opens_the_recorde
     ctrl.handle_intent(AgentIntent::DraftChanged("Continue".into()));
     let sent = ctrl.handle_intent(AgentIntent::Enter);
     assert!(has_command(&sent, |c| matches!(c, AgentCommand::Send {
-        thread: Some(thread), conversation: Some(project), ..
-    } if thread == "main" && project == "one")));
+        thread: Some(thread), conversation: Some(project), expected_mode: Some(shown), ..
+    } if thread == "main" && project == "one" && shown == "ask-first")));
 }
 
 #[test]

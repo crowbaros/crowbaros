@@ -82,6 +82,7 @@ pub(super) struct SendRequest {
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) retry_folders: Option<Vec<crate::project::Folder>>,
     pub(super) draft_key: Option<String>,
+    pub(super) expected_mode: Option<String>,
     pub(super) expected_start: Option<Box<crowbar_protocol::lever::ProjectStart>>,
     pub(super) project: Option<crate::store::ThreadProject>,
     pub(super) thread: Option<String>,
@@ -118,6 +119,7 @@ impl SendRequest {
             request: None,
             thread: None,
             retry: None,
+            expected_mode: None,
             expected_start: None,
             project: launch.project_id.clone(),
             text: message.to_string(),
@@ -145,6 +147,7 @@ impl SendRequest {
             conversation: None,
             draft_key: None,
             request: None,
+            expected_mode: None,
             expected_start: None,
             project: None,
             thread: Some(thread.to_string()),
@@ -184,6 +187,7 @@ impl SendRequest {
             catalog_folder: None,
             retry_folders: None,
             draft_key: None,
+            expected_mode: None,
             expected_start: None,
             recheck: None,
             project: None,
@@ -216,6 +220,7 @@ impl From<SendRequest> for ClientRequest {
             conversation: request.conversation.map(|send| send.project),
             draft_key: request.draft_key,
             request: None,
+            expected_mode: request.expected_mode,
             expected_start: request.expected_start,
             project: match request.project {
                 Some(crate::store::ThreadProject::Chosen(id)) => Some(id),
@@ -1651,7 +1656,10 @@ fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
         _ => false,
     };
     let changed = value.as_object().into_iter().flatten().find(|(name, field)| {
-        !matches!(name.as_str(), "op" | "thread" | "retry" | "conversation" | "request") && !says_nothing(field)
+        !matches!(
+            name.as_str(),
+            "op" | "thread" | "retry" | "conversation" | "request" | "expected_mode"
+        ) && !says_nothing(field)
     });
     if let Some((name, _)) = changed {
         return refused(&format!(
@@ -1741,6 +1749,12 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         },
         Some(_) => return refused("Choose where to work only on a first message in a project."),
     };
+    let expected_mode = optional_filled(value, "expected_mode", "Expected an access mode or null.")?;
+    if let Some(mode) = &expected_mode
+        && (conversation.is_none() || !crate::harness::is_mode(mode))
+    {
+        return refused("Check the access shown for the project conversation.");
+    }
     let expected_start = match value.get("expected_start") {
         None => None,
         Some(raw) if thread.is_none() && cwd.is_some() => match serde_json::from_value(raw.clone()) {
@@ -1753,6 +1767,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         conversation: None,
         queued_id: None,
         sent_by: None,
+        expected_mode,
         expected_start,
         catalog_folder: None,
         retry_folders: None,
@@ -2152,6 +2167,7 @@ mod tests {
                 conversation: None,
                 draft_key: None,
                 request: some("send-1"),
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: some("t-1"),
@@ -2216,6 +2232,7 @@ mod tests {
                 conversation: None,
                 draft_key: Some("a".repeat(32)),
                 request: None,
+                expected_mode: None,
                 expected_start: None,
                 project: some("p-book"),
                 thread: None,

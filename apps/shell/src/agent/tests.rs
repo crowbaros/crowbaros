@@ -4638,6 +4638,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
     });
     sender.dispatch(AgentCommand::Send {
         conversation: None,
+        expected_mode: None,
         workspace: None,
         draft_key: None,
         request: None,

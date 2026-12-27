@@ -1983,6 +1983,7 @@ impl Service {
                 thread,
                 retry,
                 project: _,
+                expected_mode,
                 expected_start,
                 text,
                 cwd,
@@ -2039,6 +2040,7 @@ impl Service {
                     catalog_folder: folders.map(FolderFingerprint::checked),
                     retry_folders: folders.filter(|_| thread.is_some()).map(<[Folder]>::to_vec),
                     draft_key,
+                    expected_mode,
                     expected_start: expected_start.or_else(|| {
                         (client.caller == SendCaller::Person && project.is_some()).then(|| Box::new(project_start))
                     }),
@@ -2905,6 +2907,7 @@ impl Service {
         {
             meta.mode = mode;
         }
+        conversation::check_access(request, parsed.requested_mode.unwrap_or(&meta.mode))?;
         let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let requested_different_target = meta.harness_instance != instance_id;
         let busy = if woken.is_some() {
@@ -3714,6 +3717,14 @@ impl Service {
             None
         };
 
+        if target.new_thread {
+            let mode = if target.mode == CONFIGURED_ACCESS {
+                access.as_deref().unwrap_or(CONFIGURED_ACCESS)
+            } else {
+                &target.mode
+            };
+            conversation::check_access(request, mode)?;
+        }
         let started_at = unix_now();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
             target.pre_turn_broadcasts.extend(self.end_harness_turn(tid, turn, log));

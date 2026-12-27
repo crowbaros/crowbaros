@@ -144,6 +144,7 @@ fn build_send_request(
         conversation: None,
         request: None,
         draft_key: None,
+        expected_mode: None,
         expected_start: if thread.is_none() {
             selection.project.clone()
         } else {
@@ -249,7 +250,7 @@ fn after_delivery(
             ..
         } => {
             *thread = Some(begun.clone());
-            match wait_to_go(lever, &begun, &queued, state)? {
+            match wait_to_go(lever, &begun, &queued, state, activity)? {
                 Waited::Went(turn) => (begun, Some(turn)),
                 Waited::Taken(turn, text) => {
                     eprintln!("crowbar-agent: The Agent took your message into the turn it is working on.");
@@ -301,7 +302,13 @@ enum Waited {
 /// Waits until a message sent while the thread worked is taken into the turn,
 /// goes as a turn of its own, or will do neither. Ctrl-C takes back one that
 /// waits for its own turn, and leaves one the harness already has.
-fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str, mut state: QueuedState) -> Result<Waited> {
+fn wait_to_go(
+    lever: &mut Connection,
+    thread: &str,
+    queued_id: &str,
+    mut state: QueuedState,
+    activity: &mut ThreadActivity,
+) -> Result<Waited> {
     let mut went = false;
     if state.awaits_harness() {
         eprintln!(
@@ -342,6 +349,13 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str, mut state: 
             continue;
         };
         match event {
+            Event::ThreadUpdated {
+                thread: tid,
+                mode: Some(mode),
+                ..
+            } if tid == thread => {
+                activity.observed_mode = Some((tid, mode));
+            }
             Event::Deleted { thread: tid, .. } if tid == thread => {
                 eprintln!("Not sent: the thread was deleted.");
                 return Ok(Waited::Ended(Ended::Stopped));
@@ -804,6 +818,14 @@ fn watch(
         if activity.handle_shared_event(&mut answer, &event)? {
             continue;
         }
+        if let Event::ThreadUpdated {
+            thread,
+            mode: Some(mode),
+            ..
+        } = &event
+        {
+            activity.observed_mode = Some((thread.clone(), mode.clone()));
+        }
         if let Event::Queued { queued, .. } = &event {
             activity.show_queued(&mut answer, queued, thread)?;
             continue;
@@ -1096,7 +1118,11 @@ fn resume(
         return Ok(None);
     };
     if let Some(id) = resumed.mode.as_deref() {
-        onboarding::show_access(id);
+        if project.is_some() {
+            activity.observed_mode = Some((thread.to_owned(), id.to_owned()));
+        } else {
+            onboarding::show_access(id);
+        }
     }
     show_switched_on(&resumed.switches);
     if resumed.copy.as_ref().is_some_and(|copy| copy.copy_removed) {
@@ -1301,16 +1327,21 @@ fn retry_in(
     lever: &mut Connection,
     thread: &str,
     activity: &mut ThreadActivity,
-    project: Option<&str>,
+    mut project: Option<&mut project::Destination>,
 ) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Resume {
         thread: thread.to_string(),
-        conversation: project.map(str::to_owned),
+        conversation: project.as_ref().map(|p| p.id().to_owned()),
     })?;
     let Reply::Resumed(record) = reply else {
         refused(&reply);
         return Ok(Ended::Failed);
     };
+    if let Some(destination) = project.as_mut()
+        && !destination.check_retry(record.mode.as_deref())
+    {
+        return Ok(Ended::Refused);
+    }
     let Some((turn, offer)) = record
         .turns
         .last()
@@ -1333,10 +1364,16 @@ fn retry_in(
         }
         let mut request = build_send_request(Some(thread), None, &Selection::default(), None, "");
         if let ClientRequest::Send {
-            retry, conversation, ..
+            retry,
+            conversation,
+            expected_mode,
+            ..
         } = &mut request
         {
-            *conversation = project.map(str::to_owned);
+            if let Some(destination) = project.as_ref() {
+                *conversation = Some(destination.id().to_owned());
+                *expected_mode = record.mode.clone();
+            }
             *retry = Some(SendRetry { turn, repeat });
         }
         match deliver(lever, &request)? {
@@ -1456,6 +1493,12 @@ fn lines(
         let mut answer = Answer::new();
         let mut streaming = None;
         let line = loop {
+            if let Some((id, mode)) = activity.observed_mode.take()
+                && thread.as_deref() == Some(&id)
+                && let Some(destination) = project.as_mut()
+            {
+                destination.observe_access(&mode);
+            }
             match lever.next(Typing::Wanted).inspect_err(|_| {
                 let _ = activity.leave(&mut answer);
             })? {
@@ -1554,6 +1597,13 @@ fn lines(
                                 eprintln!("The conversation changed. Open the project again to check its destination.");
                                 return Ok(left(last));
                             }
+                            Event::ThreadUpdated {
+                                thread: tid,
+                                mode: Some(mode),
+                                ..
+                            } if project.is_some() && thread.as_deref() == Some(tid.as_str()) => {
+                                activity.observed_mode = Some((tid, mode));
+                            }
                             Event::ThreadMoved { thread: tid, moved } if thread.as_deref() == Some(tid.as_str()) => {
                                 show_move(&mut answer, &moved)?;
                             }
@@ -1625,12 +1675,7 @@ fn lines(
         }
         if line.trim() == "/retry" {
             last = match &thread {
-                Some(thread) => retry_in(
-                    lever,
-                    thread,
-                    &mut activity,
-                    project.as_ref().map(project::Destination::id),
-                )?,
+                Some(thread) => retry_in(lever, thread, &mut activity, project.as_mut())?,
                 None => nothing_to_retry(),
             };
             continue;
@@ -1952,6 +1997,7 @@ mod tests {
                 conversation: None,
                 request: None,
                 draft_key: None,
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: Some("t-1".into()),
@@ -1990,6 +2036,7 @@ mod tests {
                 conversation: None,
                 request: None,
                 draft_key: None,
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: None,
@@ -2070,6 +2117,7 @@ mod tests {
                 conversation: None,
                 request: None,
                 draft_key: None,
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: Some("t-1".into()),
@@ -2173,6 +2221,7 @@ mod tests {
                 conversation: None,
                 request: None,
                 draft_key: None,
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: Some("t-1".into()),

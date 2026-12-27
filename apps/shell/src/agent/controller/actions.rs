@@ -2124,8 +2124,10 @@ impl AgentController {
             newest.message.clone()
         };
         self.unfolded.asking_retry = None;
+        let conversation = self.in_hand.conversation_for(&thread);
         let command = AgentCommand::Retry {
-            conversation: self.in_hand.conversation_for(&thread),
+            expected_mode: conversation.as_ref().and_then(|_| self.state.shown_mode()),
+            conversation,
             request: Some(self.state.begin_sending(&message, None)),
             thread,
             retry: SendRetry { turn, repeat },

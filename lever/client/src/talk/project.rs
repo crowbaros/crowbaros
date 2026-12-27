@@ -4,8 +4,9 @@ use super::{
 };
 use crate::{commands::retry_key, places, render::mode_name};
 use crowbar_protocol::lever::{
-    CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, InstancesSnapshot, LaunchCopy, LaunchThread, LaunchWorkspace,
-    ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, StartDefaults, StartSource, ThreadSummary, WorkFolder,
+    CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, ErrorCode, InstancesSnapshot, LaunchCopy, LaunchThread,
+    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, StartDefaults, StartSource,
+    ThreadSummary, WorkFolder, is_known_mode,
 };
 
 fn choose<'a>(projects: &'a [ProjectSummary], hidden: &'a [ProjectSummary], query: &str) -> Option<&'a ProjectSummary> {
@@ -101,13 +102,15 @@ fn show_access(mode: &str) {
     super::onboarding::show_access(mode);
 }
 
-fn check_choices(
-    lever: &mut Connection,
-    options: &LaunchThread,
-    start: &ProjectStart,
-    snapshot: &InstancesSnapshot,
-    access: Option<&str>,
-) -> Result<bool> {
+struct Start {
+    project: ProjectStart,
+    snapshot: InstancesSnapshot,
+    access: String,
+}
+
+fn check_choices(lever: &mut Connection, options: &LaunchThread, first: &Start) -> Result<Option<String>> {
+    let start = &first.project;
+    let snapshot = &first.snapshot;
     let reply = lever.request(&ClientRequest::Models {
         instance: options.instance.clone().or_else(|| start.instance.clone()),
         cwd: options.cwd.clone(),
@@ -116,13 +119,17 @@ fn check_choices(
     })?;
     let Reply::Models { offer, .. } = reply else {
         refused(&reply);
-        return Ok(false);
+        return Ok(None);
     };
-    if access == Some(CONFIGURED_ACCESS)
-        && let Some(mode) = offer.modes.first()
-    {
-        show_access(&mode.id);
-    }
+    let access = if first.access == CONFIGURED_ACCESS {
+        let Some(mode) = super::onboarding::effective_access(&offer, snapshot, None) else {
+            eprintln!("Lever couldn't confirm access in this folder. Choose access with --mode.");
+            return Ok(None);
+        };
+        mode
+    } else {
+        first.access.clone()
+    };
     let defaults = StartDefaults {
         project: start,
         settings: &snapshot.new_thread,
@@ -153,29 +160,53 @@ fn check_choices(
         } = reply
         else {
             refused(&reply);
-            return Ok(false);
+            return Ok(None);
         };
         if found != offer.instance || target != model || !efforts.iter().any(|level| level.id == effort) {
             eprintln!("This Model does not offer that effort here. Check the project choices.");
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(access))
 }
 
 pub(super) struct Destination {
     id: String,
     options: LaunchThread,
-    start: Option<Box<(ProjectStart, InstancesSnapshot)>>,
+    start: Option<Box<Start>>,
     prepare: Option<(Box<WorkFolder>, LaunchCopy)>,
     unsent: Option<String>,
     interactive: bool,
+    retry_options: bool,
     access: Option<String>,
+    review_access: bool,
 }
 
 impl Destination {
     pub(super) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(super) fn observe_access(&mut self, mode: &str) {
+        if self.options.mode.is_none() && self.access.as_deref() != Some(mode) {
+            eprintln!("Project access changed.");
+            show_access(mode);
+            self.access = Some(mode.to_owned());
+            self.review_access = true;
+        }
+    }
+
+    pub(super) fn check_retry(&mut self, mode: Option<&str>) -> bool {
+        let Some(mode) = mode.filter(|id| is_known_mode(id)) else {
+            eprintln!("Check project access before retrying.");
+            return false;
+        };
+        self.observe_access(mode);
+        if std::mem::take(&mut self.review_access) || self.access.as_deref() != Some(mode) {
+            eprintln!("Check access and use /retry to send the unanswered message again.");
+            return false;
+        }
+        true
     }
 
     fn place(&mut self, lever: &mut Connection) -> Result<bool> {
@@ -254,11 +285,6 @@ impl Destination {
             None => retry_key()?,
         };
         options.request_id = Some(key.clone());
-        eprintln!(
-            "To retry this message, use project {} --key {} with the same options and message.",
-            plain(&self.id),
-            plain(&key)
-        );
         if let Some((folder, plan)) = &self.prepare {
             let Some(copy) = places::prepare(lever, folder, plan, key.clone())? else {
                 return Ok(self.refused());
@@ -270,16 +296,40 @@ impl Destination {
             });
             self.prepare = None;
         }
-        if let Some((start, snapshot)) = self.start.as_deref()
-            && !check_choices(lever, options, start, snapshot, self.access.as_deref())?
-        {
+        if let Some(start) = self.start.as_deref() {
+            let Some(mode) = check_choices(lever, options, start)? else {
+                return Ok(self.refused());
+            };
+            if self.access.as_ref() != Some(&mode) {
+                show_access(&mode);
+                self.access = Some(mode);
+                self.review_access = self.interactive;
+            }
+        }
+        if !self.access.as_deref().is_some_and(is_known_mode) {
+            eprintln!("Check the conversation's access or choose it with --mode before sending.");
             return Ok(self.refused());
         }
+        if std::mem::take(&mut self.review_access) {
+            eprintln!("Message not sent. Check access and use /resend to send it.");
+            return Ok(Ended::Refused);
+        }
+        let repeat = if self.retry_options {
+            "with the same options and message"
+        } else {
+            "with the same message and no other options"
+        };
+        eprintln!(
+            "To retry this message, use project {} --key {} {repeat}.",
+            plain(&self.id),
+            plain(&key)
+        );
         let request = ClientRequest::Send {
             conversation: Some(self.id.clone()),
             request: None,
             draft_key: Some(key),
-            expected_start: self.start.as_deref().map(|(start, _)| Box::new(start.clone())),
+            expected_mode: self.access.clone(),
+            expected_start: self.start.as_deref().map(|first| Box::new(first.project.clone())),
             project: thread.is_none().then(|| self.id.clone()),
             thread: thread.clone(),
             retry: None,
@@ -303,7 +353,29 @@ impl Destination {
             let mut last = Ended::Done;
             follow(lever, &id, Some(&self.id), Typing::Waits, activity, &mut last)?.unwrap_or(last)
         } else {
+            let changed = matches!(
+                reply,
+                Reply::Error {
+                    code: ErrorCode::InvalidMode,
+                    ..
+                }
+            );
             let outcome = after_delivery(lever, thread, reply, activity)?;
+            if changed
+                && self.interactive
+                && let Some(id) = thread.as_ref()
+            {
+                let reply = lever.request(&ClientRequest::Resume {
+                    thread: id.clone(),
+                    conversation: Some(self.id.clone()),
+                })?;
+                if let Reply::Resumed(record) = reply
+                    && let Some(mode) = record.mode.as_deref()
+                {
+                    self.observe_access(mode);
+                    self.review_access = false;
+                }
+            }
             if !matches!(outcome.selection, NextSelection::Clear) {
                 self.refused();
                 return Ok(outcome.ended);
@@ -313,6 +385,7 @@ impl Destination {
         self.unsent = None;
         self.start = None;
         self.options = LaunchThread::default();
+        self.retry_options = false;
         Ok(ended)
     }
 }
@@ -338,12 +411,20 @@ pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<
     let message = options.message.take();
     let mut destination = Destination {
         id: project.id.clone(),
+        retry_options: options.instance.is_some()
+            || options.mode.is_some()
+            || options.model.is_some()
+            || options.effort.is_some()
+            || options.switches.as_ref().is_some_and(|s| !s.is_empty())
+            || options.cwd.is_some()
+            || options.workspace.is_some(),
         options,
         start: None,
         prepare: None,
         unsent: None,
         interactive: message.is_none(),
         access: None,
+        review_access: false,
     };
     eprintln!("Project conversation  {}  {}", plain(&project.name), plain(&project.id));
     let access = if let Some(row) = row {
@@ -381,11 +462,18 @@ pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<
             .or_else(|| start.mode_for(selected?, default))
             .unwrap_or_else(|| snapshot.new_thread.start_mode(config.map(|i| &i.config)))
             .to_owned();
-        destination.start = Some(Box::new((start, snapshot)));
+        destination.start = Some(Box::new(Start {
+            project: start,
+            snapshot,
+            access: mode.clone(),
+        }));
         Some(mode)
     };
     if let Some(mode) = access.as_deref() {
         show_access(mode);
+        if mode == CONFIGURED_ACCESS && destination.interactive {
+            eprintln!("Type your message to check access before sending.");
+        }
     }
     destination.access = access;
     let mut thread = row.map(|row| row.thread.clone());
