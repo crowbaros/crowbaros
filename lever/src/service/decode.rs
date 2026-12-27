@@ -350,6 +350,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
+        | ClientRequest::IntegrateCopies(_)
         | ClientRequest::ReviewCopies(_)
         | ClientRequest::RemoveCopies(_)
         | ClientRequest::CheckWorkFolder(_)
@@ -1225,6 +1226,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         },
         "create-project-copy"
         | "project-copies"
+        | "integrate-copies"
         | "review-copies"
         | "remove-copies"
         | "check-work-folder"
@@ -2517,6 +2519,12 @@ mod tests {
             }),
             ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Group { group: "team".into() }),
             ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Task { task: "one".into() }),
+            ClientRequest::IntegrateCopies(crowbar_protocol::lever::IntegrateCopies {
+                project: "project".into(),
+                action: crowbar_protocol::lever::IntegrationAction::Compare {
+                    copies: vec!["first".into()],
+                },
+            }),
             ClientRequest::RemoveCopies(crowbar_protocol::lever::RemoveCopies {
                 confirmation: "choice".into(),
             }),

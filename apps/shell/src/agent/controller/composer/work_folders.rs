@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod integration;
+
 use super::{AgentEffect, AgentState, Composer, DraftPlace, DraftWorkspace};
 use crate::agent::controller::child::own_copy;
 use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState, UnsentThreadDraft};
@@ -60,6 +62,7 @@ pub(crate) struct FolderPicker {
     pub(crate) checking: bool,
     pub(crate) copies: Vec<ProjectCopyStatus>,
     pub(crate) managing: bool,
+    pub(crate) integration: integration::Selection,
     pub(crate) review: Option<Box<CopyReview>>,
     pub(crate) removed: Option<String>,
     pub(crate) before: Option<String>,
@@ -114,6 +117,7 @@ impl FolderPicker {
             checking: false,
             copies: Vec::new(),
             managing: false,
+            integration: Default::default(),
             review: None,
             removed: None,
             before: None,
@@ -176,6 +180,15 @@ impl FolderPicker {
     }
 
     fn hear(&mut self, event: &AgentEvent) -> bool {
+        if matches!(self.pending, Some(AgentCommand::Integrate { .. })) {
+            return match self.hear_integration(event) {
+                Ok(heard) => heard,
+                Err(reason) => {
+                    self.failed(reason);
+                    true
+                }
+            };
+        }
         match (event, &self.pending) {
             (
                 AgentEvent::CopiesChecked { key, result },
@@ -449,7 +462,20 @@ impl Composer {
                 if shown.as_ref().is_some_and(|p| p.removing() || !p.managing && busy) {
                     return false;
                 }
-                if let Some(picker) = shown {
+                if let Some(mut picker) = shown {
+                    if let Some(AgentCommand::Integrate { key, request }) = &picker.pending {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::CancelIntegration(
+                            key.clone(),
+                        )));
+                        if request.action.changes_files() {
+                            picker.integration = Default::default();
+                            picker.review = None;
+                            picker.failed("Stop requested. Review saved results to see which files changed.".into());
+                            self.folders.keep(picker);
+                            effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                            return true;
+                        }
+                    }
                     self.folders.close(&picker.owner);
                 }
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
@@ -472,6 +498,7 @@ impl Composer {
                 return true;
             }
             _ if busy || !desk.state.connected() => return false,
+            FolderAction::Integrate(choice) => return self.integrate(choice, shown, effects),
             FolderAction::Manage | FolderAction::Review(_) | FolderAction::ConfirmRemoval { .. } => {
                 return self.manage_copies(action, shown, desk, effects);
             }
@@ -616,6 +643,7 @@ impl Composer {
             _ => return false,
         };
         if !matches!(target, ReviewCopies::Project { before: Some(_), .. }) {
+            picker.integration = Default::default();
             picker.review = None;
         }
         picker.managing = true;

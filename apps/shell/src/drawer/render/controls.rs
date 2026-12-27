@@ -150,6 +150,22 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             use crate::agent::controller::FolderAction;
             use crowbar_protocol::lever::CopyStart;
             match action {
+                FolderAction::Integrate(choice) => {
+                    use crate::agent::controller::IntegrationChoice::*;
+                    match choice {
+                        Copy(id) => format!("compare-copy:{id}"),
+                        Compare => "compare-copies".into(),
+                        Keep(id) => format!("keep-change:{id}"),
+                        Preview => "preview-selection".into(),
+                        Reselect => "edit-selection".into(),
+                        Apply(_) => "apply-selection".into(),
+                        History(None) => "saved-results".into(),
+                        History(Some(_)) => "earlier-results".into(),
+                        Review(point) => format!("integration:{point}"),
+                        Recover { .. } => "recover-selection".into(),
+                        Check { script, .. } => format!("check-integration:{script}"),
+                    }
+                }
                 FolderAction::Manage => "manage-copies".into(),
                 FolderAction::Review(target) => match target {
                     crowbar_protocol::lever::ReviewCopies::Project { .. } => "review-copies".into(),
