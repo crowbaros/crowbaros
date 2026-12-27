@@ -126,11 +126,14 @@ impl Service {
     }
 
     pub(super) fn queue_can_follow(&self, thread: &str, turn: u64, state: &TurnState) -> bool {
-        matches!(state, TurnState::Done | TurnState::Failed)
-            || *state == TurnState::Stopped
-                && self.recorded().goal_closed(thread, turn)
-                && !self.recorded().work_stop_pending(thread)
-                && self.allows_machine_turns(thread)
+        match state {
+            TurnState::Done => true,
+            TurnState::Failed | TurnState::Stopped if self.recorded().goal_closed(thread, turn) => {
+                !self.recorded().work_stop_pending(thread) && self.allows_machine_turns(thread)
+            }
+            TurnState::Failed => true,
+            _ => false,
+        }
     }
 
     fn queued_drainable(&self, thread_id: &str) -> bool {
@@ -144,12 +147,18 @@ impl Service {
 
     pub(super) fn rearm_queues_after_goal_stop(&mut self) {
         for thread in self.recorded().queued_threads().unwrap_or_default() {
-            if matches!(
-                self.recorded().latest_turn(&thread),
-                Ok(Some((_, TurnState::Stopped, _)))
-            ) {
-                self.rearm_thread_for_runnable_instance(&thread);
-            }
+            self.rearm_queue_after_goal_stop(&thread, None);
+        }
+    }
+
+    pub(super) fn rearm_queue_after_goal_stop(&mut self, thread: &str, stopped: Option<u64>) {
+        if let Ok(Some((turn, TurnState::Stopped | TurnState::Failed, _))) = self.recorded().latest_turn(thread)
+            && stopped.is_none_or(|stopped| turn == stopped)
+            && self.recorded().goal_closed(thread, turn)
+            && self.is_thread_instance_runnable(thread)
+            && self.queued_drainable(thread)
+        {
+            self.rearm_queued_for_thread(thread);
         }
     }
 

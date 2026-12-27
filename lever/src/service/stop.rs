@@ -120,7 +120,7 @@ impl Service {
                 .into_iter()
                 .map(|(parent, task)| super::record::task_event(parent, task)),
         );
-        for child in stop.turns {
+        for child in &stop.turns {
             let id = child.thread.as_str();
             let turn = Some(child.turn);
             self.stop_steers_for_turn(id, child.turn);
@@ -133,6 +133,9 @@ impl Service {
             broadcasts.extend(self.withdraw_messages(id, turn, log));
             broadcasts.extend(self.withdraw_stopped_work(id, turn, false, log));
             broadcasts.extend(self.stop_turn_work(id, turn, false, false, log));
+        }
+        for child in stop.turns.chunk_by(|a, b| a.thread == b.thread).filter_map(<[_]>::last) {
+            self.rearm_queue_after_goal_stop(&child.thread, Some(child.turn));
         }
         self.forget_stopped_secrets();
         broadcasts

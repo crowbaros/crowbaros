@@ -139,7 +139,7 @@ impl Service {
             }
             return Ok(None);
         }
-        let running = still_running(record.tasks_still_running(parent, None)?);
+        let running = still_running(record.running_for_notice(parent, turn)?);
         let interrupted = tasks.iter().any(|task| task.state == TaskState::Interrupted);
         let on_hold = if interrupted {
             self.own_answer_on_hold(parent, turn)?

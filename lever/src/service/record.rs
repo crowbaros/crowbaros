@@ -1303,6 +1303,10 @@ impl<'a> Recorded<'a> {
         self.store.tasks_still_running(parent, group)
     }
 
+    pub(super) fn running_for_notice(&self, parent: &str, turn: u64) -> Result<RunningTasks, String> {
+        self.store.running_for_notice(parent, turn)
+    }
+
     pub(super) fn return_waits_for_work(&self, parent: &str) -> bool {
         self.turns.has_live_session_work(parent) || self.journal.task_waits_for_writes(parent)
     }

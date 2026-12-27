@@ -87,14 +87,30 @@ impl Store {
     }
 
     pub(crate) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<RunningTasks, String> {
+        self.count_running_tasks(parent, group, None)
+    }
+
+    pub(crate) fn running_for_notice(&self, parent: &str, turn: u64) -> Result<RunningTasks, String> {
+        self.count_running_tasks(parent, None, Some(turn))
+    }
+
+    fn count_running_tasks(
+        &self,
+        parent: &str,
+        group: Option<&str>,
+        turn: Option<u64>,
+    ) -> Result<RunningTasks, String> {
         self.conn
             .query_row(
-                "SELECT count(*) FILTER (WHERE t.id NOT IN (SELECT task FROM waiting_tasks)),
+                &format!(
+                    "SELECT count(*) FILTER (WHERE t.id NOT IN (SELECT task FROM waiting_tasks)),
                         count(*) FILTER (WHERE t.id IN (SELECT task FROM waiting_tasks))
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id
-                 WHERE g.parent_thread=?1 AND (?2 IS NULL OR g.id=?2) AND t.ended_at IS NULL
-                   AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival<>'never')",
-                params![parent, group],
+                 WHERE g.parent_thread=?1 AND (?2 IS NULL OR ({SAME_ORIGIN}))
+                   AND (?3 IS NULL OR g.id=?3) AND t.ended_at IS NULL
+                   AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival<>'never')"
+                ),
+                params![parent, turn.map(|turn| turn as i64), group],
                 |row| {
                     Ok(RunningTasks {
                         working: row.get::<_, i64>(0)? as usize,

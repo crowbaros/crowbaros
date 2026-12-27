@@ -2403,7 +2403,7 @@ impl Service {
             for child_sid in child_sessions_to_cancel {
                 harness.cancel_session(&child_sid);
             }
-            if (current || leaves_nothing)
+            if (current || hold && leaves_nothing)
                 && !has_working_turn
                 && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string)
             {
