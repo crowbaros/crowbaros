@@ -65,7 +65,7 @@ impl Inventory {
     pub(super) fn save(self, parent: &File, removal: &Removal) -> Result<()> {
         let mut output = self.file.ok_or_else(|| failure(CHANGED))?;
         output.flush()?;
-        let file = output.into_inner().map_err(|e| e.into_error())?;
+        let file = output.into_inner().map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()?;
         let target = name(removal);
         match linkat(CWD, pinned(&file), parent, target.as_str(), AtFlags::SYMLINK_FOLLOW) {
