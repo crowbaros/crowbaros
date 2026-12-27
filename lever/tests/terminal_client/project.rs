@@ -428,6 +428,25 @@ fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
     let replay = retry(key, "the ending");
     assert_eq!(replay.status, 0, "{replay:?}");
     assert!(replay.err.contains("already accepted"), "{replay:?}");
+    let typo = lab.run(
+        &[
+            "project",
+            id,
+            "--key",
+            key,
+            "--mode",
+            "ful-access",
+            "--use-copy",
+            copy,
+            "the ending",
+        ],
+        "",
+    );
+    assert_eq!(typo.status, 1, "{typo:?}");
+    assert!(
+        typo.err.contains("ful-access") && !typo.err.contains("No matching receipt"),
+        "{typo:?}"
+    );
     let unknown = retry("unknown", "the ending");
     assert_eq!(unknown.status, 1, "{unknown:?}");
     assert!(unknown.err.contains("No matching receipt"), "{unknown:?}");
@@ -458,6 +477,32 @@ fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
 }
 
 #[test]
+fn interrupting_a_terminal_receipt_check_leaves_acceptance_unknown() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(
+        &lab,
+        &["project", "Book", "--key", "ending", "--use-copy", "c-one", "Read it"],
+    );
+    project_list(
+        &mut connection,
+        json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+    );
+    let lookup = read_framed(&mut connection);
+    assert_eq!(lookup["draft_key"], "ending");
+    assert_eq!(lookup["expected_mode"], "choose-access");
+    client.signal(libc::SIGINT);
+    wait_for("the receipt check to end", || {
+        client.child.try_wait().unwrap().is_some()
+    });
+    assert_eq!(client.ended(), 130);
+    let err = client.err.lock().unwrap();
+    assert!(
+        err.contains("could not confirm") && !err.contains("message was sent"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_terminal_with_a_stale_project_folder_does_not_offer_to_resend_there() {
     let lab = Lab::empty();
     let (mut client, mut connection) = project_connection(&lab, &["project", "Book"]);
@@ -478,9 +523,11 @@ fn a_terminal_with_a_stale_project_folder_does_not_offer_to_resend_there() {
     assert_eq!(send["workspace"], json!({"type":"root","folder":"/book"}));
     write_framed(
         &mut connection,
-        &json!({"reply":"error","code":"project-error","message":"Open the project again."}),
+        &json!({"reply":"error","code":"project-changed","message":"Open the project again."}),
     );
-    drop(input);
+    wait_for("the stale project session to close", || {
+        client.child.try_wait().unwrap().is_some()
+    });
     assert_eq!(client.ended(), 1);
     let err = client.err.lock().unwrap();
     assert!(err.contains("Open the project again"), "{err}");
@@ -766,9 +813,11 @@ fn a_retry_of_an_unanswered_turn_checks_the_copy_shown_when_the_terminal_opened(
     assert!(retry["cwd"].is_null());
     write_framed(
         &mut connection,
-        &json!({"reply":"error","code":"project-error","message":"Check the folder."}),
+        &json!({"reply":"error","code":"project-changed","message":"Check the folder."}),
     );
-    drop(input);
+    wait_for("the stale retry session to close", || {
+        client.child.try_wait().unwrap().is_some()
+    });
     assert_eq!(client.ended(), 1);
     assert!(client.err.lock().unwrap().contains("Check the folder."));
 }

@@ -48,10 +48,10 @@ fn moving_out_of_a_copy_within_the_project_cannot_redirect_a_terminal_message() 
         "draft_key":"index","workspace":workspace,"expected_mode":"ask-first","text":"Edit the index"});
     book.move_to_root(&id, &workspace);
     let refused = book.call_as(TERMINAL, &message);
-    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert_eq!(refused["code"], "project-changed", "{refused}");
     let retry = json!({"op":"send","thread":id,"conversation":book.project,"workspace":workspace,"retry":{"turn":1}});
     let refused = book.call(retry);
-    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert_eq!(refused["code"], "project-changed", "{refused}");
     book.assert_only_first_turn();
 
     message["workspace"] = json!({"type":"root","folder":book.folder});
@@ -65,7 +65,7 @@ fn moving_out_of_a_copy_within_the_project_cannot_redirect_a_terminal_message() 
     assert_eq!(recovered["thread"], id);
     message["draft_key"] = json!("later");
     let refused = book.call_as(TERMINAL, &message);
-    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert_eq!(refused["code"], "project-changed", "{refused}");
     assert_ne!(book.rows()[0]["queued"], true);
 }
 
@@ -84,7 +84,7 @@ fn a_receipt_stays_with_the_thread_when_the_project_conversation_moves_out_of_a_
     assert_eq!(book.call(follow.clone()), accepted);
     follow["draft_key"] = json!(format!("{:032x}", 2));
     let refused = book.call(follow);
-    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert_eq!(refused["code"], "project-changed", "{refused}");
     book.assert_only_first_turn();
 }
 
@@ -100,7 +100,7 @@ fn continuing_in_a_copy_requires_the_displayed_id_path_and_kind_to_agree() {
     ] {
         message["workspace"] = stale;
         let refused = book.call(message.clone());
-        assert_eq!(refused["code"], "project-error", "{refused}");
+        assert_eq!(refused["code"], "project-changed", "{refused}");
     }
     book.assert_only_first_turn();
     message["workspace"] = workspace;
@@ -168,7 +168,7 @@ fn a_retry_checks_the_folder_before_sending_the_saved_message() {
     let mut retry = json!({"op":"send","conversation":book.project,"thread":id,"retry":{"turn":1,"repeat":true},
         "expected_mode":"ask-first","workspace":{"type":"root","folder":book.dir.0}});
     let refused = book.call_as(TERMINAL, &retry);
-    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert_eq!(refused["code"], "project-changed", "{refused}");
     book.assert_only_first_turn();
     retry["workspace"]["folder"] = json!(book.folder);
     let sent = book.call_as(TERMINAL, &retry);
@@ -196,7 +196,7 @@ fn a_joined_first_message_and_a_later_send_recheck_the_displayed_folder_after_de
             )
             .unwrap();
         let refused = project_reply(&mut book.svc, &mut book.log, TERMINAL);
-        assert_eq!(refused["code"], "project-error", "{refused}");
+        assert_eq!(refused["code"], "project-changed", "{refused}");
         book.assert_only_first_turn();
     }
 }
