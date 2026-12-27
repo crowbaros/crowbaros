@@ -314,6 +314,12 @@ impl Service {
         folder: &CheckedFolder,
     ) -> Result<DelegatePlans, RequestOutcome> {
         let request = &*check.request;
+        if matches!(&request.fleet, Some(crate::store::FleetGroup::Outgoing(_))) {
+            return self.plan_outgoing(request, parent, &check.folders, result);
+        }
+        if request.fleet.is_some() && self.recorded().stop_caught(&request.thread, request.turn) {
+            return Err(refused("The destination thread stopped. Start no new work there."));
+        }
         let mut proposed = self.propose(requester, parent, request, Some(&check.proposed))?;
         let changed = |(now, shown): (&Proposed, &Proposed)| matches!(now, Proposed::Start { .. }) && now != shown;
         if proposed.len() != check.proposed.len() || proposed.iter().zip(&check.proposed).any(changed) {
@@ -351,7 +357,7 @@ impl Service {
             let why = member.why();
             if let Proposed::Start { given, place, .. } = member {
                 let planned = self.plan_delegate(&planning, choice, given).and_then(|mut plan| {
-                    if places == 0 && (request.messages || choice.continue_child.is_some()) {
+                    if places == 0 && (request.fleet.is_some() || request.messages || choice.continue_child.is_some()) {
                         return Err(Refusal::Request(refused(
                             "This project has too few places to start this group. Wait for a place or give fresh tasks without messages.",
                         )));

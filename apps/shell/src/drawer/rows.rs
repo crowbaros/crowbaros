@@ -1103,6 +1103,7 @@ mod tests {
             let mut child = thread("Review", "");
             child.thread = id.to_owned();
             child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                fleet: None,
                 access: crowbar_protocol::lever::DelegateAccess::Commands,
                 mode: String::new(),
                 independent: false,

@@ -1,0 +1,136 @@
+use super::super::delegate_access::exceeds_giver;
+use super::{
+    AssignmentCheck, DelegateGroup, DelegatePlan, DelegatePlans, DelegateRequester, DelegateUse, FolderRules,
+    ProjectCheck, ProjectResult, RequestOutcome, Service, ThreadMeta, refused,
+};
+use crate::fleet::IncomingTask;
+use crate::store::{FleetGroup, OutgoingTask};
+use crowbar_protocol::lever::DelegateAccess;
+
+impl Service {
+    pub(in crate::service) fn check_fleet_assignment(
+        &mut self,
+        peer: u64,
+        request: DelegateGroup,
+        incoming: Option<Box<IncomingTask>>,
+    ) -> RequestOutcome {
+        let check = || {
+            super::super::decode::validate_group(&request)?;
+            let parent = self.admit_group(&request, false)?;
+            if self.recorded().stop_caught(&request.thread, request.turn) {
+                return Err(refused(
+                    "This thread stopped. Send a new message before assigning work.",
+                ));
+            }
+            let proposed = match &request.fleet {
+                Some(FleetGroup::Incoming { work, .. }) if incoming.is_some() && work.access.limited() => {
+                    self.propose(&DelegateRequester::Person, &parent, &request, None)?
+                }
+                Some(FleetGroup::Outgoing(_)) if incoming.is_none() => Vec::new(),
+                _ => return Err(refused("Choose a read-only target on a paired machine.")),
+            };
+            Ok((parent.cwd, proposed))
+        };
+        let (cwd, proposed) = match check() {
+            Ok(initial) => initial,
+            Err(outcome) => return outcome,
+        };
+        self.check_project_folders(
+            peer,
+            ProjectCheck::Assign(AssignmentCheck {
+                incoming,
+                caller: None,
+                request: Box::new(request),
+                proposed,
+                allowed: true,
+                folders: self.folder_rules(cwd),
+                targets: None,
+                copies: Vec::new(),
+                prepared: false,
+            }),
+        )
+    }
+
+    fn paired_access(
+        &self,
+        parent: &ThreadMeta,
+        thread: &str,
+        turn: u64,
+        access: DelegateAccess,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<(), RequestOutcome> {
+        let giving = self.giving(thread, parent)?;
+        if !access.limited() || exceeds_giver(&giving.giver(), access) {
+            return Err(refused("Choose read-only access within this parent’s limits."));
+        }
+        if self.recorded().stop_caught(thread, turn) || self.delegation_settings().is_none() {
+            return Err(refused(
+                "Check this thread and its delegation settings before sending work.",
+            ));
+        }
+        let rules = self.delegate_limits(
+            thread,
+            parent,
+            &parent.cwd,
+            DelegateUse::Assignment,
+            folders,
+            result.matches(),
+        )?;
+        if !rules.is_empty() {
+            return Err(refused(
+                "This folder limits assignments to named local harnesses. Choose a local target.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn plan_outgoing(
+        &self,
+        request: &DelegateGroup,
+        parent: &ThreadMeta,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<DelegatePlans, RequestOutcome> {
+        let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
+        let budget = self.checked_project_budget(&request.thread, directory)?;
+        self.require_room(&request.thread, Some(request), request.assignments.len())?;
+        if budget.is_some_and(|budget| budget.available() < request.assignments.len()) {
+            return Err(refused("Wait for a place in this project before sending the group."));
+        }
+        let mut plans = Vec::new();
+        for choice in &request.assignments {
+            let access = choice.access.ok_or_else(|| refused("Choose read-only access."))?;
+            self.paired_access(parent, &request.thread, request.turn, access, folders, result)?;
+            plans.push(DelegatePlan::Paired { access });
+        }
+        let limit = budget.map_or_else(|| self.assignment_limit(None), |budget| budget.limit);
+        Ok(DelegatePlans::Ready(plans, None, limit))
+    }
+
+    pub(in crate::service) fn check_outgoing_start(
+        &self,
+        task: &OutgoingTask,
+        folders: &FolderRules,
+        result: &ProjectResult,
+    ) -> Result<(), RequestOutcome> {
+        let thread = &task.id.parent;
+        let parent = self.delegate_parent(thread)?;
+        if result.folder() != Some(&task.folder)
+            || task.stopped
+            || !matches!(
+                task.summary,
+                crowbar_protocol::lever::FleetTaskView::Outgoing { child: None, .. }
+            )
+            || task.ended
+        {
+            return Err(refused(
+                "The assignment or its folder changed. Check the task before sending.",
+            ));
+        }
+        self.paired_access(&parent, thread, task.id.turn, task.work.access, folders, result)?;
+        let directory = self.delegate_directory(Some(thread), &parent.cwd, result)?;
+        self.checked_project_budget(thread, directory)?;
+        Ok(())
+    }
+}

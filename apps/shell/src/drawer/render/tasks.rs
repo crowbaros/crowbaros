@@ -4,8 +4,9 @@ mod workspace;
 use super::places::WorksIn;
 use super::*;
 use crowbar_protocol::lever::{
-    DelegateAccess, OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, RetryState, TaskDiscussion,
-    TaskState, TaskSummary, ThreadState, ThreadSummary, full_mode_name, mode_can_write, same_access,
+    DelegateAccess, FleetTaskState, FleetTaskView, OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState,
+    RetryState, TaskDiscussion, TaskState, TaskSummary, ThreadState, ThreadSummary, full_mode_name, mode_can_write,
+    same_access,
 };
 use std::fmt::Write as _;
 
@@ -32,6 +33,20 @@ impl Activity {
         let active = task.state.is_active() || child.is_some_and(|c| c.working || c.waiting);
         if active && !online {
             return Self::Offline;
+        }
+        if let Some(status) = task.fleet.as_deref().and_then(FleetTaskView::status) {
+            return match status {
+                FleetTaskState::Working if task.independent => Self::Independent,
+                FleetTaskState::Working => Self::Working,
+                FleetTaskState::Question => Self::Waiting,
+                FleetTaskState::LocalDecision => Self::Queued,
+                FleetTaskState::Done => Self::Done,
+                FleetTaskState::Failed => Self::Failed,
+                FleetTaskState::Interrupted => Self::Interrupted,
+                FleetTaskState::Refused => Self::Refused,
+                FleetTaskState::Stopped => Self::Stopped,
+                FleetTaskState::Stopping | FleetTaskState::Unsent | FleetTaskState::Unconfirmed => Self::Offline,
+            };
         }
         if task.waits_to_start() {
             return Self::Queued;
@@ -102,6 +117,12 @@ fn linked<'a>(task: &TaskSummary, threads: &'a [ThreadSummary]) -> Option<&'a Th
 }
 
 fn harness(task: &TaskSummary, state: &agent::AgentState) -> rows::HarnessMark {
+    if matches!(task.fleet.as_deref(), Some(FleetTaskView::Outgoing { .. })) {
+        return rows::HarnessMark {
+            dimmed: None,
+            ..rows::removed_mark(&task.instance)
+        };
+    }
     state
         .instances()
         .iter()
@@ -173,6 +194,13 @@ fn discussion(parent: &agent::AgentState, tasks: &[TaskSummary], p: Palette) -> 
 }
 
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
+    if let Some(status) = task.fleet.as_deref().and_then(FleetTaskView::status) {
+        return if !online && task.state.is_active() {
+            "Offline"
+        } else {
+            status.label()
+        };
+    }
     match task.state {
         TaskState::Refused => "Refused",
         TaskState::Stopped if task.group_stopped || task.unstarted() => "Stopped",
@@ -311,9 +339,14 @@ impl<'a> AskingDelegate<'a> {
 }
 
 pub(super) fn task_title(task: &TaskSummary) -> String {
-    task.purpose
+    let title = task
+        .purpose
         .clone()
-        .unwrap_or_else(|| format!("Task {}", task.position + 1))
+        .unwrap_or_else(|| format!("Task {}", task.position + 1));
+    match task.fleet.as_deref() {
+        Some(fleet) => format!("{} · {title}", fleet.location()),
+        None => title,
+    }
 }
 
 pub(super) fn access_note(access: DelegateAccess, mode: &str, independent: bool, parent: Option<&str>) -> String {
@@ -466,6 +499,10 @@ impl AgentSurface {
             let effort = state.effort_label(model.as_deref(), &effort);
             let _ = write!(identity, " · {effort}");
             let _ = write!(full, " · {effort}");
+        }
+        if let Some(fleet) = state.task_parent().and_then(|parent| parent.fleet.as_deref()) {
+            identity = format!("{} · {identity}", fleet.location());
+            let _ = write!(full, "\n{}", fleet.details());
         }
         let promote = state
             .thread()
@@ -1344,7 +1381,12 @@ impl AgentSurface {
         let parent = parent.thread().unwrap_or_default();
         let state = &controller.state;
         let mark = harness(task, state);
-        let model = state.model_label_for(Some(&task.instance), &task.model);
+        let remote = task.fleet.as_deref().and_then(FleetTaskView::status);
+        let model = if remote.is_some() {
+            task.model.clone()
+        } else {
+            state.model_label_for(Some(&task.instance), &task.model)
+        };
         let child = linked(task, state.threads());
         let activity = Activity::of(task, child, state.connected());
         let status = task_status(task, activity == Activity::Waiting, state.connected());
@@ -1356,7 +1398,7 @@ impl AgentSurface {
             .is_some_and(|e| e.task == task.id && evidence::stale(e));
         let title = task_title(task);
         let warning = task.dispatch_warning().map(|text| {
-            if task.child.is_none() {
+            if task.child.is_none() && remote.is_none() {
                 format!("Child unavailable. {text}")
             } else {
                 text.to_owned()
@@ -1374,6 +1416,9 @@ impl AgentSurface {
         let delegates = delegates_line(task, activity);
         let preview = preview.filter(|text| reason.as_ref() != Some(text));
         let right_text = match activity {
+            _ if remote.is_some() && !matches!(activity, Activity::Independent | Activity::Waiting) => {
+                status.to_owned()
+            }
             Activity::Queued => String::new(),
             Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Independent => format!("Independent · {elapsed}"),
@@ -1410,6 +1455,9 @@ impl AgentSurface {
         if let Some(effort) = &task.effort {
             let _ = write!(details, " · {effort}");
         }
+        if let Some(fleet) = task.fleet.as_deref() {
+            let _ = write!(details, "\n{}", fleet.details());
+        }
         let retried = task.retry_status().filter(|_| {
             activity != Activity::Offline
                 && task.dispatch_warning().is_none()
@@ -1420,7 +1468,7 @@ impl AgentSurface {
         }
         let given = task.state != TaskState::Refused && (!task.unstarted() || task.waits_to_start());
         let edits = !task.access.limited() && mode_can_write(&task.mode);
-        let place = WorksIn::of_task(controller, task, parent).filter(|_| given);
+        let place = WorksIn::of_task(controller, task, parent).filter(|_| given && remote.is_none());
         let access = given.then(|| {
             let note = access_note(task.access, &task.mode, task.independent, state.mode_of(parent));
             match place.filter(|_| !edits) {
@@ -1447,6 +1495,9 @@ impl AgentSurface {
             _ => status,
         };
         let mut label = format!("{title} · {aria_status}");
+        if let Some(fleet) = task.fleet.as_deref() {
+            let _ = write!(label, " · {}", fleet.details());
+        }
         if let Some(delegates) = &delegates {
             let _ = write!(label, " · {delegates}");
         }
@@ -1526,7 +1577,8 @@ impl AgentSurface {
         let may_wrap = whole_place.is_some();
         let keeps_a_mark = never_clipped && !may_wrap;
 
-        let (inline, progress) = if warning.is_some()
+        let (inline, progress) = if remote.is_some()
+            || warning.is_some()
             || activity == Activity::Queued
             || reason.is_some()
             || task.recovery.is_some()
@@ -1745,7 +1797,11 @@ impl AgentSurface {
                 .pr(px(6.))
                 .border_1()
                 .border_color(transparent_black())
-                .id(SharedString::from(format!("unavailable-task:{}", task.id)))
+                .id(SharedString::from(if remote.is_some() {
+                    format!("paired-task:{}", task.id)
+                } else {
+                    format!("unavailable-task:{}", task.id)
+                }))
                 .role(Role::Label)
                 .aria_label(label);
             if task.waits_to_start()

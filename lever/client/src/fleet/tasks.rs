@@ -1,0 +1,377 @@
+use super::{Connection, Ended, answer, identity, io, machine_id, plain, request, show};
+use crowbar_protocol::lever::{
+    DelegateAccess, DelegateCapacity, DelegateStatus, FleetAnswer, FleetAssignment, FleetDestination, FleetPair,
+    FleetReply, FleetReport, FleetRequest, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTicket, FleetWork,
+    MachineId,
+};
+use std::net::SocketAddr;
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Member {
+    machine: MachineId,
+    address: SocketAddr,
+    thread: String,
+    work: FleetWork,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Command {
+    Assign(String, u64, String, Vec<Member>),
+    Sync(String, String, SocketAddr),
+    Stop(String, String, SocketAddr),
+    Decide(String, String, SocketAddr),
+}
+
+pub(super) fn parse(words: &[&str]) -> Result<Command, String> {
+    let address = |at: &str| at.parse().map_err(|_| "Use an IP address and port.".to_owned());
+    if words.iter().any(|word| word.trim().is_empty()) {
+        return Err("Give every argument a value.".into());
+    }
+    match words {
+        ["assign", thread, turn, key, rest @ ..] if matches!(rest.len(), 8 | 16 | 24) => {
+            let turn = turn
+                .parse::<u64>()
+                .ok()
+                .filter(|turn| *turn > 0)
+                .ok_or("Choose an existing parent turn.")?;
+            let mut members = Vec::new();
+            for [id, at, owner, instance, model, effort, access, brief] in rest.as_chunks::<8>().0 {
+                let access = DelegateAccess::parse(access)
+                    .filter(|a| a.limited())
+                    .ok_or("Choose read-only access from fleet targets.")?;
+                members.push(Member {
+                    machine: machine_id(id)?,
+                    address: address(at)?,
+                    thread: (*owner).into(),
+                    work: FleetWork {
+                        instance: (*instance).into(),
+                        model: (*model).into(),
+                        effort: (*effort).into(),
+                        brief: (*brief).into(),
+                        access,
+                        purpose: None,
+                        done_when: None,
+                        stop_when: None,
+                    },
+                });
+            }
+            Ok(Command::Assign((*thread).into(), turn, (*key).into(), members))
+        }
+        ["sync", thread, task, at] => Ok(Command::Sync((*thread).into(), (*task).into(), address(at)?)),
+        ["stop", thread, task, at] => Ok(Command::Stop((*thread).into(), (*task).into(), address(at)?)),
+        ["decide", thread, task, at] => Ok(Command::Decide((*thread).into(), (*task).into(), address(at)?)),
+        _ => Err("Check the assignment arguments with crowbar-agent fleet --help.".into()),
+    }
+}
+
+pub(super) fn accept(lever: &mut Connection, pair: FleetPair, thread: &str, listen: SocketAddr) -> io::Result<Ended> {
+    let action = FleetRequest::AcceptTasks {
+        pair: pair.clone(),
+        thread: thread.into(),
+        listen,
+    };
+    let Some(FleetReply::AcceptingTasks {
+        pair: other,
+        thread: owner,
+        address,
+    }) = request(lever, action)?
+    else {
+        return Ok(Ended::Failed);
+    };
+    if other != pair || owner != thread {
+        eprintln!("The machine or thread changed. Route cancelled.");
+        return Ok(Ended::Refused);
+    }
+    eprintln!(
+        "Accepting read-only assignments in thread {} at {address}.",
+        thread.escape_debug()
+    );
+    eprintln!(
+        "This peer can start work, read its results, answer ordinary questions and request Stop. Ctrl+C closes the route."
+    );
+    request(lever, FleetRequest::Wait {})?;
+    Ok(Ended::Failed)
+}
+
+fn limits(capacity: Option<DelegateCapacity>) {
+    let Some(capacity) = capacity else {
+        eprintln!("The destination could not confirm its capacity.");
+        return;
+    };
+    eprintln!(
+        "Destination has {} of {} places in use, {} available.",
+        capacity.active, capacity.limit, capacity.available
+    );
+    if let Some(branch) = capacity.branch {
+        eprintln!("Branch has {} of {} places in use.", branch.active, branch.limit);
+    }
+    if let Some(project) = capacity.project {
+        eprintln!(
+            "Project has {} of {} places in use, {} queued.",
+            project.active, project.limit, project.queued
+        );
+    }
+}
+
+fn check_targets(lever: &mut Connection, selected: &FleetDestination, choice: Option<&Member>) -> io::Result<Ended> {
+    let action = FleetRequest::TaskTargets {
+        destination: selected.clone(),
+    };
+    let Some(FleetReply::Received {
+        destination,
+        response: FleetReport::Task(report),
+    }) = request(lever, action)?
+    else {
+        return Ok(Ended::Failed);
+    };
+    let FleetTaskReport::Targets {
+        thread,
+        capacity,
+        targets,
+    } = *report
+    else {
+        return Ok(Ended::Failed);
+    };
+    if &destination != selected || choice.is_some_and(|member| member.thread != thread) {
+        eprintln!("This route belongs to another machine or thread. Nothing sent.");
+        return Ok(Ended::Refused);
+    }
+    eprintln!(
+        "Verified thread {} on {}.",
+        thread.escape_debug(),
+        identity(&destination.pair.peer)
+    );
+    limits(capacity);
+    if let Some(member) = choice {
+        if capacity.is_none() || !targets.iter().any(|target| target.offers(&member.work)) {
+            eprintln!(
+                "This destination cannot verify the selected harness, Model, effort and access. Check fleet targets."
+            );
+            return Ok(Ended::Refused);
+        }
+    } else if targets.is_empty() {
+        println!("No verified read-only targets. Check the thread and Lever Settings on that machine.");
+    } else {
+        for target in targets {
+            for model in target.models {
+                for effort in model.efforts.into_iter().flatten() {
+                    for access in &target.access {
+                        println!(
+                            "{}  {}  {}  {}  {}",
+                            target.instance.escape_debug(),
+                            model.id.escape_debug(),
+                            effort.escape_debug(),
+                            access.id(),
+                            access.description()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(Ended::Done)
+}
+
+pub(super) fn targets(lever: &mut Connection, selected: FleetDestination) -> io::Result<Ended> {
+    check_targets(lever, &selected, None)
+}
+
+pub(super) fn execute(lever: &mut Connection, command: &Command) -> io::Result<Ended> {
+    match command {
+        Command::Assign(thread, turn, key, members) => assign(lever, thread, *turn, key, members),
+        Command::Sync(thread, task, address)
+        | Command::Stop(thread, task, address)
+        | Command::Decide(thread, task, address) => sync(
+            lever,
+            thread,
+            task,
+            *address,
+            matches!(command, Command::Stop(..)),
+            matches!(command, Command::Decide(..)),
+        ),
+    }
+}
+
+fn assign(lever: &mut Connection, thread: &str, turn: u64, key: &str, members: &[Member]) -> io::Result<Ended> {
+    let Some(FleetReply::List { local, pairs }) = request(lever, FleetRequest::List {})? else {
+        return Ok(Ended::Failed);
+    };
+    let mut assignments = Vec::new();
+    for member in members {
+        let Some(pair) = pairs
+            .iter()
+            .find(|pair| Some(&pair.local) == local.as_ref() && pair.peer.id == member.machine)
+        else {
+            eprintln!("That machine is not paired here. Check fleet list.");
+            return Ok(Ended::Refused);
+        };
+        show(pair);
+        let selected = FleetDestination {
+            pair: pair.clone(),
+            address: member.address,
+        };
+        let ended = check_targets(lever, &selected, Some(member))?;
+        if ended != Ended::Done {
+            return Ok(ended);
+        }
+        assignments.push(FleetAssignment {
+            pair: pair.clone(),
+            thread: member.thread.clone(),
+            work: member.work.clone(),
+        });
+    }
+    let action = FleetRequest::Assign {
+        thread: thread.into(),
+        turn,
+        key: key.into(),
+        purpose: None,
+        assignments,
+    };
+    let Some(FleetReply::Assigned {
+        thread: parent,
+        turn: number,
+        key: saved,
+        group,
+        tasks,
+    }) = request(lever, action)?
+    else {
+        return Ok(Ended::Failed);
+    };
+    if parent != thread || number != turn || saved != key || tasks.len() != members.len() {
+        eprintln!("The saved group did not match this request. Check the parent thread.");
+        return Ok(Ended::Failed);
+    }
+    println!(
+        "Group {} in {} turn {turn}",
+        group.escape_debug(),
+        thread.escape_debug()
+    );
+    for (task, member) in tasks.iter().zip(members) {
+        println!("Task {} on {}", task.escape_debug(), member.machine.0.escape_debug());
+    }
+    let mut result = Ended::Done;
+    for (task, member) in tasks.iter().zip(members) {
+        let ended = sync(lever, thread, task, member.address, false, false)?;
+        if ended != Ended::Done {
+            result = ended;
+        }
+    }
+    Ok(result)
+}
+
+fn sync(
+    lever: &mut Connection,
+    thread: &str,
+    task: &str,
+    address: SocketAddr,
+    stop: bool,
+    decide: bool,
+) -> io::Result<Ended> {
+    let action = FleetRequest::SyncTask {
+        thread: thread.into(),
+        task: task.into(),
+        address,
+        stop,
+    };
+    let Some(FleetReply::Received {
+        destination,
+        response: FleetReport::Task(report),
+    }) = request(lever, action)?
+    else {
+        let action = if stop { "Stop" } else { "Assignment" };
+        eprintln!(
+            "{action} unconfirmed. Use fleet sync {} {} IP:PORT with the same machine.",
+            thread.escape_debug(),
+            task.escape_debug()
+        );
+        return Ok(Ended::Failed);
+    };
+    let FleetTaskReport::Receipt(receipt) = *report else {
+        return Ok(Ended::Failed);
+    };
+    if destination.address != address
+        || receipt.id.parent != thread
+        || receipt.id.task != task
+        || !receipt.matches(&receipt.id, &destination.pair)
+    {
+        eprintln!("This receipt does not match the saved assignment.");
+        return Ok(Ended::Failed);
+    }
+    show(&destination.pair);
+    let child = receipt.child.as_ref().map_or_else(String::new, |c| {
+        format!(" · child {} turn {}", c.thread.escape_debug(), c.turn)
+    });
+    println!(
+        "{} · {}{child} · {}",
+        task.escape_debug(),
+        receipt.id.group.escape_debug(),
+        receipt.state.label()
+    );
+    if receipt.independent {
+        eprintln!("This thread is independent. It can only be controlled on its own machine.");
+    }
+    eprintln!("Destination target is {}.", receipt.limits.status.label());
+    limits(receipt.limits.capacity);
+    if let Some(text) = &receipt.result {
+        println!("{}", plain(text));
+    }
+    if decide {
+        let Some(question) = receipt.decision.as_deref() else {
+            eprintln!("No ordinary question is available for this assignment.");
+            return Ok(Ended::Refused);
+        };
+        if receipt.limits.status != DelegateStatus::Available {
+            eprintln!("The question is still waiting. Check the destination’s limits before answering.");
+            return Ok(Ended::Refused);
+        }
+        return answer(lever, &destination, question.clone(), Some(&receipt));
+    }
+    if stop && !receipt.state.ended() {
+        eprintln!("Stop is unconfirmed. Check again with fleet sync.");
+    }
+    Ok(match receipt.state {
+        FleetTaskState::Refused => Ended::Refused,
+        FleetTaskState::Unconfirmed | FleetTaskState::Failed | FleetTaskState::Interrupted => Ended::Failed,
+        _ => Ended::Done,
+    })
+}
+
+pub(super) fn send_answer(
+    lever: &mut Connection,
+    destination: &FleetDestination,
+    receipt: &FleetTaskReceipt,
+    ticket: FleetTicket,
+    answer: FleetAnswer,
+) -> io::Result<Ended> {
+    let action = FleetRequest::AnswerTask {
+        thread: receipt.id.parent.clone(),
+        task: receipt.id.task.clone(),
+        address: destination.address,
+        ticket: Box::new(ticket.clone()),
+        answer,
+        limits: receipt.limits,
+    };
+    if let Some(FleetReply::Received {
+        destination: got,
+        response: FleetReport::Task(report),
+    }) = request(lever, action)?
+        && got == *destination
+        && let FleetTaskReport::Receipt(updated) = *report
+        && updated.matches(&receipt.id, &destination.pair)
+        && updated.child == receipt.child
+    {
+        if updated.answered.as_ref() == Some(&ticket) {
+            eprintln!(
+                "Answer received by {} for thread {}.",
+                identity(&destination.pair.peer),
+                ticket.thread.escape_debug()
+            );
+            return Ok(Ended::Done);
+        }
+        eprintln!("The request or limits changed. Check the assignment again before answering.");
+        limits(updated.limits.capacity);
+        return Ok(Ended::Refused);
+    }
+    eprintln!("Answer unconfirmed. Check the request on its own machine before trying again.");
+    Ok(Ended::Failed)
+}

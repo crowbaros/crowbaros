@@ -24,6 +24,7 @@ pub(crate) enum Update {
         result: Result<FleetReply>,
     },
     Incoming {
+        peer: u64,
         route: Route,
         call: FleetCall,
         reply: mpsc::Sender<FleetReport>,
@@ -43,6 +44,12 @@ struct Job {
 impl Fleet {
     pub(crate) fn fds(&self) -> impl Iterator<Item = RawFd> {
         self.jobs.values().map(|job| job.wake.as_raw_fd())
+    }
+
+    pub(crate) fn serving(&self, peer: u64, pair: &FleetPair) -> bool {
+        self.jobs
+            .get(&peer)
+            .is_some_and(|job| !job.removing && job.pending && job.pair.as_ref() == Some(pair))
     }
 
     pub(crate) fn disconnect(&mut self, peer: u64) {
@@ -79,9 +86,10 @@ impl Fleet {
             }
         );
         let pair = match &request {
-            FleetRequest::Revoke { pair } | FleetRequest::Listen { pair, .. } | FleetRequest::Route { pair, .. } => {
-                Some(pair.clone())
-            }
+            FleetRequest::AcceptTasks { pair, .. }
+            | FleetRequest::Revoke { pair }
+            | FleetRequest::Listen { pair, .. }
+            | FleetRequest::Route { pair, .. } => Some(pair.clone()),
             FleetRequest::Contact { destination, .. } => Some(destination.pair.clone()),
             _ => None,
         };
@@ -149,7 +157,12 @@ impl Fleet {
                         result: Ok(answer),
                     });
                 }
-                Ok(News::Incoming { route, call, reply }) => updates.push(Update::Incoming { route, call, reply }),
+                Ok(News::Incoming { route, call, reply }) => updates.push(Update::Incoming {
+                    peer,
+                    route,
+                    call,
+                    reply,
+                }),
                 Ok(News::Done(result)) => {
                     if job.pending {
                         updates.push(Update::Reply { peer, result });

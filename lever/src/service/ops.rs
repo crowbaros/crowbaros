@@ -4437,7 +4437,7 @@ impl Service {
             broadcasts.extend(self.launch_assignment(launch, turn, started_at, log));
         }
         RequestOutcome {
-            reply: Some(WireReply::Delegated(receipt).into()),
+            reply: Some(request.receipt(receipt).into()),
             subscribe: None,
             broadcasts,
         }
@@ -4463,7 +4463,7 @@ impl Service {
                 session_id,
                 ..
             } => (child, name, session_id, mode.clone()),
-            DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
+            DelegatePlan::Paired { .. } | DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
         };
         let mut message = SendRequest::to_thread(child, work.prompt)?;
         message.model = Some(choice.model.clone());

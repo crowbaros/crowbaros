@@ -1,0 +1,259 @@
+use super::{CheckedFolder, FinishedTask, Store, TASK_COLUMNS, fleet_digest, from_json, task_summary};
+use crowbar_protocol::lever::{
+    FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetTaskView, FleetWork, TaskSummary,
+};
+use rusqlite::{OptionalExtension, params};
+
+pub(crate) struct OutgoingTask {
+    pub pair: FleetPair,
+    pub id: FleetTaskId,
+    pub work: FleetWork,
+    pub folder: CheckedFolder,
+    pub contact: i64,
+    pub stopped: bool,
+    pub ended: bool,
+    pub summary: FleetTaskView,
+}
+
+pub(crate) enum IncomingAssignment {
+    Unknown,
+    Closed(FleetTaskState),
+    Accepted(Box<TaskSummary>),
+}
+
+fn failed(error: rusqlite::Error) -> String {
+    format!("could not check the paired assignment: {error}")
+}
+
+impl Store {
+    pub(crate) fn fleet_outgoing(&self, parent: &str, task: &str) -> Result<Option<OutgoingTask>, String> {
+        self.conn
+            .query_row(
+                "SELECT f.pair,f.binding,f.work,f.summary,f.contact,t.cwd,g.folder_id,t.stop_scope IS NOT NULL,
+                    t.ended_at IS NOT NULL
+             FROM fleet_outbox f JOIN tasks t ON t.id=f.task JOIN task_groups g ON g.id=t.group_id
+             WHERE f.task=?1 AND g.parent_thread=?2",
+                params![task, parent],
+                |row| {
+                    Ok(OutgoingTask {
+                        pair: from_json(row, "pair", &row.get::<_, String>(0)?)?,
+                        id: from_json(row, "binding", &row.get::<_, String>(1)?)?,
+                        work: from_json(row, "work", &row.get::<_, String>(2)?)?,
+                        summary: from_json(row, "summary", &row.get::<_, String>(3)?)?,
+                        contact: row.get(4)?,
+                        folder: CheckedFolder {
+                            cwd: row.get(5)?,
+                            identity: row.get(6)?,
+                        },
+                        stopped: row.get(7)?,
+                        ended: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)
+    }
+
+    pub(crate) fn fleet_contact(&self, outgoing: &OutgoingTask, stop: bool) -> Result<(i64, TaskSummary), String> {
+        self.all_or_none("save the contact with the task’s machine", || {
+            let id = &outgoing.id;
+            if stop && !outgoing.ended {
+                self.conn
+                    .execute(
+                        "UPDATE tasks SET stop_scope=coalesce(stop_scope,'task') WHERE id=?1 AND ended_at IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM fleet_outbox WHERE task=?1 AND summary->>'$.independent')",
+                        [&id.task],
+                    )
+                    .map_err(failed)?;
+            }
+            let contact = self
+                .conn
+                .query_row(
+                    "UPDATE fleet_outbox SET contact=contact+1,
+                    summary=CASE WHEN ?3 THEN summary ELSE json_set(summary,'$.unconfirmed',json('true')) END
+                 WHERE task=?1 AND contact=?2 RETURNING contact",
+                    params![id.task, outgoing.contact, outgoing.ended],
+                    |row| row.get(0),
+                )
+                .map_err(failed)?;
+            Ok((contact, self.fleet_member(id)?))
+        })
+    }
+
+    fn fleet_member(&self, id: &FleetTaskId) -> Result<TaskSummary, String> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT g.parent_thread,{TASK_COLUMNS}
+                 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.id=?1 AND g.id=?2 AND g.parent_thread=?3 AND g.parent_turn=?4 AND t.position=?5"
+                ),
+                params![id.task, id.group, id.parent, id.turn as i64, id.position],
+                task_summary,
+            )
+            .map_err(failed)
+    }
+
+    pub(crate) fn reconcile_fleet(
+        &self,
+        contact: i64,
+        receipt: &FleetTaskReceipt,
+        now: i64,
+    ) -> Result<Option<FinishedTask>, String> {
+        self.all_or_none("match the result to the paired assignment", || {
+            let id = &receipt.id;
+            let Some(saved) = self.fleet_outgoing(&id.parent, &id.task)? else {
+                return Ok(None);
+            };
+            let FleetTaskView::Outgoing {
+                child,
+                independent,
+                state,
+                ..
+            } = &saved.summary
+            else {
+                return Err("This assignment has no destination.".into());
+            };
+            if contact != saved.contact
+                || !receipt.matches(&saved.id, &saved.pair)
+                || child.is_some() && child != &receipt.child
+                || *independent && !receipt.independent
+                || saved.ended && *state != receipt.state
+            {
+                return Err("The receipt does not match the assignment on this machine.".into());
+            }
+            if saved.ended || receipt.state == FleetTaskState::Unconfirmed {
+                return Ok(None);
+            }
+            let summary = FleetTaskView::Outgoing {
+                machine: saved.pair.peer,
+                thread: id.thread.clone(),
+                state: receipt.state,
+                child: receipt.child.clone(),
+                limits: Some(receipt.limits),
+                unconfirmed: false,
+                independent: receipt.independent,
+            };
+            self.conn
+                .execute(
+                    "UPDATE fleet_outbox SET summary=?2,answer=?3 WHERE task=?1",
+                    params![
+                        id.task,
+                        serde_json::to_string(&summary).map_err(|e| e.to_string())?,
+                        receipt.result
+                    ],
+                )
+                .map_err(failed)?;
+            let (state, reason) = match receipt.state {
+                FleetTaskState::Done => ("done", None),
+                FleetTaskState::Stopped => ("stopped", None),
+                FleetTaskState::Interrupted => ("interrupted", None),
+                FleetTaskState::Failed => ("failed", Some("Check the assigned thread on its machine.")),
+                FleetTaskState::Refused => (
+                    "failed",
+                    Some("The destination refused this assignment. Check its available targets and limits."),
+                ),
+                _ => ("working", None),
+            };
+            self.conn
+                .execute(
+                    "UPDATE tasks SET state=?2,ended_at=?3,error=?4 WHERE id=?1 AND ended_at IS NULL",
+                    params![id.task, state, receipt.state.ended().then_some(now), reason],
+                )
+                .map_err(failed)?;
+            let member = self.fleet_member(id)?;
+            let ready = if receipt.state.ended() {
+                self.finish_group(&id.parent, &member)?
+            } else {
+                None
+            };
+            Ok(Some(FinishedTask {
+                assignment: (id.parent.clone(), self.fleet_member(id)?),
+                ready,
+                held: Vec::new(),
+            }))
+        })
+    }
+
+    pub(crate) fn incoming_assignment(
+        &self,
+        id: &FleetTaskId,
+        work: Option<&FleetWork>,
+    ) -> Result<IncomingAssignment, String> {
+        let Some((binding, hash, outcome, task)) = self
+            .conn
+            .query_row(
+                "SELECT binding,work_hash,outcome,task FROM fleet_inbox WHERE pairing=?1 AND member=?2",
+                params![id.pairing, id.task],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(failed)?
+        else {
+            return Ok(IncomingAssignment::Unknown);
+        };
+        let changed = match work.zip(hash) {
+            Some((work, hash)) => hash != fleet_digest(work)?,
+            None => false,
+        };
+        if binding != fleet_digest(id)? || changed {
+            return Err("This request changed a saved assignment.".into());
+        }
+        let Some(task) = task else {
+            return Ok(IncomingAssignment::Closed(match outcome.as_str() {
+                "stopped" => FleetTaskState::Stopped,
+                "refused" => FleetTaskState::Refused,
+                _ => FleetTaskState::Unconfirmed,
+            }));
+        };
+        let summary = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT g.parent_thread,{TASK_COLUMNS} FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                     WHERE t.id=?1 AND g.parent_thread=?2"
+                ),
+                params![task, id.thread],
+                task_summary,
+            )
+            .map_err(failed)?;
+        Ok(IncomingAssignment::Accepted(Box::new(summary)))
+    }
+
+    pub(crate) fn close_incoming(&self, id: &FleetTaskId, refused: Option<&FleetWork>) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO fleet_inbox(pairing,member,binding,work_hash,outcome) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(pairing,member) DO NOTHING",
+                params![
+                    id.pairing,
+                    id.task,
+                    fleet_digest(id)?,
+                    refused.map(fleet_digest).transpose()?,
+                    if refused.is_some() { "refused" } else { "stopped" }
+                ],
+            )
+            .map(drop)
+            .map_err(failed)
+    }
+
+    pub(crate) fn fleet_result(&self, task: &str) -> Result<Option<String>, String> {
+        let mut answer: Option<String> = self.conn.query_row(
+            "SELECT substr(c.answer,1,16385) FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+             WHERE t.id=?1 AND t.ended_at IS NOT NULL AND c.answer<>'' AND t.id IN (SELECT task FROM fleet_inbox)",
+            [task],|row| row.get(0),
+        ).optional().map_err(failed)?;
+        if let Some(text) = answer.as_mut().filter(|text| text.len() > 16 * 1024) {
+            text.truncate(text.floor_char_boundary(16 * 1024));
+            text.push_str("\n[The rest of the answer is on the assigned machine.]");
+        }
+        Ok(answer)
+    }
+}

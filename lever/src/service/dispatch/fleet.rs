@@ -1,3 +1,5 @@
+mod tasks;
+pub(super) use tasks::TaskContact;
 #[cfg(test)]
 mod tests;
 
@@ -98,11 +100,30 @@ impl Service {
                 "Only the person can pair machines or route requests.",
             );
         }
-        if let FleetRequest::Route { thread, .. } = &request
+        if let FleetRequest::Route { thread, .. } | FleetRequest::AcceptTasks { thread, .. } = &request
             && !self.can_route(thread)
         {
             return wire::error_outcome(ErrorCode::Refused, "Choose an available thread on this machine.");
         }
+        match request {
+            FleetRequest::Contact {
+                operation: FleetCall::Task(_),
+                ..
+            } => {
+                return wire::error_outcome(ErrorCode::Refused, "Choose a saved assignment in its parent thread.");
+            }
+            FleetRequest::Assign { .. }
+            | FleetRequest::TaskTargets { .. }
+            | FleetRequest::SyncTask { .. }
+            | FleetRequest::AnswerTask { .. } => {
+                return self.handle_fleet_task(peer, request);
+            }
+            _ => (),
+        }
+        self.submit_fleet(peer, request)
+    }
+
+    fn submit_fleet(&mut self, peer: u64, request: FleetRequest) -> wire::RequestOutcome {
         if let FleetRequest::Contact { operation, .. } = &request
             && !self.can_send_to_peer(operation)
         {
@@ -114,6 +135,7 @@ impl Service {
         match self.peers.fleet.submit(peer, state, request) {
             Ok(stopped) => {
                 for (peer, reason) in stopped {
+                    self.peers.task_contacts.remove(&peer);
                     self.peers.keep_reply(reply(peer, Err(reason)));
                 }
                 wire::RequestOutcome::default()
@@ -129,9 +151,19 @@ impl Service {
         let mut effects = wire::Effects::default();
         for update in self.peers.fleet.collect() {
             match update {
-                Update::Reply { peer, result } => effects.replies.push(reply(peer, result)),
-                Update::Incoming { route, call, reply } => {
+                Update::Reply { peer, result } => self.complete_fleet_contact(peer, result, &mut effects),
+                Update::Incoming {
+                    peer,
+                    route,
+                    call,
+                    reply,
+                } => {
                     let response = match call {
+                        FleetCall::Task(call) => {
+                            let task = crate::fleet::IncomingTask { route, call, reply };
+                            self.receive_fleet_task(peer, task, log, &mut effects);
+                            continue;
+                        }
                         FleetCall::Pending {} => self.pending_for_peer(&route),
                         FleetCall::Answer { ticket, answer } => {
                             self.answer_from_peer(&route, ticket, answer, log, &mut effects)

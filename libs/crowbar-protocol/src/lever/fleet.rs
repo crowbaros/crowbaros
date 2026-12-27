@@ -1,3 +1,6 @@
+mod tasks;
+pub use tasks::*;
+
 use super::harness::SecretValue;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -121,6 +124,7 @@ pub enum FleetAnswer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetCall {
+    Task(Box<FleetTaskCall>),
     Verify {},
     Pending {},
     Answer { ticket: FleetTicket, answer: FleetAnswer },
@@ -129,6 +133,7 @@ pub enum FleetCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "report", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetReport {
+    Task(Box<FleetTaskReport>),
     Verified {},
     Question(Box<FleetDecision>),
     VerificationOnly {},
@@ -143,6 +148,7 @@ impl FleetCall {
     /// Matches a report to this operation on an authenticated connection.
     pub fn accepts(&self, pair: &FleetPair, report: &FleetReport) -> bool {
         match (self, report) {
+            (Self::Task(call), FleetReport::Task(report)) => call.accepts(pair, report),
             (Self::Verify {}, FleetReport::Verified {})
             | (Self::Pending {}, FleetReport::Idle {} | FleetReport::LocalOnly {} | FleetReport::VerificationOnly {}) => {
                 true
@@ -189,6 +195,37 @@ pub enum FleetRequest {
         thread: String,
         listen: SocketAddr,
     },
+    AcceptTasks {
+        pair: FleetPair,
+        thread: String,
+        listen: SocketAddr,
+    },
+    TaskTargets {
+        destination: FleetDestination,
+    },
+    Assign {
+        thread: String,
+        turn: u64,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<String>,
+        assignments: Vec<FleetAssignment>,
+    },
+    SyncTask {
+        thread: String,
+        task: String,
+        address: SocketAddr,
+        #[serde(default)]
+        stop: bool,
+    },
+    AnswerTask {
+        thread: String,
+        task: String,
+        address: SocketAddr,
+        ticket: Box<FleetTicket>,
+        answer: FleetAnswer,
+        limits: FleetLimits,
+    },
     Contact {
         destination: FleetDestination,
         operation: FleetCall,
@@ -226,6 +263,18 @@ pub enum FleetReply {
         pair: FleetPair,
         thread: String,
         address: SocketAddr,
+    },
+    AcceptingTasks {
+        pair: FleetPair,
+        thread: String,
+        address: SocketAddr,
+    },
+    Assigned {
+        thread: String,
+        turn: u64,
+        key: String,
+        group: String,
+        tasks: Vec<String>,
     },
     Received {
         destination: FleetDestination,

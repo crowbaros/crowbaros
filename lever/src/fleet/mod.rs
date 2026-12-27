@@ -110,3 +110,19 @@ impl From<snow::Error> for Failure {
         Self::Verification
     }
 }
+
+#[derive(Clone)]
+pub(crate) struct IncomingTask {
+    pub(crate) route: Route,
+    pub(crate) call: Box<crowbar_protocol::lever::FleetTaskCall>,
+    pub(crate) reply: std::sync::mpsc::Sender<crowbar_protocol::lever::FleetReport>,
+}
+
+pub(crate) enum TaskCheck {
+    Inspect(IncomingTask),
+    Send {
+        thread: String,
+        task: String,
+        address: std::net::SocketAddr,
+    },
+}

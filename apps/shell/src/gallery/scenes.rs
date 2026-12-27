@@ -227,6 +227,7 @@ pub(super) fn scene(name: &str) -> Scene {
             );
             wait_child.working = true;
             wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                fleet: None,
                 access: crowbar_protocol::lever::DelegateAccess::Parent,
                 mode: String::new(),
                 thread: "t-timeline".into(),
@@ -2403,6 +2404,7 @@ fn delegates(name: &str) -> Scene {
             DelegateAccess::FilesOnly
         };
         let parent = TaskParent {
+            fleet: None,
             access,
             mode: String::new(),
             independent: false,
@@ -2456,6 +2458,7 @@ fn delegates(name: &str) -> Scene {
         });
         let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
         ask.tasks.push(TaskSummary {
+            fleet: None,
             access,
             mode: row.mode.clone().unwrap_or_default(),
             why: (name == "delegates-editing" && id == "restart")
@@ -2875,6 +2878,7 @@ fn waiting_delegates(name: &str) -> Scene {
         );
         let group = if turn == 1 { "recovery" } else { "retry" };
         row.parent = Some(Box::new(TaskParent {
+            fleet: None,
             access,
             mode: String::new(),
             independent: false,
@@ -2890,6 +2894,7 @@ fn waiting_delegates(name: &str) -> Scene {
             threads.push(row.clone());
         }
         TaskSummary {
+            fleet: None,
             access,
             mode: row.mode.unwrap_or_default(),
             why: None,

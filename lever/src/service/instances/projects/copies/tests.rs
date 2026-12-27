@@ -1078,6 +1078,7 @@ fn listed_projects_show_a_whole_page_of_copies_whatever_delegates_are_given() {
 
 fn group(key: &str) -> DelegateGroup {
     DelegateGroup {
+        fleet: None,
         thread: PARENT.into(),
         turn: 1,
         key: key.into(),
@@ -1093,6 +1094,7 @@ fn group(key: &str) -> DelegateGroup {
 
 fn checking(key: &str) -> AssignmentCheck {
     AssignmentCheck {
+        incoming: None,
         caller: None,
         request: Box::new(group(key)),
         proposed: Vec::new(),

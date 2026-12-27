@@ -1,3 +1,5 @@
+mod tasks;
+
 use super::transport::{self, Channel, Key, Role, accept, connect, decode, encode, listen, now, remaining};
 use super::trust::{Trust, valid_name};
 use super::{Failure, Result};
@@ -113,6 +115,11 @@ impl Worker {
                 self.trust.revoke(&pair)?;
                 Ok(FleetReply::Revoked { pair })
             }
+            FleetRequest::AcceptTasks { pair, thread, listen } => self.serve_tasks(pair, thread, listen),
+            FleetRequest::TaskTargets { .. }
+            | FleetRequest::Assign { .. }
+            | FleetRequest::SyncTask { .. }
+            | FleetRequest::AnswerTask { .. } => Err(Failure::Step),
             FleetRequest::Listen { pair, listen } => self.serve(pair, None, listen),
             FleetRequest::Route { pair, thread, listen } => self.serve(pair, Some(thread), listen),
             FleetRequest::Contact { destination, operation } => self.contact(destination, operation),
@@ -244,6 +251,7 @@ impl Worker {
             };
             self.trust.key_for(&pair)?;
             let report = match (&route, call) {
+                (_, FleetCall::Task(_)) => FleetReport::Invalid {},
                 (_, FleetCall::Verify {}) => FleetReport::Verified {},
                 (None, FleetCall::Pending {}) => FleetReport::VerificationOnly {},
                 (None, FleetCall::Answer { .. }) => FleetReport::Stale {},
@@ -253,7 +261,8 @@ impl Worker {
             match &report {
                 FleetReport::Question(decision) => offered = Some(decision.ticket.clone()),
                 FleetReport::Answered { .. } | FleetReport::LocalOnly {} | FleetReport::Idle {} => offered = None,
-                FleetReport::Stale {}
+                FleetReport::Task(_)
+                | FleetReport::Stale {}
                 | FleetReport::Invalid {}
                 | FleetReport::Verified {}
                 | FleetReport::VerificationOnly {} => (),

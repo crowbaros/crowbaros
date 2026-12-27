@@ -4,6 +4,7 @@ mod branches;
 mod conversations;
 mod delegates;
 mod discussion;
+mod fleet;
 mod forks;
 mod instructions;
 mod launches;
@@ -21,6 +22,7 @@ pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, Place
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
 pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
+pub(crate) use fleet::{IncomingAssignment, OutgoingTask};
 #[cfg(test)]
 pub(in crate::store) use order::ANY_WAITING;
 pub(crate) use order::{PrerequisiteResult, WaitingTask};
@@ -230,6 +232,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state IN ('done','interrupted') AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct
                          WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='done')
+                      ELSE (SELECT substr(answer,1,512) FROM fleet_outbox WHERE task=t.id)
                     END,
                     t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.report,
                     (SELECT a.arrival FROM task_arrivals a WHERE a.task=t.id) AS arrival,
@@ -308,7 +311,10 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         (SELECT n.need FROM start_needs n WHERE n.task=t.id)
                     END AS needs,t.copy,
                     EXISTS (SELECT 1 FROM preparing_task_copies c WHERE c.task=t.id) AS preparing_copy,
-                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit";
+                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit,
+                    coalesce((SELECT summary FROM fleet_outbox WHERE task=t.id),
+                             (SELECT summary FROM fleet_inbox WHERE task=t.id)) AS fleet,
+                    t.stop_scope IS NOT NULL AS stopping";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -363,7 +369,15 @@ fn single_line_preview(raw: Option<String>) -> Option<String> {
 }
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
-    let independent = r.get(17)?;
+    let mut fleet: Option<Box<crowbar_protocol::lever::FleetTaskView>> = r
+        .get::<_, Option<String>>("fleet")?
+        .map(|data| from_json(r, "fleet", &data))
+        .transpose()?;
+    let independent = r.get::<_, bool>(17)?
+        || matches!(
+            fleet.as_deref(),
+            Some(crowbar_protocol::lever::FleetTaskView::Outgoing { independent: true, .. })
+        );
     let ended: Option<i64> = r.get(12)?;
     let arrival: Arrival = r.get("arrival")?;
     let child = match r.get::<_, Option<String>>(9)? {
@@ -385,7 +399,9 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let project_limit: Option<u8> = r.get("project_limit")?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
-        TaskState::Failed if !after.is_empty() || project_limit.is_some() => r.get(13)?,
+        TaskState::Failed if !after.is_empty() || project_limit.is_some() || fleet.is_some() && child.is_none() => {
+            r.get(13)?
+        }
         TaskState::Failed if child.is_some() => {
             let reason: Option<String> = r.get(13)?;
             let failure = r
@@ -423,7 +439,16 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         Some(made) => made.copy_path.clone(),
         None => r.get("work_folder")?,
     };
+    let mut waiting = r.get::<_, bool>("waiting_for_person")? || below.waiting();
+    if let Some(crowbar_protocol::lever::FleetTaskView::Outgoing { state, independent, .. }) = fleet.as_deref_mut() {
+        use crowbar_protocol::lever::FleetTaskState;
+        if ended.is_none() && r.get::<_, bool>("stopping")? && !*independent {
+            *state = FleetTaskState::Stopping;
+        }
+        waiting |= matches!(state, FleetTaskState::Question | FleetTaskState::LocalDecision);
+    }
     Ok(TaskSummary {
+        fleet,
         access: limited_to(r)?,
         mode: r.get("mode")?,
         why: r.get("why")?,
@@ -435,7 +460,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             .transpose()?,
         recovery,
         retry,
-        waiting: r.get::<_, bool>("waiting_for_person")? || below.waiting(),
+        waiting,
         delegates: below.delegates(),
         independent,
         group: r.get(1)?,
@@ -490,6 +515,10 @@ fn limited_to(row: &rusqlite::Row<'_>) -> rusqlite::Result<DelegateAccess> {
 
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
     Ok(TaskParent {
+        fleet: row
+            .get::<_, Option<String>>("fleet")?
+            .map(|data| from_json(row, "fleet", &data))
+            .transpose()?,
         access: limited_to(row)?,
         mode: row.get("child_mode")?,
         thread: row.get("parent_thread")?,
@@ -550,7 +579,7 @@ impl Store {
     pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<DelegateThread>, String> {
         self.conn
             .query_row(
-                &format!("{DELEGATE_THREADS} SELECT *,{CHILD_MODE} FROM delegates WHERE child_thread=?1"),
+                &format!("{DELEGATE_THREADS} SELECT *,{CHILD_MODE},(SELECT summary FROM fleet_inbox WHERE task=delegates.task_id) AS fleet FROM delegates WHERE child_thread=?1"),
                 [thread],
                 |row| {
                     Ok(DelegateThread {
@@ -3172,6 +3201,7 @@ impl Store {
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
                         t.mode AS child_mode,
+                        (SELECT summary FROM fleet_inbox WHERE task=COALESCE(p.task_id,a.id)) AS fleet,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,

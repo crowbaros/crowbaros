@@ -343,7 +343,8 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE tasks SET state='stopped',ended_at=?1 WHERE ended_at IS NULL AND stop_scope IS NOT NULL",
+        "UPDATE tasks SET state='stopped',ended_at=?1 WHERE ended_at IS NULL AND stop_scope IS NOT NULL
+         AND id NOT IN (SELECT task FROM fleet_outbox)",
         [now],
     )
     .map_err(failed)?;
@@ -362,9 +363,15 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     tx.execute(
         &format!(
             "UPDATE tasks SET state='interrupted',ended_at=?1 WHERE ended_at IS NULL
-               AND id NOT IN (SELECT task FROM waiting_tasks) AND id NOT IN ({waiting})"
+               AND id NOT IN (SELECT task FROM waiting_tasks) AND id NOT IN (SELECT task FROM fleet_outbox) AND id NOT IN ({waiting})"
         ),
         [now],
+    )
+    .map_err(failed)?;
+    tx.execute(
+        "UPDATE fleet_outbox SET summary=json_set(summary,'$.unconfirmed',json('true'))
+         WHERE contact>0 AND task IN (SELECT id FROM tasks WHERE ended_at IS NULL)",
+        [],
     )
     .map_err(failed)?;
     tx.execute(
@@ -786,6 +793,35 @@ CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
 CREATE INDEX task_child_history ON tasks(child_thread);
 CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='parent';
 CREATE UNIQUE INDEX active_child ON tasks(child_thread) WHERE ended_at IS NULL;
+CREATE TABLE fleet_outbox (
+    task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    pair TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    work TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    contact INTEGER NOT NULL DEFAULT 0,
+    answer TEXT
+);
+CREATE TRIGGER stop_fleet_group AFTER UPDATE OF delivery ON task_groups
+WHEN NEW.delivery='suppressed' AND OLD.delivery<>'suppressed' BEGIN
+    UPDATE tasks SET stop_scope=coalesce(stop_scope,'thread')
+    WHERE group_id=NEW.id AND ended_at IS NULL
+      AND id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent'));
+END;
+CREATE TABLE fleet_inbox (
+    pairing TEXT NOT NULL,
+    member TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    work_hash TEXT,
+    outcome TEXT NOT NULL CHECK(outcome IN ('accepted','refused','stopped')),
+    task TEXT UNIQUE REFERENCES tasks(id) ON DELETE SET NULL,
+    summary TEXT,
+    PRIMARY KEY (pairing,member)
+) WITHOUT ROWID;
+CREATE TRIGGER forget_fleet_source AFTER UPDATE OF task ON fleet_inbox
+WHEN NEW.task IS NULL BEGIN
+    UPDATE fleet_inbox SET summary=NULL WHERE pairing=NEW.pairing AND member=NEW.member;
+END;
 CREATE TABLE waiting_tasks (
     task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     assignment TEXT NOT NULL,

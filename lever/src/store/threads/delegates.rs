@@ -1,3 +1,5 @@
+mod fleet;
+
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
     AT_WORK, Admission, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop,
@@ -23,8 +25,9 @@ const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
-const RESULT_COLUMNS: &str = "c.done_when,c.stop_when,t.person_chose,
-    t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
+const RESULT_COLUMNS: &str = "coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id)) AS done_when,
+    coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id)) AS stop_when,t.person_chose,
+    t.ended_at IS NOT NULL AND coalesce(c.state,CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN t.state END) IS NOT 'done' AS unfinished,
     CASE WHEN t.ended_at IS NOT NULL AND t.id IN (SELECT task FROM waiting_tasks) THEN 0
          WHEN t.state IN ('failed','stopped') AND t.child_thread IS NOT NULL THEN NOT EXISTS (
         SELECT 1 FROM undispatched_attempts u WHERE u.thread_id=t.child_thread AND u.turn_number=t.child_turn
@@ -275,8 +278,8 @@ impl Store {
                 .execute(
                     "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task'),
                     stop_queue_through=CASE WHEN ?2 THEN (SELECT MAX(seq) FROM queued) END,
-                    state=CASE WHEN child_thread IS NULL THEN 'stopped' ELSE state END,
-                    ended_at=CASE WHEN child_thread IS NULL THEN ?3 ELSE NULL END
+                    state=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN 'stopped' ELSE state END,
+                    ended_at=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN ?3 ELSE NULL END
                  WHERE group_id=?1 AND ended_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=tasks.child_thread)",
                     params![stop.group, stop.by_person, now],
@@ -900,10 +903,13 @@ impl Store {
                             person_chose,
                             plan.access().id(),
                             plan.why(),
-                            below_last_level && plan.carries_tools(),
+                            request.fleet.is_none() && below_last_level && plan.carries_tools(),
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
+                if let Some(fleet) = &request.fleet {
+                    self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;
+                }
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
                     self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
@@ -1031,7 +1037,7 @@ impl Store {
                 session_id,
                 ..
             } => (child, name, session_id),
-            DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
+            DelegatePlan::Paired { .. } | DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
         };
         if session_id.is_none() {
             if choice.continue_child.is_some() {
@@ -1197,7 +1203,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},
-                    CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
+                    CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
+                        (SELECT substr(CAST(answer AS BLOB),?5+1,?3) FROM fleet_outbox WHERE task=t.id)
+                         WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
                          WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?3)
                     END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
@@ -1223,7 +1231,9 @@ impl Store {
             .conn
             .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,
-                CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
+                    (SELECT substr(CAST(answer AS BLOB),1,?2) FROM fleet_outbox WHERE task=t.id)
+                     WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,

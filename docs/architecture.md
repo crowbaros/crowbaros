@@ -2231,12 +2231,24 @@ Lever to inspect or settle a request on its service loop.
   same identity. Removing a pairing closes its local routes and prevents
   further use. Pairing the same keys again gives a new binding.
 - The [wire types](../libs/crowbar-protocol/src/lever/fleet.rs) separate
-  the person socket from the network. A route has one destination and one
-  owning thread. The peer may verify it, ask for a waiting question or
+  the person socket from the network. A question route has one destination
+  and one owning thread. The peer may verify it, ask for a waiting question or
   answer the exact question offered. The owner checks the live turn and
   request again, then uses its usual answer path. Protected decisions
-  stay local. A peer cannot submit an ordinary Lever request, start work,
-  move a thread, copy history or acquire a command or root allowance.
+  stay local. A peer cannot submit an ordinary Lever request, move a
+  thread, copy history or acquire a command or root allowance.
+- A separate [assignment route](../lever/fleet-tasks.md) lets one peer
+  give read-only work in one selected local thread. The origin saves a
+  fixed group before sending. The destination checks its own folder,
+  delegation policy, capacity and exact target. It records the original
+  member and its local child in one transaction. Duplicate starts recover
+  that child. A prior Stop or refusal also survives a retry. A deleted
+  record leaves only the binding needed to prevent another start.
+- An outstanding Stop stays unconfirmed until the destination responds.
+  Each assignment question belongs to its child and requires the current
+  destination limits and a live ticket. Only the origin collects the
+  group's attributed results for the usual single parent report. A
+  remote child ID never opens a local thread.
 
 ### Projects in Lever
 

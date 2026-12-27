@@ -5,6 +5,8 @@
 mod notes;
 mod reads;
 
+mod fleet;
+
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};

@@ -835,6 +835,45 @@ fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents
 }
 
 #[test]
+fn paired_assignment_actions_round_trip_on_the_person_socket_only() {
+    let mut actions = BTreeSet::new();
+    let mut replies = BTreeSet::new();
+    let (_dir, mut service, mut log) = fixture();
+    for block in include_str!("../../fleet-tasks.md").split("```json\n").skip(1) {
+        let frame: Value = serde_json::from_str(block.split_once("```").unwrap().0).unwrap();
+        if frame.get("reply").is_some() {
+            let reply = serde_json::from_value::<crowbar_protocol::lever::Reply>(frame.clone()).unwrap();
+            assert_eq!(serde_json::to_value(reply).unwrap(), frame);
+            replies.insert(frame["result"].as_str().unwrap().to_owned());
+            continue;
+        }
+        let request = serde_json::from_value::<ClientRequest>(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), frame);
+        assert!(matches!(request, ClientRequest::Fleet(_)));
+        actions.insert(frame["action"].as_str().unwrap().to_owned());
+        for outcome in [
+            service.handle_thread_request(1, true, "t-a", &frame, &mut log),
+            service.handle_request_from(2, true, false, None, &frame, &mut log),
+        ] {
+            assert_eq!(outcome.reply.unwrap()["code"], "unauthorized");
+        }
+        for socket in EVERY_SOCKET {
+            let reply = answer_on(socket, &frame);
+            let unknown = answer_on(socket, &json!({"op":NO_SUCH_OP}));
+            assert_eq!(reply == unknown, socket != Socket::Person, "{socket:?} {frame}");
+        }
+    }
+    assert_eq!(
+        actions,
+        BTreeSet::from(["accept-tasks", "task-targets", "assign", "sync-task", "answer-task"].map(str::to_owned))
+    );
+    assert_eq!(
+        replies,
+        BTreeSet::from(["accepting-tasks", "assigned"].map(str::to_owned))
+    );
+}
+
+#[test]
 fn every_request_the_wire_defines_reaches_a_handler_on_each_socket_that_takes_it() {
     let folder = TempDir::new();
     let requests = one_request_of_each_kind(&folder.0);

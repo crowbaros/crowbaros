@@ -2043,7 +2043,7 @@ mod tests {
     fn every_request_with_every_field_and_with_the_fewest() -> Vec<ClientRequest> {
         let thread = || "t-1".to_string();
         let some = |text: &str| Some(text.to_string());
-        vec![
+        let mut requests = vec![
             ClientRequest::Status,
             ClientRequest::Watch,
             ClientRequest::List {
@@ -2904,7 +2904,20 @@ mod tests {
                 tool: "a_tool".into(),
                 arguments: serde_json::Value::Null,
             },
-        ]
+        ];
+        requests.extend(
+            include_str!("../../fleet-tasks.md")
+                .split("```json\n")
+                .skip(1)
+                .filter_map(|block| {
+                    let frame: serde_json::Value = serde_json::from_str(block.split_once("```").unwrap().0).unwrap();
+                    frame
+                        .get("op")
+                        .is_some()
+                        .then(|| serde_json::from_value::<ClientRequest>(frame).unwrap())
+                }),
+        );
+        requests
     }
 
     fn ops_the_wire_defines() -> BTreeSet<String> {

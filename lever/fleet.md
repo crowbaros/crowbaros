@@ -138,14 +138,13 @@ A ticket works only on the issuing route and pairing. Closing that route,
 revoking the pairing, stopping the turn, withdrawing the question or
 answering it anywhere invalidates the ticket.
 
-For [project links](https://github.com/crowbaros/crowbaros/issues/1339)
-and [assignments](https://github.com/crowbaros/crowbaros/issues/1087),
-retain the owning machine ID beside each local record ID. Resolve a
-complete pairing and check it at the chosen address on each contact. A
-successful identity check says nothing about folders, harnesses, access
-or work already started. Those deliveries need their own operations,
-local policy checks and receipts. An answer ticket can only settle the
-offered question.
+For [assignments](fleet-tasks.md) the person opens a separate, temporary
+assignment route. Only this route accepts typed task operations. Keep
+the complete pairing and owning machine ID with each local record ID.
+A successful identity check says nothing about folders, harnesses,
+access or work already started. An answer ticket can only settle the
+offered question. [Project links](https://github.com/crowbaros/crowbaros/issues/1339)
+are a separate choice.
 
 ## Protocol and limits
 
@@ -170,7 +169,7 @@ directory. Do not copy this file to another machine. Codes and addresses
 are never saved there. Removing a peer ends its routes and contacts on
 that Lever. It cannot recall an answer the owner already accepted.
 
-The [owner](src/service/dispatch/fleet.rs) sends only the question
+On a question route the [owner](src/service/dispatch/fleet.rs) sends only the question
 title, public prompts, options, decline availability and ticket. It
 checks the current request and turn, including subagent ownership and
 Stop, before answering through its own harness. Credentials and private

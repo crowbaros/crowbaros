@@ -344,6 +344,18 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_request(group));
                     outcome
                 }
+                ProjectCheck::Fleet { folders, check, .. } => {
+                    let Some(peer) = peer_id else { continue };
+                    match *check {
+                        crate::fleet::TaskCheck::Inspect(incoming) => {
+                            self.checked_fleet_inspect(peer, incoming, &folders, &result, log, &mut effects);
+                            continue;
+                        }
+                        crate::fleet::TaskCheck::Send { thread, task, address } => {
+                            self.checked_fleet_send(peer, &thread, &task, address, &folders, &result)
+                        }
+                    }
+                }
                 ProjectCheck::Assign(check) => {
                     let Some(peer) = peer_id else { continue };
                     let Some(outcome) = self.checked_assignment(peer, check, &result, log) else {
@@ -584,13 +596,20 @@ impl Service {
         result: &ProjectResult,
         log: &mut Log,
     ) -> Option<wire::RequestOutcome> {
+        let incoming = check.incoming.clone();
+        if let Some(task) = &incoming
+            && !self.fleet_serving(peer, task)
+        {
+            let _ = task.reply.send(crowbar_protocol::lever::FleetReport::Stale {});
+            return None;
+        }
         let prepared = check.prepared.then(|| RequestKey::of(&check.request));
         let thread = &check.request.thread;
         let valid = check.caller.as_ref().is_none_or(|caller| caller.valid(self, thread));
         if prepared.is_some() && !(valid && self.is_preparing(&check.request)) {
             return None;
         }
-        let outcome = match &check.caller {
+        let mut outcome = match &check.caller {
             Some(_) => {
                 let outcome = if valid {
                     let agent = self.agent_of(thread);
@@ -602,6 +621,9 @@ impl Service {
             }
             None => self.launch_group(peer, check, DelegateRequester::Person, result, log),
         };
+        if let Some(task) = incoming {
+            self.finish_fleet_assignment(peer, *task, &mut outcome);
+        }
         if let Some(request) = prepared.filter(|_| outcome.reply.is_some()) {
             self.end_prepared(&request);
         }

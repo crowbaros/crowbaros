@@ -29,6 +29,7 @@ impl Given {
 
     fn link(&self) -> TaskParent {
         TaskParent {
+            fleet: None,
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
             independent: false,
@@ -64,6 +65,7 @@ impl Given {
 
     fn task(&self, position: u64) -> TaskSummary {
         TaskSummary {
+            fleet: None,
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
             why: None,

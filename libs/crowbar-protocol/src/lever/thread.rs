@@ -51,6 +51,8 @@ pub struct SideSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<Box<super::FleetTaskView>>,
     pub access: DelegateAccess,
     /// The mode the child has now.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -264,6 +266,8 @@ impl RecoveryState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<Box<super::FleetTaskView>>,
     pub access: DelegateAccess,
     /// The mode the child has now, or the one it was given when it is gone. A
     /// task that waits for others, or ended before it started, has the mode it
@@ -2299,6 +2303,7 @@ mod proofs {
             _ => TaskState::Other(String::new()),
         };
         TaskSummary {
+            fleet: None,
             access: DelegateAccess::Commands,
             mode: String::new(),
             why: None,
@@ -2363,6 +2368,7 @@ mod proofs {
             turn: 1,
         });
         let link = TaskParent {
+            fleet: None,
             access: access(current),
             mode: String::new(),
             independent: kani::any(),
