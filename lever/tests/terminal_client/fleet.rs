@@ -7,6 +7,37 @@ use std::process::Stdio;
 use std::time::Duration;
 
 #[test]
+fn deciding_on_a_paired_assignment_only_asks_for_its_question() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let (_keys, screen) = terminal();
+    let address = "127.0.0.1:1234";
+    let mut child = lab
+        .agent(&["fleet", "decide", "t-parent", "task-one", address])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (mut person, _) = listener.accept().unwrap();
+    person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(read_framed(&mut person), json!({"version":1}));
+    write_framed(&mut person, &json!({"version":1}));
+    let frame = read_framed(&mut person);
+    write_framed(
+        &mut person,
+        &json!({"reply":"error","code":"refused","message":"This task has not been sent."}),
+    );
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(
+        frame,
+        json!({"op":"fleet","action":"task-question","thread":"t-parent","task":"task-one","address":address})
+    );
+}
+
+#[test]
 fn pairing_in_a_terminal_hides_the_code_and_reviews_both_public_ids() {
     let mut owner = Lab::empty();
     let mut reader = Lab::empty();

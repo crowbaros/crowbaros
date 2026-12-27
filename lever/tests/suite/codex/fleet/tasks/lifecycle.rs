@@ -1,6 +1,121 @@
 use super::*;
 use crate::codex::{send_calls, tool_results};
 
+fn miss_contact(origin: &mut Machine, task: &str) {
+    let unavailable = TcpListener::bind(loopback()).unwrap().local_addr().unwrap();
+    rejected(&mut origin.person, sync(&origin.thread, task, unavailable, false));
+    assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
+}
+
+fn cancel(origin: &mut Machine, arguments: Value) -> Value {
+    let request = json!({"name":"cancel_task","arguments":arguments});
+    let turn = send_calls(
+        &origin.directory.0,
+        &mut origin.person,
+        &origin.thread,
+        json!([request]),
+    );
+    tool_results(&mut origin.person, &origin.thread, turn)["replies"][0].take()
+}
+
+#[test]
+fn cancel_task_distinguishes_unsent_unconfirmed_working_and_stopped_paired_members() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (group, tasks) = origin.start_group("one", vec![member(&pair, &owner, "wait")]);
+    let task = &tasks[0];
+    let args = json!({"task":task});
+    let unsent = cancel(&mut origin, args.clone());
+    assert!(owner.tasks().is_empty());
+    miss_contact(&mut origin, task);
+    let unknown = cancel(&mut origin, args.clone());
+    let (_route, address) = owner.route(&pair);
+    assert_eq!(origin.status(task, address, false).state, State::Working);
+    let working = cancel(&mut origin, args.clone());
+    let group_reply = cancel(&mut origin, json!({"group":group}));
+    let stopping = cancel(&mut origin, args.clone());
+    assert_eq!(owner.tasks()[0]["state"], "working");
+    origin.status(task, address, false);
+    owner.wait_for("stopped", 1);
+    assert_eq!(origin.status(task, address, false).state, State::Stopped);
+    let stopped = cancel(&mut origin, args);
+    for answer in [unsent, unknown, working] {
+        assert!(answer["error"].as_str().unwrap().contains("fleet stop"), "{answer}");
+    }
+    assert!(stopping["error"].as_str().unwrap().contains("fleet sync"), "{stopping}");
+    assert_eq!(group_reply["reply"], "ok", "{group_reply}");
+    assert!(
+        group_reply["message"].as_str().unwrap().contains("fleet sync"),
+        "{group_reply}"
+    );
+    assert!(
+        stopped["error"].as_str().unwrap().contains("already ended"),
+        "{stopped}"
+    );
+}
+
+#[test]
+fn closing_a_wait_reports_an_unknown_outcome_to_the_working_parent_and_the_person() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_route, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group("one", vec![member(&pair, &owner, "wait")]);
+    let task = &tasks[0];
+    assert_eq!(origin.status(task, address, false).state, State::Working);
+    miss_contact(&mut origin, task);
+    let mut watcher = handshake(&origin.lever.surface);
+    resume(&mut watcher, &origin.thread);
+    let sent = call(
+        &mut origin.person,
+        json!({"op":"send","thread":origin.thread,"text":"wait"}),
+    );
+    read_until(&mut watcher, |v| v["event"] == "text" && v["text"] == "waiting");
+    assert_eq!(close(&mut origin, task)["result"], "closed-task");
+    let note = read_until(&mut watcher, |v| v["event"] == "note");
+    assert_eq!(note["turn"], sent["turn"]);
+    let notices = std::fs::read_to_string(origin.directory.0.join("notices")).unwrap();
+    let said: String = serde_json::from_str(notices.lines().last().unwrap()).unwrap();
+    for message in [note["text"].as_str().unwrap(), &said] {
+        assert!(
+            message.contains(&pair.peer.name) && message.contains(&pair.peer.id.0),
+            "{message}"
+        );
+        assert!(
+            message.to_lowercase().contains("unknown") && message.contains("may still be running"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("gave out has ended") && !message.contains("failed"),
+            "{message}"
+        );
+    }
+    assert_eq!(owner.tasks()[0]["state"], "working");
+}
+
+#[test]
+fn asking_for_a_decision_never_sends_or_retries_an_assignment() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_route, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group("one", vec![member(&pair, &owner, "wait")]);
+    let task = &tasks[0];
+    let question = json!({"op":"fleet","action":"task-question","thread":origin.thread,"task":task,"address":address});
+    let refused = call(&mut origin.person, question.clone());
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("sent"), "{refused}");
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "unsent");
+    assert!(owner.tasks().is_empty());
+    miss_contact(&mut origin, task);
+    let unknown = call(&mut origin.person, question);
+    assert_eq!(unknown["reply"], "error", "{unknown}");
+    assert!(owner.tasks().is_empty());
+    assert_eq!(origin.status(task, address, false).state, State::Working);
+    assert_eq!(owner.tasks().len(), 1);
+}
+
 fn active(machine: &mut Machine) -> Value {
     let query = json!({"op":"delegate-targets","thread":machine.thread});
     call(&mut machine.person, query)["capacity"]["active"].clone()
