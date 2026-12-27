@@ -36,11 +36,8 @@ impl Session {
         self.display
     }
 
-    pub(crate) fn show_on(&mut self, display: Option<DisplayId>, cx: &mut Context<Self>) {
-        if self.display != display {
-            self.display = display;
-            cx.notify();
-        }
+    pub(crate) fn show_on(&mut self, display: Option<DisplayId>) {
+        self.display = display;
     }
 
     pub(crate) fn leave(&mut self) {

@@ -260,6 +260,26 @@ fn caps_lock_goes_along_to_the_next_display(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn sign_in_shows_on_a_display_that_opens_as_caps_lock_changes(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.lock(true);
+    let model = desk.model.clone();
+    desk.cx.update(|cx| {
+        for (_, screen) in screens(cx) {
+            screen.update(cx, |_, window, _| window.remove_window()).unwrap();
+        }
+        let session = model.read(cx).lock.clone().unwrap();
+        session.update(cx, |session, cx| {
+            session.show_on(None);
+            session.caps_lock_is(true, cx);
+        });
+    });
+    desk.cx.update(|cx| follow_displays(&model, cx));
+    desk.cx.run_until_parked();
+    assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![1], vec![1]));
+}
+
+#[gpui::test]
 fn a_press_that_moves_sign_in_presses_nothing_that_comes_up_under_it(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.plug(7);

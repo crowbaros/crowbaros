@@ -184,7 +184,7 @@ fn open_screen(
             let caps_lock = window.capslock().on;
             session.update(cx, |session, cx| session.caps_lock_is(caps_lock, cx));
         }
-        cx.new(|cx| LockScreen::new(model, session, display, focus, cx))
+        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, cx))
     })?;
     Ok(())
 }
@@ -193,12 +193,15 @@ fn show_sign_in(model: &Entity<Model>, on: Option<DisplayId>, cx: &mut App) {
     let Some(session) = model.read(cx).lock.clone() else {
         return;
     };
-    session.update(cx, |session, cx| session.show_on(on, cx));
+    session.update(cx, |session, _| session.show_on(on));
     let mut screens = screens(cx);
     screens.sort_by_key(|(display, _)| Some(*display) != on);
     for (display, screen) in screens {
-        let keyboard = keyboard(Some(display) == on);
-        let _ = screen.update(cx, |_, window, _| window.set_layer_keyboard_interactivity(keyboard));
+        let signs_in = Some(display) == on;
+        let _ = screen.update(cx, |screen, window, cx| {
+            window.set_layer_keyboard_interactivity(keyboard(signs_in));
+            screen.show_sign_in(signs_in, cx);
+        });
     }
 }
 

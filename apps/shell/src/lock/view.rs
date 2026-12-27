@@ -26,17 +26,16 @@ impl LockScreen {
         model: Entity<Model>,
         session: Entity<Session>,
         display: DisplayId,
+        signs_in: bool,
         focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&session, |screen, session, cx| {
-            let signs_in = session.read(cx).display() == Some(screen.display);
-            if std::mem::replace(&mut screen.signs_in, signs_in) || signs_in {
+        cx.observe(&session, |screen, _, cx| {
+            if screen.signs_in {
                 cx.notify();
             }
         })
         .detach();
-        let signs_in = session.read(cx).display() == Some(display);
         Self {
             model,
             session,
@@ -48,6 +47,13 @@ impl LockScreen {
 
     pub(crate) fn display(&self) -> DisplayId {
         self.display
+    }
+
+    pub(crate) fn show_sign_in(&mut self, signs_in: bool, cx: &mut Context<Self>) {
+        if self.signs_in != signs_in {
+            self.signs_in = signs_in;
+            cx.notify();
+        }
     }
 
     fn submit(&self, cx: &mut Context<Self>) {
