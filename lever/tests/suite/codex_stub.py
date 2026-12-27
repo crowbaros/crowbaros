@@ -1102,6 +1102,11 @@ for line in sys.stdin:
                     emit("item/completed", turnId=str(turn), item={
                         "type": "collabAgentToolCall", "id": "spawn", "receiverThreadIds": ["worker"],
                         "agentsStates": {"worker": {"status": "pendingInit"}}})
+                elif step == "parent follows":
+                    act = {"type": "collabAgentToolCall", "id": f"follow-{turn}", "tool": "sendInput",
+                           "senderThreadId": sid, "receiverThreadIds": ["worker"], "agentsStates": {}}
+                    emit("item/started", turnId=str(turn), item={**act, "status": "inProgress"})
+                    emit("item/completed", turnId=str(turn), item={**act, "status": "completed"})
                 elif step == "helper continues":
                     helper_turn = f"more-{turn}"
                     emit("turn/started", threadId="worker", turn={"id": helper_turn})

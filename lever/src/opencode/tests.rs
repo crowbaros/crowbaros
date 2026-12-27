@@ -3371,6 +3371,72 @@ fn launch(call: &str, prompt: &str, child: Option<&str>, end: &str) -> Vec<Value
 }
 
 #[test]
+fn goal_shutdown_a_late_launcher_never_restarts_an_ended_child() {
+    for resumed in [false, true] {
+        for end in ["failed", "completed"] {
+            let mut launches = Launches::new();
+            let mut events = Vec::new();
+            let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+            if resumed {
+                launches.told(launch("first", "Plan", None, "completed"));
+                launches
+                    .harness
+                    .handle_child_update_notification(Some(&status("completed")), &mut events);
+            }
+            let mut call = launch("check", "Check", resumed.then_some("kid"), "completed");
+            let complete = call.pop().unwrap();
+            launches.told(call);
+            for state in ["created", end] {
+                launches
+                    .harness
+                    .handle_child_update_notification(Some(&status(state)), &mut events);
+            }
+            events.clear();
+            let message =
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":complete}});
+            handle_message(&mut launches.harness, message, &mut events);
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e,HarnessEvent::SubagentUpdated{state:Some(state),..} if state=="working")),
+                "{end} {resumed}: {events:?}"
+            );
+            assert!(
+                events.iter().any(
+                    |e| matches!(e,HarnessEvent::SubagentMessage{role,text,..} if role=="prompt" && text=="Check")
+                )
+            );
+            launches.end();
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_a_restored_child_waits_for_confirmation() {
+    let mut launches = Launches::new();
+    let h = &mut launches.harness;
+    h.remember_subagent_ids("t1", vec!["kid".into()]);
+    let mut events = Vec::new();
+    let mut call = launch("again", "Check", Some("kid"), "completed");
+    let complete = call.pop().unwrap();
+    let message = |update: Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}});
+    for update in call {
+        handle_message(h, message(update), &mut events);
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::SubagentUpdated { .. })),
+        "{events:?}"
+    );
+    h.handle_child_update_notification(Some(&json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":"running"})),&mut events);
+    assert!(!h.unfollowed_subagent("kid"));
+    handle_message(h, message(complete), &mut events);
+    assert_eq!(events.iter().filter(|event|matches!(event,HarnessEvent::SubagentUpdated{state:Some(s),from_launcher:true,..} if s=="working")).count(),1,"{events:?}");
+    launches.end();
+}
+
+#[test]
 fn goal_shutdown_a_root_relaunch_owns_the_prompt_even_before_status() {
     let mut launches = Launches::new();
     let mut events = Vec::new();

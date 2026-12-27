@@ -2355,6 +2355,82 @@ fn only_a_helpers_own_turn_says_that_it_works_and_how_it_ended() {
 }
 
 #[test]
+fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
+    for (tool, status, starts) in [
+        ("sendInput", "inProgress", true),
+        ("resumeAgent", "completed", true),
+        ("followupTask", "completed", true),
+        ("sendInput", "failed", false),
+        ("resumeAgent", "interrupted", false),
+        ("wait", "completed", false),
+        ("closeAgent", "completed", false),
+        ("interruptAgent", "completed", false),
+        ("sendMessage", "completed", false),
+    ] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.protocol.turn_id = Some("first".into());
+        codex.notification(
+            "thread/started",
+            &json!({"thread":{"id":"helper","parentThreadId":"main"}}),
+        );
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"one"}}));
+        codex.notification(
+            "turn/completed",
+            &json!({"threadId":"helper","turn":{"id":"one","status":"completed"}}),
+        );
+        codex.protocol.turn = Some(2);
+        codex.protocol.turn_id = Some("next".into());
+        let item = json!({"type":"collabAgentToolCall","id":"action","tool":tool,"status":"inProgress","senderThreadId":"main","receiverThreadIds":["helper"],"agentsStates":{}});
+        codex.notification("item/started", &json!({"threadId":"main","turnId":"next","item":item}));
+        if status != "inProgress" {
+            let mut finish = item.clone();
+            finish["status"] = json!(status);
+            codex.notification(
+                "item/completed",
+                &json!({"threadId":"main","turnId":"next","item":finish}),
+            );
+        }
+        codex.protocol.events.clear();
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"two"}}));
+        let launch = codex.protocol.events.iter().find_map(|event| match event {
+            Event::SubagentUpdated {
+                state: Some(state),
+                from_launcher,
+                ..
+            } if state == "working" => Some(*from_launcher),
+            _ => None,
+        });
+        assert_eq!(launch, Some(starts), "{tool} {status}");
+        codex.notification(
+            "turn/completed",
+            &json!({"threadId":"helper","turn":{"id":"two","status":"completed"}}),
+        );
+        if status == "inProgress" {
+            let mut finish = item;
+            finish["status"] = json!("completed");
+            codex.notification(
+                "item/completed",
+                &json!({"threadId":"main","turnId":"next","item":finish}),
+            );
+        }
+        codex.protocol.events.clear();
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"three"}}));
+        assert!(
+            !codex.protocol.events.iter().any(|event| matches!(
+                event,
+                Event::SubagentUpdated {
+                    from_launcher: true,
+                    ..
+                }
+            )),
+            "{tool} {status}"
+        );
+    }
+}
+
+#[test]
 fn a_helper_that_ends_before_codex_names_it_keeps_that_end() {
     let ends = [("completed", "done"), ("interrupted", "stopped"), ("failed", "failed")];
     for ((status, state), named) in ends.into_iter().flat_map(|end| [(end, true), (end, false)]) {

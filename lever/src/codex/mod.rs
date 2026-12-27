@@ -188,7 +188,16 @@ enum AnswerEnd {
 
 struct HelperSession {
     parent: String,
+    turn: Option<u64>,
+    input: Option<HelperInput>,
     answer_end: AnswerEnd,
+}
+
+struct HelperInput {
+    sender: String,
+    turn: u64,
+    call: String,
+    consumed: bool,
 }
 
 struct HelperTurn {
@@ -840,6 +849,9 @@ impl Harness for Codex {
     }
     fn launcher_of(&self, sid: &str) -> Option<&str> {
         self.protocol.children.get(sid).map(|helper| helper.parent.as_str())
+    }
+    fn launch_turn_of(&self, sid: &str) -> Option<u64> {
+        self.protocol.children.get(sid)?.turn
     }
     fn retired_turn_of(&self, _: &str) -> Option<u64> {
         None

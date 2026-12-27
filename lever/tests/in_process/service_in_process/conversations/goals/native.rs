@@ -55,6 +55,40 @@ fn goal_native_work_a_helper_waking_without_a_new_launch_keeps_its_own_stop() {
 }
 
 #[test]
+fn goal_native_work_a_waking_nested_helper_keeps_its_turn_when_the_parent_is_reused() {
+    for stop_parent in [false, true] {
+        let (mut book, thread, [first, second]) = working();
+        book.harness.register_subagent("child", Some("helper"));
+        let child = |state: &str, launch: bool| HarnessEvent::SubagentUpdated {
+            thread_id: thread.clone(),
+            harness_subagent_id: "child".into(),
+            title: Some("Read".into()),
+            state: Some(state.into()),
+            error: None,
+            from_launcher: launch,
+        };
+        book.harness.push_events([
+            task_helper(&thread, "working"),
+            child("working", true),
+            child("done", false),
+            task_helper(&thread, "done"),
+        ]);
+        compare(&mut book, &thread, &second);
+        book.harness.push_event(task_helper(&thread, "working"));
+        book.svc.on_harness_readable(&mut book.log);
+        stop(&mut book, &thread, if stop_parent { &second } else { &first });
+        let _ = book.harness.take_calls();
+        book.harness.push_event(child("working", false));
+        book.svc.on_harness_readable(&mut book.log);
+        let cancelled = task_cancellations(&book.harness);
+        assert_eq!(cancelled.contains(&"child".into()), !stop_parent, "{cancelled:?}");
+        let saved = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(saved["turns"][1]["subagents"][1]["title"], "Read");
+        assert_eq!(saved["turns"][2]["subagents"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn goal_native_work_a_resumed_helper_works_for_the_goal_that_resumes_it() {
     for stop_first in [true, false] {
         let (mut book, thread, [first, second]) = working();

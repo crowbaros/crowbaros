@@ -1027,14 +1027,18 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {
+        if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
+            return Some(Instant::now());
+        }
         if let Some(launcher) = self.working_subagent_of_session(thread_id, session) {
+            if launcher.turn != turn {
+                return self.stop_over_new_subagent(thread_id, turn);
+            }
             return launcher.stop_asked;
         }
-        if self.turns.may_resume_subagent(thread_id, child) {
+        let original = self.subagent_turn(thread_id, session).ok().flatten();
+        if self.turns.may_resume_subagent(thread_id, child) || original.is_some_and(|parent| parent != turn) {
             return self.stop_over_new_subagent(thread_id, turn);
-        }
-        if self.turns.stop_held(thread_id) {
-            return Some(Instant::now());
         }
         if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
             return stopped.then(Instant::now);
@@ -1046,7 +1050,7 @@ impl<'a> Recorded<'a> {
         {
             return Some(Instant::now());
         }
-        if let Ok(Some(original)) = self.subagent_turn(thread_id, session) {
+        if let Some(original) = original {
             return (self.stop_caught(thread_id, original) || self.turn_stopped(thread_id, original))
                 .then(Instant::now);
         }

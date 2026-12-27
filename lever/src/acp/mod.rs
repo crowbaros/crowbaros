@@ -266,14 +266,32 @@ pub(super) enum PendingRpc {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ChildPause {
+#[derive(Default)]
+struct ChildLaunchers {
+    sessions: HashMap<String, ChildLauncher>,
+    last_call: u64,
+}
+
+#[derive(Default)]
+struct ChildLauncher {
+    parent: Option<String>,
+    turn: Option<u64>,
+    status: ChildStatus,
+    ended_through: u64,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ChildStatus {
+    #[default]
+    Active,
     Ended,
     Unfollowed,
 }
 
 pub(super) struct PendingSubagentCall {
     pub(super) thread_id: String,
+    turn: Option<u64>,
+    number: u64,
     pub(super) title: Option<String>,
     pub(super) prompt: Option<String>,
     pub(super) child_session_id: Option<String>,
@@ -450,9 +468,7 @@ pub(crate) struct AcpHarness {
     /// Subagents whose prompts Lever has passed on, and the one place it
     /// takes them from, so that none is shown twice.
     child_prompts: HashMap<String, ChildPrompts>,
-    /// The subagent session that launched each nested child, by child.
-    child_launchers: HashMap<String, String>,
-    paused_children: HashMap<String, ChildPause>,
+    child_launchers: ChildLaunchers,
 }
 
 impl AcpHarness {
@@ -567,8 +583,7 @@ impl AcpHarness {
             child_titles: HashMap::new(),
             pending_subagent_calls: HashMap::new(),
             child_prompts: HashMap::new(),
-            child_launchers: HashMap::new(),
-            paused_children: HashMap::new(),
+            child_launchers: ChildLaunchers::default(),
         };
 
         let id = harness.transport.send_request(AGENT_METHOD_NAMES.initialize, &init);
@@ -979,11 +994,18 @@ impl Harness for AcpHarness {
     }
 
     fn unfollowed_subagent(&self, session: &str) -> bool {
-        self.paused_children.get(session) == Some(&ChildPause::Unfollowed)
+        self.child_launchers
+            .sessions
+            .get(session)
+            .is_some_and(|launch| launch.status == ChildStatus::Unfollowed)
     }
 
     fn launcher_of(&self, child_session_id: &str) -> Option<&str> {
-        self.child_launchers.get(child_session_id).map(String::as_str)
+        self.child_launchers.sessions.get(child_session_id)?.parent.as_deref()
+    }
+
+    fn launch_turn_of(&self, session: &str) -> Option<u64> {
+        self.child_launchers.sessions.get(session)?.turn
     }
 
     fn retired_turn_of(&self, child_session_id: &str) -> Option<u64> {
@@ -1070,8 +1092,7 @@ impl Harness for AcpHarness {
             self.child_to_thread.remove(&cid);
             self.child_titles.remove(&cid);
             self.child_prompts.remove(&cid);
-            self.child_launchers.remove(&cid);
-            self.paused_children.remove(&cid);
+            self.child_launchers.sessions.remove(&cid);
             self.child_retired_turn.remove(&cid);
         }
         self.retired_root_to_thread.retain(|_, (owner, _)| owner != thread_id);

@@ -145,6 +145,27 @@ fn a_helper_that_lost_the_network_stays_failed_when_its_parent_waits_for_it_or_c
 }
 
 #[test]
+fn goal_shutdown_codex_follows_the_turn_that_gave_a_helper_new_work() {
+    for delay in [false, true] {
+        let mut steps = vec!["helper starts, helper ends, parent ends"];
+        if delay {
+            steps.extend(["parent follows, parent ends", "helper continues, parent ends"]);
+        } else {
+            steps.push("parent follows, helper continues, parent ends");
+        }
+        let (_dir, _lever, mut peer, thread) = helped(&steps);
+        let rec = resume(&mut peer, &thread);
+        assert_eq!(rec["turns"][0]["subagents"][0]["state"], "done", "{rec}");
+        assert_eq!(rec["turns"][1]["subagents"][0]["state"], "working", "{rec}");
+        assert!(rec["turns"][2]["subagents"][0].is_null(), "{rec}");
+        let (_, turn) = send(&mut peer, Some(&thread), "network: helper ends, parent ends");
+        turn_events(&mut peer, &thread, turn);
+        let rec = resume(&mut peer, &thread);
+        assert_eq!(rec["turns"][1]["subagents"][0]["state"], "done", "{rec}");
+    }
+}
+
+#[test]
 fn a_failed_helper_that_gets_more_to_do_works_again_until_it_ends() {
     let (_dir, _lever, mut peer, thread) = helped(&["helper starts, parent ends, helper offline, helper offline"]);
     assert_eq!(helper_ends(&mut peer, &thread)["state"], "failed");

@@ -1194,6 +1194,10 @@ pub trait Harness {
     fn unfollowed_subagent(&self, _session: &str) -> bool {
         false
     }
+    /// The Lever turn known to have launched this run, even if its parent has since taken on new work.
+    fn launch_turn_of(&self, _session: &str) -> Option<u64> {
+        None
+    }
     /// Parent subagent session ID that launched `child_session_id`, if nested.
     fn launcher_of(&self, child_session_id: &str) -> Option<&str>;
     /// Original turn of a subagent reported after its prompt or root session retired.

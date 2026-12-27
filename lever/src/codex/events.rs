@@ -599,13 +599,26 @@ impl Codex {
             && p.session.as_deref() != Some(sid)
             && let Some(id) = params["turn"]["id"].as_str()
         {
-            let turn = super::HelperTurn::new(id, p.turn);
-            if child {
-                p.child_turns.insert(sid.into(), turn);
+            if let Some(helper) = p.children.get_mut(sid) {
+                let mut from_launcher = false;
+                if let Some(input) = helper.input.as_mut().filter(|input| !input.consumed) {
+                    helper.parent.clone_from(&input.sender);
+                    helper.turn = Some(input.turn);
+                    input.consumed = true;
+                    from_launcher = true;
+                }
+                p.child_turns.insert(sid.into(), HelperTurn::new(id, helper.turn));
                 p.ended_helpers.remove(sid);
-                p.child(sid, "", None, Some("working"), None);
+                p.events.push(Event::SubagentUpdated {
+                    thread_id: p.thread.clone(),
+                    harness_subagent_id: sid.into(),
+                    title: None,
+                    state: Some("working".into()),
+                    error: None,
+                    from_launcher,
+                });
             } else {
-                p.unclaimed_turns.insert(sid.into(), turn);
+                p.unclaimed_turns.insert(sid.into(), HelperTurn::new(id, p.turn));
             }
             return;
         }
@@ -867,6 +880,46 @@ impl Protocol {
         });
     }
 
+    fn sender_turn(&self, sid: &str) -> Option<u64> {
+        if self.session.as_deref() == Some(sid) {
+            self.turn
+        } else {
+            self.children.get(sid)?.turn
+        }
+    }
+
+    fn helper_input(&mut self, sender: &str, receiver: &str, call: &str, item: &Value) {
+        if sender == receiver
+            || item["senderThreadId"].as_str() != Some(sender)
+            || !matches!(
+                item["tool"].as_str(),
+                Some("sendInput" | "resumeAgent" | "followupTask")
+            )
+        {
+            return;
+        }
+        let Some(turn) = self.sender_turn(sender) else { return };
+        let Some(helper) = self.children.get_mut(receiver) else {
+            return;
+        };
+        let same = helper
+            .input
+            .as_ref()
+            .is_some_and(|input| input.turn == turn && input.sender == sender && input.call == call);
+        if matches!(item["status"].as_str(), Some("failed" | "interrupted")) {
+            if same {
+                helper.input = None;
+            }
+        } else if !same && matches!(item["status"].as_str(), Some("inProgress" | "completed")) {
+            helper.input = Some(HelperInput {
+                sender: sender.into(),
+                turn,
+                call: call.into(),
+                consumed: !self.ended_helpers.contains(receiver),
+            });
+        }
+    }
+
     fn helper_state(&self, sid: &str, status: Option<&str>) -> Option<&'static str> {
         if self.ended_helpers.contains(sid) {
             return None;
@@ -889,6 +942,8 @@ impl Protocol {
                 sid.into(),
                 HelperSession {
                     parent: parent.to_owned(),
+                    turn: self.sender_turn(parent),
+                    input: None,
                     answer_end: AnswerEnd::default(),
                 },
             );
@@ -972,6 +1027,7 @@ impl Protocol {
                     .flatten()
                     .filter_map(Value::as_str)
                 {
+                    self.helper_input(sid, receiver, id, item);
                     let state = self.helper_state(receiver, item["agentsStates"][receiver]["status"].as_str());
                     self.child(receiver, sid, None, state, None);
                 }
