@@ -171,7 +171,7 @@ fn an_edit_names_exactly_the_settings_that_differ() {
             None => single.push(serde_json::json!({ group: value })),
         }
     }
-    assert_eq!(single.len(), 14);
+    assert_eq!(single.len(), 15);
     for from in [saved, wanted] {
         assert!(PreferenceEdits::between(&from, &from).is_empty());
     }
