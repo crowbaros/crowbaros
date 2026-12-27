@@ -1219,6 +1219,7 @@ impl Service {
     pub(in super::super) fn cancel_checks(&mut self, thread: Option<&str>, turn: Option<u64>) {
         self.cancel_preparing(thread, turn);
         if turn.is_none() {
+            self.cancel_linked_checks(thread);
             self.cancel_recoveries(thread, None);
         }
         let mut replies = Vec::new();

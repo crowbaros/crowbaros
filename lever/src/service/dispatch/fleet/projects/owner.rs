@@ -17,6 +17,8 @@ const CHANGED: &str = "The folder, harness or permissions changed. Check the des
 const PRIVATE: &str = "This item is private or too large. Open it on the owning machine.";
 const GONE: &str = "This thread is no longer available in the shared folder.";
 const IMAGES: &str = "Image generation is unavailable in this folder. Check capabilities on the owning machine.";
+const STOPPED: &str = "The owning machine stopped this message before it was sent.";
+const WAITING: &str = "Answer the open request on the owning machine before replying.";
 
 pub(super) struct Pending {
     message: LinkedMessage,
@@ -41,6 +43,16 @@ fn refusal(reason: &str) -> wire::RequestOutcome {
     wire::error_outcome(ErrorCode::Refused, reason)
 }
 
+fn unsupported_message(text: &str) -> Option<&'static str> {
+    if !crate::mcp::safe_launch_message(text) {
+        Some("Remove control and text direction characters from the message before sending.")
+    } else if crate::excerpts::is_harness_slash_command(text) {
+        Some("Use slash commands on the owning machine. Send a plain message here.")
+    } else {
+        None
+    }
+}
+
 fn reason(frame: &wire::ReplyFrame) -> &'static str {
     match frame.refusal_code() {
         Some(
@@ -63,6 +75,7 @@ fn reason(frame: &wire::ReplyFrame) -> &'static str {
             "The owning machine could not confirm this message. Check its receipt before retrying."
         }
         Some(ErrorCode::NoThread) => GONE,
+        Some(ErrorCode::Working) => "The owning machine is still working. Wait for it to finish, then try again.",
         _ => CHANGED,
     }
 }
@@ -225,6 +238,12 @@ impl Service {
                     Ok(Some(receipt)) => receipt,
                     Err(_) => unavailable("Could not match the key to this message. Check the original receipt."),
                     Ok(None) => {
+                        if let ProjectVisit::Launch { text, .. } | ProjectVisit::Reply { text, .. } = operation.as_ref()
+                            && let Some(reason) = unsupported_message(text)
+                        {
+                            self.finish_visit(reply, place, unavailable(reason));
+                            return;
+                        }
                         let stage = match *operation {
                             ProjectVisit::Resolve { key } => {
                                 self.finish_visit(reply, place, ProjectReport::Unknown { key });
@@ -311,8 +330,6 @@ impl Service {
             || self.project_start_here(defaults) != *expected
             || !self.project_settings_current(message.revision)
             || self.refuse_if_settings_error(false).is_some()
-            || !crate::mcp::safe_launch_message(&text)
-            || text.trim_start().starts_with('/')
         {
             return refusal(CHANGED);
         }
@@ -324,6 +341,7 @@ impl Service {
                     folder: Some(folder.path),
                 }),
                 message: Some(text),
+                switches: Some(Default::default()),
                 ..Default::default()
             },
             None,
@@ -364,14 +382,19 @@ impl Service {
                 .checked_thread_folder(&target.thread, &target.place.folder, checked, None)
                 .is_err()
             || !self.session_matches_folders(&target.thread, checked)
-            || !self
-                .recorded()
-                .linked_thread(target, checked)
-                .is_some_and(|thread| thread.start == *expected && !thread.waiting)
-            || !crate::mcp::safe_launch_message(text)
-            || text.trim_start().starts_with('/')
         {
             return Some(refusal(CHANGED));
+        }
+        let Some(thread) = self
+            .recorded()
+            .linked_thread(target, checked)
+            .filter(|thread| thread.start == *expected)
+        else {
+            return Some(refusal(CHANGED));
+        };
+        if thread.waiting || self.has_root_ask(&target.thread) {
+            self.refuse_linked_call(peer, WAITING);
+            return Some(wire::RequestOutcome::default());
         }
         let mut request = match SendRequest::to_thread(&target.thread, text) {
             Ok(request) => request,
@@ -387,6 +410,37 @@ impl Service {
             from_surface: false,
         };
         Some(self.send_from_client(client, &request, None, None, log))
+    }
+
+    fn refuse_linked_call(&mut self, peer: u64, reason: &str) {
+        if let Some(pending) = self.peers.linked.pending.remove(&peer) {
+            self.finish_visit(pending.reply, pending.message.place, unavailable(reason));
+        }
+    }
+
+    pub(in crate::service) fn stop_linked_call(&mut self, peer: u64) {
+        self.forget_project_check(peer);
+        self.refuse_linked_call(peer, STOPPED);
+    }
+
+    pub(in crate::service) fn cancel_linked_checks(&mut self, thread: Option<&str>) {
+        let stopped: Vec<_> = self
+            .peers
+            .linked
+            .pending
+            .iter()
+            .filter_map(|(&peer, pending)| {
+                let applies = match &pending.stage {
+                    Stage::Reply { target, .. } => thread.is_none_or(|id| id == target.thread),
+                    Stage::Images { .. } => thread.is_none(),
+                    Stage::Launch => false,
+                };
+                applies.then_some(peer)
+            })
+            .collect();
+        for peer in stopped {
+            self.stop_linked_call(peer);
+        }
     }
 
     pub(in crate::service) fn finish_linked_project_calls(&mut self, effects: &mut wire::Effects) {

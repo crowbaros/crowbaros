@@ -792,6 +792,10 @@ impl Service {
         for (peer_id, launch) in cancelled {
             self.cancel_catalog_lookup(peer_id);
             self.cancel_launch_copy(peer_id);
+            if launch.linked.is_some() {
+                self.stop_linked_call(peer_id);
+                continue;
+            }
             let reason = if let Some(setup) = launch.setup {
                 setup.stop(self);
                 "The launch was stopped. The copy is kept. Check its contents before continuing."
