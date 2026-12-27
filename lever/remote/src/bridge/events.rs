@@ -179,6 +179,9 @@ impl Session<'_> {
         }
         let cursor = self.stream.cursor();
         for turn in missing {
+            if !self.threads.contains_key(id) {
+                break;
+            }
             self.refresh_older(id, turn)?;
         }
         Ok(cursor)
@@ -192,8 +195,13 @@ impl Session<'_> {
         if !self.threads.contains_key(id) {
             return Ok(());
         }
-        let Reply::Turns(page) = reply else {
-            return Err(super::disconnected());
+        let page = match reply {
+            Reply::Turns(page) => page,
+            Reply::Error {
+                code: lever::ErrorCode::NoThread,
+                ..
+            } => return self.threads(vec![], vec![id.to_owned()]),
+            _ => return Err(super::disconnected()),
         };
         let record = page
             .turns

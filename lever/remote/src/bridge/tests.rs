@@ -365,3 +365,37 @@ fn fragments_wait_for_one_refresh_but_a_finished_turn_is_immediate() {
         },
     );
 }
+
+#[test]
+fn a_thread_deleted_during_an_older_read_leaves_the_other_threads_connected() {
+    scripted(
+        |peer| {
+            assert!(matches!(request(peer), ClientRequest::Resume {thread,..} if thread == "a"));
+            send(
+                peer,
+                json!({"reply":"resumed","thread":"a","turns":[{"turn":66,"message":"End","state":"done"}],"more":true}),
+            );
+            assert!(matches!(request(peer), ClientRequest::ReadTurns {thread,before:2} if thread == "a"));
+            send(peer, json!({"reply":"error","code":"no-thread"}));
+            assert_eq!(request(peer), ClientRequest::Seen { thread: "b".into() });
+            send(peer, json!({"reply":"ok"}));
+        },
+        |session| {
+            let before = session.stream.cursor();
+            session.resume("a").unwrap();
+            let snapshot = session.stream.snapshot();
+            assert!(snapshot.threads.iter().all(|t| t.id != "a"));
+            assert!(snapshot.turns.iter().all(|t| t.thread != "a"));
+            let feed = session.stream.feed();
+            let (first, _) = feed.next(Some(&before)).unwrap();
+            let (last, json) = feed.next(Some(&first)).unwrap();
+            assert!(first.follows(&before) && last.follows(&first));
+            let frame: Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(frame["event"]["removed"], json!(["a"]));
+            assert_eq!(
+                session.dispatch(Request::Seen { thread: "b".into() }).unwrap(),
+                wire::Reply::Ok {}
+            );
+        },
+    );
+}
