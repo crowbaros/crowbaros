@@ -2149,6 +2149,16 @@ ACP today:
   own harnesses undisturbed. A harness that ends by itself (whether or not a
   Stop was waiting on it) ends every process in that thread's group the same
   way. The next message on that thread starts a fresh harness again.
+- **A change the harness does not answer is given up.** A change of Model,
+  mode, effort or switches holds its thread until the harness answers. It has
+  `--stop-timeout-ms` to do so, counted from the change when no turn works and
+  from the Stop when a stopped turn asked for it. A session on its way back
+  to its Model after a Stop has as long again. After that Lever stops the
+  thread's harness, since what its session is on is not known. A
+  waiting `set-model` or `set-mode` is refused with `harness-error`. The
+  thread keeps the Model, mode and switches its record shows, and its next
+  message starts a fresh harness on them. While a turn works on, a change it
+  waits for has no limit: the person can stop it.
 - **Lever reads at most 256 KiB from the harness each time it wakes**, so a
   harness that never stops writing holds back neither Lever's peers nor a stop
   signal. A harness that writes more than 16 MiB with no line end is stopped,

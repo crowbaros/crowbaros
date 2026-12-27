@@ -35,7 +35,7 @@ use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, HarnessInstanceConfig, InstanceState,
     ProjectStart, Reply as WireReply, starting_mode,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -87,6 +87,8 @@ pub(super) struct PendingSetModel {
     /// The change takes the session back to its thread's Model after a
     /// stopped change of Model.
     pub(super) reverting: bool,
+    /// When Lever began to hold the thread for the answer.
+    asked: Instant,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -427,6 +429,7 @@ impl CatalogState {
             requested_instance: false,
             revert_to: None,
             reverting: true,
+            asked: Instant::now(),
         });
     }
 
@@ -448,6 +451,7 @@ impl CatalogState {
             requested_instance: false,
             revert_to,
             reverting: false,
+            asked: Instant::now(),
         });
     }
 
@@ -641,23 +645,31 @@ impl CatalogState {
         self.pending_set_modes = remaining_set_modes;
     }
 
-    pub(super) fn min_mode_wait(&self, stop_timeout: Duration) -> Option<Duration> {
-        self.modes_in_flight
+    fn unanswered_changes(&self) -> impl Iterator<Item = (&str, Instant, &'static str)> {
+        let modes = self
+            .modes_in_flight
             .iter()
-            .map(|(_, asked)| stop_timeout.saturating_sub(asked.elapsed()))
+            .map(|(thread, asked)| (thread.as_str(), *asked, "it did not answer a change of mode"));
+        let models = self
+            .pending_set_models
+            .iter()
+            .map(|p| (p.thread_id.as_str(), p.asked, "it did not answer a change of Model"));
+        modes.chain(models)
+    }
+
+    /// How long until a harness is overdue to answer a change of a thread's
+    /// Model, mode, effort or switches.
+    pub(super) fn min_change_wait(&self, stop_timeout: Duration) -> Option<Duration> {
+        self.unanswered_changes()
+            .map(|(_, asked, _)| stop_timeout.saturating_sub(asked.elapsed()))
             .min()
     }
 
-    pub(super) fn overdue_mode_threads(&self, stop_timeout: Duration) -> Vec<String> {
-        let mut threads: Vec<String> = self
-            .modes_in_flight
-            .iter()
-            .filter(|(_, asked)| asked.elapsed() >= stop_timeout)
-            .map(|(tid, _)| tid.clone())
-            .collect();
-        threads.sort();
-        threads.dedup();
-        threads
+    fn overdue_changes(&self, stop_timeout: Duration) -> BTreeMap<String, &'static str> {
+        self.unanswered_changes()
+            .filter(|(_, asked, _)| asked.elapsed() >= stop_timeout)
+            .map(|(thread, _, why)| (thread.to_string(), why))
+            .collect()
     }
 
     pub(super) fn has_pending_set_model(&self, thread_id: &str) -> bool {
@@ -1855,6 +1867,7 @@ impl Service {
                 requested_instance: requested_instance.is_some(),
                 revert_to: None,
                 reverting: false,
+                asked: Instant::now(),
             });
             return RequestOutcome {
                 reply: None,
@@ -2346,16 +2359,18 @@ impl Service {
         }
     }
 
-    /// Ends the harness of each thread that did not answer a change of mode
-    /// within the time a harness has to.
-    pub(super) fn kill_harnesses_overdue_to_change_mode(&mut self, log: &mut Log) -> Effects {
+    /// Ends the harness of each thread that did not answer a change of Model,
+    /// mode, effort or switches within the time a harness has to. The thread
+    /// is held until then, and what its session is on is not known.
+    pub(super) fn kill_harnesses_overdue_to_change(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        // Kill harnesses failing to answer a mode change within stop_timeout since the thread stays held and mode is unknown.
-        let overdue_mode_threads = self.catalog.overdue_mode_threads(self.stop_timeout);
-        for tid in overdue_mode_threads {
-            if self.thread_harness(&tid).is_some() {
-                let key = HarnessKey::Thread(tid);
-                effects.extend(self.kill_harness_slot(&key, "it did not answer a change of mode", log));
+        for (thread, why) in self.catalog.overdue_changes(self.stop_timeout) {
+            if self.thread_harness(&thread).is_some() {
+                effects.extend(self.kill_harness_slot(&HarnessKey::Thread(thread), why, log));
+            } else {
+                self.catalog.mode_settled(&thread);
+                self.catalog
+                    .fail_pending_for_thread(&thread, "The harness was stopped.", &mut effects.replies);
             }
         }
         effects
