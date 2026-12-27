@@ -247,6 +247,14 @@ struct HeaderFork {
 
 const COPIES_WIDTH: f32 = style::CONTROL + 4.;
 
+pub(super) fn workspace_width(button: Option<&Stateful<Div>>, p: Palette) -> f32 {
+    if button.is_some() {
+        f32::from(p.grow(style::CONTROL)) + 4.
+    } else {
+        0.
+    }
+}
+
 pub(super) fn header_shows_actions(
     controller: &AgentRenderSnapshot,
     layout: Layout,
@@ -473,6 +481,7 @@ pub(super) fn bar_offers_new_thread(view: View, layout: Layout) -> bool {
 pub(super) struct HeaderContext {
     pub(super) beside: bool,
     pub(super) show_actions: bool,
+    pub(super) workspace: Option<Stateful<Div>>,
     pub(super) width: f32,
     pub(super) layout: Layout,
     pub(super) view: View,
@@ -794,7 +803,7 @@ impl AgentSurface {
             })
     }
 
-    fn workspace_button(
+    pub(super) fn workspace_button(
         &self,
         thread: &str,
         p: Palette,
@@ -854,6 +863,7 @@ impl AgentSurface {
         let HeaderContext {
             beside,
             show_actions,
+            workspace,
             width,
             layout,
             view,
@@ -872,10 +882,6 @@ impl AgentSurface {
         let titled = matches!(view, View::Thread | View::Form);
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
-        let workspace = state
-            .thread()
-            .filter(|_| view == View::Thread)
-            .and_then(|thread| self.workspace_button(thread, p, window, cx));
         let opening = state.loading()
             && state
                 .open_thread_summary()
@@ -886,11 +892,7 @@ impl AgentSurface {
         let root = state
             .thread()
             .filter(|_| view == View::Thread && state.thread_options_available() && state.thread_has_root_allowance());
-        let workspace_width = if workspace.is_some() {
-            f32::from(p.grow(style::CONTROL)) + 4.
-        } else {
-            0.
-        };
+        let workspace_width = workspace_width(workspace.as_ref(), p);
         let copies = show_actions && options.is_some() && can_manage_copies(controller);
         let copies_width = if copies { COPIES_WIDTH } else { 0. };
         let available = width - workspace_width - copies_width - if root.is_some() { 56. } else { 0. };

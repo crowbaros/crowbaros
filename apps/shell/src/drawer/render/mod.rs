@@ -508,11 +508,15 @@ impl Render for AgentSurface {
             style::layout_for(viewport_width)
         };
         let header_layout = if split { Layout::Split } else { layout };
+        let workspace = state
+            .thread()
+            .filter(|_| in_thread)
+            .and_then(|thread| self.workspace_button(thread, p, window, cx));
         let inline_actions = chrome::header_shows_actions(
             &controller,
             header_layout,
             view == View::Thread && (state.beside_parent().is_some() || subagent_beside),
-            thread_width,
+            thread_width - chrome::workspace_width(workspace.as_ref(), p),
         );
         if inline_actions && (controller.header_menu || header_keys.holds_keyboard(window)) {
             let keys = header_keys.clone();
@@ -1198,6 +1202,7 @@ impl Render for AgentSurface {
                 HeaderContext {
                     beside: parent.is_some(),
                     show_actions: inline_actions,
+                    workspace,
                     width: thread_width,
                     layout: header_layout,
                     view,
