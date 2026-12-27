@@ -44,6 +44,7 @@ fn assignment(task: TaskSummary) -> Result<ProjectVersion, &'static str> {
         copy: copy_folder,
         alternative: *copy.alternative.ok_or(UNAVAILABLE)?,
         assigned: task.state,
+        error: task.error,
         child: task.child,
         excerpt: task.excerpt,
         changes: task.changes,
@@ -88,7 +89,7 @@ fn owned_copy(
         return Err("This copy is in use. Finish or stop the work before choosing it.");
     }
     if !done {
-        return Err("Open this thread to check its work or ask for another revision.");
+        return Err("Only a finished, successful version can be chosen.");
     }
     Ok(copy)
 }

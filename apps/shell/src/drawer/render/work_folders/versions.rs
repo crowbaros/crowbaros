@@ -27,6 +27,7 @@ fn details(row: &ProjectVersion, picked: bool) -> Vec<String> {
     if let Some(branch) = &row.copy.copy_branch {
         lines.push(format!("Branch {}", style::middle_ellipsis(branch, 44)));
     }
+    lines.extend(row.error.clone());
     lines.extend(row.excerpt.clone());
     if let Some(changes) = row.earlier_changes() {
         lines.extend(changes.changed());

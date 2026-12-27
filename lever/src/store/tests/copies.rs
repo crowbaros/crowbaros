@@ -165,6 +165,51 @@ impl Copies {
 }
 
 #[test]
+fn no_alternative_begins_if_one_copy_has_a_different_basis_or_shares_a_folder() {
+    let copies = Copies::new("compare-bases");
+    let mut request = copies.tree.request("top", 3, &TaskReport::Group);
+    request.alternatives = true;
+    for member in &mut request.assignments {
+        member.access = Some(DelegateAccess::Parent);
+    }
+    let drafts = ["c-a", "c-b", "c-c"].map(|id| copies.made(id, "top"));
+    let version = |index: usize, draft: &ProjectCopy, basis: &str| {
+        let mut copy = taken(draft, "", 7);
+        copy.alternative = Some(Box::new(crowbar_protocol::lever::Alternative {
+            project: draft.project.clone(),
+            source_identity: draft.source.identity.clone(),
+            working_identity: draft.working.identity.clone(),
+            basis: basis.into(),
+            observed: 7,
+            source_revision: None,
+            start_revision: None,
+            decision: 0,
+            chosen: None,
+        }));
+        plan(&format!("child-{index}"), None, Some(copy))
+    };
+    for changed in 0..3 {
+        let plans = [0, 1, 2].map(|i| version(i, &drafts[i], if changed == i { "edited" } else { "original" }));
+        assert!(copies.begin(&request, &folder(), &plans).is_err());
+        let repeated = [0, 1, 2].map(|i| version(i, &drafts[if changed == i { (i + 1) % 3 } else { i }], "original"));
+        assert!(!request.matching_alternatives(&repeated));
+        assert!(copies.begin(&request, &folder(), &repeated).is_err());
+        assert_eq!(copies.count("tasks"), 0);
+        assert_eq!(copies.count("task_groups"), 0);
+        assert_eq!(copies.count("threads WHERE id LIKE 'child-%'"), 0);
+    }
+    let plans = [0, 1, 2].map(|i| version(i, &drafts[i], "original"));
+    let tasks = copies.begin(&request, &folder(), &plans).unwrap();
+    assert_eq!(tasks.len(), 3);
+    for (task, draft) in tasks.iter().zip(&drafts) {
+        let alternative = task.alternative().unwrap();
+        assert_eq!(alternative.basis, "original");
+        assert_eq!(alternative.working_identity, draft.working.identity);
+        assert!(alternative.chosen.is_none());
+    }
+}
+
+#[test]
 fn only_an_admitted_copy_can_use_a_hidden_source_and_it_still_needs_its_owner_and_folder() {
     let copies = Copies::new("admitted-copy");
     let store = &copies.tree.store;

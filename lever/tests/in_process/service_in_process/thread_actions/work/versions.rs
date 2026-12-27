@@ -89,6 +89,7 @@ fn three_alternatives_keep_their_own_edits_and_the_reviewed_choice_through_resta
     work.rows_until(|w| w.task_of(child(2)) == "failed");
     let first = inspect(&mut work, &group);
     assert_eq!(first["versions"][2]["assigned"], "failed", "{first}");
+    assert!(first["versions"][2]["error"].is_string(), "{first}");
     assert!(first["versions"][2]["blocked"].is_string(), "{first}");
     assert_eq!(by_person(&mut work.pair, &decision(&first, &[0, 2]))["reply"], "error");
     assert_eq!(inspect(&mut work, &group), first);
@@ -318,6 +319,7 @@ fn disconnecting_during_a_save_and_restarting_during_a_turn_keep_the_last_comple
     let interrupted = inspect(&mut work, &group);
     let versions = &interrupted["versions"];
     assert_eq!(versions[2]["assigned"], "interrupted", "{interrupted}");
+    assert!(versions[2]["error"].as_str().unwrap().contains("interrupted"));
     assert!(versions[2]["blocked"].is_string(), "{interrupted}");
     assert_eq!(
         by_person(&mut work.pair, &decision(&interrupted, &[2]))["reply"],

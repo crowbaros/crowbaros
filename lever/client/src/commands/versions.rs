@@ -20,6 +20,9 @@ fn show(row: &ProjectVersion) {
     if let Some(start) = &row.alternative.start_revision {
         println!("  Starting commit  {}", plain(start));
     }
+    if let Some(reason) = &row.error {
+        println!("  {}", plain(reason));
+    }
     if let Some(answer) = &row.excerpt {
         println!("  {}", plain(answer));
     }
