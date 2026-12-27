@@ -4392,9 +4392,12 @@ always helps. The last column says what else does.
 
 Parents in the same registered project share one limit, including children that
 give work from their own copies. A different project has its own places. A
-thread outside a project still has its parent and branch limits. Lowering the
-project limit leaves work in progress alone. A delegate waiting only for
-its own delegates frees its project place so they can start.
+thread outside a project still has its parent and branch limits. If the
+folder belongs to a project and Lever cannot tell which one to use, check
+the project in the parent before giving work. Lowering the project limit
+leaves work in progress alone. A delegate waiting only for its own delegates
+frees its project place so they can start. It needs a place again when it
+answers with their results.
 
 Lever checks the request and gets any required approval before it records
 work. A fresh assignment that fits its parent and branch can wait for a
@@ -4406,9 +4409,11 @@ that child right away.
 As places open, Lever considers ready tasks in the order it saved the groups,
 then in request order. An unmet prerequisite or a task that needs the person
 doesn't hold up the next eligible task. The order survives restart. Even an
-older saved order needs a place when it comes due. Lever checks the project,
-folder, parent, delegation rules, access, harness, Model and effort again. A
-copy is made at that point. If the approved work no longer fits, it ends
+older saved order needs a place when it comes due. A change of settings or
+parent access can end a waiting task even while the project is full. At
+launch Lever checks the project, folder, parent, delegation rules, access,
+harness, Model and effort again. A copy is made at that point. If the
+approved work no longer fits, it ends
 without sending a prompt and the next task can take the place.
 
 Use [tasks](#tasks) to read the reason. [Stop the waiting task](#withdraw-task)

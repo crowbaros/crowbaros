@@ -5763,6 +5763,57 @@ fn independent_task_timers_keep_their_position_as_the_digits_change() {
 }
 
 #[test]
+fn a_project_wait_explains_the_limit_and_has_a_separate_keyboard_stop() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    cx.update(crate::ui::bind_keys);
+    let mut waiting = json!({"access":"files-only","mode":"read-only+never","id":"queued","group":"check",
+        "purpose":"Write the summary","turn":1,"position":0,"state":"starting","instance":"work",
+        "model":"example","started":1,"project_limit":2});
+    model.update(&mut cx, |m, _| {
+        let page = json!({"reply":"resumed","thread":"parent",
+            "turns":[{"turn":1,"message":"Review","state":"done","tasks":[waiting]}]});
+        m.agent.handle_event(parse_agent_event(&page).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let reason = crowbar_protocol::lever::project_wait(2);
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Label
+            && node
+                .label()
+                .is_some_and(|label| label.starts_with("Write the summary") && label.contains(&reason))
+    }));
+    let shown = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |view, _| {
+            view.frame.borrow().controls.iter().any(|(name, _, _)| name == id)
+        })
+    };
+    assert!(!shown(win, "task:queued"));
+    assert!(shown(win, "withdraw-task:queued"));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    focus_button(win, "Stop “Write the summary” before it starts");
+    press_and_hold(win, "enter");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    waiting["state"] = json!("stopped");
+    waiting["ended"] = json!(2);
+    model.update(win, |m, _| {
+        let stopped = json!({"event":"task","thread":"parent","task":waiting});
+        m.agent.handle_event(parse_agent_event(&stopped).unwrap());
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(!shown(win, "withdraw-task:queued"));
+}
+
+#[test]
 fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_controls() {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Focusable, px, size};

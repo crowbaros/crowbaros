@@ -1733,7 +1733,7 @@ impl AgentSurface {
                         p,
                         cx,
                     )
-                    .aria_label(format!("Stop {} before it starts", task_title(task)));
+                    .aria_label(format!("Stop “{}” before it starts", task_title(task)));
                 div()
                     .w_full()
                     .flex()
