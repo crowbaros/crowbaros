@@ -499,6 +499,7 @@ fn a_child_can_give_work_but_reaches_no_other_thread_and_leaves_the_project_alon
         ("stop_thread", json!({"thread_id":working.parent})),
         ("update_project", json!({})),
         ("run_project_script", json!({"script":"test"})),
+        ("integrate_task", json!({"task":"another"})),
         ("make_project", json!({"name":"Elsewhere"})),
     ] {
         assert!(name == "make_project" || !names.contains(&name), "{name}");

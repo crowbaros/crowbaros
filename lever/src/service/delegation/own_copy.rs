@@ -142,12 +142,16 @@ fn guidance_on_copies(root_above: Option<&str>) -> String {
         )
     });
     format!(
-        " A task with copy worked in its own copy of the project. What it changed is in that copy and not in this folder, \
-          apart from files named by a full path. A check it ran proves only the copy.{names} \
+        " A task with copy worked in its own copy of the project. Check this folder before relying on those edits. \
+          A check it ran proves only the copy.{names} \
+          Leave alternatives to the person in Project copies. Bring over only what the request covers. \
+          For one ordinary assignment, use integrate_task if available. Compare, preview selected changes, \
+          then apply only with that preview and a recovery point. Keep intervening edits. \
+          If blocked or unsure, leave the files alone and ask the person to review them. \
+          Check the combined result separately with an authorized project action and its integration point. \
+          Tell the person what you brought over and what is still only in a copy. \
           When copy_branch is there, run {SHOW_CHANGES} in its copy_path to see what it changed. {NOT_SHOWN} \
-          Without copy_branch compare the two folders. Never delete a file here only because a copy lacks it. \
-          Bring over only what the request covers. Read each file here first and keep what changed here since. \
-          Then run the checks again in this folder. Tell the person what you brought over and what is still only in a copy."
+          Never delete a file here only because a copy lacks it."
     )
 }
 

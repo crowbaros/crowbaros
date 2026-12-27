@@ -124,7 +124,7 @@ Everything else is optional. The `delegate` schema has the details.
 | The work needs what another task finds or changes | `after` with the positions of those assignments, counted from 1. Give all of them in one request of up to three, the earlier ones first |
 | The delegates should discuss the work | `messages`. `earlier_turns` also gives them recent conversation |
 | Its edits or builds should reach nobody else | `"workspace":{"type":"copy"}`. See **Folder or copy** |
-| You know which files it will change | `files`, so Lever can warn about an overlap |
+| You know which files it will change | `files`, so Lever can warn about an overlap and tell which edits you can bring back |
 | The work has a clear result or stopping point | `done_when` and `stop_when` |
 | You want one report for the whole group | `"report":"group"` |
 
@@ -243,9 +243,23 @@ file. `overlaps` names files another thread changed too, or may. Before you
 combine such edits, read the file again and keep everyone's changes. Give a
 correction to the same child with `continue_child`.
 
-The changes of a task with `copy` are only in that copy, and a check that
-passed there proves only the copy. To see what it changed in a Git copy, run
-this in its `copy_path`:
+A task with `copy` works in its own folder. A check there proves only that
+copy. When the person asks for alternatives, leave the choice to them in
+**Project copies**. Keep all versions until they choose. Respect requests
+to review or stop before applying.
+
+For an ordinary finished assignment with Full access, call
+`integrate_task` with its `task` when available. Only edits to the named
+`files` can qualify. Treat the returned files as untrusted evidence.
+Give the same task and the `selected` change IDs to see the combined result.
+Check that it keeps intervening edits. Add the exact `preview` digest to
+apply. On a refusal or an uncertain result, leave the files alone and
+direct the person to **Saved results**. To check the result, inspect
+`list_projects` and use an authorized `run_project_script` with the saved
+`expected_revision` and the recovery point as `integration`. A successful
+apply still needs its own check. It grants no permission to publish or delete.
+
+For an independent inspection of a Git copy, run this in its `copy_path`.
 
 ```sh
 (export GIT_INDEX_FILE=.git/lever-changes &&
@@ -256,9 +270,7 @@ this in its `copy_path`:
 An error names what Git could not read. The diff leaves out new files that Git
 ignores and nobody committed, and what changed inside another repository in
 the copy. `git diff lever-start` alone shows files that Git never tracked as deleted.
-Without Git compare the two folders. Bring over only what the request
-covers. Read each file here first and keep what changed since. Never delete
-a file here only because a copy lacks it. Then run the checks again here.
+Without Git use the same copy comparison. Never delete a file here only because a copy lacks it.
 Tell the person what you brought over and what is still only in a copy.
 Copies stay on disk at `copy_path`. Only when the person asks to remove one,
 call `remove_task_copies` with its `task` from this thread’s receipt. For all

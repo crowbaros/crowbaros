@@ -749,6 +749,26 @@ fn keyboard_copy_choices_do_not_apply_until_confirmed_and_recovery_uses_its_own_
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     open(win);
     choose(win, "Apply selection");
+    let (cancelled, submitting) = next();
+    assert!(matches!(submitting, Action::Apply { .. }));
+    assert!(has(win, Role::Button, "Stop"));
+    win.simulate_keystrokes("escape");
+    assert!(
+        commands
+            .try_iter()
+            .any(|command| matches!(command, AgentCommand::CancelIntegration(key) if key == cancelled))
+    );
+    assert!(has(
+        win,
+        Role::Alert,
+        "Stop requested. Review saved results to see which files changed."
+    ));
+    hear(&view, win, reply(cancelled, preview.clone()));
+    assert!(!has(win, Role::Button, "Apply selection"));
+    assert!(has(win, Role::Button, "Saved results"));
+    win.simulate_keystrokes("escape");
+    open(win);
+    choose(win, "Apply selection");
     let (key, action) = next();
     assert_eq!(
         action,

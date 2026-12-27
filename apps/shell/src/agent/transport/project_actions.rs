@@ -493,6 +493,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn stopping_a_pending_apply_disconnects_that_request_and_leaves_the_outcome_for_review() {
+        use crowbar_protocol::lever::{IntegrateCopies, IntegrationAction};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let projects = ProjectActions::new(&path);
+        let control = Arc::new(IntegrationControl::default());
+        let apply = IntegrateCopies {
+            project: "book".into(),
+            action: IntegrationAction::Apply {
+                copies: vec!["c-first".into()],
+                selected: vec!["a".repeat(24)],
+                preview: "b".repeat(64),
+            },
+        };
+        let waiting = std::thread::spawn({
+            let (control, apply) = (control.clone(), apply.clone());
+            move || projects.integrate(apply, &control)
+        });
+        let mut peer = connect(&listener);
+        let ClientRequest::IntegrateCopies(seen) = request(&mut peer) else {
+            panic!()
+        };
+        assert_eq!(seen, apply);
+        control.stop();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert!(
+            waiting
+                .join()
+                .unwrap()
+                .is_err_and(|reason| reason.contains("Review saved results"))
+        );
+    }
+
+    #[test]
     fn global_stop_prevents_a_launch_write_even_after_the_worker_clears_the_handshake() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("lever");

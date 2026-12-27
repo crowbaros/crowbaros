@@ -1314,8 +1314,6 @@ impl AgentSurface {
         ))
     }
 
-    /// Which of the header menu's items can be taken now: Fork, Act as root
-    /// and Make a project.
     fn header_menu_takes(&self, controller: &AgentRenderSnapshot) -> [bool; 4] {
         let state = &controller.state;
         [

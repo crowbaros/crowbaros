@@ -416,14 +416,15 @@ impl Service {
     fn kept_from(&self, tool: &str, thread: &str) -> Option<Cow<'static, str>> {
         let ordinary = matches!(self.recorded().read_only_thread(thread), Ok(None));
         if mcp::reaches_past_the_child(tool) {
-            let refused =
-                self.began_as_delegate(thread) || tool == mcp::TOOL_LAUNCH_THREAD && !self.may_have_delegates(thread);
+            let refused = self.began_as_delegate(thread)
+                || matches!(tool, mcp::TOOL_LAUNCH_THREAD | mcp::TOOL_INTEGRATE_TASK)
+                    && !self.may_have_delegates(thread);
             return (ordinary && refused).then(|| self.cannot_reach(thread).into());
         }
         let refused = match tool {
             _ if mcp::DISCUSSION_TOOLS.contains(&tool) => ordinary && !self.may_discuss(thread),
             mcp::TOOL_DELEGATE | mcp::TOOL_DELEGATE_TARGETS => !self.may_delegate(thread),
-            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_INTEGRATE_TASK | mcp::TOOL_REMOVE_TASK_COPIES => {
+            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_REMOVE_TASK_COPIES => {
                 !self.may_have_delegates(thread)
             }
             _ => false,
@@ -455,11 +456,16 @@ impl Service {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if self.offers_main_tools(thread) {
-            tools.extend(self.task_tools(thread));
+            let child = self.began_as_delegate(thread);
+            tools.extend(
+                self.task_tools(thread)
+                    .into_iter()
+                    .filter(|tool| !child || tool["name"] != mcp::TOOL_INTEGRATE_TASK),
+            );
             if self.may_discuss(thread) {
                 tools.extend(mcp::discussion_tool_definitions());
             }
-            if !self.began_as_delegate(thread) {
+            if !child {
                 if self.may_have_delegates(thread) {
                     tools.push(mcp::launch_tool_definition());
                 }

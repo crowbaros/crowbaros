@@ -284,7 +284,11 @@ pub(crate) fn reaches_past_the_child(tool: &str) -> bool {
     THREAD_ACTIONS.contains(&tool)
         || matches!(
             tool,
-            TOOL_LAUNCH_THREAD | TOOL_UPDATE_PROJECT | TOOL_RUN_PROJECT_SCRIPT | TOOL_MAKE_PROJECT
+            TOOL_LAUNCH_THREAD
+                | TOOL_UPDATE_PROJECT
+                | TOOL_RUN_PROJECT_SCRIPT
+                | TOOL_MAKE_PROJECT
+                | TOOL_INTEGRATE_TASK
         )
 }
 
@@ -424,7 +428,7 @@ fn delegate_workspace_schema() -> Value {
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"With continue_child, leave this out to keep the files or give copy with only a full commit ID in start.revision to update them. For a new child, root is this folder. copy is its own copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Only a delegate that can change files gets one. Use it for reviewers that build or test, for competing versions and for edits that may meet. Its changes stay there until you bring them over, and without build output the first build takes longer. Left out, it is this folder unless the project starts work in copies or its files are also expected to be changed by another thread. A change and the task after it that checks it then share this folder. If only the check asks for a copy, the change stays here and is in that copy. With after, a copy is made when the task starts and lacks what earlier tasks changed in copies of their own.",
+        "description":"With continue_child, leave this out to keep the files or give copy with only a full commit ID in start.revision to update them. For a new child, root is this folder. copy is its own copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Only a delegate that can change files gets one. Use it for reviewers that build or test, for competing versions and for edits that may meet. Leave alternatives for the person to choose in Project copies. Without build output the first build takes longer. Left out, it is this folder unless the project starts work in copies or its files are also expected to be changed by another thread. A change and the task after it that checks it then share this folder. If only the check asks for a copy, the change stays here and is in that copy. With after, a copy is made when the task starts and lacks what earlier tasks changed in copies of their own.",
         "properties":{
             "type":{"type":"string","enum":["root","copy"]},
             "start":start,
@@ -779,7 +783,7 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
                             "continue_child":{"type":"string","minLength":1,"maxLength":128,"description":"Send a correction or the next step to an idle child of this thread by its thread ID. It keeps its conversation and its access. Match its instance, Model and effort. To update its clean Git copy, also give workspace with type copy and only start.revision, a full commit ID. It keeps ignored output and the original comparison base. Otherwise omit workspace. Start fresh for an independent opinion."},
                             "workspace":delegate_workspace_schema(),
                             "context":{"type":"string","minLength":1,"description":"Text you choose to go with the brief. The delegate sees nothing else of this thread."},
-                            "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Files or folders you expect this delegate to change, relative to this folder. Lever warns when another thread may change them too. They restrict nothing."},
+                            "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Files or folders you expect this delegate to change, relative to this folder. Lever warns about overlapping work. These paths bound the changes you can bring back automatically. They leave the delegate’s access unchanged."},
                             "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
                                 "description":"Observable result for this assignment, up to 4096 UTF-8 bytes. The parent request can remain open when the child finishes."},
                             "stop_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,

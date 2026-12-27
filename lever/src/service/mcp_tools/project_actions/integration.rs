@@ -8,7 +8,8 @@ use crate::service::requests::task_scope;
 use crate::service::thread_access::acts_freely;
 use crate::service::unix_now;
 use crowbar_protocol::lever::{
-    INTEGRATION_STALE, IntegrateCopies, IntegrationAction, IntegrationResult, ReviewCopies, RunProjectScript,
+    INTEGRATION_STALE, IntegrateCopies, IntegrationAction, IntegrationResult, IntegrationState, ReviewCopies,
+    RunProjectScript,
 };
 use serde::Deserialize;
 use std::io::{Read, Write};
@@ -187,7 +188,12 @@ impl Running {
             Ok(result) => result,
         };
         if (bridge || !matches!(result, IntegrationResult::Receipt(_))) && !self.current(service) {
-            return respond(refused(INTEGRATION_STALE), bridge);
+            let reason = if matches!(result, IntegrationResult::Receipt(_)) {
+                BUSY
+            } else {
+                INTEGRATION_STALE
+            };
+            return respond(refused(reason), bridge);
         }
         let reply = if let Some((thread, _)) = self.pending.caller.thread() {
             let Ok(value) = serde_json::to_value(&result) else {
@@ -197,7 +203,9 @@ impl Running {
             if text.len() > 64 * 1024 || !task_scope(service.secret_files(), thread, &value) {
                 return respond(refused(PERSON), true);
             }
-            mcp_result(true, text, None)
+            let interrupted =
+                matches!(&result, IntegrationResult::Receipt(saved) if saved.state == IntegrationState::Interrupted);
+            mcp_result(!interrupted, text, None)
         } else {
             WireReply::CopyIntegration(Box::new(result)).into()
         };

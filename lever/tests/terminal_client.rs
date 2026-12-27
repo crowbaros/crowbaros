@@ -6532,44 +6532,78 @@ fn terminal_client_cancels_in_flight_image_generation_and_handles_async_locked_p
 #[test]
 fn terminal_selection_review_and_recovery_work_without_a_display_or_a_goal() {
     let mut fixture = GivesCopies::new();
-    let made = fixture.ask(json!({"op":"create-project-copy","project":fixture.project,"key":"personal"}));
-    assert_eq!(made["reply"], "project-copy", "{made}");
-    let copy = made["copy"]["id"].as_str().unwrap();
-    let path = Path::new(made["copy"]["working"]["path"].as_str().unwrap());
+    fs::write(fixture.book.join("map.png"), b"\0old").unwrap();
+    let [personal, other] = ["personal", "other"].map(|key| {
+        let launched = fixture.run(&["launch", "Book", "--copy", "current", "--key", key, "Work on a chapter"]);
+        assert_eq!(launched.status, 0, "{launched:?}");
+        let listed = fixture.ask(json!({"op":"list"}));
+        listed["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| launched.out.contains(row["thread"].as_str().unwrap()))
+            .unwrap_or_else(|| panic!("{listed}"))
+            .clone()
+    });
+    wait_for("the two independent threads to finish", || {
+        !fixture.run(&["--list"]).out.contains("(working)")
+    });
+    let copy = personal["copy_id"].as_str().unwrap();
+    let second = other["copy_id"].as_str().unwrap();
+    assert_ne!(copy, second);
+    let path = Path::new(personal["cwd"].as_str().unwrap());
+    let alternative = Path::new(other["cwd"].as_str().unwrap());
     fs::write(path.join("text"), "proposal").unwrap();
-    let compare = fixture.run(&["integrate", "Book", copy]);
+    fs::write(path.join("map.png"), b"\0left").unwrap();
+    fs::write(alternative.join("text"), "alternative").unwrap();
+    fs::write(alternative.join("map.png"), b"\0right").unwrap();
+    let compare = fixture.run(&["integrate", "Book", copy, second]);
     assert_eq!(compare.status, 0, "{compare:?}");
-    let change = compare
-        .out
-        .lines()
-        .find(|line| line.contains("Edit text"))
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap();
-    let preview = fixture.run(&["integrate", "Book", copy, "--keep", change]);
+    let choose = |id: &str, change: &str| {
+        compare
+            .out
+            .lines()
+            .find(|line| line.contains(id) && line.contains(change))
+            .unwrap_or_else(|| panic!("{compare:?}"))
+            .split_whitespace()
+            .next()
+            .unwrap()
+    };
+    let change = choose(copy, "Edit text");
+    let image = choose(second, "Edit map.png");
+    let mut line = vec!["integrate", "Book", copy, second, "--keep", change, "--keep", image];
+    let preview = fixture.run(&line);
     assert_eq!(preview.status, 0, "{preview:?}");
     assert!(preview.out.contains("-current"), "{preview:?}");
     assert!(preview.out.contains("+proposal"));
     let digest = preview.out.split("--apply ").nth(1).unwrap().trim();
     assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"current");
-    let applied = fixture.run(&["integrate", "Book", copy, "--keep", change, "--apply", digest]);
+    line.extend(["--apply", digest]);
+    let applied = fixture.run(&line);
     assert_eq!(applied.status, 0, "{applied:?}");
     assert!(applied.out.contains("Applied · no project check"));
     let point = applied.out.split_whitespace().last().unwrap();
     assert!(point.starts_with("i-"));
     let history = fixture.run(&["integrations", "Book"]);
     assert!(history.out.contains(point));
-    assert!(history.out.contains(copy));
+    for row in [&personal, &other] {
+        assert!(history.out.contains(row["copy_id"].as_str().unwrap()));
+        assert!(history.out.contains(row["thread"].as_str().unwrap()));
+    }
     let review = fixture.run(&["integration", "Book", point]);
     assert_eq!(review.status, 0, "{review:?}");
     assert!(review.out.contains("Recovery preview"));
     let restore = review.out.split("--recover ").nth(1).unwrap().trim();
     assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"proposal");
+    assert_eq!(fs::read(fixture.book.join("map.png")).unwrap(), b"\0right");
     let recovered = fixture.run(&["integration", "Book", point, "--recover", restore]);
     assert_eq!(recovered.status, 0, "{recovered:?}");
     assert!(recovered.out.contains("Recovered"));
     assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"current");
+    assert_eq!(fs::read(fixture.book.join("map.png")).unwrap(), b"\0old");
     assert_eq!(fs::read(path.join("text")).unwrap(), b"proposal");
+    assert_eq!(fs::read(path.join("map.png")).unwrap(), b"\0left");
+    assert_eq!(fs::read(alternative.join("text")).unwrap(), b"alternative");
+    assert_eq!(fs::read(alternative.join("map.png")).unwrap(), b"\0right");
     assert_ne!(fixture.run(&["integrate", "Book", copy, "--apply", digest]).status, 0);
 }
