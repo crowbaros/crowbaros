@@ -875,7 +875,7 @@ fn an_embedded_picture_cannot_keep_a_private_answer_in_an_escaped_or_real_path()
     let escaped: String = SAMPLE.bytes().map(|byte| format!("%{byte:02X}")).collect();
     s.handle.push_event(HarnessEvent::TextChunk {
         thread_id: s.thread.clone(),
-        text: format!("![One](file:///charts/{escaped}.png)\n![Two](alias.png)\n![Three](allowed.png)"),
+        text: format!("![One](file:///charts/{escaped}.png)\n![Two](alias.png)\n![Three](allowed.png)\n\n"),
     });
     s.finish();
     let db = rusqlite::Connection::open(s.dir.0.join("lever.db")).unwrap();
