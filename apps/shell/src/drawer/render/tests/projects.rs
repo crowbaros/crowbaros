@@ -1692,7 +1692,7 @@ fn expanded_rows_show_a_distinct_working_folder_and_keep_the_project_path_in_rea
             {"thread":"separate","title":"Cover","cwd":"/work/Books"}
         ]}),
     );
-    win.simulate_keystrokes("ctrl-l");
+    win.simulate_keystrokes("ctrl-l tab");
     for (key, expanded) in [("enter", true), ("space", false), ("space", true)] {
         super::press_and_hold(win, key);
         assert_eq!(has(win, Role::Button, "Inspect project Books, /work/Books"), expanded);
@@ -1825,7 +1825,15 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
         ] {
             assert!(has(win, Role::Label, &said), "{width}: {said}");
         }
-        super::focus_button(win, "Show every skill and tool");
+        win.simulate_keystrokes("tab");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes.iter().any(|(id, node)| *id == tree.focus
+                && node.role() == Role::Button
+                && node.label() == Some("Show every skill and tool")),
+            "{width}"
+        );
         win.simulate_keystrokes("space");
         for said in [
             "Skills from CrowbarOS: council, unavailable, not in the harness’s skills folder. Ask three reviewers. crowbaros, available. Use the OS",
@@ -2712,6 +2720,7 @@ fn using_the_list_cancels_a_project_request_still_on_its_way(cx: &mut TestAppCon
     bind(cx);
     for action in [
         "project-heading:one",
+        "project-disclosure:one",
         "thread-details:other",
         "down",
         "filter",
@@ -2762,13 +2771,21 @@ fn using_the_list_cancels_a_project_request_still_on_its_way(cx: &mut TestAppCon
         win.run_until_parked();
         let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
         deliver(&view, win, request_source("second"));
-        assert!(model.read_with(win, |m, _| m.agent.state().list_view()), "{action}");
         assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus, "{action}");
-        assert_eq!(
-            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
-            "Keep this draft",
-            "{action}"
-        );
+        model.read_with(win, |m, _| {
+            assert!(m.agent.pending_question().is_none(), "{action}");
+            if action == "project-heading:one" {
+                assert!(!m.agent.state().list_view());
+                assert_eq!(m.agent.state().draft_project().unwrap().id, "one");
+                assert!(m.agent.current_draft().is_empty());
+                let snapshot = m.agent.render_snapshot();
+                assert!(snapshot.conversation_draft);
+                assert!(snapshot.unsent_threads.iter().any(|d| d.text == "Keep this draft"));
+            } else {
+                assert!(m.agent.state().list_view(), "{action}");
+                assert_eq!(m.agent.current_draft(), "Keep this draft", "{action}");
+            }
+        });
     }
 }
 

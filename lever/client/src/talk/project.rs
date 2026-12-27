@@ -254,7 +254,11 @@ impl Destination {
             None => retry_key()?,
         };
         options.request_id = Some(key.clone());
-        eprintln!("To retry this message, use --key {}", plain(&key));
+        eprintln!(
+            "To retry this message, use project {} --key {} with the same options and message.",
+            plain(&self.id),
+            plain(&key)
+        );
         if let Some((folder, plan)) = &self.prepare {
             let Some(copy) = places::prepare(lever, folder, plan, key.clone())? else {
                 return Ok(self.refused());
@@ -297,7 +301,7 @@ impl Destination {
             eprintln!("Lever already accepted this message in {}.", plain(&id));
             *thread = Some(id.clone());
             let mut last = Ended::Done;
-            follow(lever, &id, Typing::Waits, activity, &mut last)?.unwrap_or(last)
+            follow(lever, &id, Some(&self.id), Typing::Waits, activity, &mut last)?.unwrap_or(last)
         } else {
             let outcome = after_delivery(lever, thread, reply, activity)?;
             if !matches!(outcome.selection, NextSelection::Clear) {

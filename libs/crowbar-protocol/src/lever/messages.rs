@@ -241,6 +241,8 @@ pub enum ClientRequest {
     },
     Resume {
         thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
     },
     SearchHistory(HistoryQuery),
     OpenHistory {

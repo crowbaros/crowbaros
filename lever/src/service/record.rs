@@ -416,9 +416,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn conversation_target(
         &self,
-        send: &crate::store::ConversationSend,
+        project: &str,
+        receipt: Option<(&str, &[u8; 32])>,
     ) -> Result<crate::store::ConversationTarget, ProjectError> {
-        self.store.conversation_target(send)
+        self.store.conversation_target(project, receipt)
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {

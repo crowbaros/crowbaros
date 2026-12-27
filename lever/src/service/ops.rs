@@ -1674,7 +1674,7 @@ impl Service {
             }
         } else {
             match &request {
-                ClientRequest::Resume { thread } => self.history_working_dir(thread),
+                ClientRequest::Resume { thread, .. } => self.history_working_dir(thread),
                 ClientRequest::SetProjectStart(change) => match self.project_start_folder(change) {
                     Ok(folder) => folder,
                     Err(outcome) => return outcome,
@@ -1747,7 +1747,7 @@ impl Service {
                     match &request {
                         DirectoryRequest::Send(request) => request.thread.as_deref(),
                         DirectoryRequest::Client(client_req) => match client_req.as_ref() {
-                            ClientRequest::Resume { thread } => Some(thread.as_str()),
+                            ClientRequest::Resume { thread, .. } => Some(thread.as_str()),
                             _ => None,
                         },
                     }
@@ -1893,7 +1893,7 @@ impl Service {
             Default::default()
         };
         match request {
-            ClientRequest::Resume { thread } => {
+            ClientRequest::Resume { thread, .. } => {
                 self.handle_resume(client.peer_id, &thread, folders.map(FolderFingerprint::checked), log)
             }
             ClientRequest::SetProjectStart(change) => self.set_project_start(change, folders),

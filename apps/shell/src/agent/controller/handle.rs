@@ -425,6 +425,12 @@ impl AgentController {
                     history.visit(id);
                 }
             }
+            history.conversation = self
+                .in_hand
+                .conversation
+                .as_ref()
+                .filter(|(id, _)| self.state.thread() == Some(id))
+                .map(|(_, project)| project.clone());
             history.selected = selection;
         }
     }
@@ -530,7 +536,10 @@ impl AgentController {
             self.acknowledge_message(from.as_deref(), thread, false);
         }
         effects.push(AgentEffect::SendLeverCommand(match self.state.thread() {
-            Some(open) => AgentCommand::RememberThread(ThreadSource::Conversation(open.to_owned())),
+            Some(open) => AgentCommand::RememberThread(ThreadSource::for_thread(
+                open.to_owned(),
+                self.in_hand.conversation_for(open),
+            )),
             None => AgentCommand::Select { thread: None },
         }));
         if self.state.configured() && !self.state.harness_started() {
@@ -577,13 +586,13 @@ impl AgentController {
                 .composer
                 .pending_owner()
                 .and_then(|owner| self.composer.conversation_project(owner))
-                .map(|project| (thread.clone(), project.to_owned()));
+                .map(str::to_owned);
             self.acknowledge_message(None, &thread, false);
             if active && self.project_form_open() && !self.project.picking_destination() {
-                self.show_thread(ThreadSource::Conversation(thread), false, &mut effects);
+                self.show_thread(ThreadSource::for_thread(thread, conversation), false, &mut effects);
                 self.reconcile_ui(&mut effects);
             } else if active {
-                self.apply_action(ThreadAction::Open(thread), &mut effects);
+                self.open_source(ThreadSource::for_thread(thread, conversation), None, &mut effects);
             } else if self.composer_visible()
                 && self.state.thread() == Some(&thread)
                 && self.asks.pending_question.is_none()
@@ -591,9 +600,6 @@ impl AgentController {
                 && text != &self.composer.current_draft
             {
                 self.composer.set_composer_text_only(text.clone(), &mut effects);
-            }
-            if let Some(guard) = conversation.filter(|(id, _)| self.state.thread() == Some(id)) {
-                self.in_hand.conversation = Some(guard);
             }
         } else if let Some(submitted) = self.composer.forget_submission(None) {
             self.composer.prune_unsent_if_empty(&submitted.owner);
@@ -1042,9 +1048,6 @@ impl AgentController {
         if missing_thread {
             self.state.enter_list_view();
         }
-        if listing || history || is_sent {
-            self.in_hand.remember_conversation(&self.state);
-        }
         if activity || listing || turn_ended || history || is_sent || turn_update {
             self.in_hand.update_activity(&self.state, &self.asks);
         }
@@ -1193,6 +1196,14 @@ impl AgentController {
                 self.slash_menu.forget_dismissal_unless_for(&next);
                 self.composer.current_draft.clone_from(&next);
                 effects.push(AgentEffect::SetComposerText(next));
+            }
+            if let Some(project) = self.in_hand.conversation_for(&new_key) {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::RememberThread(
+                    ThreadSource::Project {
+                        thread: new_key,
+                        project,
+                    },
+                )));
             }
             effects.push(AgentEffect::RefreshWindows);
             if self.drawer_up {
@@ -2235,6 +2246,7 @@ impl AgentController {
         self.in_hand.history.last.retain(|_, row| *row != ended);
         if self.in_hand.history.selected.as_ref() == Some(&ended) {
             self.in_hand.history.selected = None;
+            self.in_hand.history.conversation = None;
         }
         self.forget_quote_window(thread);
         self.composer.forget_quote(thread);

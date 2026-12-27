@@ -8064,6 +8064,12 @@ A stale link adds no subscription and returns a null `source`.
 
 #### `resume`
 
+For a project conversation include the project ID in `conversation` along
+with the thread ID. Lever checks that the project is visible, the thread
+is available and the binding still matches. It reads only the saved
+record and starts no harness. A stale binding returns `no-thread` without
+history. Reopen the project to see its current destination.
+
 Reads a thread's record, newest turns first, and subscribes this
 connection to future events for that thread. If a discovered session
 needs history, Lever asks its harness for the messages first. This can

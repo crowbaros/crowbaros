@@ -9,6 +9,12 @@ pub(crate) struct ConversationSend {
     pub(crate) digest: [u8; 32],
 }
 
+impl ConversationSend {
+    pub(crate) fn receipt(&self) -> Option<(&str, &[u8; 32])> {
+        self.key.as_deref().map(|key| (key, &self.digest))
+    }
+}
+
 pub(crate) enum ConversationTarget {
     Vacant,
     Bound(String),
@@ -16,7 +22,12 @@ pub(crate) enum ConversationTarget {
 }
 
 impl Store {
-    pub(crate) fn conversation_target(&self, send: &ConversationSend) -> Result<ConversationTarget, ProjectError> {
+    pub(crate) fn conversation_target(
+        &self,
+        project: &str,
+        receipt: Option<(&str, &[u8; 32])>,
+    ) -> Result<ConversationTarget, ProjectError> {
+        let (key, digest) = receipt.unzip();
         let (thread, archived, settled, matches, waiting) = self
             .conn
             .query_row(
@@ -29,7 +40,7 @@ impl Store {
              LEFT JOIN draft_sends d ON d.key=?2
              LEFT JOIN queued q ON q.id=d.queued AND q.thread_id=c.thread AND q.state='queued'
              WHERE p.id=?1 AND p.visibility='visible' AND p.archive_id IS NULL",
-                params![send.project, send.key, send.digest],
+                params![project, key, digest],
                 |row| {
                     Ok((
                         row.get::<_, Option<String>>(0)?,
@@ -63,7 +74,7 @@ impl Store {
         }
     }
 
-    pub(super) fn accept_conversation(
+    pub(in crate::store) fn accept_conversation(
         &self,
         send: &ConversationSend,
         thread: &str,
@@ -84,7 +95,8 @@ impl Store {
                 return Err("Check the project before starting its conversation.".into());
             }
         }
-        if !matches!(self.conversation_target(send), Ok(ConversationTarget::Bound(id)) if id == thread) {
+        if !matches!(self.conversation_target(&send.project, send.receipt()), Ok(ConversationTarget::Bound(id)) if id == thread)
+        {
             return Err("The project conversation changed. Open the project again.".into());
         }
         if let Some(key) = &send.key {

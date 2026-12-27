@@ -98,7 +98,7 @@ fn a_conversation_send_waits_for_storage_and_a_lost_reply_only_opens_the_recorde
     no_replay(&effects);
     assert!(has_command(
         &effects,
-        |c| matches!(c, AgentCommand::Select {thread: Some(id)} if id == "main")
+        |c| matches!(c, AgentCommand::SelectConversation {thread, project} if thread == "main" && project == "one")
     ));
     assert!(!ctrl.state().sending());
     assert_eq!(ctrl.state().thread(), Some("main"));

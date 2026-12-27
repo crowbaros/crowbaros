@@ -15,13 +15,14 @@ fn books() -> Lab {
     for folder in ["one/Book", "two/Book", "Notes"] {
         fs::create_dir_all(lab.directory.join("home").join(folder)).unwrap();
     }
+    let turn = json!({"steps":[{"kind":"text","text":"Read "},{"kind":"text","text":"{prompt}"}]});
     lab.start_lever(
         uid(),
         Some(&json!({
             "models":[{"id":"writer","name":"Writer","efforts":["high"]}],
             "default_model":"writer",
             "modes":true,
-            "turns":[{"steps":[{"kind":"text","text":"Read "},{"kind":"text","text":"{prompt}"}]}]
+            "turns":[turn,turn,turn]
         })),
     );
     lab
@@ -197,7 +198,8 @@ fn a_terminal_retry_after_a_lost_reply_follows_the_original_turn_until_it_finish
     let lost = Ran::of(client.wait_with_output().unwrap());
     assert_ne!(lost.status, 0, "{lost:?}");
     let key = request["draft_key"].as_str().unwrap();
-    assert!(lost.err.contains(&format!("--key {key}")), "{lost:?}");
+    let id = saved["project"].as_str().unwrap();
+    assert!(lost.err.contains(&format!("project {id} --key {key}")), "{lost:?}");
     let mut attached = Running::start(lab.agent(&["project", "Book", "--key", key, "Check the index"]));
     attached.wait_for_err("already accepted");
     attached.wait_for_out("> Check the index");

@@ -2215,7 +2215,10 @@ today from the deliveries that establish these guarantees.
   open it by project ID. The terminal resolves an exact name or ID and
   requires an ID for namesakes. Only the ordinary main thread that Lever
   marked in [`list`](../lever/README.md#list) and its updates can be the
-  conversation. Neither reading the project nor staging an app selection
+  conversation. A [resume](../lever/README.md#resume) from a project
+  carries both IDs, including after reconnect. Lever checks the binding
+  before reading the saved record and starts no harness for this read.
+  Neither reading the project nor staging an app selection
   creates a thread. **+**, **New thread**, independent launches, links,
   requests and search results keep their own destinations.
 - **The first accepted message binds the conversation.** Only the person

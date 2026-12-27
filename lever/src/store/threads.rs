@@ -1,6 +1,7 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
 mod branches;
+mod conversations;
 mod delegates;
 mod discussion;
 mod forks;
@@ -17,6 +18,7 @@ mod sides;
 pub(super) use branches::waiting_for_delegates;
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
+pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
 #[cfg(test)]
 pub(in crate::store) use order::ANY_WAITING;

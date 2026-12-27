@@ -976,7 +976,10 @@ pub(crate) fn recover(
     action: &RecoveryAction,
 ) -> Result<Ended> {
     if matches!(action, RecoveryAction::SendAgain { .. }) {
-        let reply = lever.request(&ClientRequest::Resume { thread: thread.into() })?;
+        let reply = lever.request(&ClientRequest::Resume {
+            thread: thread.into(),
+            conversation: None,
+        })?;
         if !matches!(&reply, Reply::Resumed(record) if record.thread == thread) {
             refused(&reply);
             return Ok(Ended::Failed);

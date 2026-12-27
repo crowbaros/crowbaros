@@ -828,7 +828,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 archived: value.get("archived").and_then(Value::as_bool).unwrap_or(false),
             }
         }
-        "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "resume" => ClientRequest::Resume {
+            thread: thread(value)?,
+            conversation: optional_filled(value, "conversation", "Expected the project ID for the conversation.")?,
+        },
         "search-history" => {
             let Ok(ClientRequest::SearchHistory(query)) = serde_json::from_value(value.clone()) else {
                 return refused("Enter text to find in saved messages.");
@@ -1997,7 +2000,10 @@ mod tests {
                 watch: false,
                 archived: false,
             },
-            ClientRequest::Resume { thread: thread() },
+            ClientRequest::Resume {
+                thread: thread(),
+                conversation: None,
+            },
             ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
                 request: 1,
                 text: "summer".into(),

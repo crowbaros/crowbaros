@@ -130,7 +130,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   To work elsewhere, use `launch` for an independent thread.
 
   Each message prints a retry key. If the reply is lost, repeat the same
-  command with `--key KEY` before the message. Lever returns the saved
+  command using the printed project ID and `--key KEY` before the message.
+  This keeps the destination clear even if the name changes. Lever returns the saved
   thread when it already accepted that message. Give a different message
   a fresh key. In the line editor, `/resend` tries the last refused message
   again. `/retry` is for a turn that started and went unanswered.

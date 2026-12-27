@@ -580,7 +580,14 @@ impl AgentController {
                     if !self.state.connected() {
                         return false;
                     }
-                    self.open_thread(row.thread.clone(), None, effects);
+                    self.open_source(
+                        ThreadSource::Project {
+                            thread: row.thread.clone(),
+                            project: id,
+                        },
+                        None,
+                        effects,
+                    );
                 } else {
                     let draft = self.composer.conversation_draft(project);
                     self.open_draft(draft, effects);
@@ -1852,10 +1859,16 @@ impl AgentController {
         self.composer.sticky_quote_target = None;
         self.composer.notices = Default::default();
         self.state.select_thread(Some(source.thread().to_owned()));
-        self.in_hand.remember_conversation(&self.state);
+        if let ThreadSource::Project { thread, project } = &source {
+            self.in_hand.conversation = Some((thread.clone(), project.clone()));
+        }
         self.in_hand.wait_until_opened();
         if self.state.configured() {
             let command = match source {
+                ThreadSource::Project { thread, project } if !resumed => {
+                    self.state.asked_to_open(&thread);
+                    AgentCommand::SelectConversation { thread, project }
+                }
                 ThreadSource::Conversation(thread) if !resumed => {
                     self.state.asked_to_open(&thread);
                     AgentCommand::Select { thread: Some(thread) }
@@ -2033,9 +2046,18 @@ impl AgentController {
         request: Option<crowbar_protocol::lever::RequestLink>,
         effects: &mut Vec<AgentEffect>,
     ) {
+        self.open_source(ThreadSource::Conversation(thread), request, effects);
+    }
+
+    pub(super) fn open_source(
+        &mut self,
+        source: ThreadSource,
+        request: Option<crowbar_protocol::lever::RequestLink>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         let previous = request.as_ref().map(|_| self.visit_origin());
         self.project.close();
-        self.show_thread(ThreadSource::Conversation(thread), request.is_some(), effects);
+        self.show_thread(source, request.is_some(), effects);
         self.in_hand.before_visit = previous.map(Visit::Activity);
         let focus = if request.is_some() {
             if self.menu().is_some() {

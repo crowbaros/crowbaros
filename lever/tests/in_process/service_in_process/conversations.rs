@@ -231,6 +231,10 @@ fn project_reads_renames_and_restore_keep_identity_and_never_start_work() {
     let restored = book.call(json!({"op":"restore-project","project":book.project,"archive":archive["archive"]}));
     assert_eq!(restored["reply"], "project-archived", "{restored}");
     assert!(restored["archive"].is_null());
+    let read = json!({"op":"resume","conversation":book.project,"thread":id});
+    let opened = book.call_as(TERMINAL, &read);
+    assert_eq!(opened["reply"], "resumed", "{opened}");
+    assert_eq!(opened["turns"][0]["message"], "Read the index");
     let rows = book.rows();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["thread"], id);
@@ -252,6 +256,10 @@ fn moving_a_conversation_leaves_both_projects_unbound_even_if_the_move_is_undone
         assert_eq!(moved["reply"], "project-saved", "{moved}");
         assert_ne!(book.rows()[0]["conversation"], true);
         for target in [&original, &destination] {
+            let read = json!({"op":"resume","conversation":target["project"],"thread":id});
+            let refused = book.call(read);
+            assert_eq!(refused["code"], "no-thread", "{refused}");
+            assert!(refused["turns"].is_null());
             let stale = json!({"op":"send","conversation":target["project"],"thread":id,"text":"Do not follow"});
             assert_eq!(book.call(stale)["reply"], "error");
         }

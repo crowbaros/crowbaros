@@ -27,6 +27,8 @@ pub(crate) struct DrawerHistory {
     pub(crate) places: VecDeque<(String, ReadingPlace)>,
     pub(crate) focused: Option<String>,
     pub(crate) selected: Option<Selection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) conversation: Option<String>,
     pub(crate) last: HashMap<String, Selection>,
     manual: Option<Vec<String>>,
     recent: Vec<String>,

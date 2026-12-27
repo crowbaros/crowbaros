@@ -187,7 +187,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             watch: false,
             archived: false,
         },
-        ClientRequest::Resume { thread: thread() },
+        ClientRequest::Resume {
+            thread: thread(),
+            conversation: None,
+        },
         ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
             request: 1,
             text: "summer".into(),

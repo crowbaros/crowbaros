@@ -1079,9 +1079,15 @@ fn show_switched_on(switches: &Switches) {
 
 /// Follows a thread that is already there, and shows it as it stands.
 /// Nothing when there is no such thread.
-fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -> Result<Option<Resumed>> {
+fn resume(
+    lever: &mut Connection,
+    thread: &str,
+    project: Option<&str>,
+    activity: &mut ThreadActivity,
+) -> Result<Option<Resumed>> {
     let reply = lever.request(&ClientRequest::Resume {
         thread: thread.to_string(),
+        conversation: project.map(str::to_owned),
     })?;
     if refused(&reply).is_some() {
         return Ok(None);
@@ -1299,6 +1305,7 @@ fn retry_in(
 ) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Resume {
         thread: thread.to_string(),
+        conversation: project.map(str::to_owned),
     })?;
     let Reply::Resumed(record) = reply else {
         refused(&reply);
@@ -1385,11 +1392,12 @@ pub(crate) fn repl(
 fn follow(
     lever: &mut Connection,
     thread: &str,
+    project: Option<&str>,
     typing: Typing,
     activity: &mut ThreadActivity,
     last: &mut Ended,
 ) -> Result<Option<Ended>> {
-    let Some(stood) = resume(lever, thread, activity)? else {
+    let Some(stood) = resume(lever, thread, project, activity)? else {
         *last = Ended::Failed;
         return Ok(None);
     };
@@ -1422,7 +1430,15 @@ fn lines(
     let mut last = Ended::Done;
     let mut activity = ThreadActivity::for_lines(prompted);
     if let Some(resumed) = resumed {
-        let Some(ended) = follow(lever, resumed, Typing::UntilItEnds, &mut activity, &mut last)? else {
+        let Some(ended) = follow(
+            lever,
+            resumed,
+            project.as_ref().map(project::Destination::id),
+            Typing::UntilItEnds,
+            &mut activity,
+            &mut last,
+        )?
+        else {
             return Ok(left(last));
         };
         last = ended;
@@ -2171,7 +2187,7 @@ mod tests {
                 r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"full-access","turns":[{"turn":1,"message":"check diff","answer":"done","state":"done","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high","access":"commands"}}]}"#.to_string(),
             ],
         );
-        let stood = resume(&mut lever, "t-1", &mut ThreadActivity::default())
+        let stood = resume(&mut lever, "t-1", None, &mut ThreadActivity::default())
             .unwrap()
             .unwrap();
         assert_eq!(stood.last, Ended::Done);
@@ -2187,7 +2203,7 @@ mod tests {
                 r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"claude-code","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"ask-first","model":"openai/gpt-5","pending_move":{"from_instance":"claude-code","from_harness_name":"Claude Code","from_model":"sonnet","to_instance":"opencode","to_harness_name":"OpenCode","to_model":"openai/gpt-5","mode_changed_to":"ask-first","pre_pending_mode":"accept-edits"},"moves":[{"turn":2,"from_instance":"opencode","from_harness_name":"OpenCode","from_model":"openai/gpt-5","to_instance":"claude-code","to_harness_name":"Claude Code","to_model":"sonnet"}],"turns":[{"turn":1,"message":"first","answer":"one","state":"done"},{"turn":2,"message":"second","answer":"two","state":"done"}]}"#.to_string(),
             ],
         );
-        let stood = resume(&mut lever, "t-1", &mut ThreadActivity::default())
+        let stood = resume(&mut lever, "t-1", None, &mut ThreadActivity::default())
             .unwrap()
             .unwrap();
         assert_eq!(stood.working, None);
@@ -2196,7 +2212,10 @@ mod tests {
         drop(lever);
         assert_eq!(
             handle.join().unwrap(),
-            vec![ClientRequest::Resume { thread: "t-1".into() }]
+            vec![ClientRequest::Resume {
+                thread: "t-1".into(),
+                conversation: None
+            }]
         );
     }
 }

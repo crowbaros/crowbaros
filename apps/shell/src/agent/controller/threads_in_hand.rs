@@ -486,15 +486,6 @@ impl ThreadsInHand {
             .map(|(_, project)| project.clone())
     }
 
-    pub(super) fn remember_conversation(&mut self, state: &AgentState) {
-        if let Some(id) = state.thread()
-            && let Some(row) = state.threads().iter().find(|row| row.thread == id && row.conversation)
-            && let Some(project) = &row.project
-        {
-            self.conversation = Some((id.to_owned(), project.clone()));
-        }
-    }
-
     pub(super) fn leave_thread(&mut self) {
         self.conversation = None;
         self.covered = false;

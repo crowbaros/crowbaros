@@ -7,8 +7,6 @@
 //! real SQLite.
 
 mod catalogs;
-mod conversations;
-pub(crate) use conversations::{ConversationSend, ConversationTarget};
 mod folders;
 mod records;
 mod root_asks;
@@ -19,8 +17,8 @@ mod turns;
 mod waits;
 
 pub(crate) use threads::{
-    Admission, AssignmentAnswer, BranchLimits, Full, NextStart, NoteFilter, PlacesTaken, PrerequisiteResult,
-    ResultRead, WaitingTask, left_out,
+    Admission, AssignmentAnswer, BranchLimits, ConversationSend, ConversationTarget, Full, NextStart, NoteFilter,
+    PlacesTaken, PrerequisiteResult, ResultRead, WaitingTask, left_out,
 };
 
 #[cfg(test)]

@@ -11,6 +11,23 @@ fn changed() -> RequestOutcome {
 }
 
 impl Service {
+    pub(in super::super) fn resume_conversation(&self, project: &str, thread: &str) -> RequestOutcome {
+        let record = self.recorded();
+        match record.conversation_target(project, None) {
+            Ok(ConversationTarget::Bound(id)) if id == thread && !record.being_deleted(thread) => {
+                self.resume_from_store(thread)
+            }
+            Err(error) if error.code() == ErrorCode::StorageError => {
+                super::super::wire::error_outcome_for_request(error.code(), error.message(), thread)
+            }
+            _ => super::super::wire::error_outcome_for_request(
+                ErrorCode::NoThread,
+                "The conversation is no longer available in this project. Open the project again.",
+                thread,
+            ),
+        }
+    }
+
     fn conversation_destination(
         &self,
         send: &ConversationSend,
@@ -19,7 +36,7 @@ impl Service {
     ) -> Result<Option<String>, RequestOutcome> {
         let record = self.recorded();
         let target = record
-            .conversation_target(send)
+            .conversation_target(&send.project, send.receipt())
             .map_err(|error| error_outcome(error.code(), error.message()))?;
         let (thread, accepted, waiting) = match target {
             ConversationTarget::Vacant if expected.is_none() => return Ok(None),

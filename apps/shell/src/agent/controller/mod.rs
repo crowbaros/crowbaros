@@ -125,6 +125,9 @@ impl AgentController {
     pub(crate) fn restore(drafts: DraftArchive, seed: u128) -> Self {
         let mut controller = Self::new(true);
         controller.in_hand.history.clone_from(&drafts.history);
+        if let (Some(Selection::Thread(id)), Some(project)) = (&drafts.history.selected, &drafts.history.conversation) {
+            controller.in_hand.conversation = Some((id.clone(), project.clone()));
+        }
         if let Some(active) = drafts
             .active
             .as_ref()

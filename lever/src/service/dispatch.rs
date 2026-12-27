@@ -410,7 +410,14 @@ impl Service {
         if from_thread && let Some(refusal) = self.refuse_thread_history(&request) {
             return refusal;
         }
-        if let ClientRequest::Resume { thread } = &request
+        if let ClientRequest::Resume {
+            thread,
+            conversation: Some(project),
+        } = &request
+        {
+            return self.resume_conversation(project, thread);
+        }
+        if let ClientRequest::Resume { thread, .. } = &request
             && let Err(error) = self.recorded().check_kept_copy(thread)
         {
             if error.code() == ErrorCode::StorageError {
