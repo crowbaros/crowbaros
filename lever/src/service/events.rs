@@ -1776,10 +1776,8 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let moved = state.is_some_and(|state| {
-            self.turns
-                .note_moved_command(thread_id, turn, Some(&sub.id), harness_call_id, state)
-        });
+        let moved =
+            state.is_some_and(|state| self.track_command(thread_id, turn, Some(&sub.id), harness_call_id, state));
         if let Some((act, event)) = self.record().subagent_harness_act(&patch, turn, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);
@@ -1848,9 +1846,7 @@ impl Service {
             } else {
                 continue;
             };
-            let moved = self
-                .turns
-                .note_moved_command(&thread, turn, subagent.as_deref(), &change.call, &change.state);
+            let moved = self.track_command(&thread, turn, subagent.as_deref(), &change.call, &change.state);
             let patch = ActPatch {
                 thread_id: &thread,
                 turn_number: turn,
@@ -1920,7 +1916,15 @@ impl Service {
         let background = if is_new {
             None
         } else {
-            self.turns.command_turn(thread_id, harness_call_id, None)
+            self.turns.command_turn(thread_id, harness_call_id, None).or_else(|| {
+                if state == Some(&ActState::Background) {
+                    self.recorded()
+                        .act_of_call(thread_id, None, harness_call_id)
+                        .map(|act| act.turn)
+                } else {
+                    None
+                }
+            })
         };
         let turn = if let Some(turn) = background {
             turn
@@ -1992,10 +1996,7 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let moved = state.is_some_and(|state| {
-            self.turns
-                .note_moved_command(thread_id, turn, None, harness_call_id, state)
-        });
+        let moved = state.is_some_and(|state| self.track_command(thread_id, turn, None, harness_call_id, state));
         if let Some((act, event)) = self.record().harness_act(&patch, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);

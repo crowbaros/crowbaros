@@ -2200,7 +2200,13 @@ ACP today:
   until the person's next message. Both the hold and the bar on new waits
   survive a restart. An event a wait's record could not take is kept and
   offered again every 5 s.
-- **A Stop the harness does not carry out is carried out by Lever.** Lever
+- **Stopping a goal leaves other work in the same harness running.**
+  Lever asks the goal's turns, helpers and background commands to stop,
+  including work the harness reports late. If a turn or helper takes too
+  long to stop, Lever waits while another turn, helper, background
+  command or scheduled job still needs the harness. Stopping the thread
+  ends all its work.
+- **Lever enforces a thread Stop.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
   the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws
   its waiting requests, and stops that thread's harness with every process in

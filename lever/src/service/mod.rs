@@ -1967,13 +1967,25 @@ impl Service {
         stopped_quiet
     }
 
+    fn stop_wait(&self, thread: &str, turn: u64, asked: Option<Instant>) -> Option<Duration> {
+        let remaining = self.stop_timeout.saturating_sub(asked?.elapsed());
+        if remaining.is_zero()
+            && !self.turns.stop_held(thread)
+            && (self.turns.has_unstopped_work(thread) || self.thread_harness(thread).is_some_and(Harness::scheduling))
+            && self.recorded().goal_closed(thread, turn)
+        {
+            return None;
+        }
+        Some(remaining)
+    }
+
     /// The turns that were asked to stop and have not within the time a
     /// harness has to.
     fn turns_overdue_to_stop(&self) -> Vec<(String, u64)> {
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(_, t)| t.stop_asked.is_some_and(|asked| asked.elapsed() >= self.stop_timeout))
+            .filter(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked) == Some(Duration::ZERO))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2012,7 +2024,7 @@ impl Service {
         let mut overdue_subagent_threads: Vec<String> = self
             .turns
             .working_subagents()
-            .filter(|s| s.stop_asked.is_some_and(|asked| asked.elapsed() >= self.stop_timeout))
+            .filter(|s| self.stop_wait(&s.thread_id, s.turn, s.stop_asked) == Some(Duration::ZERO))
             .map(|s| s.thread_id.clone())
             .collect();
         overdue_subagent_threads.sort();
@@ -2040,10 +2052,17 @@ impl Service {
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(_, t)| t.stop_asked)
-            .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
-            .chain(self.turns.moved_command_stops())
-            .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
+            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked))
+            .chain(
+                self.turns
+                    .working_subagents()
+                    .filter_map(|s| self.stop_wait(&s.thread_id, s.turn, s.stop_asked)),
+            )
+            .chain(
+                self.turns
+                    .moved_command_stops()
+                    .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed())),
+            )
             .chain(self.catalog.min_change_wait(self.stop_timeout))
             .chain(
                 self.harnesses

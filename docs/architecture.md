@@ -2366,8 +2366,10 @@ today from the deliveries that establish these guarantees.
   through restart, retry and late replies. Only the person can resume
   a stopped goal. Resume appends an open revision without releasing
   earlier work or reusing an approval. A new message goes through the
-  usual checks. Group, parent, project archive and global Stops retain
-  their own scope.
+  usual checks. A late command update keeps the turn of its original
+  call. A goal Stop can end an unresponsive harness only when no
+  independent work still needs it. Group, parent, project archive and
+  global Stops retain their own scope.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,
   preferences and existing thread membership of a hidden project. Verified
   threads retain access to their project. Forks and side conversations inherit

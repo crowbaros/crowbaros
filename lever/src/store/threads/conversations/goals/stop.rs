@@ -42,6 +42,8 @@ impl Store {
                     (SELECT count(*) FROM work w JOIN acts a ON a.thread_id=w.thread AND a.turn_number=w.turn
                        WHERE a.state='background') +
                     (SELECT count(*) FROM work w JOIN subagents s ON s.thread_id=w.thread AND s.turn_number=w.turn
+                       JOIN subagent_acts a ON a.subagent_id=s.id WHERE a.state='background') +
+                    (SELECT count(*) FROM work w JOIN subagents s ON s.thread_id=w.thread AND s.turn_number=w.turn
                        WHERE s.state='working')"
             ))?
             .query_row(params![goal, revision as i64], |row| {

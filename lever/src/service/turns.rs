@@ -1030,6 +1030,14 @@ impl TurnTracker {
         commands.all(|(_, command)| command.stop_asked.is_some())
     }
 
+    pub(super) fn has_unstopped_work(&self, thread: &str) -> bool {
+        self.working_turn(thread).is_some_and(|turn| turn.stop_asked.is_none())
+            || self
+                .working_subagents()
+                .any(|sub| sub.thread_id == thread && sub.stop_asked.is_none())
+            || !self.moved_commands_were_asked_to_stop(thread)
+    }
+
     pub(super) fn moved_command_stops(&self) -> impl Iterator<Item = Instant> {
         self.moved_commands
             .values()
@@ -2436,6 +2444,31 @@ impl Service {
             self.stop_command(thread_id, &call_id);
         }
         broadcasts
+    }
+
+    pub(super) fn track_command(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        helper: Option<&str>,
+        call: &str,
+        state: &ActState,
+    ) -> bool {
+        let changed = self.turns.note_moved_command(thread, turn, helper, call, state);
+        if changed
+            && *state == ActState::Background
+            && !self.turns.stop_held(thread)
+            && self.recorded().goal_closed(thread, turn)
+            && let Some(command) = self
+                .turns
+                .moved_commands
+                .get_mut(thread)
+                .and_then(|commands| commands.get_mut(call))
+        {
+            command.stop_asked = Some(CommandStop::Scoped(Instant::now()));
+            self.stop_command(thread, call);
+        }
+        changed
     }
 
     pub(super) fn stop_running_command(&mut self, thread: &str, act: &str) -> bool {
