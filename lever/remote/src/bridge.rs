@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod choices;
 mod events;
 mod requests;
 #[cfg(test)]
@@ -72,9 +73,10 @@ impl Bridge {
 pub(crate) fn start(path: PathBuf, mut stream: Stream) -> io::Result<Bridge> {
     let bridge = Bridge(Arc::new(Mutex::new(None)));
     let inbox = Arc::downgrade(&bridge.0);
+    let models = choices::Pool::new(&path);
     thread::Builder::new().name("remote-lever".into()).spawn(move || {
         while inbox.strong_count() != 0 {
-            let _ = Session::connect(&path, &mut stream).and_then(|mut session| session.run(&inbox));
+            let _ = Session::connect(&path, &mut stream).and_then(|mut session| session.run(&inbox, &models));
             stream.offline();
             let Some(current) = inbox.upgrade() else { break };
             let Ok(mut slot) = current.lock() else { break };
@@ -96,6 +98,7 @@ struct Session<'a> {
     threads: BTreeMap<String, lever::ThreadSummary>,
     status: lever::RemoteStatus,
     refresh: BTreeSet<String>,
+    deferred: BTreeMap<String, Instant>,
     closing: BTreeSet<String>,
     next_status: Instant,
     deadline: Instant,
@@ -104,12 +107,7 @@ struct Session<'a> {
 impl<'a> Session<'a> {
     fn connect(path: &Path, stream: &'a mut Stream) -> io::Result<Self> {
         let deadline = Instant::now() + TIMEOUT;
-        let mut socket = FramedStream::connect_before(path, LARGE_MAX_FRAME, deadline)?;
-        if crowbar_ipc::peer_uid(&socket)? != crowbar_ipc::current_euid() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        socket.handshake_before(VERSION_1, deadline)?;
-        let writer = socket.into_inner();
+        let writer = connect_person(path, deadline)?.into_inner();
         let mut session = Self {
             reader: FramedStream::from_stream(writer.try_clone()?, LARGE_MAX_FRAME),
             writer,
@@ -123,6 +121,7 @@ impl<'a> Session<'a> {
             threads: BTreeMap::new(),
             status: lever::RemoteStatus::default(),
             refresh: BTreeSet::new(),
+            deferred: BTreeMap::new(),
             closing: BTreeSet::new(),
             next_status: Instant::now(),
             deadline,
@@ -151,7 +150,7 @@ impl<'a> Session<'a> {
         self.stream.reset(self.initial.take().ok_or_else(disconnected)?)
     }
 
-    fn run(&mut self, inbox: &Weak<Mutex<Option<Inbox>>>) -> io::Result<()> {
+    fn run(&mut self, inbox: &Weak<Mutex<Option<Inbox>>>, models: &choices::Pool) -> io::Result<()> {
         let (mut signal, wake) = UnixStream::pair()?;
         let (sender, calls) = mpsc::sync_channel(32);
         {
@@ -165,11 +164,12 @@ impl<'a> Session<'a> {
             if Instant::now() >= self.next_status {
                 self.check_status()?;
             }
-            if let Some(thread) = self.refresh.pop_first() {
+            if let Some(thread) = self.next_refresh(Instant::now()) {
                 self.resume(&thread)?;
             }
             let timeout = if self.refresh.is_empty() {
-                self.next_status.saturating_duration_since(Instant::now())
+                let deadline = self.deferred.values().copied().min().unwrap_or(self.next_status);
+                deadline.min(self.next_status).saturating_duration_since(Instant::now())
             } else {
                 Duration::ZERO
             };
@@ -188,10 +188,30 @@ impl<'a> Session<'a> {
                 let call = calls.recv().map_err(|_| disconnected())?;
                 self.deadline = call.deadline;
                 if Instant::now() < self.deadline {
+                    if let wire::Request::Choices { project, thread } = &call.request
+                        && let Some(guard) = models.reserve()
+                    {
+                        let cwd = match (thread, project) {
+                            (Some(id), _) => self.threads.get(id).map(|t| t.cwd.clone()),
+                            (_, Some(id)) => self.primary(id),
+                            _ => Some(String::new()),
+                        };
+                        models.start(guard, cwd, self.stream.cursor(), call);
+                        continue;
+                    }
                     let reply = self.dispatch(call.request)?;
                     let _ = call.result.send(reply);
                 }
             }
         }
     }
+}
+
+fn connect_person(path: &Path, deadline: Instant) -> io::Result<FramedStream> {
+    let mut socket = FramedStream::connect_before(path, LARGE_MAX_FRAME, deadline)?;
+    if crowbar_ipc::peer_uid(&socket)? != crowbar_ipc::current_euid() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    socket.handshake_before(VERSION_1, deadline)?;
+    Ok(socket)
 }

@@ -32,12 +32,7 @@ pub(super) struct Person {
 
 impl Person {
     pub(super) fn accept(listener: &UnixListener, title: &'static str) -> Self {
-        let mut ready = [PollFd::new(listener, PollFlags::IN)];
-        let timeout = Timespec::try_from(TIMEOUT).unwrap();
-        assert_eq!(poll(&mut ready, Some(&timeout)).unwrap(), 1);
-        let (mut reader, _) = listener.accept().unwrap();
-        reader.set_read_timeout(Some(TIMEOUT)).unwrap();
-        state_version(&mut reader, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
+        let mut reader = connect(listener);
         let writer = Arc::new(Mutex::new(reader.try_clone().unwrap()));
         let (tx, actions) = mpsc::channel();
         let output = Arc::clone(&writer);
@@ -74,9 +69,6 @@ impl Person {
                         assert_eq!(request["id"], "img-a");
                         json!({"reply":"attachment","id":"img-a","mime_type":"image/png","width":1,"height":1,"data_base64":PNG})
                     }
-                    "status" => json!({"reply":"status","version":"1","harnesses":[{"id":"h","name":"Demo"}]}),
-                    "models" => json!({"reply":"models","instance":"h","models":[{"id":"m"}],"modes":[{"id":"ask"}]}),
-                    "efforts" => json!({"reply":"efforts","instance":"h","model":"m","efforts":[{"id":"high"}]}),
                     _ => {
                         tx.send(request.clone()).unwrap();
                         match op {
@@ -122,4 +114,49 @@ impl Person {
     pub(super) fn quiet(&self) {
         assert!(self.actions.try_recv().is_err());
     }
+}
+
+fn connect(listener: &UnixListener) -> UnixStream {
+    let mut ready = [PollFd::new(listener, PollFlags::IN)];
+    let timeout = Timespec::try_from(TIMEOUT).unwrap();
+    assert_eq!(poll(&mut ready, Some(&timeout)).unwrap(), 1);
+    let (mut reader, _) = listener.accept().unwrap();
+    reader.set_read_timeout(Some(TIMEOUT)).unwrap();
+    state_version(&mut reader, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
+
+    reader
+}
+
+pub(super) fn hold_models(listener: &UnixListener) -> UnixStream {
+    let mut peer = connect(listener);
+    assert_eq!(
+        read_frame::<Value>(&mut peer, DEFAULT_MAX_FRAME).unwrap()["op"],
+        "status"
+    );
+    write_frame(
+        &mut peer,
+        &json!({"reply":"status","version":"1","harnesses":[{"id":"h","name":"Demo"}]}),
+    )
+    .unwrap();
+    let models = read_frame::<Value>(&mut peer, DEFAULT_MAX_FRAME).unwrap();
+    assert_eq!(models["op"], "models");
+    assert_eq!(models["cwd"], "/project");
+    peer
+}
+
+pub(super) fn finish_models(mut peer: UnixStream) {
+    write_frame(
+        &mut peer,
+        &json!({"reply":"models","instance":"h","models":[{"id":"m"}],"modes":[{"id":"ask"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        read_frame::<Value>(&mut peer, DEFAULT_MAX_FRAME).unwrap()["op"],
+        "efforts"
+    );
+    write_frame(
+        &mut peer,
+        &json!({"reply":"efforts","instance":"h","model":"m","efforts":[{"id":"high"}]}),
+    )
+    .unwrap();
 }

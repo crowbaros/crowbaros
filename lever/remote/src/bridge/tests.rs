@@ -292,3 +292,30 @@ fn a_finished_subagent_outside_the_latest_page_gets_its_final_update() {
         },
     );
 }
+
+#[test]
+fn fragments_wait_for_one_refresh_but_a_finished_turn_is_immediate() {
+    scripted(
+        |peer| {
+            for _ in 0..2 {
+                send(
+                    peer,
+                    json!({"event":"thought","thread":"a","turn":1,"thought":"h","text":"hi"}),
+                );
+            }
+            send(peer, json!({"event":"done","thread":"a","turn":1}));
+        },
+        |session| {
+            session.receive().unwrap();
+            session.receive().unwrap();
+            assert!(session.refresh.is_empty());
+            let due = session.deferred["a"];
+            assert_eq!(session.next_refresh(due - Duration::from_millis(1)), None);
+            session.receive().unwrap();
+            assert_eq!(
+                session.next_refresh(due - Duration::from_millis(1)).as_deref(),
+                Some("a")
+            );
+        },
+    );
+}

@@ -46,7 +46,7 @@ fn read_text(thread: String, turn: TurnId, source: TextSource, offset: u32) -> L
 }
 
 impl Session<'_> {
-    fn primary(&self, id: &str) -> Option<String> {
+    pub(super) fn primary(&self, id: &str) -> Option<String> {
         self.projects.iter().find(|p| p.id == id).map(|p| p.primary.clone())
     }
 
@@ -145,7 +145,7 @@ impl Session<'_> {
             Request::Turns { thread, before } => {
                 return self.turns(thread, before);
             }
-            Request::Choices { project, thread } => return self.choices(project, thread),
+            Request::Choices { .. } => return Ok(error("The model list is busy. Try again.")),
             Request::ReadImage { thread, image } => return self.image(thread, image),
             Request::TurnChanges { thread, turn } => return self.changes(thread, turn),
             Request::ReadText {
@@ -368,49 +368,6 @@ impl Session<'_> {
             cursor: self.stream.cursor(),
             summary,
             files: files.iter().map(project::file).collect(),
-        })
-    }
-
-    fn choices(&mut self, project: Option<String>, thread: Option<String>) -> io::Result<Reply> {
-        let cwd = match (thread, project) {
-            (Some(id), _) => self.threads.get(&id).map(|t| t.cwd.clone()),
-            (_, Some(id)) => self.primary(&id),
-            _ => Some(String::new()),
-        };
-        let Some(cwd) = cwd else {
-            return Ok(error("This working folder is unavailable."));
-        };
-        let cwd = (!cwd.is_empty()).then_some(cwd);
-        let reply = self.ask(Local::Status)?;
-        let Received::Status(status) = reply else {
-            return Ok(refusal(reply));
-        };
-        let mut instances = Vec::new();
-        for harness in status.harnesses {
-            let reply = self.ask(Local::Models {
-                instance: Some(harness.id.clone()),
-                cwd: cwd.clone(),
-                refresh: false,
-                include_hidden: false,
-            })?;
-            let Received::Models { offer, .. } = reply else {
-                continue;
-            };
-            let mut instance = project::instance(&harness.id, &harness.name, &offer);
-            for model in &mut instance.models {
-                if let Received::Efforts { efforts, .. } = self.ask(Local::Efforts {
-                    instance: Some(harness.id.clone()),
-                    cwd: cwd.clone(),
-                    model: model.id.clone(),
-                })? {
-                    model.efforts = project::efforts(&efforts);
-                }
-            }
-            instances.push(instance);
-        }
-        Ok(Reply::Choices {
-            cursor: self.stream.cursor(),
-            instances,
         })
     }
 }

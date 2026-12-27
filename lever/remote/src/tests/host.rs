@@ -148,10 +148,6 @@ fn the_authenticated_read_path_expands_only_records_in_the_thread() {
             .len(),
         1
     );
-    assert_eq!(
-        read(json!({"type":"choices","project":"p"}))["instances"][0]["models"][0]["efforts"][0]["id"],
-        "high"
-    );
     let text = read(json!({"type":"read_text","thread":"t","turn":"1","source":{"type":"work","id":"a"},"offset":5}));
     assert_eq!(text["text"], "é");
     assert_eq!(text["next_offset"], 7);
@@ -285,4 +281,35 @@ fn the_service_requires_an_explicit_local_port_and_https_origin() {
         assert!(run(home).is_err());
     }
     assert!(!crowbar_fs::config::person_state_dir(home).join("remote").exists());
+}
+
+#[test]
+fn a_slow_model_list_does_not_hold_stop_or_interrupt_the_stream() {
+    let host = start();
+    let mut live = host.phone.subscribe(None);
+    let (before, _) = live.snapshot();
+    std::thread::scope(|scope| {
+        let reader = host.reader;
+        let pending = scope.spawn(move || reader.lever(json!({"type":"choices","project":"p"})));
+        let models = person::hold_models(&host.listener);
+        let stop = host.phone.lever(json!({"type":"stop","thread":"t","turn":"1"}));
+        assert_eq!(stop["type"], "ok");
+        assert_eq!(host.person.action("stop")["thread"], "t");
+        host.person
+            .event(json!({"event":"text","thread":"t","turn":1,"text":"Later"}));
+        let Frame::Event {
+            cursor,
+            event: Event::AnswerDelta { text, .. },
+        } = live.read()
+        else {
+            panic!()
+        };
+        assert!(cursor.follows(&before));
+        assert_eq!(text, "Later");
+        person::finish_models(models);
+        assert_eq!(
+            pending.join().unwrap()["instances"][0]["models"][0]["efforts"][0]["id"],
+            "high"
+        );
+    });
 }

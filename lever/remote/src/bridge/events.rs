@@ -3,10 +3,23 @@
 use super::{ClientRequest, Reply, STATUS_INTERVAL, ServerMessage, Session, io, lever, project, stream, wire};
 use crowbar_protocol::remote::Cursor;
 use lever::Event;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wire::{Event as Update, TurnId};
 
+const REFRESH_DELAY: Duration = Duration::from_millis(250);
+
 impl Session<'_> {
+    pub(super) fn next_refresh(&mut self, now: Instant) -> Option<String> {
+        self.deferred.retain(|thread, due| {
+            if *due > now {
+                return true;
+            }
+            self.refresh.insert(thread.clone());
+            false
+        });
+        self.refresh.pop_first()
+    }
+
     fn archive_update(&mut self, reply: &Reply) -> bool {
         match reply {
             Reply::Closing { thread, .. } => !self.closing.insert(thread.clone()),
@@ -65,6 +78,7 @@ impl Session<'_> {
         for id in &removed {
             self.threads.remove(id);
             self.refresh.remove(id);
+            self.deferred.remove(id);
         }
         let mut threads = Vec::new();
         for summary in summaries {
@@ -134,6 +148,7 @@ impl Session<'_> {
 
     pub(super) fn recent(&mut self, id: &str, turns: &[lever::TurnWire], more: bool) -> io::Result<Cursor> {
         self.refresh.remove(id);
+        self.deferred.remove(id);
         if !self.threads.contains_key(id) {
             return Ok(self.stream.cursor());
         }
@@ -264,14 +279,16 @@ impl Session<'_> {
                 })?;
             }
             Event::Request { .. } | Event::ShareRequest { .. } => self.next_status = Instant::now(),
+            Event::ActOutput { thread, .. } | Event::Thought { thread, .. } | Event::SubagentText { thread, .. } => {
+                self.deferred
+                    .entry(thread)
+                    .or_insert_with(|| Instant::now() + REFRESH_DELAY);
+            }
             Event::Message { thread, .. }
             | Event::Queued { thread, .. }
             | Event::Steered { thread, .. }
             | Event::Act { thread, .. }
-            | Event::ActOutput { thread, .. }
-            | Event::Thought { thread, .. }
             | Event::Subagent { thread, .. }
-            | Event::SubagentText { thread, .. }
             | Event::SubagentAct { thread, .. }
             | Event::Done { thread, .. }
             | Event::Failed { thread, .. }
