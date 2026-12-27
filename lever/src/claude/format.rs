@@ -625,6 +625,7 @@ pub(crate) fn parse_ask_user_question(input: &Value) -> ParsedQuestionRequest {
                 prompt,
                 multi_select,
                 options,
+                answer: None,
             });
             raw_question_keys.push(raw_prompt.to_string());
         }

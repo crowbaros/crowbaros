@@ -1293,6 +1293,10 @@ pub struct RequestQuestion {
     pub multi_select: bool,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub options: Vec<RequestQuestionOption>,
+    /// What the person answered, once the request is answered: the labels of
+    /// the options chosen or the text typed, in full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
 }
 
 pub const MAX_SECRET_FIELD_BYTES: usize = 8192;

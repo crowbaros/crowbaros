@@ -1614,6 +1614,7 @@ mod tests {
                     preview: None,
                 },
             ],
+            answer: None,
         };
         assert_eq!(resolve_cli_question_input(&single, ""), None);
         assert_eq!(resolve_cli_question_input(&single, "1").as_deref(), Some("Blue"));
@@ -1648,6 +1649,7 @@ mod tests {
                     preview: None,
                 },
             ],
+            answer: None,
         };
         assert_eq!(resolve_cli_question_input(&multi, "1, 3").as_deref(), Some("Fmt, Test"));
         assert_eq!(

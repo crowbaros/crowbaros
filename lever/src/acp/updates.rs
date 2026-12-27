@@ -498,7 +498,9 @@ impl AcpHarness {
         if self.thread_to_session.get(&thread_id)? != session || self.thread_loading(&thread_id) {
             return None;
         }
-        let mut questions = self.dialect.question_forms()?.questions(&form.requested_schema)?;
+        let forms = self.dialect.question_forms()?;
+        let mut questions = forms.questions(&form.requested_schema)?;
+        let says_nothing = request.message.trim().is_empty() || forms.generic_message(&request.message);
         let handle = self.next_permission;
         let call = Self::question_calls(&mut self.pending, &thread_id)?.get_mut(&call_id)?;
         if !call.pending || call.handle.is_some() {
@@ -521,7 +523,7 @@ impl AcpHarness {
         for option in questions.iter_mut().flat_map(|q| &mut q.options) {
             option.id.clone_from(&option.label);
         }
-        let title = if request.message.trim().is_empty() {
+        let title = if says_nothing {
             "Question".into()
         } else {
             request.message

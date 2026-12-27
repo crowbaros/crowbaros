@@ -356,7 +356,10 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity questions.** The drawer and terminal can answer the CLI's
   ordinary `ask_question` forms. Pick one or more choices as offered, type
   a different answer or skip the whole request. Stop withdraws the question.
-  Lever saves the answer in the thread. Keep private information out of it.
+  Lever saves each answer in full with its question in the thread. Keep
+  private information out of it. The request's title is `Question` when the
+  form's message is the CLI's own count of questions, and the message when
+  it says more.
   Lever only accepts a form from a pending question tool on the live turn.
   It cancels URL requests, unsupported forms and ambiguous choices, including
   multi-select labels containing commas. See the
@@ -8762,7 +8765,11 @@ in a resumed thread. The person's messages omit it.
   and `never`, each with the harness's `name` for it. For `question` requests,
   optional `questions` carries structured items (`id`, `header`, `prompt`,
   `multi_select`, `options` with `id`, `label`, `description`, and optional
-  `preview`). A `request_thread` request has a `choice` with the Agent's
+  `preview`). Once the person has answered, each item has its own `answer`
+  in full: the labels of the options chosen, or the text typed. The request's
+  `answer` stays one line for all of them, cut at 400 characters. A skipped or
+  withdrawn request has no `answer` on its items, and neither has one
+  recorded before Lever kept them. A `request_thread` request has a `choice` with the Agent's
   `search` words while it waits, then the `chosen` thread (`thread_id`,
   `title`, `project`) and `readable` while the Agent can read it. Another
   event follows when that ends. A `keep_note` request has the suggested

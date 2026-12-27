@@ -394,24 +394,33 @@ impl AgentSurface {
             .child(
                 div()
                     .w_full()
+                    .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(6.))
+                    .justify_between()
+                    .gap_x(px(6.))
+                    .gap_y(px(2.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(p.interface.px(style::SMALL))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .id(SharedString::from(format!("request-heading:{}", req.id)))
+                            .role(Role::Label)
+                            .aria_label(header.clone())
+                            .flex_none()
+                            .max_w_full()
                             .text_color(rgb(p.muted))
-                            .text_ellipsis()
                             .child(header),
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("request-status:{}", req.id)))
+                            .role(Role::Label)
+                            .aria_label(status.clone())
                             .flex_none()
-                            .text_size(p.interface.px(style::SMALL))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .max_w_full()
                             .text_color(rgb(status_color))
                             .child(status),
                     ),
@@ -466,18 +475,10 @@ impl AgentSurface {
             return container;
         }
         let title = req.title.trim();
-        let redundant_question_title = req.kind == "question"
-            && !req.questions.is_empty()
-            && (title.eq_ignore_ascii_case("question")
-                || req
-                    .questions
-                    .first()
-                    .is_some_and(|q| q.header.as_deref() == Some(title) || q.prompt.trim() == title));
         if !title.is_empty()
             && title != heading
             && !title.eq_ignore_ascii_case(request_kind_label(&req.kind))
             && !(req.kind == "plan" && title.eq_ignore_ascii_case("Approve plan"))
-            && !redundant_question_title
             && title != req.detail.trim()
             && Some(title) != req.path.as_deref()
             && title_adds_to_path(title, req.path.as_deref())
@@ -504,10 +505,7 @@ impl AgentSurface {
                     .child(display_folder_path(path, self.home.as_deref())),
             );
         }
-        let structured_question = req.kind == "question" && !req.questions.is_empty();
-        if structured_question {
-            container = container.child(Self::render_answered_question_summary(req, p));
-        } else if req.kind == "plan" && !req.detail.trim().is_empty() {
+        if req.kind == "plan" && !req.detail.trim().is_empty() {
             container = container.child(Self::render_plan_card_body(&req.detail, p));
         } else if req.gives_work() {
             container = container.child(Self::render_work_box(req, p));
@@ -689,29 +687,6 @@ impl AgentSurface {
                     .text_size(p.interface.px(style::META))
                     .text_color(rgb(p.muted))
                     .child(format!("… ({} more lines)", raw_lines.len() - MAX_LINES)),
-            );
-        }
-        box_div
-    }
-
-    fn render_answered_question_summary(req: &agent::Request, p: Palette) -> Div {
-        let mut box_div = div()
-            .w_full()
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(style::RADIUS_S))
-            .bg(rgb(p.canvas))
-            .flex()
-            .flex_col()
-            .gap(px(4.));
-        for q in &req.questions {
-            box_div = box_div.child(
-                div()
-                    .w_full()
-                    .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.line(18.))
-                    .text_color(rgb(p.text))
-                    .child(q.prompt.clone()),
             );
         }
         box_div

@@ -98,7 +98,9 @@ impl Request {
     }
 
     pub(crate) fn declined(&self) -> bool {
-        self.state == RequestState::Answered && matches!(self.answer.as_deref(), Some("no" | "never"))
+        self.state == RequestState::Answered
+            && matches!(self.answer.as_deref(), Some("no" | "never"))
+            && self.questions.iter().all(|q| q.answer.is_none())
     }
 
     /// The name of the answer given, from the answers the request offered.
@@ -118,6 +120,9 @@ impl Request {
         if self.suggests_note() {
             return if answer == "no" { "Not kept" } else { "Kept" }.to_owned();
         }
+        if self.kind == "question" && self.questions.iter().any(|q| q.answer.as_deref() == Some(answer)) {
+            return answer.to_owned();
+        }
         if let Some(found) = self.answers.iter().find(|a| a.answer == answer) {
             let name = found.label();
             if self.kind != "question"
@@ -131,6 +136,112 @@ impl Request {
             return answer.to_string();
         }
         answer_label(answer).to_string()
+    }
+
+    /// How a question request reads once the person no longer answers it, or
+    /// `None` for another kind of request and for one that still waits.
+    pub(crate) fn question_record(&self, view: &RequestView) -> Option<QuestionRecord> {
+        if self.kind != "question" || self.questions.is_empty() {
+            return None;
+        }
+        let all = |outcome: QuestionOutcome| (vec![Some(outcome); self.questions.len()], None);
+        let (mut outcomes, mut kept) = match view {
+            RequestView::Waiting | RequestView::Sending(_) => return None,
+            RequestView::Withdrawn => all(QuestionOutcome::Withdrawn),
+            RequestView::Answered(_) if self.declined() => all(QuestionOutcome::Skipped),
+            RequestView::Answered(name) => {
+                let own = self
+                    .questions
+                    .iter()
+                    .map(|q| q.answer.as_deref().map(str::trim).filter(|a| !a.is_empty()))
+                    .map(|a| a.map(|a| QuestionOutcome::Answer(a.to_owned())))
+                    .collect::<Vec<_>>();
+                let kept = own
+                    .iter()
+                    .any(Option::is_none)
+                    .then(|| QuestionOutcome::Answer(name.clone()));
+                (own, kept)
+            }
+        };
+        if let [only] = outcomes.as_mut_slice() {
+            *only = only.take().or_else(|| kept.take());
+        }
+        Some(QuestionRecord {
+            questions: self
+                .questions
+                .iter()
+                .zip(outcomes)
+                .map(|(q, outcome)| AnsweredQuestion {
+                    prompt: q.prompt.trim().to_owned(),
+                    outcome,
+                })
+                .collect(),
+            kept,
+        })
+    }
+}
+
+/// What stands where a question's answer goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum QuestionOutcome {
+    /// What the person answered.
+    Answer(String),
+    Skipped,
+    Withdrawn,
+}
+
+impl QuestionOutcome {
+    /// Whether these are the person's own words, taken by Lever.
+    pub(crate) fn answered(&self) -> bool {
+        matches!(self, Self::Answer(_))
+    }
+
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Answer(answer) => answer.clone(),
+            Self::Skipped => "Skipped".into(),
+            Self::Withdrawn => "Withdrawn".into(),
+        }
+    }
+
+    fn spoken(&self) -> String {
+        match self {
+            Self::Answer(answer) => format!("Answer: {answer}"),
+            Self::Skipped => "Skipped".into(),
+            Self::Withdrawn => "Withdrawn".into(),
+        }
+    }
+}
+
+/// One question of a settled request with what became of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AnsweredQuestion {
+    pub(crate) prompt: String,
+    pub(crate) outcome: Option<QuestionOutcome>,
+}
+
+impl AnsweredQuestion {
+    /// The question and its answer as assistive technology says them.
+    pub(crate) fn spoken(&self) -> String {
+        match &self.outcome {
+            Some(outcome) => format!("Question: {} {}", self.prompt, outcome.spoken()),
+            None => format!("Question: {}", self.prompt),
+        }
+    }
+}
+
+/// A settled question request: each question with its own answer, and the
+/// one answer kept for them all where the record has none for each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuestionRecord {
+    pub(crate) questions: Vec<AnsweredQuestion>,
+    pub(crate) kept: Option<QuestionOutcome>,
+}
+
+impl QuestionRecord {
+    /// The kept answer as assistive technology says it.
+    pub(crate) fn kept_spoken(&self) -> Option<String> {
+        self.kept.as_ref().map(QuestionOutcome::spoken)
     }
 }
 

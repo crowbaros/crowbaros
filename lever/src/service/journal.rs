@@ -4,9 +4,11 @@
 //! or `waiting` state.
 
 use super::wire::unix_now;
-use crate::store::{GroupStop, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary};
+use crate::store::{
+    GroupStop, Store, SubagentRecord, TaskReturn, TaskStop, ThreadRecord, ThreadSummary, answer_questions,
+};
 use crowbar_protocol::lever::{RequestState, SubagentState, ThreadState, TurnState};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long Lever waits before it tries again to save how a turn ended.
@@ -34,6 +36,7 @@ struct RequestEnd {
     thread_id: String,
     state: RequestState,
     answer: Option<String>,
+    question_answers: BTreeMap<String, String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -302,12 +305,14 @@ impl WriteBehindJournal {
         thread_id: &str,
         state: RequestState,
         answer: Option<&str>,
+        question_answers: &BTreeMap<String, String>,
     ) {
         self.unsaved_request_ends.push(RequestEnd {
             request_id: request_id.to_string(),
             thread_id: thread_id.to_string(),
             state,
             answer: answer.map(str::to_string),
+            question_answers: question_answers.clone(),
         });
     }
 
@@ -315,7 +320,13 @@ impl WriteBehindJournal {
         let now = unix_now();
         self.unsaved_request_ends.retain(|end| {
             store
-                .end_request(&end.request_id, &end.state, end.answer.as_deref(), now)
+                .end_request(
+                    &end.request_id,
+                    &end.state,
+                    end.answer.as_deref(),
+                    &end.question_answers,
+                    now,
+                )
                 .is_err()
         });
         self.unsaved_subagent_endings.retain(|ending| {
@@ -390,6 +401,7 @@ impl WriteBehindJournal {
                 if let Some(request) = turn.requests.iter_mut().find(|r| r.id == end.request_id) {
                     request.state = end.state.clone();
                     request.answer.clone_from(&end.answer);
+                    answer_questions(&mut request.questions, &end.question_answers);
                 }
             }
         }
@@ -427,6 +439,91 @@ impl WriteBehindJournal {
 #[cfg(test)]
 mod tests {
     use super::{UNSAVED_RETRY, WriteBehindJournal};
+    use crate::store::{NewRequest, NewThread, Store};
+    use crowbar_protocol::lever::{RequestQuestion, RequestState};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_request_end_the_store_did_not_take_keeps_each_question_with_its_answer() {
+        let dir = std::env::temp_dir().join(format!(
+            "crowbar-lever-journal-question-answers-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("lever.sqlite"), 1).unwrap();
+        let turn = store
+            .begin_turn(
+                "thread",
+                Some(NewThread {
+                    project: None,
+                    title: "Questions",
+                    cwd: "/tmp",
+                    harness_instance: "work",
+                    harness_name: "Work",
+                    mode: crate::harness::STARTING_MODE,
+                }),
+                "hi",
+                None,
+                1,
+            )
+            .unwrap();
+        let questions: Vec<_> = ["Pick a fruit", "Say why"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, prompt)| RequestQuestion {
+                id: format!("q{}", index + 1),
+                header: None,
+                prompt: prompt.into(),
+                multi_select: false,
+                options: Vec::new(),
+                answer: None,
+            })
+            .collect();
+        let request = store
+            .insert_request(
+                &NewRequest {
+                    thread_id: "thread",
+                    turn_number: turn,
+                    act: None,
+                    subagent: None,
+                    kind: "question",
+                    title: "Question",
+                    detail: None,
+                    path: None,
+                    answers: &[("no".to_string(), "Skip".to_string())],
+                    questions: &questions,
+                },
+                2,
+            )
+            .unwrap();
+        let why = "Because it keeps. ".repeat(40);
+        let answers = BTreeMap::from([("q1".to_string(), "Pear".to_string()), ("q2".to_string(), why.clone())]);
+        let mut journal = WriteBehindJournal::default();
+        journal.push_request_end(
+            &request.id,
+            "thread",
+            RequestState::Answered,
+            Some("Pick a fruit: Pear; Say why: Because…"),
+            &answers,
+        );
+        assert_eq!(journal.retry_wait(), Some(UNSAVED_RETRY));
+
+        let mut shown = store.get_thread("thread").unwrap().unwrap();
+        assert_eq!(shown.turns[0].requests[0].state, RequestState::Waiting);
+        journal.overlay_thread_record("thread", &mut shown);
+        let overlaid = &shown.turns[0].requests[0];
+        assert_eq!(overlaid.state, RequestState::Answered);
+        assert_eq!(overlaid.questions[0].answer.as_deref(), Some("Pear"));
+        assert_eq!(overlaid.questions[1].answer.as_deref(), Some(why.as_str()));
+
+        journal.flush(&store);
+        assert_eq!(journal.retry_wait(), None);
+        let kept = store.get_thread("thread").unwrap().unwrap();
+        assert_eq!(kept.turns[0].requests[0], *overlaid);
+        store.close().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn recorded_recovery_keeps_the_service_waking_until_retry() {

@@ -126,6 +126,7 @@ impl Service {
                 };
             }
         };
+        let mut question_answers = BTreeMap::new();
         let (answered, stored_answer) = if let Some(ref map) = responses {
             if waiting.record.kind != "question" || waiting.record.questions.is_empty() {
                 return error_outcome(
@@ -143,6 +144,7 @@ impl Service {
                 return error_outcome(ErrorCode::InvalidAnswer, "Provide an answer for each question ID.");
             }
             let summary = summarize_question_responses(&waiting.record.questions, map);
+            question_answers = answers_by_question(&waiting.record.questions, map);
             let ok = self
                 .thread_harness_mut(thread_id)
                 .is_some_and(|h| h.answer_question(handle, map));
@@ -155,6 +157,11 @@ impl Service {
                 );
             };
             let stored = if waiting.record.kind == "question" && answer != "no" && !answer_label.trim().is_empty() {
+                if let [question] = waiting.record.questions.as_slice()
+                    && question.options.iter().any(|o| o.label.trim() == answer_label.trim())
+                {
+                    question_answers.insert(question.id.clone(), answer_label.trim().to_string());
+                }
                 answer_label.trim().to_string()
             } else {
                 answer.to_string()
@@ -177,9 +184,13 @@ impl Service {
         RequestOutcome {
             reply: Some(ok_reply()),
             subscribe: None,
-            broadcasts: self
-                .record()
-                .request_ended(request_id, RequestState::Answered, Some(&stored_answer), log),
+            broadcasts: self.record().questions_answered(
+                request_id,
+                RequestState::Answered,
+                Some(&stored_answer),
+                &question_answers,
+                log,
+            ),
         }
     }
 
@@ -419,6 +430,13 @@ fn resolve_question_display_value(q: &RequestQuestion, raw: &str) -> String {
     trimmed.to_string()
 }
 
+fn answers_by_question(questions: &[RequestQuestion], map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    questions
+        .iter()
+        .filter_map(|q| Some((q.id.clone(), resolve_question_display_value(q, map.get(&q.id)?))))
+        .collect()
+}
+
 fn question_summary_label(q: &RequestQuestion) -> String {
     if let Some(header) = q.header.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         return header.to_string();
@@ -494,6 +512,7 @@ mod tests {
                         preview: None,
                     },
                 ],
+                answer: None,
             },
             RequestQuestion {
                 id: "q-2".into(),
@@ -514,6 +533,7 @@ mod tests {
                         preview: None,
                     },
                 ],
+                answer: None,
             },
         ];
         let map = BTreeMap::from([

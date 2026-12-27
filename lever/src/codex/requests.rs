@@ -90,6 +90,7 @@ fn questions(params: &Value) -> Option<Vec<RequestQuestion>> {
             prompt: q["question"].as_str()?.into(),
             multi_select: false,
             options,
+            answer: None,
         });
     }
     (!out.is_empty()).then_some(out)

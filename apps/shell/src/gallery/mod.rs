@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 172] = [
+pub(crate) const SCENES: [&str; 176] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -122,6 +122,10 @@ pub(crate) const SCENES: [&str; 172] = [
     "request-scope",
     "request-question",
     "request-question-multi",
+    "request-question-answered",
+    "request-question-long",
+    "request-question-several",
+    "request-question-skipped",
     "request-plan",
     "request-thread",
     "request-thread-chosen",

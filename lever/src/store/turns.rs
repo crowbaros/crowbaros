@@ -19,6 +19,7 @@ use crowbar_protocol::lever::{
     TurnDelegate, TurnFailure, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeMap;
 
 pub(super) use viewed_images::ActOwner;
 
@@ -1790,6 +1791,7 @@ impl Store {
                             .map(|s| super::strip_base64_png_payloads(s).into_owned()),
                     })
                     .collect(),
+                answer: None,
             })
             .collect();
         let questions_json = if sanitized_questions.is_empty() {
@@ -1838,20 +1840,29 @@ impl Store {
     }
 
     /// Ends a request that waits, as `answered` with `answer` or as
-    /// `withdrawn`. Returns its turn and record, or `None` when no request
+    /// `withdrawn`. `question_answers` holds what the person answered each
+    /// question of the request, by question ID, and is kept with the
+    /// questions. Returns its turn and record, or `None` when no request
     /// with that ID waits.
     pub fn end_request(
         &self,
         request_id: &str,
         state: &RequestState,
         answer: Option<&str>,
+        question_answers: &BTreeMap<String, String>,
         now: i64,
     ) -> Result<Option<(String, u64, RequestRecord)>, String> {
+        let questions = if question_answers.is_empty() {
+            None
+        } else {
+            self.answered_questions(request_id, question_answers)?
+        };
         let changed = self
             .conn
             .execute(
-                "UPDATE requests SET state = ?1, answer = ?2 WHERE id = ?3 AND state = 'waiting'",
-                params![state.as_str(), answer, request_id],
+                "UPDATE requests SET state = ?1, answer = ?2, questions = COALESCE(?4, questions) \
+                 WHERE id = ?3 AND state = 'waiting'",
+                params![state.as_str(), answer, request_id, questions],
             )
             .map_err(|e| format!("could not end request: {e}"))?;
         if changed == 0 {
@@ -1872,6 +1883,33 @@ impl Store {
             .next()
             .map(|(turn, record)| (thread_id, turn, record));
         Ok(found)
+    }
+
+    fn answered_questions(
+        &self,
+        request_id: &str,
+        question_answers: &BTreeMap<String, String>,
+    ) -> Result<Option<String>, String> {
+        let kept: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT questions FROM requests WHERE id = ?1 AND state = 'waiting'",
+                params![request_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not query request questions: {e}"))?;
+        let Some(mut questions) = kept
+            .flatten()
+            .and_then(|s| serde_json::from_str::<Vec<crowbar_protocol::lever::RequestQuestion>>(&s).ok())
+            .filter(|questions| !questions.is_empty())
+        else {
+            return Ok(None);
+        };
+        answer_questions(&mut questions, question_answers);
+        serde_json::to_string(&questions)
+            .map(Some)
+            .map_err(|e| format!("could not encode questions: {e}"))
     }
 
     pub(crate) fn set_thread_choice(&self, request_id: &str, choice: &ThreadChoice) -> Result<(), String> {

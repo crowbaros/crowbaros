@@ -399,6 +399,7 @@ fn request_questions_and_answer_responses_roundtrip() {
                         preview: None,
                     },
                 ],
+                answer: None,
             }],
             state: "waiting".into(),
             answer: None,
@@ -406,6 +407,12 @@ fn request_questions_and_answer_responses_roundtrip() {
     };
     let encoded = serde_json::to_value(&req).unwrap();
     assert_eq!(encoded["questions"][0]["id"], "q-1");
+    assert!(encoded["questions"][0].get("answer").is_none());
+    let mut answered = encoded["questions"][0].clone();
+    answered["answer"] = "Leptos".into();
+    let question = serde_json::from_value::<RequestQuestion>(answered.clone()).unwrap();
+    assert_eq!(question.answer.as_deref(), Some("Leptos"));
+    assert_eq!(serde_json::to_value(&question).unwrap(), answered);
     assert_eq!(serde_json::from_value::<Event>(encoded).unwrap(), req);
 
     let ans = ClientRequest::Answer {
