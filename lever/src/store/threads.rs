@@ -286,12 +286,16 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                               CROSS JOIN tasks b ON b.id=w.id CROSS JOIN task_groups o ON o.id=b.group_id
                              WHERE NOT (f.summary->>'$.independent')
                                AND (b.stop_scope IS NOT NULL OR f.summary->>'$.state'='stopping'
-                                 OR (g.stopped OR t.stop_scope IS NOT NULL) AND f.summary->>'$.state'='outcome-unknown')
+                                 OR (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed'
+                                     OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id AND p.member=b.id))
+                                    AND f.summary->>'$.state'='outcome-unknown')
                         )
                         SELECT json_object(
                             'pending_stops',(SELECT json_group_array(DISTINCT parent_thread ORDER BY parent_thread)
                                                FROM paired_stops WHERE ended_at IS NULL),
-                            'stop_unconfirmed',EXISTS (SELECT 1 FROM paired_stops WHERE state='outcome-unknown'),
+                            'stop_revision',(SELECT count(*) FROM fleet_stop_branches p WHERE p.assignment=t.id),
+                            'stop_unconfirmed',EXISTS (SELECT 1 FROM paired_stops WHERE state='outcome-unknown')
+                               OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id AND p.unconfirmed),
                             'working',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
                                        WHERE t.ended_at IS NULL AND b.id<>t.id AND b.state='working'),
                             'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
@@ -725,6 +729,7 @@ impl Store {
         turn: Option<u64>,
         returns_from: Option<u64>,
     ) -> Result<Vec<(String, String)>, String> {
+        let reached = thread.map(|parent| self.attached_children(parent, turn)).transpose()?;
         let turn = turn.map(|n| n as i64);
         self.conn
             .execute(
@@ -766,6 +771,10 @@ impl Store {
                 promoted.push((row.get(0).map_err(failed)?, row.get(1).map_err(failed)?));
             }
             givers.extend(row.get::<_, Option<String>>(3).map_err(failed)?);
+        }
+        if reached.as_ref().is_none_or(|threads| !threads.is_empty()) {
+            let branches = reached.map(|threads| serde_json::json!(threads).to_string());
+            self.record_paired_stops(branches.as_deref())?;
         }
         self.stop_waiting()?;
         self.stop_unanswered(&givers)?;
@@ -3450,6 +3459,7 @@ impl Store {
                  FROM tasks t WHERE fleet_inbox.task=t.id AND t.child_thread=?1 AND t.ended_at IS NOT NULL",
                 [thread],
             ).map_err(failed)?;
+            self.keep_unknown_stops(thread)?;
             self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;

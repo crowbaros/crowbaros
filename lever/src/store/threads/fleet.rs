@@ -35,6 +35,66 @@ fn failed(error: rusqlite::Error) -> String {
 }
 
 impl Store {
+    pub(super) fn record_paired_stops(&self, reached: Option<&str>) -> Result<(), String> {
+        self.conn
+            .execute(
+                "WITH RECURSIVE reached(thread) AS (
+                    SELECT value FROM json_each(?1)
+                    UNION ALL SELECT id FROM threads WHERE ?1 IS NULL
+                 ), owners(thread,member,origin) AS (
+                    SELECT g.parent_thread,t.id,g.within_task FROM fleet_outbox f
+                      JOIN tasks t ON t.id=f.task JOIN task_groups g ON g.id=t.group_id
+                     WHERE g.parent_thread IN reached AND NOT (f.summary->>'$.independent')
+                       AND ((t.ended_at IS NULL AND t.stop_scope IS NOT NULL) OR f.summary->>'$.state'='outcome-unknown')
+                    UNION
+                    SELECT s.parent,o.member,o.origin FROM owners o JOIN thread_sides s ON s.child=o.thread
+                     WHERE NOT s.independent AND s.parent IN reached
+                    UNION
+                    SELECT g.parent_thread,o.member,o.origin FROM owners o JOIN tasks t ON t.child_thread=o.thread
+                      JOIN task_groups g ON g.id=t.group_id
+                     WHERE g.parent_thread IN reached AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=o.thread)
+                       AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=o.thread)
+                 )
+                 INSERT INTO fleet_stop_branches(assignment,member)
+                 SELECT t.id,o.member FROM owners o JOIN tasks t ON t.child_thread=o.thread
+                  WHERE t.id IS NOT o.origin AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=o.thread)
+                    AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=o.thread)
+                 ON CONFLICT DO NOTHING",
+                [reached],
+            )
+            .map(drop)
+            .map_err(failed)
+    }
+
+    pub(super) fn keep_unknown_stops(&self, thread: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "WITH RECURSIVE lost(member,origin,requested) AS (
+                    SELECT t.id,g.within_task,t.stop_scope IS NOT NULL FROM task_groups g
+                      JOIN tasks t ON t.group_id=g.id JOIN fleet_outbox f ON f.task=t.id
+                     WHERE g.parent_thread=?1 AND f.summary->>'$.state'='outcome-unknown'
+                       AND NOT (f.summary->>'$.independent')
+                 ), above(member,assignment,requested) AS (
+                    SELECT member,origin,requested FROM lost
+                    UNION
+                    SELECT l.member,p.assignment,1 FROM lost l JOIN fleet_stop_branches p ON p.member=l.member
+                    UNION
+                    SELECT a.member,g.within_task,a.requested FROM above a JOIN tasks t ON t.id=a.assignment
+                      JOIN task_groups g ON g.id=t.group_id
+                     WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                 )
+                 INSERT INTO fleet_stop_branches(assignment,member,unconfirmed)
+                 SELECT t.id,a.member,1 FROM above a JOIN tasks t ON t.id=a.assignment
+                   JOIN task_groups g ON g.id=t.group_id
+                  WHERE (a.requested OR t.stop_scope IS NOT NULL OR g.stopped OR g.delivery='suppressed')
+                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                 ON CONFLICT(assignment,member) DO UPDATE SET unconfirmed=1",
+                [thread],
+            )
+            .map(drop)
+            .map_err(failed)
+    }
+
     pub(crate) fn attached_fleet_work(&self, parent: &str) -> Result<Option<FleetContact>, String> {
         self.conn
             .query_row(

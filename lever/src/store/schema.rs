@@ -291,6 +291,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              UPDATE task_groups SET recovery_version=recovery_version+1
              WHERE delivery='held' AND id=OLD.group_id;
          END;
+         CREATE TEMP TRIGGER paired_stop_link AFTER INSERT ON main.fleet_stop_branches
+         BEGIN
+             INSERT INTO changed_children SELECT child_thread FROM tasks
+              WHERE id=NEW.assignment AND child_thread IS NOT NULL ON CONFLICT DO NOTHING;
+         END;
          CREATE TEMP TRIGGER recovery_paired_stop AFTER UPDATE OF stop_scope ON main.tasks
          WHEN OLD.stop_scope IS NULL AND NEW.stop_scope IS NOT NULL
               AND EXISTS (SELECT 1 FROM main.fleet_outbox WHERE task=NEW.id)
@@ -830,30 +835,13 @@ CREATE TABLE fleet_outbox (
 );
 CREATE TABLE fleet_stop_branches (
     assignment TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    member TEXT NOT NULL REFERENCES fleet_outbox(task) ON DELETE CASCADE,
-    PRIMARY KEY(assignment,member)
-) WITHOUT ROWID;
+    member TEXT REFERENCES fleet_outbox(task) ON DELETE SET NULL,
+    unconfirmed INTEGER NOT NULL DEFAULT 0 CHECK (unconfirmed IN (0,1)),
+    UNIQUE(assignment,member)
+);
 CREATE INDEX fleet_stop_member ON fleet_stop_branches(member);
 CREATE TRIGGER stop_fleet_group AFTER UPDATE OF delivery ON task_groups
 WHEN NEW.delivery='suppressed' AND OLD.delivery<>'suppressed' BEGIN
-    INSERT INTO fleet_stop_branches(assignment,member)
-    WITH RECURSIVE paired(id) AS (
-        SELECT t.id FROM tasks t JOIN fleet_outbox f ON f.task=t.id
-         WHERE t.group_id=NEW.id AND t.ended_at IS NULL AND f.contact>0 AND NOT (f.summary->>'$.independent')
-    ), owners(thread) AS (
-        SELECT NEW.parent_thread WHERE EXISTS (SELECT 1 FROM paired)
-        UNION
-        SELECT s.parent FROM owners o JOIN thread_sides s ON s.child=o.thread WHERE NOT s.independent
-        UNION
-        SELECT g.parent_thread FROM owners o JOIN tasks t ON t.child_thread=o.thread
-          JOIN task_groups g ON g.id=t.group_id
-         WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=o.thread)
-           AND NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.child_thread=o.thread AND newer.child_turn>t.child_turn)
-    )
-    SELECT t.id,p.id FROM owners o JOIN tasks t ON t.child_thread=o.thread CROSS JOIN paired p
-     WHERE t.ended_at IS NULL AND t.stop_scope IS NOT NULL AND t.id IS NOT NEW.within_task
-       AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=o.thread)
-    ON CONFLICT DO NOTHING;
     UPDATE tasks SET stop_scope=coalesce(stop_scope,'thread')
     WHERE group_id=NEW.id AND ended_at IS NULL
       AND id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent'));

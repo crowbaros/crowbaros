@@ -90,7 +90,10 @@ a confirmed question or decision needs you. Stop can end that delegate
 before its paired work ends. Check `crowbar-agent tasks` for the parent
 thread named in the Stop message, then run `fleet sync` for each pending
 assignment there. **Stopping group** means a Stop still needs confirmation.
-**Stop unconfirmed** means a local wait ended without it.
+**Stop unconfirmed** means a local wait ended without it. That warning
+survives deletion of the local delegate. Stopping the whole thread can
+also reach paired work on an attached child's follow-up after the
+original task finished. Check the thread named in the Stop message.
 
 If the pairing is gone, the destination thread was deleted or the machine
 is unreachable, check the task on that machine if you can. To give up

@@ -3529,7 +3529,12 @@ paired assignments to sync. Use `crowbar-agent tasks THREAD` on each
 one to find the assignment and its `fleet sync` command. A confirmed
 Stop or an independent child drops out of that list. If the local wait
 ends without an answer, `delegates.stop_unconfirmed` is true on the
-stopped branch. Work may still be running on the other machine.
+stopped branch. Work may still be running on the other machine. Deleting
+the local delegate leaves that warning in place without keeping its
+conversation. A person's Stop can also reach paired work on a later
+turn of an attached child. `delegates.stop_revision` increases when
+the Stop reaches additional assignments. The original task keeps its
+own result even if this happens after it finishes.
 
 Each result that comes back starts a turn in the child, and `child.turn` moves on
 to it. It never moves back. The answer of the last such turn is the one that goes

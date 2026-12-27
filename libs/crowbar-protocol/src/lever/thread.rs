@@ -430,6 +430,9 @@ pub struct TaskDelegates {
     /// A wait for a paired Stop ended without confirming the outcome.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stop_unconfirmed: bool,
+    /// Additional paired assignments reached by Stop through attached threads, including settled ones.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stop_revision: u32,
 }
 
 impl TaskDelegates {
@@ -850,9 +853,14 @@ impl TaskSummary {
         let before = previous.recovery.map_or(0, |r| r.revision);
         let pending = |task: &Self| task.delegates.as_ref().map_or(0, |d| d.pending_stops.len());
         let unknown = |task: &Self| task.delegates.as_ref().is_some_and(|d| d.stop_unconfirmed);
-        let stop_changed = pending(self) < pending(previous) || unknown(self) && !unknown(previous);
+        let stop_revision = |task: &Self| task.delegates.as_ref().map_or(0, |d| d.stop_revision);
+        let new_stop = stop_revision(self) > stop_revision(previous);
+        let stop_changed = new_stop || pending(self) < pending(previous) || unknown(self) && !unknown(previous);
         if !previous.state.is_active()
-            && (pending(self) > pending(previous) && self.group_stopped == previous.group_stopped && revision == before
+            && (pending(self) > pending(previous)
+                && !new_stop
+                && self.group_stopped == previous.group_stopped
+                && revision == before
                 || !unknown(self) && unknown(previous))
             && !self.independent
             && self.child.is_some()
@@ -895,6 +903,7 @@ impl TaskSummary {
             && !previous.independent
             && next_turn;
         self.id == previous.id
+            && stop_revision(self) >= stop_revision(previous)
             && decision >= prior_decision
             && revision >= before
             && (revision > before || arrival >= prior_arrival)
