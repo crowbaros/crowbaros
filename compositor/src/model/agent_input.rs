@@ -788,8 +788,10 @@ impl AgentInput {
     }
 
     pub(crate) fn aim_thread_pointer(&mut self, thread: &str, window: Option<SurfaceId>) {
-        if let Some(st) = self.threads.get_mut(thread) {
-            st.pointer_aim = window;
+        if window.is_some() {
+            self.threads.entry(thread.to_string()).or_default().pointer_aim = window;
+        } else if let Some(st) = self.threads.get_mut(thread) {
+            st.pointer_aim = None;
         }
     }
 

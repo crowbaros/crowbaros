@@ -370,17 +370,8 @@ impl Desk {
                 hands.click(pointer);
             }
             Virtual::PointerOnTheDisplay => {
-                let context = self.harness.lever.desktop_context().unwrap().clone();
-                let place = &context.windows[window];
-                let display = context.displays.values().next().unwrap();
-                let hands = &mut self.hands;
-                let pointer = hands.pointer(Some(self.output));
-                hands.move_to(
-                    pointer,
-                    ((place.x + 60) as u32, (place.y + 60) as u32),
-                    (display.width as u32, display.height as u32),
-                );
-                hands.click(pointer);
+                let pointer = self.points_at(window);
+                self.hands.click(pointer);
             }
         }
         drained(&self.compositor);
@@ -392,6 +383,19 @@ impl Desk {
                 "keys meant for {KEEPER} went to {OTHER}"
             );
         }
+    }
+
+    fn points_at(&mut self, window: &str) -> u32 {
+        let context = self.harness.lever.desktop_context().unwrap().clone();
+        let place = &context.windows[window];
+        let display = context.displays.values().next().unwrap();
+        let pointer = self.hands.pointer(Some(self.output));
+        self.hands.move_to(
+            pointer,
+            ((place.x + 60) as u32, (place.y + 60) as u32),
+            (display.width as u32, display.height as u32),
+        );
+        pointer
     }
 
     fn answer(&mut self, given: u32) -> (&'static str, Option<u32>) {
@@ -661,20 +665,39 @@ fn keys_after_a_click_go_to_the_window_clicked_and_to_none_when_the_click_was_re
 }
 
 #[test]
+fn keys_after_a_refused_click_go_to_no_window_when_the_move_was_the_threads_first_input() {
+    thread::scope(|scope| {
+        for told in [Told::AnotherProgram, Told::Never, Told::AtItsFirstWindow] {
+            scope.spawn(move || {
+                let mut desk = Desk::new(Authority::Yolo, told);
+                let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
+                desk.the_person_uses(&keeper);
+                let pointer = desk.points_at(&keeper);
+                drained(&desk.compositor);
+                assert_eq!(desk.hands.give_keyboard(&other), None);
+                desk.hands.click(pointer);
+                drained(&desk.compositor);
+                heard(&mut desk.other);
+                heard(&mut desk.keeper);
+                let keyboard = desk.hands.keyboard();
+                desk.hands.tap(keyboard, KEY_ALPHA);
+                drained(&desk.compositor);
+                thread::sleep(SOON);
+                let reached = [pressed(&mut desk.other).len(), pressed(&mut desk.keeper).len()];
+                let expected = if told == Told::AnotherProgram { [0, 2] } else { [0, 0] };
+                assert_eq!(reached, expected, "{told:?}");
+            });
+        }
+    });
+}
+
+#[test]
 fn keys_after_a_click_go_to_no_window_when_the_app_became_the_persons_with_the_pointer_in_it() {
     let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
     let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
     desk.the_person_uses(&keeper);
     assert_eq!(desk.hands.give_keyboard(&other), None);
-    let place = desk.harness.lever.desktop_context().unwrap().clone();
-    let display = place.displays.values().next().unwrap();
-    let place = &place.windows[&keeper];
-    let pointer = desk.hands.pointer(Some(desk.output));
-    desk.hands.move_to(
-        pointer,
-        ((place.x + 60) as u32, (place.y + 60) as u32),
-        (display.width as u32, display.height as u32),
-    );
+    let pointer = desk.points_at(&keeper);
     until_heard(&mut desk.keeper, "wl_pointer.enter");
     desk.becomes_person_only();
     desk.hands.click(pointer);
