@@ -476,6 +476,7 @@ struct Listed {
     listed: &'static str,
     provided: &'static str,
     dependencies: &'static str,
+    tree: &'static str,
     would_install: Result<&'static str, &'static str>,
 }
 
@@ -483,6 +484,7 @@ const NOTHING_THERE: Listed = Listed {
     listed: "",
     provided: "",
     dependencies: "",
+    tree: "",
     would_install: Ok(""),
 };
 
@@ -492,6 +494,7 @@ impl Tools for Listed {
             ["-l"] => self.listed,
             ["-s", "", "-p", "provides"] => self.provided,
             ["-s", "", "-p", "run_depends"] => self.dependencies,
+            ["-x", "--fulldeptree", "--", "app"] => self.tree,
             _ => panic!("{args:?}"),
         };
         Ok(Some(rows.into()))
@@ -793,7 +796,7 @@ fn setup_includes_only_unfinished_dependencies_once_before_the_packages_that_nee
     let installed = Installed::read(&Listed {
         listed: "uu app-1_1 A\nuu lib-1_1 L\nuu zed-1_1 Z\nii ready-1_1 R\nuu other-1_1 O\n",
         provided: "lib-1_1: virtual-1_1\n",
-        dependencies: "app-1_1: virtual>=0\napp-1_1: ready>=1_1\nlib-1_1: zed-1_1\napp-1_1: zed>=0\n",
+        dependencies: "app-1_1: ready>=1_1\nready-1_1: virtual>=0\nlib-1_1: zed-1_1\napp-1_1: zed>=0\n",
         ..NOTHING_THERE
     })
     .unwrap();
@@ -811,6 +814,25 @@ fn setup_includes_only_unfinished_dependencies_once_before_the_packages_that_nee
 }
 
 #[test]
+fn only_the_provider_xbps_selected_is_configured() {
+    for listed in [
+        "uu app-1_1 A\nuu new-1_1 N\nii old-1_1 O\n",
+        "uu app-1_1 A\nuu new-1_1 N\nuu old-1_1 O\n",
+        "uu app-1_1 A\nuu new-1_1 N\nhr old-1_1 O\n",
+    ] {
+        let installed = Installed::read(&Listed {
+            listed,
+            provided: "new-1_1: virtual-2_1\nold-1_1: virtual-1_1\n",
+            dependencies: "app-1_1: virtual>=2_1\n",
+            tree: "new-1_1\n",
+            ..NOTHING_THERE
+        })
+        .unwrap();
+        assert_eq!(installed.half_installed(&["app".into()]).unwrap(), ["new", "app"]);
+    }
+}
+
+#[test]
 fn an_install_is_unfinished_when_its_dependency_still_needs_setup() {
     let before = Listed {
         listed: "uu app-1_1 A\nuu lib-1_1 L\n",
@@ -822,6 +844,8 @@ fn an_install_is_unfinished_when_its_dependency_still_needs_setup() {
         listed: "ii app-1_1 A\nuu lib-1_1 L\n",
         ..before
     };
+    let retry = install_on(Installed::read(&after).unwrap(), &["app"]);
+    assert_eq!(retry.commands()[1].1, ["--", "lib"]);
     let commands = [("/bin/true".into(), vec![])];
     let (code, why) = run_install(&act, &commands, &after, &mut |_, _| {}).unwrap_err();
     assert_eq!(code, RootErrorCode::IoError);
@@ -841,7 +865,10 @@ fn a_half_removed_package_stops_the_install_before_the_ask_and_names_what_to_rem
         let act = RootAct::software_install(&[name.into()], None);
         let (code, why) = Resolver::for_one_request(&backend).resolve(&act).unwrap_err();
         assert_eq!(code, RootErrorCode::Conflict);
-        assert_eq!(why, "lib was only partly removed. Remove lib first, then try again.");
+        assert_eq!(
+            why,
+            "lib was only partly removed. Remove it together with app first, then try again."
+        );
     }
 }
 

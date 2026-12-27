@@ -316,7 +316,7 @@ fn an_install_that_an_older_system_stops_says_to_update_first_and_leads_there() 
     let failed = |request: &serde_json::Value, printed: &str| {
         let mut alone = format!("{HELPER}{printed}");
         if installs.contains(request) {
-            alone = refusal_of_an_install(Err(&alone), |_| true).unwrap_or(alone);
+            alone = refusal_of_an_install(Err(&alone), |_| None).unwrap_or(alone);
         }
         let batch = batch_failure(1, 3, &alone);
         let words = told(request, &alone);
@@ -363,7 +363,7 @@ fn an_install_that_an_older_system_stops_says_to_update_first_and_leads_there() 
             );
         }
     }
-    let refused = |rows| refusal_of_an_install(Ok(rows), |_| true).unwrap();
+    let refused = |rows| refusal_of_an_install(Ok(rows), |_| None).unwrap();
     let behind = refused("lib-2.0_1 update x86_64 https://repo.example.org 1 1");
     let instead = refused("old-1.0_1 remove x86_64 https://repo.example.org 1 1");
     for request in &installs {

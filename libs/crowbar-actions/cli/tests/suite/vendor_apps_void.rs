@@ -344,6 +344,9 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
     let and_missing = format!("{no_answer}\nERROR: Package 'needed' not found in repository pool.");
     let and_broken = format!("{no_answer}\n{broken}");
     let and_conflict = format!("{no_answer}\n{conflict}");
+    let and_missing_dependency =
+        format!("{no_answer}\nMISSING: lib>=0\nERROR: Transaction aborted due to unresolved dependencies.");
+    let with_library = format!("lib-1_1 install x86_64 https://repo.example.org 4000 1000\n{new}");
     let and_unresolved = format!("{no_answer}\n{unresolved}");
     for (now, says, status, before, refusal) in [
         (new, "", 0, "", None),
@@ -354,6 +357,14 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         (new, &*and_broken, 0, &*update, Some(update_first)),
         (new, &*and_broken, 0, new, Some(broken)),
         ("", &*and_missing, 2, new, None),
+        ("", &*and_missing_dependency, 19, &*with_library, None),
+        (
+            "",
+            &*and_missing_dependency,
+            19,
+            new,
+            Some("The system has to be updated first"),
+        ),
         (new, broken, 0, new, Some(broken)),
         ("", &*and_conflict, 11, new, Some("It conflicts with mesa")),
         ("", &*and_unresolved, 8, new, Some("The system has to be updated first")),
@@ -426,6 +437,26 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
             .collect();
         assert_eq!(asked, asked_for, "{now} {says}");
     }
+}
+
+#[test]
+fn an_update_of_several_apps_reports_a_stale_system_even_when_every_app_failed() {
+    let void = Void::new();
+    for name in ["later", "last"] {
+        void.machine.install(name);
+        void.machine.recipe(name, "\n[root]\npackages = [\"nspr\"]\n");
+        void.machine.publish(name, "2.0");
+    }
+    void.machine.program(
+        "xbps-install",
+        "echo 'ERROR: Transaction aborted due to unresolved shlibs.' >&2; exit 8",
+    );
+    let _told = void.answers(Answer::Yes);
+    let jobs = void.machine.jobs();
+    assert!(!ReadyUpdates::read(&jobs).is_behind());
+    let ran = void.machine.run(&["vendor-apps", "update"]);
+    assert!(!ran.status.success());
+    assert!(ReadyUpdates::read(&jobs).is_behind());
 }
 
 #[test]

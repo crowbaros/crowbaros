@@ -515,9 +515,12 @@ loaded.
 XBPS calls a package installed that an install cut short left unpacked and not set
 up. The ask shows `xbps-reconfigure` with the unpacked packages it will set up.
 Each unfinished dependency comes before the package that needs it. A shared
-dependency runs once. Other unpacked packages stay as they are. If a package in
-that list was partly removed, the helper stops before the ask and names the
-package to remove first.
+dependency runs once. The helper follows dependencies through packages
+already set up, even on a retry. When several packages provide a dependency
+and one still needs setup, XBPS’s full dependency tree identifies which
+package to use. Other unpacked packages stay as they are. A partly removed
+package stops the install before the ask. The refusal names it and the
+packages that depend on it.
 
 An install that XBPS ends with success is done when every package it was asked for
 and every dependency the ask named is installed and set up, even if another

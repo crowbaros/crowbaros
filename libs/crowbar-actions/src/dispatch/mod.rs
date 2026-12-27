@@ -1319,8 +1319,7 @@ pub fn run_json_streaming_in(
                         waits_no_more(app, updated_to, &tell);
                     }
                     tell(progress);
-                })
-                .map_err(updates::note_install_refusal)?;
+                })?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsCheck => {

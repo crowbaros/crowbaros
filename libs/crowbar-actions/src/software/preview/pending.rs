@@ -50,28 +50,41 @@ pub fn pending_install(packages: &[String]) -> Result<Vec<PendingPackage>, Actio
 /// leaves those that are there as they are: one that would change any, or that
 /// XBPS stops for what is installed, is refused as a conflict, before anybody is
 /// asked. Void's list of packages is read anew. A repository that does not
-/// answer is left out, and where XBPS then finds no install, the list on the
-/// disk is asked instead. While the system waits to go back to a snapshot, that
-/// is the reason given instead of any other: no update helps before the restart.
+/// answer is left out. The list on disk may supply a missing package or
+/// dependency, but cannot overrule a fresh conflict. A pending restore takes
+/// precedence because no update helps before the restart.
 pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Vec<PendingPackage>, ActionError> {
     validate_packages(packages, "software install")?;
     let installed = std::cell::OnceCell::new();
-    let is_installed = |name: &str| {
+    let version = |name: &str| {
         installed
             .get_or_init(|| installed_versions().unwrap_or_default())
-            .contains_key(name)
+            .get(name)
+            .cloned()
     };
     let plan = |anew| {
         let rows = install_rows(packages, anew);
         let dry_run = rows.as_deref().map_err(|error| error.message.as_str());
-        match refusal_of_an_install(dry_run, is_installed) {
+        match refusal_of_an_install(dry_run, version) {
             Some(refusal) => Err(ActionError::conflict(refusal)),
             None => pending_from(&rows?, &HashMap::new()),
         }
     };
     plan(true)
         .or_else(|error| {
-            if error.kind != ErrorKind::Unavailable || !error.message.contains(NO_ANSWER) {
+            if !error.message.contains(NO_ANSWER) {
+                return Err(error);
+            }
+            if error.kind == ErrorKind::Conflict
+                && error.message.contains("due to unresolved dependencies")
+                && !error.message.contains("CONFLICT:")
+                && !error.message.contains("breaks installed pkg")
+                && let Ok(rows) = plan(false)
+                && supplies_missing(&error.message, &rows)
+            {
+                return Ok(rows);
+            }
+            if error.kind != ErrorKind::Unavailable {
                 return Err(error);
             }
             match plan(false) {
@@ -81,6 +94,18 @@ pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Ve
             }
         })
         .map_err(|error| restart_comes_first(root_helper_socket, error))
+}
+
+fn supplies_missing(message: &str, rows: &[PendingPackage]) -> bool {
+    let mut missing = message
+        .lines()
+        .filter_map(|line| line.strip_prefix("MISSING: "))
+        .peekable();
+    missing.peek().is_some()
+        && missing.all(|dependency| {
+            let name = dependency.split(['<', '>', '=']).next().unwrap_or_default();
+            rows.iter().any(|row| row.name == name)
+        })
 }
 
 fn only_missing_repository(message: &str) -> bool {

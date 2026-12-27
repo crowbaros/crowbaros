@@ -217,8 +217,14 @@ pub(super) fn run_install(
 fn refuse_a_change_of_what_is_there(packages: &[String], tools: &dyn Tools) -> Result<(), Failure> {
     let packages: Vec<&str> = packages.iter().map(String::as_str).collect();
     let would_change = tools.would_install(&packages);
-    let is_installed = |name: &str| Installed::read(tools).is_ok_and(|installed| installed.has(name));
-    match refusal_of_an_install(would_change.as_deref().map_err(String::as_str), is_installed) {
+    let installed = std::cell::OnceCell::new();
+    let version = |name: &str| {
+        installed
+            .get_or_init(|| Installed::read(tools).ok())
+            .as_ref()?
+            .version(name)
+    };
+    match refusal_of_an_install(would_change.as_deref().map_err(String::as_str), version) {
         Some(refusal) => Err((RootErrorCode::Conflict, refusal)),
         None => would_change.map(drop).map_err(|e| (RootErrorCode::IoError, e)),
     }
