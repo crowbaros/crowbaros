@@ -1113,6 +1113,11 @@ that takes no other program's word for who is asking.
 - **Each thread's processes are in a control group of the thread's own**,
   `threads/<thread ID>` under the subtree Base hands Lever
   ([`lever/src/cgroup.rs`](../lever/src/cgroup.rs)).
+- **Each harness and each run of a project action leads a session of its own**
+  (`setsid`, in [`lever/src/sys/spawn.rs`](../lever/src/sys/spawn.rs)). An app
+  can remember a yes by the session of the process that asked: 1Password does,
+  for its command line. In a session that threads share, a yes to one would
+  count for all of them.
 - **The root helper and Fulcrum read a caller's control group** to learn which
   thread it belongs to: the root helper to mark an ask as that thread's, and
   Fulcrum to hold a caller on the person's actions socket to that thread's
@@ -2604,8 +2609,8 @@ today from the deliveries that establish these guarantees.
   and the Agent reach the same [Lever worker](../lever/src/actions/project.rs)
   through [`PendingActions`](../lever/src/service/action_worker.rs).
   Lever resolves the action by ID. It runs the saved command with
-  `/bin/sh` in an open, verified directory, in its own process group
-  under the caller's control group. A standalone run gets a fresh group.
+  `/bin/sh` in an open, verified directory, in its own session and process
+  group under the caller's control group. A standalone run gets a fresh group.
   Refuse a start if placement fails. Use only the thread's own display
   and keep bridge credentials out. OS actions within a command still
   go through `crowbar` and the usual Asks. A project definition grants
