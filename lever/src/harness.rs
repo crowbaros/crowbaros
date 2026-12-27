@@ -725,6 +725,14 @@ pub struct BackgroundRequest {
     pub revision: u64,
 }
 
+/// What the harness could establish about a turn it began on its own.
+#[derive(Debug, Clone)]
+pub enum OwnTurnSource {
+    Callback,
+    Scheduled,
+    Report { turn: u64, reference: String },
+}
+
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
 /// service layer.
 #[derive(Debug, Clone)]
@@ -997,7 +1005,7 @@ pub enum HarnessEvent {
     OwnTurnBegan {
         thread_id: String,
         message: String,
-        report: Option<(u64, String)>,
+        source: OwnTurnSource,
     },
     /// A turn the harness began ended.
     OwnTurnFinished {

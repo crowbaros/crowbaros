@@ -1,6 +1,6 @@
 use super::{heard, idle_claude, lifecycle, send};
 use crate::claude::ClaudeHarness;
-use crate::harness::{BackgroundRequest, Harness, HarnessEvent};
+use crate::harness::{BackgroundRequest, Harness, HarnessEvent, OwnTurnSource};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -395,7 +395,7 @@ fn reports_are_separate_one_use_prompts_even_when_a_second_task_finishes_during_
     let events = heard(&mut h, begin);
     let [
         HarnessEvent::OwnTurnBegan {
-            report: Some((7, reference)),
+            source: OwnTurnSource::Report { turn: 7, reference },
             ..
         },
     ] = events.as_slice()
@@ -416,7 +416,12 @@ fn reports_are_separate_one_use_prompts_even_when_a_second_task_finishes_during_
     assert!(!h.task_call_current("s", "read"));
     heard(&mut h, submit);
     let events = heard(&mut h, begin);
-    assert!(matches!(events.as_slice(),[HarnessEvent::OwnTurnBegan{report:Some((7, other)),..}] if other!=reference));
+    assert!(matches!(
+        events.as_slice(),
+        [HarnessEvent::OwnTurnBegan {
+            source: OwnTurnSource::Report { turn: 7, reference: other }, ..
+        }] if other != reference
+    ));
     for event in calling("another", "last") {
         heard(&mut h, event);
     }

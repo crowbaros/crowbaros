@@ -295,9 +295,22 @@ impl Store {
     /// person: what it says after a turn of the thread ended is kept apart
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
+        let source = self.latest_turn(thread_id)?.map(|(turn, _, _)| turn);
+        self.begin_harness_turn_from(thread_id, message, source, now)
+    }
+
+    pub(crate) fn begin_harness_turn_from(
+        &self,
+        thread_id: &str,
+        message: &str,
+        source: Option<u64>,
+        now: i64,
+    ) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
             let turn = self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)?;
-            self.inherit_goal(thread_id, turn, turn - 1)?;
+            if let Some(source) = source {
+                self.inherit_goal(thread_id, turn, source)?;
+            }
             Ok(turn)
         })
     }

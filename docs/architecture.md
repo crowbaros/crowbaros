@@ -2352,10 +2352,13 @@ today from the deliveries that establish these guarantees.
   assignment ID for each task, including a delayed start or recovery.
   Each return takes its origin from that group's giving turn. Later
   groups and attached descendants follow that origin, even after the
-  conversation moves on. Keep the original turn on a wait or parked
-  answer. Promotion releases the independent branch. Reusing a child
-  for another assignment gives its new turn its own origin. Keep the
-  existing access, folder, confirmation and return checks.
+  conversation moves on. A verified harness report follows the turn
+  that started its work. Jobs scheduled in a harness session belong
+  to that session. A late callback with no verified source still
+  observes the preceding turn's Stop. Keep the original turn on a
+  wait or parked answer. Promotion releases the independent branch.
+  Reusing a child for another assignment gives its new turn its own
+  origin. Keep the existing access, folder, confirmation and return checks.
 - **Close admission before asking work to stop.** In one transaction
   append the stopped revision, stop attached assignments and pending
   starts, suppress outstanding reports, hold the goal's waits, retire

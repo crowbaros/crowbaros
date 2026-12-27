@@ -2788,6 +2788,7 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         afresh: bool,
         message: &str,
+        source: Option<u64>,
         now: i64,
         log: &mut Log,
     ) -> Result<u64, ()> {
@@ -2809,9 +2810,12 @@ impl<'a> Recorder<'a> {
         }
         match reopened {
             Some(turn) => Ok(turn),
-            None => self.store.begin_harness_turn(thread_id, message, now).map_err(|err| {
-                store_failed(log, &err);
-            }),
+            None => self
+                .store
+                .begin_harness_turn_from(thread_id, message, source, now)
+                .map_err(|err| {
+                    store_failed(log, &err);
+                }),
         }
     }
 

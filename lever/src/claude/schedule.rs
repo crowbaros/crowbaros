@@ -543,15 +543,10 @@ impl Schedule {
         self.show(thread, last);
     }
 
-    pub(super) fn heading(&mut self) -> String {
-        if self
-            .delivery
+    pub(super) fn heading(&mut self) -> Option<String> {
+        self.delivery
             .take()
             .is_some_and(|(_, source)| matches!(source, Source::Submitted))
-        {
-            "Claude Code started a scheduled turn".into()
-        } else {
-            String::new()
-        }
+            .then(|| "Claude Code started a scheduled turn".into())
     }
 }

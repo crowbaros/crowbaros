@@ -17,7 +17,7 @@ use super::wire::{
     subagent_event, thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::{Failure, Harness, task_failure};
+use crate::harness::{Failure, Harness, OwnTurnSource, task_failure};
 use crate::log::Log;
 use crate::store::{
     AttachedDelegate, CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession,
@@ -3611,7 +3611,7 @@ impl Service {
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<u64> {
-        self.turn_for_session_message(thread_id, opens, "", broadcasts, log)
+        self.turn_for_session_message(thread_id, opens, "", OwnTurnSource::Callback, broadcasts, log)
     }
 
     pub(super) fn turn_for_session_message(
@@ -3619,6 +3619,7 @@ impl Service {
         thread_id: &str,
         opens: bool,
         message: &str,
+        source: OwnTurnSource,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<u64> {
@@ -3709,16 +3710,23 @@ impl Service {
                 return self.turn_for_update(thread_id);
             }
         };
-        let now = unix_now();
-        // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
-        let held = self.turns.stop_held(thread_id)
-            || meta
-                .latest_turn
-                .is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
-        let separate = held || ends_its_own_turns;
+        let separate = ends_its_own_turns || !matches!(source, OwnTurnSource::Callback);
+        let (origin, report) = match source {
+            OwnTurnSource::Scheduled => (None, None),
+            OwnTurnSource::Report { turn, reference }
+                if !reference.is_empty()
+                    && meta.latest_turn.is_some_and(|latest| (1..=latest).contains(&turn))
+                    && matches!(self.recorded().turn_state(thread_id, turn), Ok(Some(_))) =>
+            {
+                (Some(turn), Some((turn, reference)))
+            }
+            OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (meta.latest_turn, None),
+        };
+        let held =
+            self.turns.stop_held(thread_id) || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
         let Ok(turn) = self
             .record()
-            .harness_turn_opened(thread_id, separate, message, now, log)
+            .harness_turn_opened(thread_id, held || separate, message, origin, unix_now(), log)
         else {
             // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
             if held {
@@ -3737,9 +3745,23 @@ impl Service {
         if held && let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.cancel_session(&session_id);
         }
+        let report_from = if let Some((source, reference)) = report
+            && source < turn
+        {
+            match self.record().bind_turn_reference(thread_id, turn, &reference) {
+                Ok(()) => Some(source),
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.request_kill_for_thread(thread_id, "could not save the turn reference");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let dispatch = TurnDispatch::HarnessStarted {
             session_id,
-            report_from: None,
+            report_from,
             last_heard: Instant::now(),
             open_acts: HashSet::new(),
         };

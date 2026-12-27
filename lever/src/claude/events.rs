@@ -2,7 +2,7 @@
 
 use super::switches::refusal;
 use super::*;
-use crate::harness::LIMITED_ACCESS;
+use crate::harness::{LIMITED_ACCESS, OwnTurnSource};
 
 pub(super) fn usable_task_title(value: Option<&str>) -> Option<String> {
     let value = value?.trim();
@@ -2089,10 +2089,17 @@ impl ClaudeHarness {
         self.suggestion_source = None;
         self.forget_context_request();
         self.api_failure = super::failure::ApiFailure::default();
+        let (message, source) = if let Some(heading) = self.schedule.heading() {
+            (heading, OwnTurnSource::Scheduled)
+        } else if let Some((turn, reference)) = self.caller.report_reference() {
+            (String::new(), OwnTurnSource::Report { turn, reference })
+        } else {
+            (String::new(), OwnTurnSource::Callback)
+        };
         events.push(HarnessEvent::OwnTurnBegan {
             thread_id,
-            message: self.schedule.heading(),
-            report: self.caller.report_reference(),
+            message,
+            source,
         });
     }
 

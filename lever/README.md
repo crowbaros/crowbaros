@@ -1275,7 +1275,9 @@ ACP today:
   [task tools](#the-agents-task-tools) when Lever can link the report of a
   background command or subagent to the person's current request. A Stop
   or a newer message ends that permission. A scheduled job, Side or a
-  native helper cannot use a report to give work.
+  native helper cannot use a report to give work. A verified report
+  keeps the original turn's goal and revision. A scheduled job belongs
+  to the session, so stopping the preceding goal leaves the job alone.
 
   When the person sends a message while a step waits on a command or a
   subagent, Lever sends `background_tasks` with that call's ID, as Ctrl+B does

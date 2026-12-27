@@ -1,4 +1,5 @@
 use super::*;
+use crowbar_lever::harness::OwnTurnSource;
 
 enum Start {
     Schedule,
@@ -14,19 +15,25 @@ fn job(book: &Book, thread: &str) {
 
 fn begin(book: &mut Book, thread: &str, start: Start) {
     let heading = "Claude Code started a scheduled turn";
-    let (message, report) = match start {
+    let (message, source) = match start {
         Start::Schedule => {
             book.harness.set_session_wait(None);
-            (heading, None)
+            (heading, OwnTurnSource::Scheduled)
         }
-        Start::Callback => (heading, None),
-        Start::Report(source) => ("", Some((source, format!("report-{source}")))),
+        Start::Callback => (heading, OwnTurnSource::Callback),
+        Start::Report(turn) => (
+            "",
+            OwnTurnSource::Report {
+                turn,
+                reference: format!("report-{turn}"),
+            },
+        ),
     };
     book.harness.report_own_turns();
     book.harness.push_event(HarnessEvent::OwnTurnBegan {
         thread_id: thread.into(),
         message: message.into(),
-        report,
+        source,
     });
     book.svc.on_harness_readable(&mut book.log);
 }
