@@ -109,14 +109,15 @@ pub(super) fn live_session(service: &Service, thread: &str, meta: &ThreadMeta) -
         && service.task_session_available(instance, thread, sid)
 }
 
+pub(super) fn writable_mode(mode: &str) -> bool {
+    matches!(mode, "ask-first" | "accept-edits" | "auto" | "full-access")
+        || AccessMode::parse(mode).is_some_and(|mode| mode.writes != WriteScope::ReadOnly)
+}
+
 pub(super) fn writable_turn(service: &Service, thread: &str, turn: u64) -> Option<String> {
     let recorded = service.recorded();
     let meta = recorded.meta(thread).ok()??;
-    let writable = matches!(
-        meta.mode.as_str(),
-        "ask-first" | "accept-edits" | "auto" | "full-access"
-    ) || AccessMode::parse(&meta.mode).is_some_and(|mode| mode.writes != WriteScope::ReadOnly);
-    (writable
+    (writable_mode(&meta.mode)
         && recorded.read_only_thread(thread).ok()?.is_none()
         && !recorded.being_deleted(thread)
         && !service.session_change_pending(thread)

@@ -214,17 +214,23 @@ impl LinkedView {
             format!("Results are incomplete. {message}")
         };
         if let LinkedPage::Threads(peer) = &mut self.page {
-            peer.start = None;
-            peer.searched = None;
-            peer.rows.clear();
-            peer.next = None;
             peer.incomplete = Some(warning.clone());
         }
         self.error = Some(warning);
     }
 
     fn fail(&mut self, request: &Request, message: String) {
-        if matches!(request, Request::Visit { operation, .. } if matches!(**operation, Operation::Threads { .. })) {
+        if let Request::Visit { operation, .. } = request
+            && let Operation::Threads { offset, .. } = operation.as_ref()
+        {
+            if *offset == 0
+                && let LinkedPage::Threads(peer) = &mut self.page
+            {
+                peer.start = None;
+                peer.searched = None;
+                peer.rows.clear();
+                peer.next = None;
+            }
             self.incomplete_search(message);
         } else {
             self.error = Some(message);

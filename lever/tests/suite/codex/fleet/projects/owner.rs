@@ -212,6 +212,7 @@ fn linked_launch_leaves_a_project_switch_unused_when_the_inherited_model_does_no
 #[test]
 fn linked_launch_requiring_images_needs_writable_access_even_when_the_folder_has_a_provider() {
     let machines = Machines::new(false);
+    std::fs::write(machines.here.0.join("full"), "").unwrap();
     let mut person = handshake(&machines.owner.person);
     let added = call(
         &mut person,
@@ -247,6 +248,18 @@ fn linked_launch_requiring_images_needs_writable_access_even_when_the_folder_has
         ProjectReport::Unknown { .. }
     ));
     assert!(threads(&machines.owner).is_empty() && threads(&machines.visitor).is_empty());
+    let (unchanged, _) = inspect(&machines.visitor, &machines.link.destination);
+    assert_eq!(unchanged.start.mode.as_deref(), Some("read-only"));
+    let restored = call(&mut person, json!({"op":"set-new-thread","new_thread":{}}));
+    assert_eq!(restored["reply"], "new-thread", "{restored}");
+    let (writable, _) = inspect(&machines.visitor, &machines.link.destination);
+    let accepted = machines.visit(ProjectVisit::Launch {
+        key: "writable-images".into(),
+        expected: writable.start,
+        text: "Illustrate this page".into(),
+        require_images: true,
+    });
+    assert!(matches!(&accepted, ProjectReport::Accepted { .. }), "{accepted:?}");
 }
 
 #[test]

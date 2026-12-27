@@ -42,15 +42,17 @@ enum Stage {
 
 struct LaunchReview {
     expected: ProjectStart,
+    require_images: bool,
     implicit: Option<String>,
     settings: NewThreadStart,
     last: LastPick,
 }
 
 impl LaunchReview {
-    fn new(owner: &Service, expected: ProjectStart) -> Self {
+    fn new(owner: &Service, expected: ProjectStart, require_images: bool) -> Self {
         Self {
             expected,
+            require_images,
             implicit: owner.default_instance_id(),
             settings: owner.new_thread_start().clone(),
             last: owner.last_pick().clone(),
@@ -69,10 +71,6 @@ impl LaunchReview {
             || expected.mode.as_deref() != Some(mode)
             || expected.model.as_ref().is_some_and(|id| *id != choice.model)
             || (expected.effort.is_some() && expected.effort != choice.effort)
-            || expected
-                .switches
-                .iter()
-                .any(|(id, on)| choice.switches.get(id) != Some(on))
         {
             return false;
         }
@@ -312,7 +310,7 @@ impl Service {
                                 require_images,
                                 ..
                             } if expected == start => {
-                                let review = LaunchReview::new(self, expected);
+                                let review = LaunchReview::new(self, expected, require_images);
                                 if require_images {
                                     Stage::Images { text, review }
                                 } else {
@@ -407,9 +405,29 @@ impl Service {
         )
     }
 
-    pub(in crate::service) fn linked_launch_matches(&self, peer: u64, choice: &LaunchChoice) -> bool {
-        matches!(self.peers.linked.pending.get(&peer), Some(Pending { stage: Stage::Launch(review), .. })
-            if review.matches(self, choice))
+    pub(in crate::service) fn check_linked_launch(
+        &mut self,
+        peer: u64,
+        choice: &LaunchChoice,
+    ) -> Result<(), wire::RequestOutcome> {
+        let Some(Pending {
+            stage: Stage::Launch(review),
+            ..
+        }) = self.peers.linked.pending.get(&peer)
+        else {
+            return Err(refusal(CHANGED));
+        };
+        if !review.matches(self, choice) {
+            return Err(refusal(CHANGED));
+        }
+        if review.require_images && !crate::service::thread_access::writable_mode(&choice.mode) {
+            self.refuse_linked_call(
+                peer,
+                "Image generation needs writable access. Check the permissions on the owning machine.",
+            );
+            return Err(wire::RequestOutcome::default());
+        }
+        Ok(())
     }
 
     pub(in crate::service) fn checked_linked_reply(

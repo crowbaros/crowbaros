@@ -91,6 +91,9 @@ terminal prints a return command. A local thread with the same ID is a
 different record. After the harness responds, the owner verifies that
 the access and starting choices still match. If they changed while you
 waited, refresh the destination and review the new choices before sending.
+A switch the selected Model does not offer stays unused. **Require images**
+needs both an image provider or harness in the folder and writable access
+for the thread. Lever never changes permissions to meet this requirement.
 On the owner, Stop all also cancels pending launches and replies while
 Lever checks a folder, image capability or harness. The route stays open.
 
@@ -101,6 +104,8 @@ folder changed, inspect it on the owner and review the link again.
 If a harness, Model or capability is unavailable, check its installation,
 sign-in and project restrictions there. No launch switches machines or
 widens access. A project link never authorizes software installation.
+If **More threads** fails, the drawer keeps the pages you already opened.
+Use **More threads** again to retry that page.
 
 The drawer saves an outgoing message locally before dispatch and keeps
 its key until it receives confirmation. Return through the same link

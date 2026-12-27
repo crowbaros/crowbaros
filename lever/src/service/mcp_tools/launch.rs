@@ -570,8 +570,8 @@ impl Service {
             &folder.cwd,
             &destination.defaults(),
         )?;
-        if launch.linked.is_some() && !self.linked_launch_matches(peer, &choice) {
-            return Err(refused(CHANGED));
+        if launch.linked.is_some() {
+            self.check_linked_launch(peer, &choice)?;
         }
         if allowed.is_some_and(|ids| !ids.contains(&choice.instance)) {
             return Err(refused("This folder no longer allows the selected harness."));
