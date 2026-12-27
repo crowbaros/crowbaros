@@ -8760,6 +8760,9 @@ It also includes the turn that offers Retry. Read every turn in the
 reply, including reports after a working turn. While two turns work,
 follow the higher number first. When either ends, keep following the
 other. Reply and step events name the turn they belong to.
+If a message continues after a higher-numbered report, `current_turn`
+names that message even after it ends. Its outcome applies to the thread.
+Lever omits `current_turn` when the highest turn number is current.
 Every turn older than the reply holds has ended. A harness can still finish
 an act it left open in an older turn, and an `act` event then says so. A turn
 goes whole into a part, so a part can be longer than 1 MiB, and one that can

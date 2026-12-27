@@ -615,6 +615,7 @@ pub(super) fn resumed_thread(
 ) -> ResumedWire {
     ResumedWire {
         needs_history: r.needs_history,
+        current_turn: part.current_turn,
         copy: r.copy.clone(),
         fork: r.fork.clone().map(Box::new),
         suggestion: None,
@@ -646,6 +647,7 @@ pub(super) fn resumed_thread(
 /// whether turns older than its first are left to read.
 pub(super) struct RecordPart {
     pub(super) earlier_tasks: Vec<wire::TaskSummary>,
+    pub(super) current_turn: Option<u64>,
     pub(super) turns: Vec<TurnWire>,
     pub(super) seq: u64,
     pub(super) more: bool,

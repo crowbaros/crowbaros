@@ -2364,6 +2364,7 @@ fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible()
     };
     let resumed_with_moves = ResumedWire {
         needs_history: false,
+        current_turn: None,
         copy: None,
         side: None,
         fork: None,

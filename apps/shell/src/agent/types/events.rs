@@ -38,6 +38,7 @@ pub(crate) struct StatusInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedThread {
+    pub(crate) current_turn: Option<u64>,
     pub(crate) needs_history: bool,
     pub(crate) suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
     pub(crate) parent: Option<Box<TaskParent>>,

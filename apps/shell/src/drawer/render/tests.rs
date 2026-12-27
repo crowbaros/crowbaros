@@ -1098,6 +1098,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,
@@ -1284,6 +1285,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     fallback_only.set_connected_for_test(true);
     fallback_only.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,

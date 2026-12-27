@@ -1210,8 +1210,7 @@ fn resume(
         .iter()
         .rev()
         .filter(|turn| turn.state == TurnState::Working);
-    let current = active.next();
-    let working = current.map(|turn| turn.turn);
+    let working = active.next().map(|turn| turn.turn);
     let waiting_turn = active.next().map(|turn| turn.turn);
     let latest = resumed.turns.last().map(|turn| turn.turn);
     for item in resumed_timeline(&resumed.turns, &resumed.moves, resumed.pending_move.as_ref()) {
@@ -1284,9 +1283,7 @@ fn resume(
     if let Some(prompt) = working.filter(|turn| Some(*turn) != latest) {
         answer.write(&format!("[Turn {prompt}]\n"))?;
     }
-    let newest = current
-        .or_else(|| resumed.turns.iter().rev().find(|turn| turn.retry.is_some()))
-        .or_else(|| resumed.turns.last());
+    let newest = resumed.current();
     if let Some(turn) = newest {
         activity.unanswered(
             thread,
@@ -1379,12 +1376,7 @@ fn retry_in(
         refused(&reply);
         return Ok(Ended::Failed);
     };
-    let Some((turn, offer)) = record
-        .turns
-        .iter()
-        .rev()
-        .find_map(|turn| Some((turn.turn, turn.retry.clone()?)))
-    else {
+    let Some((turn, offer)) = record.current().and_then(|turn| Some((turn.turn, turn.retry.clone()?))) else {
         return Ok(nothing_to_retry());
     };
     if let Some(destination) = project.as_mut()

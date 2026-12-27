@@ -372,6 +372,7 @@ fn full_state() -> AgentState {
         harness_started: true,
         harnesses: vec!["OpenCode".into(), "Claude Code".into()],
         thread_instance: super::ThreadInstanceState {
+            current_turn: None,
             needs_history: false,
             side: None,
             side_draft: None,

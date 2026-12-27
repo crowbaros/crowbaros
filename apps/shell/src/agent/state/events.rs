@@ -147,6 +147,7 @@ impl AgentState {
             previous.retry = None;
         }
         self.active_turn = Some(number);
+        self.thread_instance.current_turn = Some(number);
         self.thread_instance.suggestion = None;
         self.thread_mark = Mark::Working;
     }
@@ -154,6 +155,7 @@ impl AgentState {
     fn turn_ended(&mut self, number: u64, drawer_up: bool, done: bool) {
         if self.active_turn == Some(number) {
             self.active_turn = self.working_turn().map(|turn| turn.turn);
+            self.thread_instance.current_turn = self.active_turn.or(Some(number));
         }
         self.thread_mark = self.mark_after_turn_ends(drawer_up, done);
     }
@@ -475,8 +477,7 @@ impl AgentState {
             AgentEvent::PromptSuggestion { thread, turn, text } => {
                 if self.thread() != Some(&thread)
                     || self
-                        .turns
-                        .last()
+                        .current_record()
                         .is_none_or(|t| t.turn != turn || !matches!(t.state, TurnState::Done))
                 {
                     return false;
@@ -1893,12 +1894,9 @@ impl AgentState {
                         self.error = None;
                     }
                     ErrorCode::MayRepeat => {
-                        if let Some(offer) = self
-                            .turns
-                            .iter_mut()
-                            .rev()
-                            .find(|turn| !turn.from_harness)
-                            .and_then(|turn| turn.retry.as_mut())
+                        if let Some(index) = self.current_record_index()
+                            && !self.turns[index].from_harness
+                            && let Some(offer) = self.turns[index].retry.as_mut()
                         {
                             offer.ask = Some(message);
                         }

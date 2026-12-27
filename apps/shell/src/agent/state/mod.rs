@@ -338,6 +338,8 @@ impl std::ops::DerefMut for InstanceCatalog {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ThreadInstanceState {
     #[serde(skip)]
+    current_turn: Option<u64>,
+    #[serde(skip)]
     needs_history: bool,
     #[serde(skip)]
     suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
@@ -884,12 +886,20 @@ impl AgentState {
         self.instances.iter().filter(|i| i.config.enabled).collect()
     }
 
+    fn current_record_index(&self) -> Option<usize> {
+        match self.thread_instance.current_turn {
+            Some(number) => self.turns.iter().rposition(|turn| turn.turn == number),
+            None => self.turns.len().checked_sub(1),
+        }
+    }
+
+    fn current_record(&self) -> Option<&Turn> {
+        self.turns.get(self.current_record_index()?)
+    }
+
     pub(crate) fn retry_turn(&self) -> Option<&Turn> {
-        self.turns
-            .iter()
-            .rev()
-            .find(|turn| !turn.from_harness)
-            .filter(|turn| turn.retry.is_some())
+        self.current_record()
+            .filter(|turn| !turn.from_harness && turn.retry.is_some())
     }
 
     pub(crate) fn retry_offer(&self, turn: u64) -> Option<&RetryOffer> {
@@ -900,8 +910,7 @@ impl AgentState {
         self.current_turn().is_none()
             && (self.waits_for_retry()
                 || self
-                    .retry_turn()
-                    .or_else(|| self.turns.last())
+                    .current_record()
                     .is_some_and(|turn| turn.state == TurnState::Interrupted))
     }
 
@@ -1449,6 +1458,7 @@ impl AgentState {
         self.thread = Some(resumed.thread);
         self.set_cwd((!resumed.cwd.is_empty()).then_some(resumed.cwd));
         self.thread_instance = ThreadInstanceState {
+            current_turn: resumed.current_turn,
             needs_history: resumed.needs_history,
             suggestion: resumed.suggestion,
             awaiting_history: false,
@@ -1479,7 +1489,7 @@ impl AgentState {
         let next_mark = if resumed.working || self.active_turn.is_some() || self.subagent_working() {
             Mark::Working
         } else {
-            match self.retry_turn().or_else(|| self.turns.last()).map(|t| &t.state) {
+            match self.current_record().map(|t| &t.state) {
                 Some(TurnState::Done) if was_working => Mark::Done,
                 Some(TurnState::Stopped | TurnState::Failed(_) | TurnState::Interrupted)
                     if was_working && !drawer_up =>
@@ -1794,7 +1804,7 @@ impl AgentState {
 
     pub(crate) fn suggestion(&self) -> Option<&crowbar_protocol::lever::PromptSuggestion> {
         let hint = self.thread_instance.suggestion.as_ref()?;
-        let last = self.turns.last()?;
+        let last = self.current_record()?;
         (last.turn == hint.turn
             && matches!(last.state, TurnState::Done)
             && !last.from_task

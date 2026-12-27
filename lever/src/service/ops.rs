@@ -2592,6 +2592,7 @@ impl Service {
         };
         let part = RecordPart {
             earlier_tasks,
+            current_turn: newest.filter(|number| turns.last().is_some_and(|last| last.turn > *number)),
             turns,
             seq: self.event_seq(),
             more,
