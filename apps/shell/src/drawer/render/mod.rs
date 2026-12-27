@@ -276,7 +276,7 @@ impl AgentSurface {
         self.step_focus(forward, window, cx);
     }
 
-    pub(super) fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let step = if forward {
             Window::focus_next
         } else {
@@ -1520,6 +1520,11 @@ impl Render for AgentSurface {
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
                 if this.model.read(cx).agent.project().linked.view.is_some() {
+                    if this.linked_input().read(cx).has_context_menu() {
+                        this.linked_input()
+                            .update(cx, crate::composer::Composer::close_context_menu);
+                        return;
+                    }
                     this.project_back(w, cx);
                     return;
                 }
@@ -1753,6 +1758,14 @@ impl Render for AgentSurface {
                     let mut taken = true;
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
+                        (ProjectStep::Sources, "m")
+                            if *modifiers == Modifiers::alt()
+                                && !event.is_held
+                                && this.control_anchor("project-machines").is_some()
+                                && this.model.read(cx).agent.can_open_project_panel() =>
+                        {
+                            this.dispatch_intent(AgentIntent::Linked(agent::controller::LinkedAction::Machines), w, cx);
+                        }
                         (ProjectStep::Notes, _) => taken = this.notes_key(event, w, cx),
                         (ProjectStep::Sources, "up" | "down") => {
                             let query = this.project_search.read(cx).text();

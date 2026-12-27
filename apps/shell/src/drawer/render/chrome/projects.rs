@@ -401,14 +401,6 @@ fn project_items(
                     });
                 }
             }
-            if !hidden {
-                items.push(source(
-                    "machines",
-                    "link",
-                    "Paired machines",
-                    "Link a folder or return to a thread on its machine",
-                ));
-            }
             items
         }
         ProjectPanel::Choose { choices, .. } => {
@@ -887,6 +879,24 @@ impl AgentSurface {
                     })),
             );
         }
+        let machines = (step == ProjectStep::Sources
+            && linked.is_none()
+            && matches!(&proj.panel, ProjectPanel::Inspect(id) if proj.get(id).is_some()))
+        .then(|| {
+            let button = style::icon_button("project-machines", "link", "Paired machines", available, p)
+                .aria_keyshortcuts("Alt+M")
+                .aria_disabled(!available)
+                .child(tracked(&self.frame, "project-machines".into(), false));
+            button.when(available, |button| {
+                activate_button(
+                    button,
+                    |this, w, cx| {
+                        this.dispatch_intent(AgentIntent::Linked(agent::controller::LinkedAction::Machines), w, cx);
+                    },
+                    cx,
+                )
+            })
+        });
         bar = bar
             .child(
                 div()
@@ -898,6 +908,7 @@ impl AgentSurface {
                     .text_ellipsis()
                     .child(title.clone()),
             )
+            .children(machines)
             .children(stop)
             .child(
                 style::icon_button("agent-project-close", "close", "Close projects", true, p)

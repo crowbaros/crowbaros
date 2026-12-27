@@ -86,7 +86,7 @@ struct Panel<'a, 'b> {
 impl Panel<'_, '_> {
     fn button(&mut self, id: &str, text: impl Into<SharedString>, pick: Pick) -> Stateful<Div> {
         let primary = matches!(pick, Pick::Send | Pick::Link | Pick::Inspect | Pick::Resolve);
-        let enabled = !self.view.busy();
+        let enabled = !self.view.busy() && (pick != Pick::Send || !self.surface.linked_send_blocked(self.cx));
         let label = text.into();
         let p = self.p;
         let id = format!("linked-{id}");
@@ -430,6 +430,14 @@ impl Panel<'_, '_> {
                 .child(field.clone())
                 .child(self.surface.visible_control("linked-message".into())),
         );
+        if let Some(status) = field.read(self.cx).comment_paste_status() {
+            body = body.child(
+                line(status, p.muted, p)
+                    .id("linked-paste")
+                    .role(Role::Status)
+                    .aria_label(status),
+            );
+        }
         let mut controls = actions();
         if peer.record.is_none() {
             let label = if draft.is_some_and(|d| d.require_images) {
@@ -503,6 +511,8 @@ pub(super) fn body(
         rows = rows.child(
             line("Checking with Lever…", p.muted, p)
                 .id("linked-busy")
+                .relative()
+                .child(surface.control("linked-busy".into(), false))
                 .role(Role::Status),
         );
     }

@@ -1135,6 +1135,31 @@ pub(crate) struct ReadingPlace {
     pub(crate) composer: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LinkedAction {
+    Machines,
+    Back,
+    Address(String),
+    Input(String),
+    Inspect,
+    Link,
+    ReviewUnlink(String),
+    Unlink,
+    Visit(String),
+    Search,
+    More,
+    Open(String),
+    Refresh,
+    Earlier,
+    Stop,
+    Compose,
+    Edit(String),
+    Images,
+    Send,
+    Resolve,
+    Revise,
+}
+
 /// All intents from the person or shell handled by [`AgentController`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentIntent {
@@ -1156,7 +1181,7 @@ pub(crate) enum AgentIntent {
     BrowseCommands,
     DraftChanged(String),
     AcceptSuggestion(String),
-    Linked(super::project::LinkedAction),
+    Linked(LinkedAction),
     ProjectNameChanged(String),
     ProjectRemoteChanged(String),
     ProjectPlaceChanged(String),

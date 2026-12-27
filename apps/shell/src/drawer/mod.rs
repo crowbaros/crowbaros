@@ -1598,6 +1598,9 @@ impl AgentSurface {
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
     pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if matches!(intent, AgentIntent::Linked(LinkedAction::Send)) && self.linked_send_blocked(cx) {
+            return false;
+        }
         if matches!(intent, AgentIntent::Enter) && self.quote_send_blocker(cx).is_some() {
             return false;
         }
@@ -1725,6 +1728,11 @@ impl AgentSurface {
         &self.project_folder_input.linked
     }
 
+    fn linked_send_blocked(&self, cx: &App) -> bool {
+        let field = self.linked_input().read(cx);
+        field.pasting_comment() || field.is_composing() || field.has_context_menu()
+    }
+
     fn linked_typed(&mut self, cx: &mut Context<Self>) {
         let linked = &self.model.read(cx).agent.project().linked;
         let Some(peer) = linked.view.as_deref().and_then(LinkedView::composer) else {
@@ -1735,6 +1743,7 @@ impl AgentSurface {
         if draft.is_none_or(|d| d.submitted.is_none()) && draft.map_or("", |d| &d.text) != text {
             self.update_project_field(AgentIntent::Linked(LinkedAction::Edit(text)), cx);
         }
+        cx.notify();
     }
 
     fn linked_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1746,6 +1755,9 @@ impl AgentSurface {
         let plain = !modifiers.modified();
         let writing = self.linked_input().focus_handle(cx).is_focused(window);
         let field = self.project_search.focus_handle(cx).is_focused(window);
+        if self.linked_input().read(cx).has_context_menu() {
+            return false;
+        }
         if (writing && self.linked_input().read(cx).is_composing()) || (field && self.composing_search(cx)) {
             return false;
         }
@@ -1753,7 +1765,11 @@ impl AgentSurface {
             "escape" if plain => LinkedAction::Back,
             "pageup" | "pagedown" if plain => return self.scroll_project_review(key, cx),
             "up" | "down" if plain && !writing => {
-                self.step_focus(key == "down", window, cx);
+                if key == "down" {
+                    window.focus_next(cx);
+                } else {
+                    window.focus_prev(cx);
+                }
                 return true;
             }
             "enter" if writing && plain => {
@@ -2098,9 +2114,6 @@ impl AgentSurface {
         self.project_search.update(cx, |input, cx| input.set_text("", cx));
         self.project_row.reset();
         match source {
-            "machines" => {
-                self.dispatch_intent(AgentIntent::Linked(LinkedAction::Machines), window, cx);
-            }
             "paste-excerpt" => {
                 self.project_folder_input.review_scroll.set_offset(Point::default());
                 let text = cx

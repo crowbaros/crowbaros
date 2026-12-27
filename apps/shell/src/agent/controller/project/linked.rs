@@ -2,37 +2,12 @@ mod answer;
 mod compose;
 
 use super::{AgentCommand, AgentEffect, FocusTarget};
-use crate::agent::controller::{LinkedDraft, LinkedSubmission};
+use crate::agent::controller::{LinkedAction, LinkedDraft, LinkedSubmission};
 use crowbar_protocol::lever::{
     FleetDestination, FleetPair, LinkedProject, LinkedProjectReply as Answer, LinkedProjectRequest as Request,
     LinkedThread, LinkedTurn, OwnedThread, ProjectOffer, ProjectReport, ProjectStart, ProjectVisit as Operation,
     ThreadState,
 };
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum LinkedAction {
-    Machines,
-    Back,
-    Address(String),
-    Input(String),
-    Inspect,
-    Link,
-    ReviewUnlink(String),
-    Unlink,
-    Visit(String),
-    Search,
-    More,
-    Open(String),
-    Refresh,
-    Earlier,
-    Stop,
-    Compose,
-    Edit(String),
-    Images,
-    Send,
-    Resolve,
-    Revise,
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LinkedProjects {
@@ -273,8 +248,7 @@ impl LinkedView {
                     .links
                     .iter()
                     .find(|l| l.destination.pair == pair)
-                    .map(|l| l.destination.address.to_string())
-                    .unwrap_or_default();
+                    .map_or_default(|l| l.destination.address.to_string());
                 self.page = LinkedPage::Address { pair, address };
             }
             (LinkedPage::Machines, Pick::ReviewUnlink(id)) => {

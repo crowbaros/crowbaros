@@ -11,7 +11,7 @@ use std::sync::Arc;
 mod clone;
 mod linked;
 mod moves;
-pub(crate) use linked::{LinkedAction, LinkedPage, LinkedProjects, LinkedView, PeerThreads};
+pub(crate) use linked::{LinkedPage, LinkedProjects, LinkedView, PeerThreads};
 mod note_drafts;
 mod notes;
 

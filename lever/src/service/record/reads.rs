@@ -1,3 +1,5 @@
+mod links;
+
 use super::super::turns::ThreadRead;
 use super::super::wire::{Broadcast, request_event, store_failed};
 use super::{Recorded, Recorder};

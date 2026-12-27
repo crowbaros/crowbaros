@@ -3,6 +3,7 @@ mod actions;
 mod archive;
 mod clone;
 mod launch;
+mod linked;
 mod mark;
 mod menu;
 mod moves;

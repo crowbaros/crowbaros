@@ -89,98 +89,96 @@ impl ProjectJob {
     }
 }
 
-impl Worker {
-    pub(super) fn serve_project(
-        &self,
-        pair: FleetPair,
-        project: String,
-        address: SocketAddr,
-        job: &ProjectJob,
-    ) -> Result<FleetReply> {
-        let ProjectJob::Share { folder, database } = job else {
-            return Err(Failure::Step);
-        };
-        let key = self.trust.key_for(&pair)?;
-        let folders = Folder::ancestors(&folder.path);
-        if folders.first() != Some(folder) {
-            return Err(Failure::ProjectFolder);
-        }
-        let place = ProjectPlace {
-            owner: pair.local.id.clone(),
-            project: project.clone(),
-            folder: folder.path.clone(),
-            identity: LinkedMessage::identity(&folders),
-        };
-        let listener = listen(address)?;
-        let offered = FleetReply::SharingProject {
-            pair: pair.clone(),
-            project,
-            address: listener.local_addr()?,
-        };
-        match self.next(offered, None)? {
-            FleetRequest::Wait {} => (),
-            FleetRequest::Cancel {} => return Ok(FleetReply::Cancelled {}),
-            _ => return Err(Failure::Step),
-        }
-        loop {
-            let stream = accept(&listener, &self.stop, None)?;
-            let Ok(mut channel) = Channel::paired(stream, &self.stop, Role::Responder, &key, &pair) else {
-                continue;
-            };
-            let Ok(call) = channel.receive::<FleetCall>() else {
-                continue;
-            };
-            self.trust.key_for(&pair)?;
-            let report = match call {
-                FleetCall::Verify {} => FleetReport::Verified {},
-                FleetCall::Pending {} => FleetReport::VerificationOnly {},
-                FleetCall::Answer { .. } => FleetReport::Stale {},
-                FleetCall::Project(call) => self.project_call(&pair, &place, folder, database, *call)?,
-            };
-            self.trust.key_for(&pair)?;
-            let _ = channel.send(&report);
-        }
+pub(super) fn serve_project(
+    worker: &Worker,
+    pair: FleetPair,
+    project: String,
+    address: SocketAddr,
+    job: &ProjectJob,
+) -> Result<FleetReply> {
+    let ProjectJob::Share { folder, database } = job else {
+        return Err(Failure::Step);
+    };
+    let key = worker.trust.key_for(&pair)?;
+    let folders = Folder::ancestors(&folder.path);
+    if folders.first() != Some(folder) {
+        return Err(Failure::ProjectFolder);
     }
+    let place = ProjectPlace {
+        owner: pair.local.id.clone(),
+        project: project.clone(),
+        folder: folder.path.clone(),
+        identity: LinkedMessage::identity(&folders),
+    };
+    let listener = listen(address)?;
+    let offered = FleetReply::SharingProject {
+        pair: pair.clone(),
+        project,
+        address: listener.local_addr()?,
+    };
+    match worker.next(offered, None)? {
+        FleetRequest::Wait {} => (),
+        FleetRequest::Cancel {} => return Ok(FleetReply::Cancelled {}),
+        _ => return Err(Failure::Step),
+    }
+    loop {
+        let stream = accept(&listener, &worker.stop, None)?;
+        let Ok(mut channel) = Channel::paired(stream, &worker.stop, Role::Responder, &key, &pair) else {
+            continue;
+        };
+        let Ok(call) = channel.receive::<FleetCall>() else {
+            continue;
+        };
+        worker.trust.key_for(&pair)?;
+        let report = match call {
+            FleetCall::Verify {} => FleetReport::Verified {},
+            FleetCall::Pending {} => FleetReport::VerificationOnly {},
+            FleetCall::Answer { .. } => FleetReport::Stale {},
+            FleetCall::Project(call) => project_call(worker, &pair, &place, folder, database, *call)?,
+        };
+        worker.trust.key_for(&pair)?;
+        let _ = channel.send(&report);
+    }
+}
 
-    fn project_call(
-        &self,
-        pair: &FleetPair,
-        place: &ProjectPlace,
-        folder: &Folder,
-        database: &Path,
-        call: FleetProjectCall,
-    ) -> Result<FleetReport> {
-        let folders = Folder::ancestors(&folder.path);
-        if folders.first() != Some(folder) || LinkedMessage::identity(&folders) != place.identity {
-            return Ok(FleetReport::Stale {});
-        }
-        let mut matches = None;
-        let mut origin = None;
-        match &call {
-            FleetProjectCall::Inspect {} => origin = repository(folder, &pair.pairing),
-            FleetProjectCall::Visit {
-                place: requested,
-                operation,
-            } => {
-                if requested != place || !operation.valid_at(place) {
-                    return Ok(FleetReport::Stale {});
-                }
-                if let ProjectVisit::Threads { query, offset } = operation.as_ref() {
-                    matches = Store::search_linked_project(database, place, query, *offset).ok();
-                }
+fn project_call(
+    worker: &Worker,
+    pair: &FleetPair,
+    place: &ProjectPlace,
+    folder: &Folder,
+    database: &Path,
+    call: FleetProjectCall,
+) -> Result<FleetReport> {
+    let folders = Folder::ancestors(&folder.path);
+    if folders.first() != Some(folder) || LinkedMessage::identity(&folders) != place.identity {
+        return Ok(FleetReport::Stale {});
+    }
+    let mut matches = None;
+    let mut origin = None;
+    match &call {
+        FleetProjectCall::Inspect {} => origin = repository(folder, &pair.pairing),
+        FleetProjectCall::Visit {
+            place: requested,
+            operation,
+        } => {
+            if requested != place || !operation.valid_at(place) {
+                return Ok(FleetReport::Stale {});
+            }
+            if let ProjectVisit::Threads { query, offset } = operation.as_ref() {
+                matches = Store::search_linked_project(database, place, query, *offset).ok();
             }
         }
-        self.trust.key_for(pair)?;
-        let (reply, result) = mpsc::channel();
-        self.notify(News::Project(Box::new(ProjectContact {
-            pair: pair.clone(),
-            place: place.clone(),
-            folders,
-            repository: origin,
-            call,
-            matches,
-            reply,
-        })))?;
-        result.recv().map_err(|_| Failure::Cancelled)
     }
+    worker.trust.key_for(pair)?;
+    let (reply, result) = mpsc::channel();
+    worker.notify(News::Project(Box::new(ProjectContact {
+        pair: pair.clone(),
+        place: place.clone(),
+        folders,
+        repository: origin,
+        call,
+        matches,
+        reply,
+    })))?;
+    result.recv().map_err(|_| Failure::Cancelled)
 }

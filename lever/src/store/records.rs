@@ -1,5 +1,8 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
+mod linked;
+pub(crate) use linked::LinkedMessage;
+
 use crate::attachments::PictureFile;
 use crate::harness::{GIVEN, LIMITED_ACCESS};
 use crate::observation::Observation;
@@ -1404,7 +1407,7 @@ pub(crate) struct CopyLaunch {
 
 #[derive(Clone, Copy)]
 pub(crate) struct LaunchRecord<'a> {
-    pub(crate) linked: Option<&'a super::LinkedMessage>,
+    pub(crate) linked: Option<&'a LinkedMessage>,
     pub(crate) project_baseline: Option<&'a str>,
     pub(crate) configured_access: bool,
     pub(crate) request: &'a crowbar_protocol::lever::LaunchThread,

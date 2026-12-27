@@ -121,7 +121,9 @@ impl Worker {
             }
             FleetRequest::Listen { pair, listen } => self.serve(pair, None, listen),
             FleetRequest::Route { pair, thread, listen } => self.serve(pair, Some(thread), listen),
-            FleetRequest::ShareProject { pair, project, listen } => self.serve_project(pair, project, listen, job),
+            FleetRequest::ShareProject { pair, project, listen } => {
+                projects::serve_project(self, pair, project, listen, job)
+            }
             FleetRequest::Contact { destination, operation } => self.contact(destination, operation),
             FleetRequest::Wait {} | FleetRequest::Confirm { .. } | FleetRequest::Cancel {} => Err(Failure::Step),
         }

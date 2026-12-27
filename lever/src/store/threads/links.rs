@@ -1,13 +1,12 @@
 mod history;
 
 use super::{Store, read_switches};
-use crate::project::{Folder, FolderFingerprint, ProjectError};
+use crate::project::ProjectError;
+use crate::store::LinkedMessage;
 use crowbar_protocol::lever::{
-    FleetPair, LinkedProject, LinkedThread, OwnedThread, ProjectPlace, ProjectReport, ProjectStart, ProjectVisit,
-    ThreadState, TurnState,
+    LinkedProject, LinkedThread, OwnedThread, ProjectReport, ProjectStart, ThreadState, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
 const VISIBLE: &str = "t.project_id=?1 AND t.cwd=?2 AND t.project_state IN ('chosen','matched')
     AND t.archived=0 AND t.copy_id IS NULL AND NOT t.needs_history
@@ -20,43 +19,6 @@ const VISIBLE: &str = "t.project_id=?1 AND t.cwd=?2 AND t.project_state IN ('cho
 
 const GONE: &str = "This thread is no longer available at the selected destination.";
 const CHANGED: &str = "That message key belongs to another request. Check the original before sending again.";
-
-#[derive(Clone, Debug)]
-pub(crate) struct LinkedMessage {
-    operation: [u8; 32],
-    digest: Option<[u8; 32]>,
-    destination: [u8; 32],
-    key: String,
-    pub(crate) place: ProjectPlace,
-    pub(crate) revision: u64,
-}
-
-impl LinkedMessage {
-    pub(crate) fn new(pair: &FleetPair, place: &ProjectPlace, visit: &ProjectVisit, revision: u64) -> Option<Self> {
-        let key = visit.key()?;
-        let operation = Sha256::digest(serde_json::to_vec(&(&pair.local.id, &pair.peer.id, &pair.pairing, key)).ok()?);
-        let digest = match visit {
-            ProjectVisit::Resolve { .. } => None,
-            _ => Some(Sha256::digest(serde_json::to_vec(visit).ok()?).into()),
-        };
-        Some(Self {
-            operation: operation.into(),
-            destination: Sha256::digest(serde_json::to_vec(place).ok()?).into(),
-            digest,
-            key: key.to_owned(),
-            place: place.clone(),
-            revision,
-        })
-    }
-
-    pub(crate) fn matches(&self, folders: &[Folder]) -> bool {
-        folders.first().is_some_and(|f| f.path == self.place.folder) && Self::identity(folders) == self.place.identity
-    }
-
-    pub(crate) fn identity(folders: &[Folder]) -> String {
-        format!("{:x}", Sha256::digest(FolderFingerprint::checked(folders).0))
-    }
-}
 
 impl Store {
     pub(crate) fn project_links(&self, local: Option<&str>) -> Result<Vec<LinkedProject>, ProjectError> {
