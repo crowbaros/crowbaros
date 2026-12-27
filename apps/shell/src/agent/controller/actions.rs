@@ -284,9 +284,13 @@ impl AgentController {
                     self.fetches.picker_put_away();
                     self.state.clear_error();
                 }
-                return self
+                let taken = self
                     .project
                     .goal_action(action, &self.state, || self.composer.operation_key(), effects);
+                if taken {
+                    effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                }
+                return taken;
             }
             ThreadAction::Note(action) => {
                 if action.opens() {

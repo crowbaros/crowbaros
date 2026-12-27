@@ -1,4 +1,4 @@
-use super::{ProjectFormState, ProjectPanel};
+use super::ProjectFormState;
 use crate::agent::controller::{AgentEffect, FocusTarget, GoalAction, GoalTarget, GoalWords};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, GoalsEvent};
@@ -123,6 +123,49 @@ fn show(effects: &mut Vec<AgentEffect>) {
 }
 
 impl GoalsPanel {
+    pub(super) fn open(
+        project: &str,
+        thread: &str,
+        source: Option<GoalSource>,
+        session: u64,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Self {
+        let mut panel = Self {
+            project: project.into(),
+            thread: thread.into(),
+            edit: source.map(GoalEdit::new),
+            session,
+            ..Default::default()
+        };
+        panel.read(None, effects);
+        panel
+    }
+
+    pub(super) fn waiting_for(&self, request: &str) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.key == request)
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        self.clear_rows();
+        self.retry = self.pending.is_some();
+        self.error = Some("Lever disconnected. Check your goals after it reconnects.".into());
+    }
+
+    pub(super) fn refresh(&mut self, effects: &mut Vec<AgentEffect>) {
+        if !self.ready {
+            self.error = None;
+        }
+        self.read(None, effects);
+    }
+
+    pub(crate) fn back(&self) -> bool {
+        self.ready && (self.edit.is_some() || self.history.is_some()) && self.pending.is_none()
+    }
+
+    pub(crate) fn editing(&self) -> bool {
+        self.ready && self.edit.is_some() && self.pending.is_none()
+    }
+
     pub(crate) fn saving(&self) -> bool {
         self.pending.is_some() && !self.retry
     }
@@ -225,6 +268,9 @@ impl GoalsPanel {
             .map(GoalTarget::from);
         self.idle = page.idle;
         self.latest = page.latest;
+        if !self.ready && self.edit.is_some() && self.pending.is_none() {
+            effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+        }
         self.ready = true;
     }
 
@@ -261,16 +307,14 @@ impl GoalsPanel {
         }
     }
 
-    fn act(
+    pub(super) fn act(
         &mut self,
         action: GoalAction,
         key: impl FnOnce() -> Option<String>,
         effects: &mut Vec<AgentEffect>,
     ) -> bool {
         match action {
-            GoalAction::Back if self.pending.is_none() && (self.edit.is_some() || self.history.is_some()) => {
-                self.list(effects)
-            }
+            GoalAction::Back if self.back() => self.list(effects),
             GoalAction::Retry if self.ready && self.retry => self.send(effects),
             GoalAction::Reload if !self.saving() => {
                 self.error = None;
@@ -357,7 +401,7 @@ impl GoalsPanel {
         true
     }
 
-    fn hear(&mut self, event: GoalsEvent, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn hear(&mut self, event: GoalsEvent, effects: &mut Vec<AgentEffect>) {
         match event {
             GoalsEvent::Page(page) => self.page(page, effects),
             GoalsEvent::Changed { project, thread } if self.project == project && self.thread == thread => {
@@ -367,14 +411,14 @@ impl GoalsPanel {
                 if saved.version == GOAL_VERSION
                     && self.project == saved.project
                     && self.thread == saved.thread
-                    && self.pending.as_ref().is_some_and(|p| p.key == saved.key) =>
+                    && self.waiting_for(&saved.key) =>
             {
                 self.pending = None;
                 self.retry = false;
                 self.selected = Some(GoalTarget::from(&saved.goal));
                 self.list(effects);
             }
-            GoalsEvent::Refused { request, message } if self.pending.as_ref().is_some_and(|p| p.key == request) => {
+            GoalsEvent::Refused { request, message } if self.waiting_for(&request) => {
                 self.pending = None;
                 self.retry = false;
                 self.error = Some(message);
@@ -388,108 +432,6 @@ impl GoalsPanel {
                 self.error = Some(message);
             }
             _ => return,
-        }
-        effects.push(AgentEffect::NotifyDrawer);
-    }
-}
-
-impl ProjectFormState {
-    pub(crate) fn goals(&self) -> Option<&GoalsPanel> {
-        match &self.panel {
-            ProjectPanel::Goals(goals) => Some(goals),
-            _ => None,
-        }
-    }
-
-    pub(in crate::agent::controller) fn goal_action(
-        &mut self,
-        action: GoalAction,
-        state: &AgentState,
-        key: impl FnOnce() -> Option<String>,
-        effects: &mut Vec<AgentEffect>,
-    ) -> bool {
-        let Some((project, thread)) = goal_conversation(state, self).filter(|_| state.connected()) else {
-            return false;
-        };
-        if action.opens() {
-            let edit = if let GoalAction::Record { thread: source, turn } = action {
-                let Some(message) = goal_message(state, turn).filter(|_| source == thread) else {
-                    return false;
-                };
-                Some(GoalEdit::new(message))
-            } else {
-                None
-            };
-            self.goal_sequence = self.goal_sequence.wrapping_add(1);
-            let mut panel = GoalsPanel {
-                project: project.into(),
-                thread: thread.into(),
-                edit,
-                session: self.goal_sequence,
-                ..Default::default()
-            };
-            panel.read(None, effects);
-            self.open(ProjectPanel::Goals(Box::new(panel)), effects);
-            return true;
-        }
-        let ProjectPanel::Goals(goals) = &mut self.panel else {
-            return false;
-        };
-        if goals.project != project || goals.thread != thread {
-            return false;
-        }
-        goals.act(action, key, effects)
-    }
-
-    pub(in crate::agent::controller) fn goal_request(&self, request: &str) -> bool {
-        request.starts_with("goals-")
-            || self
-                .goals()
-                .is_some_and(|panel| panel.pending.as_ref().is_some_and(|p| p.key == request))
-    }
-
-    pub(in crate::agent::controller) fn hear_goals(
-        &mut self,
-        event: GoalsEvent,
-        state: &AgentState,
-        effects: &mut Vec<AgentEffect>,
-    ) {
-        self.check_goals(state, false, effects);
-        if state.connected()
-            && let ProjectPanel::Goals(panel) = &mut self.panel
-        {
-            panel.hear(event, effects);
-        }
-    }
-
-    pub(in crate::agent::controller) fn check_goals(
-        &mut self,
-        state: &AgentState,
-        refresh: bool,
-        effects: &mut Vec<AgentEffect>,
-    ) {
-        let owner = goal_conversation(state, self);
-        let ProjectPanel::Goals(panel) = &mut self.panel else {
-            return;
-        };
-        if !state.connected() {
-            panel.clear_rows();
-            panel.retry = panel.pending.is_some();
-            panel.error = Some("Lever disconnected. Check your goals after it reconnects.".into());
-        } else if owner != Some((&panel.project, &panel.thread)) {
-            self.close();
-            effects.push(AgentEffect::Focus(if state.list_view() {
-                FocusTarget::Surface
-            } else {
-                FocusTarget::Composer
-            }));
-        } else if refresh {
-            if !panel.ready {
-                panel.error = None;
-            }
-            panel.read(None, effects);
-        } else {
-            return;
         }
         effects.push(AgentEffect::NotifyDrawer);
     }

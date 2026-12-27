@@ -45,6 +45,14 @@ impl GoalForm {
         }
     }
 
+    pub(super) fn clear(&self, cx: &mut App) {
+        for field in &self.fields {
+            if !field.read(cx).text().is_empty() {
+                field.update(cx, |field, cx| field.begin_note(String::new(), cx));
+            }
+        }
+    }
+
     pub(super) fn words(&self, cx: &App) -> GoalWords {
         let [text, done_when, stop_when] = self.fields.each_ref().map(|field| field.read(cx).text());
         GoalWords {
@@ -65,10 +73,10 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
     if matches!(key, "up" | "down") {
         return Some(GoalAction::Step { up: key == "up" });
     }
-    if panel.retry && key == "enter" {
+    if panel.ready && panel.retry && key == "enter" {
         return Some(GoalAction::Retry);
     }
-    if !panel.ready && key == "enter" {
+    if !panel.ready && !panel.reading() && key == "enter" {
         return Some(GoalAction::Reload);
     }
     if !panel.can_change() {
@@ -99,7 +107,7 @@ impl AgentSurface {
         if plain && matches!(key, "pageup" | "pagedown") {
             return self.scroll_project_review(key, cx);
         }
-        let action = if panel.edit.is_some() && !panel.retry && panel.ready {
+        let action = if panel.editing() {
             let form = self.goal_form();
             if key != "enter" || form.fields.iter().any(|f| f.read(cx).is_composing()) {
                 return false;

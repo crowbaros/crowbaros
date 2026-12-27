@@ -18,24 +18,28 @@ pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
 }
 
 pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
-    if goals.retry {
-        &["Enter retry", "Esc close"]
-    } else if goals.saving() {
+    if goals.saving() || !goals.ready {
         &["Esc close"]
+    } else if goals.retry {
+        &["Enter retry", "Esc close"]
+    } else if goals.conflict().is_some() {
+        &["Tab next", "Esc back"]
     } else if goals.edit.is_some() {
         &["Tab next", "Ctrl+Enter save", "Esc back"]
     } else if goals.history.is_some() {
         &["↑↓ revision", "PgUp/Dn read", "Esc back"]
-    } else if !goals.ready {
+    } else if goals.latest.is_none() {
         &["Esc close"]
-    } else if goals.rows.is_empty() {
-        &["N new", "Esc close"]
-    } else if goals.current().is_some_and(|r| r.state == GoalState::Finished) {
-        &["↑↓ move", "N new", "H history", "R reopen", "Esc close"]
-    } else if goals.idle {
-        &["↑↓ move", "N new", "Enter edit", "H history", "F finish", "Esc close"]
     } else {
-        &["↑↓ move", "N new", "Enter edit", "H history", "Esc close"]
+        match goals.current().map(|row| &row.state) {
+            None => &["N new", "Esc close"],
+            Some(GoalState::Finished) if goals.idle => &["↑↓ move", "N new", "H history", "R reopen", "Esc close"],
+            Some(GoalState::Open) if goals.idle => {
+                &["↑↓ move", "N new", "Enter edit", "H history", "F finish", "Esc close"]
+            }
+            Some(GoalState::Open) => &["↑↓ move", "N new", "Enter edit", "H history", "Esc close"],
+            Some(_) => &["↑↓ move", "N new", "H history", "Esc close"],
+        }
     }
 }
 
@@ -122,12 +126,12 @@ fn row(
     surface: &AgentSurface,
     goals: &GoalsPanel,
     index: usize,
+    on: bool,
     p: Palette,
     window: &mut Window,
     cx: &mut Context<AgentSurface>,
 ) -> Stateful<Div> {
     let goal = &goals.rows[index];
-    let on = goals.selected() == Some(index);
     let select = GoalAction::Select(GoalTarget::from(goal));
     let id = select.control();
     let scroll = surface.project_review_scroll();
@@ -274,7 +278,13 @@ fn editor(
             "Revision {} was saved elsewhere. Copy your draft before going back.",
             changed.revision
         );
-        parts.push(status("goal-conflict", notice, p).role(Role::Alert).into_any_element());
+        parts.push(
+            status("goal-conflict", notice, p)
+                .role(Role::Alert)
+                .relative()
+                .child(surface.control("goal-conflict".into(), false))
+                .into_any_element(),
+        );
         body = body.child(line(format!("Current wording  {}", changed.text), p.text, p));
     }
     let words = form.words(cx);
@@ -343,7 +353,9 @@ pub(super) fn panel(
                     .into_any_element(),
             );
         }
-    } else if goals.retry && goals.ready {
+    } else if !goals.ready {
+        parts.push(status("goal-loading", "Reading goals…", p).into_any_element());
+    } else if goals.retry {
         parts.push(
             status(
                 "goal-unconfirmed",
@@ -366,8 +378,6 @@ pub(super) fn panel(
         );
     } else if let Some(edit) = &goals.edit {
         parts.extend(editor(surface, goals, edit, p, window, cx));
-    } else if !goals.ready {
-        parts.push(status("goal-loading", "Reading goals…", p).into_any_element());
     } else {
         let history = goals.history.is_some();
         let mut list = div()
@@ -407,8 +417,9 @@ pub(super) fn panel(
             };
             list = list.child(status("goals-empty", hint, p));
         }
+        let selected = goals.selected();
         for index in 0..goals.rows.len() {
-            list = list.child(row(surface, goals, index, p, window, cx));
+            list = list.child(row(surface, goals, index, selected == Some(index), p, window, cx));
         }
         parts.push(surface.scrolling_form(list, p).into_any_element());
         if !history {

@@ -1312,9 +1312,7 @@ impl AgentSurface {
                 ProjectStep::Sources => window.focus(&self.focus, cx),
                 ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),
                 ProjectStep::Goals => {
-                    let editing = self
-                        .goals_panel(cx)
-                        .is_some_and(|panel| panel.edit.is_some() && !panel.retry && !panel.saving());
+                    let editing = self.goals_panel(cx).is_some_and(GoalsPanel::editing);
                     if editing {
                         window.focus(&self.goal_form().fields[0].focus_handle(cx), cx);
                     } else {
@@ -1813,6 +1811,8 @@ impl AgentSurface {
                 self.goal_form().placed.take();
                 if let Some(words) = fields {
                     self.goal_form().fill(words, cx);
+                } else {
+                    self.goal_form().clear(cx);
                 }
                 self.fill_note_form(cx);
                 cx.notify();
@@ -1828,6 +1828,9 @@ impl AgentSurface {
                 self.scroll.active = reading::Reading::default();
             }
             ViewEffect::NotifyDrawer => {
+                if self.project_step == ProjectStep::Goals && self.goals_panel(cx).is_none() {
+                    self.goal_form().clear(cx);
+                }
                 if !self.model.read(cx).agent.project_form_open()
                     && !self.project_folder_input.remote.read(cx).is_empty()
                 {
@@ -2091,11 +2094,7 @@ impl AgentSurface {
             ProjectStep::Notes if self.editing_note(cx) => {
                 self.action(ThreadAction::Note(NoteAction::Cancel), window, cx);
             }
-            ProjectStep::Goals
-                if project
-                    .goals()
-                    .is_some_and(|p| (p.edit.is_some() || p.history.is_some()) && !p.saving() && !p.retry) =>
-            {
+            ProjectStep::Goals if project.goals().is_some_and(GoalsPanel::back) => {
                 self.action(ThreadAction::Goal(GoalAction::Back), window, cx);
             }
             ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals => {

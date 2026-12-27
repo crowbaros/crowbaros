@@ -857,9 +857,7 @@ impl AgentSurface {
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
         let back = !matches!(step, ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals)
-            || proj.goals().is_some_and(|panel| {
-                (panel.edit.is_some() || panel.history.is_some()) && !panel.retry && !panel.saving()
-            })
+            || proj.goals().is_some_and(|panel| panel.back())
             || proj.note_drafts.form().is_some()
             || (inspecting && proj.from_projects)
             || matches!(

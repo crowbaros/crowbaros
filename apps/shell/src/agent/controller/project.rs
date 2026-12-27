@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-use super::types::{AgentEffect, FocusTarget, NoteAction};
+use super::types::{AgentEffect, FocusTarget, GoalAction, NoteAction};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, NotesEvent, SavedAction};
+use crate::agent::types::{
+    AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, GoalsEvent, NotesEvent, SavedAction,
+};
 use crowbar_actions::git::{CloneField, ClonedRepository};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::launcher::GitCloneArgs;
@@ -133,6 +135,82 @@ pub(crate) fn notes_project<'a>(state: &'a AgentState, project: &ProjectFormStat
 }
 
 impl ProjectFormState {
+    pub(crate) fn goals(&self) -> Option<&GoalsPanel> {
+        match &self.panel {
+            ProjectPanel::Goals(goals) => Some(goals),
+            _ => None,
+        }
+    }
+
+    pub(super) fn goal_action(
+        &mut self,
+        action: GoalAction,
+        state: &AgentState,
+        key: impl FnOnce() -> Option<String>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        let Some((project, thread)) = goal_conversation(state, self).filter(|_| state.connected()) else {
+            return false;
+        };
+        if action.opens() {
+            let source = if let GoalAction::Record { thread: source, turn } = action {
+                let Some(message) = goal_message(state, turn).filter(|_| source == thread) else {
+                    return false;
+                };
+                Some(message)
+            } else {
+                None
+            };
+            self.goal_sequence = self.goal_sequence.wrapping_add(1);
+            let panel = GoalsPanel::open(project, thread, source, self.goal_sequence, effects);
+            self.open(ProjectPanel::Goals(Box::new(panel)), effects);
+            return true;
+        }
+        let ProjectPanel::Goals(goals) = &mut self.panel else {
+            return false;
+        };
+        if goals.project != project || goals.thread != thread {
+            return false;
+        }
+        goals.act(action, key, effects)
+    }
+
+    pub(super) fn goal_request(&self, request: &str) -> bool {
+        request.starts_with("goals-") || self.goals().is_some_and(|panel| panel.waiting_for(request))
+    }
+
+    pub(super) fn hear_goals(&mut self, event: GoalsEvent, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        self.check_goals(state, false, effects);
+        if state.connected()
+            && let ProjectPanel::Goals(panel) = &mut self.panel
+        {
+            panel.hear(event, effects);
+        }
+    }
+
+    pub(super) fn check_goals(&mut self, state: &AgentState, refresh: bool, effects: &mut Vec<AgentEffect>) {
+        let owner = goal_conversation(state, self);
+        let ProjectPanel::Goals(panel) = &mut self.panel else {
+            return;
+        };
+        if !state.connected() {
+            panel.disconnect();
+            effects.push(AgentEffect::Focus(FocusTarget::Surface));
+        } else if owner != Some((&panel.project, &panel.thread)) {
+            self.close();
+            effects.push(AgentEffect::Focus(if state.list_view() {
+                FocusTarget::Surface
+            } else {
+                FocusTarget::Composer
+            }));
+        } else if refresh {
+            panel.refresh(effects);
+        } else {
+            return;
+        }
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
     pub(crate) fn notes(&self) -> Option<&NotesPanel> {
         match &self.panel {
             ProjectPanel::Notes(notes) => Some(notes),

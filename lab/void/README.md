@@ -25,7 +25,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Videos in a reply](#review-videos-in-a-reply) | `lab/void/project_gallery.py --videos` | 36 frames of recordings with and without a still, a long name, keyboard focus and a failed opening in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
-| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 32 `projects-*.png` frames, project conversations in both clients, quote destinations, window actions and a refused share |
+| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 40 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
@@ -381,7 +381,10 @@ them with `results.json`.
 | Visit the thread's workspace again, return to the source, expand Beacon and reopen the saved draft. | 15–16 | Check the same Editor on workspace two and the original Beacon draft with no added quotes. |
 | Close the drawer and search for `@field maps`. Press Tab, Down twice and Enter. | 17–18 | **Open Field Maps in Files** has focus. The primary folder has a separate action. Check the path in Files. |
 | Search for `@atlas` and press Enter. In the drawer press Ctrl+L, click Beacon, type a note, close and summon. | 19–20 | Atlas has the original Files and Viewer messages. Beacon keeps the separate unsent note. Opening either project sends nothing. |
-| Run `crowbar-agent project Atlas --key check-map "Continue the map review"` twice. Search for `@atlas` and click the result. | 21 | The terminal names the same folder, access and thread. Its first answer streams and its retry finds the same message. Only one new turn appears in Atlas. Reopen Beacon to check its note. |
+| Run `crowbar-agent project Atlas --key check-map "Continue the map review"` twice. Search for `@atlas` and click the result. | 21 | The terminal names the same folder, access and thread. Its first answer streams and its retry finds the same message. Only one new turn appears in Atlas. Reopen Beacon to check its note after the goal checks. |
+| Leave an Atlas draft. Press Ctrl+Shift+G, then N. Use Ctrl+A to replace the wording, Tab through both optional conditions and Ctrl+Enter to save. Repeat with just the wording. | 22–24 | Check focus, both conditions and two open goals from the same message in creation order. |
+| Press Enter on the second goal and type a correction. Edit that goal at revision 1 in the terminal, then press Ctrl+Enter in the drawer. Press Esc and H. | 25–26 | The conflict keeps the local draft visible. History shows the original wording from the drawer and the terminal correction. |
+| Press Esc, Up and F, then R. Run `crowbar-agent project Atlas --status`, press Esc and type more. | 27–29 | Only the first goal finishes and reopens. Check both current revisions against terminal output, no new turn, and typing in the original draft. |
 
 Before requesting the window move, stop typing for five seconds and
 click **Send**. Fulcrum leaves the keyboard where it is while the
