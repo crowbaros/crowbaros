@@ -260,8 +260,12 @@ fn a_paired_child_shows_its_origin_without_squeezing_the_access_or_stop_controls
     };
     let access = shown(drawer.win, Role::Label, "Files only")[0];
     let stop = shown(drawer.win, Role::Button, "Stop task")[0];
-    assert!(location.width() >= 240. && location.x1 <= 360., "{location:?}");
-    assert!(location.y0 >= stop.y1 && access.x1 < stop.x0 && stop.x1 <= 360.);
+    let scale = drawer.win.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        location.width() >= 240. * scale && location.x1 <= 360. * scale,
+        "{location:?}"
+    );
+    assert!(location.y0 >= stop.y1 && access.x1 < stop.x0 && stop.x1 <= 360. * scale);
     let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
     assert!(tree.nodes.iter().any(|(_, node)| {
         node.label() == Some("From Book · AAAAAAAA")
