@@ -101,7 +101,8 @@ links none of what is here (`xtask` checks it,
   record that follows. A refusal has no payload. An optional `OriginalArtwork`
   in the reply names the theme ID, family and file of a verified system
   picture. The optional `Themes.original_family` identifies its current
-  catalog source. Readers can ignore both and use the same bounded pixels.
+  catalog source, and `lock_original_family` that of the lock screen's own
+  picture. Readers can ignore them and use the same bounded pixels.
   A `Reply<FontFiles>` line to `desktop_font` gives the size of each file of a
   font, and the files follow.
   A [desktop trial](../../base/launcher/README.md#desktop-previews)

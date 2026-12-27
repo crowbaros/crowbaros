@@ -891,6 +891,9 @@ pub struct Themes<Active, Theme> {
     /// The system collection family supplying the active background, if any.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub original_family: Option<String>,
+    /// The same for the lock screen's own background, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub lock_original_family: Option<String>,
 }
 
 /// The reply to [`Request::InputPreferences`] and [`Request::PowerPreferences`].
@@ -2688,6 +2691,7 @@ mod tests {
                         themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
                         shipped_backgrounds: vec![],
                         original_family: None,
+                        lock_original_family: None,
                     },
                     wallpaper: Some(header()),
                     lock_wallpaper: None,
@@ -2920,6 +2924,7 @@ mod tests {
                     themes: vec![json!({"id": "nord"})],
                     shipped_backgrounds: vec!["signal-feather.png".into()],
                     original_family: Some("ember".into()),
+                    lock_original_family: Some("glacier".into()),
                 },
                 wallpaper,
                 lock_wallpaper: Some(header()),

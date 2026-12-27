@@ -165,6 +165,7 @@ pub(super) fn bar_theme_catalog(theme: &Theme) -> ThemeCatalog {
         active_in_catalog: true,
         shipped_backgrounds,
         original_family: None,
+        lock_original_family: None,
         active: ActiveTheme::from_theme(theme, Some(Wallpaper::default().background_filename())),
         themes: builtin_themes(),
     }

@@ -81,7 +81,8 @@ to, applied or not, resolves to
 the system collection and the bundled revision, selected file, dimensions
 and normalized pixels agree. It sends the theme ID, family and filename
 with the bounded picture. The catalog separately reports the family
-supplying the active artwork. The person's edit of a theme
+supplying the active artwork, and the one supplying the lock screen's own.
+The person's edit of a theme
 removes that family even when the picture revision stays the same. Theme packages contain
 data only.
 
