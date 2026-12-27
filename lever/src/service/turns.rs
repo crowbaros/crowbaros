@@ -2442,7 +2442,7 @@ impl Service {
                 && !has_working_turn
                 && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string)
             {
-                cancel_running_prompt(harness.as_mut(), &parent_sid, current);
+                cancel_running_prompt(harness.as_mut(), &parent_sid, current, None);
             }
         }
 
@@ -2532,6 +2532,36 @@ impl Service {
         }
     }
 
+    pub(super) fn finish_waiting_prompt(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        outcome: crate::harness::TurnOutcome,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(prompt) = self.turns.working_prompt(thread, turn) else {
+            return Vec::new();
+        };
+        let (state, end) = match outcome {
+            _ if prompt.stop_asked.is_some() => (TurnState::Stopped, TurnEnd::Stopped),
+            crate::harness::TurnOutcome::Stopped => (TurnState::Stopped, TurnEnd::Stopped),
+            crate::harness::TurnOutcome::Done => (TurnState::Done, TurnEnd::Done),
+            crate::harness::TurnOutcome::Failed(failure) => return self.fail_turn(thread, turn, failure, log),
+        };
+        let Some(prompt) = self.turns.withdraw_waiting_prompt(thread, Some(turn)) else {
+            return Vec::new();
+        };
+        self.hold_pending_setting(thread, &prompt);
+        self.forget_changes(thread, turn, log);
+        self.turns.shares_mut().turn_ended(thread, turn);
+        let mut events = self.record().turn_ended(thread, turn, state, None, log);
+        events.push(Broadcast {
+            thread_id: thread.to_owned(),
+            message: turn_ended(end, thread, turn),
+        });
+        events
+    }
+
     fn stop_working_turn(
         &mut self,
         thread_id: &str,
@@ -2540,19 +2570,26 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let mut ended = Vec::new();
-        if let Some(waiting) = self
-            .turns
-            .withdraw_waiting_prompt(thread_id, requested_turn.filter(|_| !whole_thread))
+        let target = requested_turn.filter(|_| !whole_thread);
+        if let Some(WorkingTurn {
+            dispatch: TurnDispatch::HarnessStarted {
+                waiting: Some(prompt), ..
+            },
+            ..
+        }) = self.turns.working_turn_mut(thread_id)
+            && target.is_none_or(|turn| prompt.turn == turn)
+            && let TurnDispatch::PromptInFlight { session_id } = &prompt.dispatch
         {
-            self.hold_pending_setting(thread_id, &waiting);
-            ended.extend(
-                self.record()
-                    .turn_ended(thread_id, waiting.turn, TurnState::Stopped, None, log),
-            );
-            ended.push(Broadcast {
-                thread_id: thread_id.to_owned(),
-                message: turn_ended(TurnEnd::Stopped, thread_id, waiting.turn),
-            });
+            let session = session_id.clone();
+            let turn = prompt.turn;
+            prompt.stop_asked.get_or_insert_with(Instant::now);
+            if !whole_thread && let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.cancel_prompt(&session, Some(turn));
+            }
+        } else if let Some(waiting) = self.turns.working_turn(thread_id).and_then(WorkingTurn::waiting_prompt)
+            && target.is_none_or(|turn| waiting.turn == turn)
+        {
+            ended = self.finish_waiting_prompt(thread_id, waiting.turn, crate::harness::TurnOutcome::Stopped, log);
         }
         let Some(active) = self
             .turns
@@ -2566,11 +2603,12 @@ impl Service {
         match &active.dispatch {
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
                 let sid = session_id.clone();
+                let prompt = matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }).then_some(active.turn);
                 if active.stop_asked.is_none() {
                     active.stop_asked = Some(Instant::now());
                 }
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
-                    cancel_running_prompt(harness.as_mut(), &sid, whole_thread);
+                    cancel_running_prompt(harness.as_mut(), &sid, whole_thread, prompt);
                 }
                 ended
             }
@@ -3495,6 +3533,8 @@ impl Service {
         let message = message.as_str();
         if let Some(waiting) = self.turns.withdraw_waiting_prompt(thread_id, Some(turn)) {
             let sender = self.unprompted_sender(&waiting);
+            self.forget_changes(thread_id, turn, log);
+            self.turns.shares_mut().turn_ended(thread_id, turn);
             self.note_failure(thread_id, turn, cause, ours, log);
             let mut events = self
                 .record()
@@ -3703,20 +3743,23 @@ impl Service {
         let Some(active) = self.turns.working_turn(thread) else {
             return false;
         };
-        if !matches!(
-            active.dispatch,
-            TurnDispatch::WaitingForMode
-                | TurnDispatch::WaitingForEffort
-                | TurnDispatch::WaitingForSwitches
-                | TurnDispatch::WaitingForModel
-                | TurnDispatch::WaitingForChanges
-                | TurnDispatch::WaitingForReport
-                | TurnDispatch::WaitingForPromptAccess { .. }
-                | TurnDispatch::ReadyForFolderCheck
-                | TurnDispatch::CheckingFolder
-                | TurnDispatch::WaitingForAuthorization { .. }
-                | TurnDispatch::WaitingForSubagentAnswer
-        ) {
+        let in_flight = matches!(active.dispatch, TurnDispatch::PromptInFlight { .. });
+        if !in_flight
+            && !matches!(
+                active.dispatch,
+                TurnDispatch::WaitingForMode
+                    | TurnDispatch::WaitingForEffort
+                    | TurnDispatch::WaitingForSwitches
+                    | TurnDispatch::WaitingForModel
+                    | TurnDispatch::WaitingForChanges
+                    | TurnDispatch::WaitingForReport
+                    | TurnDispatch::WaitingForPromptAccess { .. }
+                    | TurnDispatch::ReadyForFolderCheck
+                    | TurnDispatch::CheckingFolder
+                    | TurnDispatch::WaitingForAuthorization { .. }
+                    | TurnDispatch::WaitingForSubagentAnswer
+            )
+        {
             return false;
         }
         let scoped = |turn| {
@@ -3726,9 +3769,9 @@ impl Service {
             )
         };
         match source {
-            OwnTurnSource::Scheduled => scoped(active.turn),
+            OwnTurnSource::Scheduled => in_flight || scoped(active.turn),
             OwnTurnSource::Report { turn, reference } => {
-                !reference.is_empty() && *turn < active.turn && (scoped(*turn) || scoped(active.turn))
+                !reference.is_empty() && *turn < active.turn && (in_flight || scoped(*turn) || scoped(active.turn))
             }
             OwnTurnSource::Callback => false,
         }
@@ -3852,7 +3895,7 @@ impl Service {
             *slot = Some(turn);
         }
         if held && let Some(harness) = self.thread_harness_mut(thread_id) {
-            cancel_running_prompt(harness.as_mut(), &session_id, thread_stopped);
+            cancel_running_prompt(harness.as_mut(), &session_id, thread_stopped, None);
         }
         let report_from = if let Some((source, reference)) = report
             && source < turn
@@ -3881,7 +3924,8 @@ impl Service {
             let mut prompt = self.turns.working_turns.remove(thread_id)?;
             if !matches!(
                 prompt.dispatch,
-                TurnDispatch::WaitingForMode
+                TurnDispatch::PromptInFlight { .. }
+                    | TurnDispatch::WaitingForMode
                     | TurnDispatch::WaitingForEffort
                     | TurnDispatch::WaitingForSwitches
                     | TurnDispatch::WaitingForModel
@@ -4016,11 +4060,11 @@ impl Service {
     }
 }
 
-fn cancel_running_prompt(harness: &mut dyn Harness, session: &str, whole_thread: bool) {
+fn cancel_running_prompt(harness: &mut dyn Harness, session: &str, whole_thread: bool, turn: Option<u64>) {
     if whole_thread {
         harness.cancel_session(session);
     } else {
-        harness.cancel_prompt(session);
+        harness.cancel_prompt(session, turn);
     }
 }
 

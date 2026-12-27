@@ -369,6 +369,10 @@ impl ParentCalls {
         self.origins.announced
     }
 
+    pub(in crate::claude) fn expects_report(&self) -> bool {
+        self.submitted_report() || !self.origins.notifications.is_empty()
+    }
+
     pub(in crate::claude) fn report_source(&self) -> Option<OwnTurnSource> {
         let Prompt::Reporting(_, origin) = self.prompt else {
             return None;

@@ -705,7 +705,12 @@ impl ClaudeHarness {
                     });
                 }
             }
-            PendingControl::Interrupt => {
+            PendingControl::CancelPrompt { uuid } => {
+                if ok && body["cancelled"] == true {
+                    self.prompt_not_taken(&uuid, None, events);
+                }
+            }
+            PendingControl::Interrupt { cancel_queued } => {
                 if let Some(cancelled) = body.get("cancelled").and_then(Value::as_array) {
                     for uuid_val in cancelled {
                         let Some(uuid) = uuid_val.as_str() else {
@@ -722,7 +727,7 @@ impl ClaudeHarness {
                         }
                     }
                 }
-                if let Some(still_queued) = body.get("still_queued").and_then(Value::as_array) {
+                if cancel_queued && let Some(still_queued) = body.get("still_queued").and_then(Value::as_array) {
                     let mut to_cancel = Vec::new();
                     for uuid_val in still_queued {
                         if let Some(uuid) = uuid_val.as_str()
@@ -876,6 +881,8 @@ impl ClaudeHarness {
                 self.caller.end();
             }
             if let Some(reference) = reference
+                && !self.caller.submitted_report()
+                && !self.schedule.submitted_job()
                 && let Some((turn, thread_id)) = &self.active_turn
             {
                 events.push(HarnessEvent::TurnBound {
@@ -1570,7 +1577,7 @@ impl ClaudeHarness {
                     && !self.stop_requested
                     && self.api_failure.gives_up_on(value) =>
             {
-                self.interrupt();
+                self.interrupt(self.pending_prompt.behind_report.is_none());
             }
             "init" => {
                 let prompted = self.active_turn.is_some() && self.prompt_taken;
@@ -1583,6 +1590,9 @@ impl ClaudeHarness {
                 self.caller.init(value, prompt);
                 if !prompted && self.own_turn == OwnTurn::None && self.options.limited.is_none() && !self.is_probe_slot
                 {
+                    if self.caller.report_source().is_some() || self.schedule.submitted_job() {
+                        self.pending_prompt.behind_report = self.active_turn.take();
+                    }
                     self.reset_main_stream();
                     self.own_turn = OwnTurn::Starting;
                     self.begin_own_turn(events);
@@ -1615,12 +1625,12 @@ impl ClaudeHarness {
                 }
                 if let Some(raw_mode) = value.get("permissionMode") {
                     let Some(mode) = raw_mode.as_str().and_then(from_claude_mode) else {
-                        self.caller.revoke_background_request(None);
+                        self.revoke_background_request(None);
                         return;
                     };
                     let changed = self.session_modes.get(&session_id).map(String::as_str) != Some(mode);
                     if changed {
-                        self.caller.revoke_background_request(None);
+                        self.revoke_background_request(None);
                         self.session_modes.insert(session_id, mode.to_string());
                         events.push(HarnessEvent::CatalogUpdated {
                             thread_id,
@@ -1829,11 +1839,32 @@ impl ClaudeHarness {
         match state {
             "started" => {
                 if self.prompt_uuid.as_deref() == Some(cmd_uuid) {
+                    if self.pending_prompt.behind_report.is_some() {
+                        let outcome = if self.stop_requested {
+                            TurnOutcome::Stopped
+                        } else {
+                            TurnOutcome::Done
+                        };
+                        if let Some(thread_id) = self.active_thread_id() {
+                            events.push(HarnessEvent::OwnTurnFinished {
+                                thread_id: thread_id.into(),
+                                outcome,
+                            });
+                        }
+                        self.resume_pending_prompt();
+                    }
                     if self.own_turn != OwnTurn::None {
                         self.reset_main_stream();
                     }
                     self.prompt_taken = true;
                     self.own_turn = OwnTurn::None;
+                    if let Some(request) = self.pending_prompt.request.take() {
+                        self.caller.begin_background_request(request);
+                    }
+                    if self.pending_prompt.stopping {
+                        self.stop_requested = true;
+                        self.interrupt(true);
+                    }
                 }
                 let pending = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid);
                 self.caller
@@ -1885,14 +1916,63 @@ impl ClaudeHarness {
         }
     }
 
-    pub(super) fn interrupt(&mut self) {
+    pub(super) fn stop_main_run(&mut self, whole_thread: bool) {
+        if self.active_turn.is_none() && !matches!(self.own_turn, OwnTurn::Starting | OwnTurn::Working) {
+            return;
+        }
+        self.stop_requested = true;
+        if whole_thread && self.pending_prompt.behind_report.is_some() {
+            self.pending_prompt.stopping = true;
+        }
+        self.interrupt(whole_thread || self.pending_prompt.behind_report.is_none());
+        if let Some((active, _)) = self.active_turn {
+            for control in self.pending_controls.values_mut() {
+                if let PendingControl::MoveToBackground { turn, stop, .. } = control
+                    && *turn == Some(active)
+                {
+                    *stop = true;
+                }
+            }
+        }
+    }
+
+    pub(super) fn withdraw_prompt(&mut self) {
+        if self.pending_prompt.stopping {
+            return;
+        }
+        self.pending_prompt.stopping = true;
+        self.pending_prompt.request = None;
+        if self.pending_prompt.behind_report.is_none() {
+            self.stop_requested = true;
+        }
+        if let (Some(transport), Some(uuid)) = (&mut self.transport, &self.prompt_uuid) {
+            let req_id = transport.next_request_id();
+            transport.send_json(&cancel_async_message_request(&req_id, uuid));
+            self.pending_controls
+                .insert(req_id, PendingControl::CancelPrompt { uuid: uuid.clone() });
+        }
+    }
+
+    fn resume_pending_prompt(&mut self) {
+        if let Some(prompt) = self.pending_prompt.behind_report.take() {
+            self.active_turn = Some(prompt);
+            self.stop_requested = self.pending_prompt.stopping;
+            self.api_failure = failure::ApiFailure::default();
+            if let Some(uuid) = self.prompt_uuid.as_deref() {
+                self.caller.begin(uuid);
+            }
+        }
+    }
+
+    fn interrupt(&mut self, cancel_queued: bool) {
         self.caller.end();
         let Some(transport) = self.transport.as_mut() else {
             return;
         };
         let req_id = transport.next_request_id();
-        transport.send_json(&interrupt_request(&req_id));
-        self.pending_controls.insert(req_id, PendingControl::Interrupt);
+        transport.send_json(&interrupt_request(&req_id, cancel_queued));
+        self.pending_controls
+            .insert(req_id, PendingControl::Interrupt { cancel_queued });
     }
 
     pub(super) fn stop_task(&mut self, task_id: &str) {
@@ -2012,7 +2092,7 @@ impl ClaudeHarness {
             },
         };
         self.read_fast_state(&thread_id, value, events);
-        if self.switches.take_said_command() {
+        if self.pending_prompt.behind_report.is_none() && self.switches.take_said_command() {
             let read = self.switches.ask_ultracode();
             self.read_settings(PendingControl::ReadSwitches {
                 thread_id: thread_id.clone(),
@@ -2050,6 +2130,7 @@ impl ClaudeHarness {
         }
         let Some(turn) = turn else {
             events.push(HarnessEvent::OwnTurnFinished { thread_id, outcome });
+            self.resume_pending_prompt();
             return;
         };
         self.finish_prompt(turn, thread_id, outcome, events);
@@ -2065,6 +2146,22 @@ impl ClaudeHarness {
     /// `result` answers such a message.
     fn prompt_not_taken(&mut self, uuid: &str, reason: Option<&str>, events: &mut Vec<HarnessEvent>) {
         if self.prompt_taken || self.prompt_uuid.as_deref() != Some(uuid) {
+            return;
+        }
+        if let Some((turn, thread_id)) = self.pending_prompt.behind_report.take() {
+            let outcome = if self.pending_prompt.stopping {
+                TurnOutcome::Stopped
+            } else {
+                let reason = reason.unwrap_or("Claude Code did not take the message.");
+                TurnOutcome::Failed(self.redact_for_thread(Some(&thread_id), reason).into())
+            };
+            self.pending_prompt = PendingPrompt::default();
+            self.prompt_uuid = None;
+            events.push(HarnessEvent::PromptFinished {
+                turn,
+                thread_id,
+                outcome,
+            });
             return;
         }
         let Some((turn, thread_id)) = self.active_turn.take() else {
@@ -2149,6 +2246,7 @@ impl ClaudeHarness {
         self.suggestion_source = None;
         self.caller.close();
         self.active_turn = None;
+        self.pending_prompt = PendingPrompt::default();
         self.prompt_uuid = None;
         self.prompt_taken = false;
         self.prompt_hurried = false;

@@ -120,12 +120,12 @@ pub(super) fn flag_settings_request(request_id: &str, settings: Value) -> Value 
     )
 }
 
-pub(crate) fn interrupt_request(request_id: &str) -> Value {
+pub(crate) fn interrupt_request(request_id: &str, cancel_queued: bool) -> Value {
     control_request_line(
         request_id,
         json!({
             "subtype": "interrupt",
-            "cancel_queued": true,
+            "cancel_queued": cancel_queued,
         }),
     )
 }

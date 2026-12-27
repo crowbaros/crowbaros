@@ -547,6 +547,10 @@ impl Schedule {
         self.delivery.is_some()
     }
 
+    pub(super) fn submitted_job(&self) -> bool {
+        matches!(self.delivery, Some((_, Source::Submitted)))
+    }
+
     pub(super) fn heading(&mut self) -> Option<String> {
         self.delivery
             .take()

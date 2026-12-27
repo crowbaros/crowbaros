@@ -2020,7 +2020,10 @@ impl Service {
             .working_turn(thread_id)
             .is_none_or(|active| active.turn != turn)
         {
-            return Effects::default();
+            return Effects {
+                broadcasts: self.finish_waiting_prompt(thread_id, turn, outcome, log),
+                replies: Vec::new(),
+            };
         }
         if matches!(outcome, TurnOutcome::Stopped) && self.limited_slot(thread_id).is_some() {
             self.request_kill_for_thread(thread_id, "after its read-only turn stopped");

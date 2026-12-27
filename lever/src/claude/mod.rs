@@ -259,7 +259,12 @@ enum PendingControl {
         read: u64,
         typed: bool,
     },
-    Interrupt,
+    Interrupt {
+        cancel_queued: bool,
+    },
+    CancelPrompt {
+        uuid: String,
+    },
     CancelAsyncMessage {
         steer_id: u64,
         uuid: String,
@@ -330,6 +335,13 @@ struct PendingSteer {
     hurried: bool,
 }
 
+#[derive(Default)]
+struct PendingPrompt {
+    behind_report: Option<(u64, String)>,
+    request: Option<crate::harness::BackgroundRequest>,
+    stopping: bool,
+}
+
 #[derive(Debug, Clone)]
 struct PendingSubagentLaunch {
     title: Option<String>,
@@ -383,6 +395,7 @@ pub(crate) struct ClaudeHarness {
     action_permissions: Vec<ActionPermission>,
 
     active_turn: Option<(u64, String)>,
+    pending_prompt: PendingPrompt,
     prompt_uuid: Option<String>,
     prompt_taken: bool,
     prompt_hurried: bool,
@@ -493,6 +506,7 @@ impl ClaudeHarness {
                 .as_ref()
                 .map_or_default(|m| m.action_permissions.clone()),
             active_turn: None,
+            pending_prompt: PendingPrompt::default(),
             prompt_uuid: None,
             prompt_taken: false,
             prompt_hurried: false,
@@ -832,10 +846,15 @@ impl Harness for ClaudeHarness {
     }
 
     fn begin_background_request(&mut self, request: crate::harness::BackgroundRequest) {
-        self.caller.begin_background_request(request);
+        if !self.prompt_taken && self.active_turn.as_ref().is_some_and(|(turn, _)| *turn == request.turn) {
+            self.pending_prompt.request = Some(request);
+        }
     }
 
     fn revoke_background_request(&mut self, turn: Option<u64>) {
+        self.pending_prompt
+            .request
+            .take_if(|request| turn.is_none_or(|turn| turn == request.turn));
         self.caller.revoke_background_request(turn);
     }
 
@@ -866,7 +885,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn abandon_own_turn(&mut self, session_id: &str) {
-        self.cancel_prompt(session_id);
+        self.cancel_prompt(session_id, None);
         self.drop_own_turn();
     }
 
@@ -1076,6 +1095,7 @@ impl Harness for ClaudeHarness {
         self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));
+        self.pending_prompt = PendingPrompt::default();
         self.prompt_taken = false;
         self.prompt_hurried = false;
         let switched = self.typed_switch(thread_id, session_id, text);
@@ -1158,27 +1178,30 @@ impl Harness for ClaudeHarness {
         self.send_json(&line);
     }
 
-    fn cancel_prompt(&mut self, _session_id: &str) {
-        if self.active_turn.is_none() && !matches!(self.own_turn, OwnTurn::Starting | OwnTurn::Working) {
+    fn cancel_prompt(&mut self, _session_id: &str, turn: Option<u64>) {
+        if let Some(turn) = turn {
+            let pending = self
+                .pending_prompt
+                .behind_report
+                .as_ref()
+                .is_some_and(|(id, _)| *id == turn);
+            if !pending && self.active_turn.as_ref().is_none_or(|(id, _)| *id != turn) {
+                return;
+            }
+            if !self.prompt_taken && (pending || self.caller.expects_report() || self.schedule.delivering()) {
+                self.withdraw_prompt();
+                return;
+            }
+        } else if !self.runs_own_turn() {
             return;
         }
-        self.stop_requested = true;
-        self.interrupt();
-        if let Some((active, _)) = self.active_turn {
-            for control in self.pending_controls.values_mut() {
-                if let PendingControl::MoveToBackground { turn, stop, .. } = control
-                    && *turn == Some(active)
-                {
-                    *stop = true;
-                }
-            }
-        }
+        self.stop_main_run(false);
     }
 
     fn cancel_session(&mut self, session_id: &str) {
         if !self.task_to_thread.contains_key(session_id) {
-            self.caller.revoke_background_request(None);
-            self.cancel_prompt(session_id);
+            self.revoke_background_request(None);
+            self.stop_main_run(true);
             self.stop_moved_tasks(None);
             return;
         }

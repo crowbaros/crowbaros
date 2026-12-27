@@ -137,7 +137,7 @@ impl ParentCalls {
                 self.prompt = Prompt::Active(id.into());
             }
             Prompt::Active(current) if current == id => {}
-            Prompt::Idle if fresh => {
+            Prompt::Idle | Prompt::Sent(_) if fresh => {
                 if let Some(origin) = self.submit_report(input) {
                     self.turn_digests.clear();
                     self.prompt = Prompt::Submitted(id.into(), origin);

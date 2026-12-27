@@ -108,7 +108,7 @@ fn goal_continuation_stopping_an_idle_helper_preserves_its_racing_report_origin(
     another_turn(&mut h);
     h.revoke_background_request(Some(7));
     h.cancel_session("helper");
-    h.cancel_prompt("s");
+    h.cancel_prompt("s", None);
     let [notification, submit, begin] = report("helper", "run", "agent", "late");
     heard(&mut h, notification);
     heard(&mut h, submit);
@@ -132,7 +132,7 @@ fn goal_continuation_stopping_the_idle_prompt_preserves_a_report_already_announc
     let [notification, submit, begin] = report("draft", "run", "bash", "report");
     heard(&mut h, notification);
     h.revoke_background_request(None);
-    h.cancel_prompt("s");
+    h.cancel_prompt("s", None);
     heard(&mut h, submit);
     let events = heard(&mut h, begin);
     assert!(
@@ -309,7 +309,7 @@ fn goal_pending_prompt_keeps_only_its_own_unrevoked_background_access() {
         heard(&mut h, submit);
         heard(&mut h, begin);
         h.revoke_background_request(Some(if revoke { 8 } else { 7 }));
-        h.cancel_prompt("s");
+        h.cancel_prompt("s", None);
         heard(
             &mut h,
             json!({"type":"result","session_id":"s","subtype":"error_during_execution","is_error":true,
