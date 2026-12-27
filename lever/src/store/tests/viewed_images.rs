@@ -198,6 +198,35 @@ fn a_reply_picture_stays_pending_on_resume_only_while_its_job_can_finish() {
 }
 
 #[test]
+fn a_tool_can_return_different_bytes_for_the_file_embedded_in_a_reply() {
+    let store = store_in_temp("reencoded-picture");
+    let turn = begin_thread(&store, "thread", "Look");
+    let place = act(&store, turn, "first");
+    let read = store
+        .record_viewed_images("thread", &place, vec![(0, picture("reencoded"))])
+        .unwrap();
+    let id = reply_picture(&store, turn);
+    let shown = store
+        .record_reply_picture("thread", &id, Some(picture("file")))
+        .unwrap()
+        .unwrap();
+    let Some(ReplyPicture::Kept(image)) = shown.video.picture else {
+        panic!()
+    };
+    let tool = &read.viewed_images[0];
+    assert_ne!(image.id, tool.id);
+    assert!(image.original_id.is_some());
+    assert_eq!(image.original_id, tool.original_id);
+    let resumed = store.get_thread("thread").unwrap().unwrap();
+    let saved = &resumed.turns[0];
+    let Some(ReplyPicture::Kept(kept)) = &saved.videos[0].picture else {
+        panic!()
+    };
+    assert_eq!(kept.original_id, image.original_id);
+    assert_eq!(saved.acts[0].viewed_images[0].original_id, image.original_id);
+}
+
+#[test]
 fn the_reply_keeps_its_copy_when_an_act_replaces_the_same_picture_and_others_fill_the_budget() {
     let store = store_in_temp("reply-picture");
     let turn = begin_thread(&store, "thread", "Look");

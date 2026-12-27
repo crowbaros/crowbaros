@@ -18,7 +18,7 @@ pub(crate) const MAX_VIEWED_COPY_BYTES_PER_THREAD: u64 = 64 * 1024 * 1024;
 /// whole, and the drawer takes no message of more than 64 MiB.
 const MAX_THUMBNAIL_BYTES_IN_TURN: usize = 32 * 1024 * 1024;
 
-const PICTURE: &str = "v.id, i.name, v.width, v.height";
+const PICTURE: &str = "v.id, i.name, v.width, v.height, v.thread_id, i.sha256";
 
 /// Whose act a picture belongs to: the turn's own, or a subagent's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,9 +75,20 @@ fn beyond_limit(newest_first: Vec<(String, u64)>, limit: u64) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn original_id(thread: &str, digest: Option<&str>) -> Option<String> {
+    digest.map(|digest| {
+        let key = Sha256::new().chain_update(thread).chain_update(digest).finalize();
+        format!("{key:x}")
+    })
+}
+
 fn without_thumbnail(row: &Row<'_>, at: usize) -> rusqlite::Result<ViewedImageWire> {
     Ok(ViewedImageWire {
         id: row.get(at)?,
+        original_id: original_id(
+            &row.get::<_, String>(at + 4)?,
+            row.get::<_, Option<String>>(at + 5)?.as_deref(),
+        ),
         name: row.get(at + 1)?,
         width: row.get(at + 2)?,
         height: row.get(at + 3)?,
@@ -236,6 +247,7 @@ impl Store {
                 .map_err(|e| format!("could not record a reply picture: {e}"))?;
             Ok(ViewedImageWire {
                 id: files.id.clone(),
+                original_id: original_id(thread, original.map(|file| file.sha256.as_str())),
                 name,
                 width: picture.width,
                 height: picture.height,

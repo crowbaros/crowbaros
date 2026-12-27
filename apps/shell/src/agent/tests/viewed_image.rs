@@ -86,6 +86,7 @@ proptest! {
         acts in prop::collection::vec(prop::collection::vec(0u8..12, 0..5), 0..8),
     ) {
         let image = |id: u8| std::sync::Arc::new(ViewedImageWire {
+            original_id: None,
             id: format!("viewed-{id}"), name: None, width: 1, height: 1, thumbnail_base64: String::new(),
         });
         let made: Vec<Act> = acts.iter().enumerate().map(|(at, ids)| {

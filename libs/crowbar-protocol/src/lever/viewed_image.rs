@@ -15,6 +15,9 @@ pub const MAX_VIEWED_COPY_PNG_BYTES: usize = 2 * 1024 * 1024;
 pub struct ViewedImageWire {
     /// The same for identical pictures in one thread, and for no others.
     pub id: String,
+    /// Identifies the original in this thread even when a tool returned a re-encoded picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_id: Option<String>,
     /// The file's name without its folder. Absent when a tool returned the picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

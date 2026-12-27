@@ -9040,10 +9040,12 @@ the two bounded PNGs described under [Pictures the Agent looks at](#pictures-the
 The file name and the real path must both have a picture extension. Lever
 refuses captures, attachments, known copies of shares and paths containing a
 private answer. When it cannot keep a picture, the drawer shows a link and
-says it couldn't read the picture.
+says it couldn’t load the picture.
 
-Identical files in a thread share a picture ID. A picture in the answer
-leaves the thumbnail row under the work. Both sizes stay with the thread
+Identical files in a thread share a picture ID. The optional `original_id`
+identifies the source file’s contents within the thread even when a tool
+returns a different encoding. The drawer replaces a matching work thumbnail
+with a reference to the picture in the reply. Both sizes stay with the thread
 even if the source changes or goes, outside the limit for work thumbnails'
 larger copies. Only an unchanged original opens in Viewer.
 

@@ -15,7 +15,7 @@ const PLACED: &str = "SELECT t.turn_number, m.subagent_id,
         CASE WHEN m.id IS NOT NULL THEN
             (SELECT count(*) FROM subagent_messages p WHERE p.subagent_id=m.subagent_id AND p.seq<m.seq) END,
         v.id, v.at, v.name, v.is_picture, i.id, i.width, i.height,
-        EXISTS (SELECT 1 FROM pending_pictures WHERE id=v.id)
+        EXISTS (SELECT 1 FROM pending_pictures WHERE id=v.id), v.thread_id, v.picture_sha256
      FROM videos v JOIN turns t ON t.id=v.turn_id LEFT JOIN subagent_messages m ON m.id=v.message_id
      LEFT JOIN viewed_images i ON i.id=v.image_id AND i.thread_id=v.thread_id";
 
@@ -31,6 +31,10 @@ fn placed(row: &Row<'_>) -> rusqlite::Result<PlacedVideo> {
             picture: match row.get::<_, Option<String>>(7)? {
                 Some(id) => Some(ReplyPicture::Kept(ViewedImageWire {
                     id,
+                    original_id: super::viewed_images::original_id(
+                        &row.get::<_, String>(11)?,
+                        row.get::<_, Option<String>>(12)?.as_deref(),
+                    ),
                     name: row.get(5)?,
                     width: row.get(8)?,
                     height: row.get(9)?,

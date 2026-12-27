@@ -104,6 +104,7 @@ fn png(picture: &Picture, edge: u32) -> String {
 fn wire(id: &str) -> Option<Arc<ViewedImageWire>> {
     let picture = picture(id)?;
     Some(Arc::new(ViewedImageWire {
+        original_id: None,
         id: picture.id.into(),
         name: picture.name.map(Into::into),
         width: picture.size.0,
