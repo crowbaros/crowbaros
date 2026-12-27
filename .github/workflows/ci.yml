@@ -303,7 +303,7 @@ jobs:
           changed=$(mktemp)
           git diff -z --name-only --no-renames "$built" HEAD > "$changed"
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-          if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
+          if ! grep -qzE '^third_party/gpui/(packaging/prepare-gpui\.py$|patches/zbus-)' "$changed"; then
             find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
           fi
           xargs -0 -r touch -h -c -- < "$changed"
