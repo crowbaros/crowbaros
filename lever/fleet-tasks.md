@@ -88,6 +88,11 @@ Work may still be running on the assigned machine. The parent records
 “Outcome unknown” and frees the place. Closing is final. Lever cannot
 start, sync, answer or stop that member again from the parent.
 
+An attached assignment keeps the parent from being deleted until its
+outcome is known or you close the wait. If you detach a child on its own
+machine, it keeps the name of the sending machine and the assignment
+it came from even if you later delete the destination thread.
+
 ## A group across machines
 
 Give one to three sets of the eight member arguments after the key in a

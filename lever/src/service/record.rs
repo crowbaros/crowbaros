@@ -1228,6 +1228,10 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn has_attached_fleet_work(&self, parent: &str) -> Result<bool, String> {
+        self.store.has_attached_fleet_work(parent)
+    }
+
     pub(super) fn outgoing_task(&self, parent: &str, task: &str) -> Result<Option<OutgoingTask>, String> {
         self.store.fleet_outgoing(parent, task)
     }

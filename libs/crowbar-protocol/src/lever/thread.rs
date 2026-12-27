@@ -791,14 +791,17 @@ impl TaskSummary {
     pub fn supersedes(&self, previous: &Self) -> bool {
         let notice = self.fleet.as_deref().and_then(super::FleetTaskView::notice);
         let prior_notice = previous.fleet.as_deref().and_then(super::FleetTaskView::notice);
-        let redacted = notice != prior_notice && !previous.state.is_active();
+        let detached = self.independent != previous.independent
+            && matches!(previous.fleet.as_deref(), Some(super::FleetTaskView::Outgoing { .. }));
+        let changed_result = !previous.state.is_active() && (notice != prior_notice || detached);
         if notice.is_some_and(|notice| self.excerpt.as_deref() != Some(notice.text()))
-            || redacted
-                && !self
-                    .fleet
-                    .as_deref()
-                    .zip(previous.fleet.as_deref())
-                    .is_some_and(|(new, old)| new.redacts(old))
+            || changed_result
+                && (notice == prior_notice && self.excerpt != previous.excerpt
+                    || !self
+                        .fleet
+                        .as_deref()
+                        .zip(previous.fleet.as_deref())
+                        .is_some_and(|(new, old)| new.advances_result(old)))
         {
             return false;
         }
@@ -852,7 +855,7 @@ impl TaskSummary {
                 resumed
                     || self.state == previous.state
                         && (revision > before
-                            || redacted
+                            || changed_result
                             || removed != was_removed
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped

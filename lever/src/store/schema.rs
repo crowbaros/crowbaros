@@ -846,6 +846,7 @@ CREATE TABLE task_prerequisites (
 CREATE INDEX task_dependents ON task_prerequisites(prerequisite);
 CREATE TABLE promotions (
     child_thread TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    fleet TEXT,
     parent_thread TEXT NOT NULL,
     parent_turn INTEGER NOT NULL,
     group_id TEXT NOT NULL,

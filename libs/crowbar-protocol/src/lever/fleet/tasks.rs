@@ -196,24 +196,36 @@ impl FleetTaskView {
         }
     }
 
-    pub(crate) fn redacts(&self, previous: &Self) -> bool {
+    pub(crate) fn advances_result(&self, previous: &Self) -> bool {
         let Self::Outgoing {
             machine,
             thread,
             state,
             child: Some(child),
             independent,
-            notice: Some(notice),
+            notice,
             ..
         } = self
         else {
             return false;
         };
+        let Self::Outgoing {
+            machine: old_machine,
+            thread: old_thread,
+            state: old_state,
+            child: Some(old_child),
+            independent: was_independent,
+            notice: old_notice,
+            ..
+        } = previous
+        else {
+            return false;
+        };
         state.ended()
-            && notice.replaces(previous.notice())
-            && matches!(previous,
-            Self::Outgoing { machine: old_machine, thread: old_thread, state: old_state, child: Some(old_child), independent: old_independent, .. }
-            if (machine, thread, state, child, independent) == (old_machine, old_thread, old_state, old_child, old_independent))
+            && (machine, thread, state, child) == (old_machine, old_thread, old_state, old_child)
+            && (!was_independent || *independent)
+            && (notice.is_some_and(|next| next.replaces(*old_notice))
+                || notice == old_notice && *independent && !was_independent)
     }
 
     pub fn machine(&self) -> &FleetMachine {

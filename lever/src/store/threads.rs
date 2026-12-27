@@ -158,11 +158,12 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
 
 pub(in crate::store::threads) const DELEGATE_THREADS: &str = "WITH delegates AS (
     SELECT child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,folder_id,access,1 AS independent,
-           discussion_profile,can_delegate
+           discussion_profile,can_delegate,fleet
       FROM promotions
     UNION ALL
     SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,t.limited_to,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
-           EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id),t.can_delegate
+           EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id),t.can_delegate,
+           (SELECT summary FROM fleet_inbox WHERE task=t.id)
       FROM tasks t JOIN task_groups g ON g.id=t.group_id
      WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
        AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)
@@ -598,7 +599,7 @@ impl Store {
     pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<DelegateThread>, String> {
         self.conn
             .query_row(
-                &format!("{DELEGATE_THREADS} SELECT *,{CHILD_MODE},(SELECT summary FROM fleet_inbox WHERE task=delegates.task_id) AS fleet FROM delegates WHERE child_thread=?1"),
+                &format!("{DELEGATE_THREADS} SELECT *,{CHILD_MODE} FROM delegates WHERE child_thread=?1"),
                 [thread],
                 |row| {
                     Ok(DelegateThread {
@@ -633,9 +634,9 @@ impl Store {
             let changed = self.conn.execute(
                 &format!("{DELEGATE_THREADS}
                  INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,access,
-                                         child_turn,folder_id,discussion_profile,can_delegate)
+                                         child_turn,folder_id,discussion_profile,can_delegate,fleet)
                  SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.limited_to,r.instance,r.model,r.effort,c.cwd,
-                        CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,{CHILD_FOLDER_ID},r.discussion_profile,r.can_delegate
+                        CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,{CHILD_FOLDER_ID},r.discussion_profile,r.can_delegate,r.fleet
                  FROM delegates r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
@@ -3222,7 +3223,7 @@ impl Store {
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
                         t.mode AS child_mode,
-                        (SELECT summary FROM fleet_inbox WHERE task=COALESCE(p.task_id,a.id)) AS fleet,
+                        COALESCE(p.fleet,(SELECT summary FROM fleet_inbox WHERE task=a.id)) AS fleet,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,

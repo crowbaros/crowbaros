@@ -271,6 +271,16 @@ impl Service {
                 "Make the attached children independent or delete them first.",
             );
         }
+        match self.recorded().has_attached_fleet_work(thread) {
+            Ok(true) => {
+                return error_outcome(
+                    ErrorCode::Working,
+                    "This thread has work on another machine. Check the result or end the wait before deleting it.",
+                );
+            }
+            Ok(false) => {}
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        }
         let assignment = match self.recorded().task_for_child(thread) {
             Ok(task) => task,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),

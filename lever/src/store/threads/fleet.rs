@@ -33,6 +33,18 @@ fn failed(error: rusqlite::Error) -> String {
 }
 
 impl Store {
+    pub(crate) fn has_attached_fleet_work(&self, parent: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                 JOIN fleet_outbox f ON f.task=t.id WHERE g.parent_thread=?1 AND t.ended_at IS NULL
+                 AND NOT (f.summary->>'$.independent'))",
+                [parent],
+                |row| row.get(0),
+            )
+            .map_err(failed)
+    }
+
     pub(crate) fn fleet_outgoing(&self, parent: &str, task: &str) -> Result<Option<OutgoingTask>, String> {
         self.conn
             .query_row(
@@ -237,8 +249,7 @@ impl Store {
                 || !receipt.matches(&saved.id, &saved.pair)
                 || child.is_some() && child != &receipt.child
                 || *independent && !receipt.independent
-                || saved.ended
-                    && (*state != receipt.state || child != &receipt.child || *independent != receipt.independent)
+                || saved.ended && (*state != receipt.state || child != &receipt.child)
             {
                 return Err("The receipt does not match the assignment on this machine.".into());
             }
@@ -247,9 +258,10 @@ impl Store {
             }
             if saved.ended {
                 if saved.answer == receipt.result && *notice == receipt.notice {
-                    return Ok(None);
-                }
-                if !receipt.notice.is_some_and(|next| next.replaces(*notice)) {
+                    if *independent == receipt.independent {
+                        return Ok(None);
+                    }
+                } else if !receipt.notice.is_some_and(|next| next.replaces(*notice)) {
                     return Err("A completed assignment cannot return a different answer.".into());
                 }
             }
