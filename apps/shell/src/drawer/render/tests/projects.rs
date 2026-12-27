@@ -1366,6 +1366,55 @@ fn the_activity_hint_cannot_cover_its_chooser_or_report_a_stale_count(cx: &mut T
 }
 
 #[gpui::test]
+fn the_list_opens_one_held_result_at_its_owner_and_forgets_it_on_release(cx: &mut TestAppContext) {
+    bind(cx);
+    for target in ["held", "project-held:one"] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep my draft");
+        deliver(&view, win, projects());
+        let mut rows = waiting_threads(false, false);
+        rows["threads"][3]["working"] = json!(false);
+        rows["threads"][1]["state"] = json!("done");
+        rows["threads"][1]["result_on_hold"] = json!(true);
+        deliver(&view, win, rows.clone());
+        win.simulate_keystrokes("ctrl-l");
+        assert!(has(win, Role::Status, "Result on hold"));
+        assert!(has(
+            win,
+            Role::Button,
+            "Open thread with a result on hold in work/Books"
+        ));
+        assert!(!has(win, Role::Status, "1 waiting"));
+        assert!(control_bounds(&view, win, "stop-all").is_none());
+        let mut released = rows["threads"][1].clone();
+        released.as_object_mut().unwrap().remove("result_on_hold");
+        deliver(
+            &view,
+            win,
+            json!({"event":"thread-changes","threads":[released],"removed":[]}),
+        );
+        assert!(!has(win, Role::Status, "Result on hold"));
+        assert!(control_bounds(&view, win, target).is_none());
+        deliver(&view, win, rows);
+        click_drawer_control(&view, win, target);
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some("child"));
+            assert!(
+                m.agent
+                    .render_snapshot()
+                    .unsent_threads
+                    .iter()
+                    .any(|d| d.text == "Keep my draft")
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn activity_opens_one_matching_thread_even_outside_the_filter(cx: &mut TestAppContext) {
     bind(cx);
     for (kind, title) in [

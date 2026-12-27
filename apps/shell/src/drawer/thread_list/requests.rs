@@ -16,6 +16,7 @@ pub(in crate::drawer) fn control_id(link: &RequestLink) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Waiting,
+    Held,
     Working,
     Stopping,
     Queued,
@@ -32,8 +33,9 @@ pub(super) enum Scope<'a> {
 
 impl Kind {
     const LIVE: [Self; 4] = [Self::Waiting, Self::Working, Self::Queued, Self::Stopping];
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Waiting,
+        Self::Held,
         Self::Failed,
         Self::Working,
         Self::Queued,
@@ -48,6 +50,9 @@ impl Kind {
         }
         if !activity.waiting.is_empty() {
             return Some(Self::Waiting);
+        }
+        if !activity.held.is_empty() {
+            return Some(Self::Held);
         }
         group.more?;
         if activity.failed.is_empty() && activity.unread.is_empty() {
@@ -64,6 +69,7 @@ impl Kind {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Waiting => "waiting",
+            Self::Held => "held",
             Self::Working => "working",
             Self::Stopping => "stopping",
             Self::Queued => "queued",
@@ -76,6 +82,7 @@ impl Kind {
     fn heading(self) -> &'static str {
         match self {
             Self::Waiting => "Waiting for you",
+            Self::Held => "Threads with results on hold",
             Self::Working => "Working threads",
             Self::Stopping => "Stopping threads",
             Self::Queued => "Queued threads",
@@ -88,6 +95,7 @@ impl Kind {
     fn empty(self) -> &'static str {
         match self {
             Self::Waiting => "No requests waiting",
+            Self::Held => "No results on hold",
             Self::Working => "No threads working",
             Self::Stopping => "No threads stopping",
             Self::Queued => "No threads queued",
@@ -100,6 +108,7 @@ impl Kind {
     pub(super) fn targets(self, activity: &rows::Activity) -> &[ActivityTarget] {
         match self {
             Self::Waiting => &activity.waiting,
+            Self::Held => &activity.held,
             Self::Working => &activity.working,
             Self::Stopping => &activity.stopping,
             Self::Queued => &activity.queued,
@@ -477,6 +486,8 @@ impl AgentSurface {
         let label = match (kind, count) {
             (_, 0) if global => kind.empty().into(),
             (_, 0) => "Resolved".into(),
+            (Kind::Held, 1) => "Result on hold".into(),
+            (Kind::Held, _) => format!("Results on hold in {count} threads"),
             (Kind::Unread, 1) if global && updates => "1 update".into(),
             (Kind::Unread, _) if global && updates => format!("{count} updates"),
             (Kind::Unread, 1) if global => "1 new reply".into(),
@@ -487,6 +498,12 @@ impl AgentSurface {
         };
         let mut name = if count == 0 {
             kind.empty().to_string()
+        } else if kind == Kind::Held {
+            if count == 1 {
+                "Open thread with a result on hold".to_string()
+            } else {
+                format!("Open {count} threads with results on hold")
+            }
         } else if global && matches!(kind, Kind::Failed | Kind::Unread) {
             format!("Open {label}")
         } else {
@@ -503,7 +520,7 @@ impl AgentSurface {
             name.push_str(owner);
         }
         let ink = match kind {
-            Kind::Waiting => p.warning(),
+            Kind::Waiting | Kind::Held => p.warning(),
             Kind::Working => p.focus,
             Kind::Queued => p.text,
             Kind::Stopping => p.muted,
@@ -750,7 +767,7 @@ impl AgentSurface {
         }
         let activity = rows::Activity::in_list(controller, &mut self.navigation_mut().observed_work);
         let enabled = activity.has_live_work();
-        let results = !activity.failed.is_empty() || !activity.unread.is_empty();
+        let results = !activity.failed.is_empty() || !activity.unread.is_empty() || !activity.held.is_empty();
         let hold = self.navigation().activity_height.get() > px(0.) && self.navigation().pointer.is_some();
         let keep_stop = self
             .navigation()
@@ -893,6 +910,7 @@ impl AgentSurface {
             } else if !outstanding {
                 match kind {
                     Kind::Waiting => "No longer waiting",
+                    Kind::Held => "No result on hold",
                     Kind::Working => "No longer working",
                     Kind::Stopping => "No longer stopping",
                     Kind::Queued => "No longer queued",

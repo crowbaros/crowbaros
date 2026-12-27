@@ -3144,6 +3144,7 @@ impl Store {
 
     pub(super) fn prepare_thread_summaries(&self, filter: &str) -> Result<rusqlite::Statement<'_>, String> {
         let last_reply = forks::LAST_REPLY;
+        let result_on_hold = returns::RESULT_ON_HOLD;
         self.conn
             .prepare(&format!(
                 "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
@@ -3167,7 +3168,7 @@ impl Store {
                         coalesce(c.branch,c.details->>'$.git.branch') AS copy_branch, c.details->>'$.source.path' AS copy_source,
                         json_extract(c.setup,'$') IS 'removed' AS copy_removed,
                         s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
-                        t.finished
+                        t.finished, {result_on_hold} AS result_on_hold
                  FROM threads t
                  LEFT JOIN thread_sides s ON s.child=t.id
                  LEFT JOIN promotions p ON p.child_thread=t.id
@@ -3226,6 +3227,7 @@ impl Store {
                     state,
                     working,
                     waiting: r.get(8)?,
+                    result_on_hold: r.get("result_on_hold")?,
                     mode: r.get(9)?,
                     subagents: r.get::<_, i64>(13)? as u64,
                     unread: r.get(16)?,

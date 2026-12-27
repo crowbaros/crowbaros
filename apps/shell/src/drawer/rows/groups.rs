@@ -42,6 +42,7 @@ impl ActivityTarget {
 #[derive(Default)]
 pub(crate) struct Activity {
     pub(crate) waiting: Vec<ActivityTarget>,
+    pub(crate) held: Vec<ActivityTarget>,
     pub(crate) working: Vec<ActivityTarget>,
     pub(crate) stopping: Vec<ActivityTarget>,
     pub(crate) queued: Vec<ActivityTarget>,
@@ -74,6 +75,9 @@ impl Activity {
         }
         if thread.queued {
             self.queued.push(target());
+        }
+        if thread.result_on_hold {
+            self.held.push(target());
         }
     }
 
@@ -110,10 +114,15 @@ impl Activity {
                     observed.insert(id.clone());
                 }
                 activity.include(thread, false, &controller.stopping);
-            } else if !thread.unread || controller.looked_at.as_ref() == Some(id) {
-                observed.remove(id);
-            } else if observed.contains(id) {
-                activity.include(thread, false, &controller.stopping);
+            } else {
+                if !thread.unread || controller.looked_at.as_ref() == Some(id) {
+                    observed.remove(id);
+                }
+                if observed.contains(id) {
+                    activity.include(thread, false, &controller.stopping);
+                } else if thread.result_on_hold {
+                    activity.held.push(ActivityTarget::Thread(id.clone(), thread.turns));
+                }
             }
         }
         if activity.has_live_work() {
@@ -395,6 +404,7 @@ fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Opt
                 group.selected = Some(row);
             }
             if thread.waiting
+                || thread.result_on_hold
                 || thread.working
                 || thread.queued
                 || group.selected == Some(row)

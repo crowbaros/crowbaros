@@ -28,6 +28,7 @@ pub(crate) fn result_label(state: &ThreadState) -> &'static str {
 pub(crate) enum Stand {
     /// A request of the thread waits for the person.
     Waiting,
+    Held,
     Working,
     Stopping,
     Queued,
@@ -54,6 +55,7 @@ impl Stand {
     pub(crate) fn label(&self) -> &str {
         match self {
             Stand::Waiting => "Waiting for you",
+            Stand::Held => "Result on hold",
             Stand::Working => "Working",
             Stand::Stopping => "Stopping",
             Stand::Queued => "Queued",
@@ -341,6 +343,8 @@ pub(crate) fn thread_row(
         Stand::Working
     } else if thread.queued {
         Stand::Queued
+    } else if thread.result_on_hold {
+        Stand::Held
     } else if thread.finished {
         Stand::Finished
     } else {
@@ -372,7 +376,8 @@ pub(crate) fn thread_row(
                 .map(|_| "Independent".to_owned())
         });
     let queued = (thread.queued && stand != Stand::Queued).then(|| Stand::Queued.label().to_owned());
-    let outcome = (stand == Stand::Finished)
+    let held = (thread.result_on_hold && stand != Stand::Held).then(|| Stand::Held.label().to_owned());
+    let outcome = matches!(stand, Stand::Finished | Stand::Held)
         .then(|| match thread.state {
             ThreadState::Stopped => Some("Last turn stopped".to_owned()),
             ThreadState::Interrupted => Some("Last turn interrupted".to_owned()),
@@ -380,7 +385,7 @@ pub(crate) fn thread_row(
             _ => None,
         })
         .flatten();
-    let notes: Vec<String> = [outcome, independent, subagents, waits, queued]
+    let notes: Vec<String> = [held, outcome, independent, subagents, waits, queued]
         .into_iter()
         .flatten()
         .collect();
@@ -439,6 +444,7 @@ pub(crate) fn draft_row(
 #[derive(Default)]
 pub(crate) struct ChildActivity {
     has_side: bool,
+    held: usize,
     updated: i64,
     waiting: usize,
     working: usize,
@@ -462,6 +468,7 @@ pub(crate) fn child_activity<'a>(
         let entry = activity.entry(originating).or_insert_with(ChildActivity::default);
         entry.has_side |= child.side.as_ref().is_some_and(|side| !side.independent);
         entry.updated = entry.updated.max(child.updated);
+        entry.held += usize::from(child.result_on_hold);
         if stopping.contains(&child.thread) && (child.waiting || child.working) {
             entry.stopping += 1;
         } else if child.waiting {
@@ -502,13 +509,18 @@ impl ThreadRow {
         if self.stand == Stand::Queued && (a.waiting > 0 || a.working > 0 || a.stopping > 0) {
             self.prepend_note("Queued");
         }
+        if self.stand == Stand::Held && (a.waiting > 0 || a.working > 0 || a.stopping > 0) {
+            self.prepend_note(Stand::Held.label());
+        }
         if a.waiting > 0 {
             self.stand = Stand::Waiting;
         } else if a.working > 0 && self.stand != Stand::Waiting {
             self.stand = Stand::Working;
         } else if a.stopping > 0 && !matches!(self.stand, Stand::Waiting | Stand::Working) {
             self.stand = Stand::Stopping;
-        } else if a.failed > 0 && !self.stand.active() {
+        } else if a.held > 0 && !self.stand.active() {
+            self.stand = Stand::Held;
+        } else if a.failed > 0 && !self.stand.active() && self.stand != Stand::Held {
             self.stand = Stand::Failed;
         } else if a.updated > updated && matches!(self.stand, Stand::Ago(_)) {
             self.stand = Stand::Ago(super::style::ago(now, a.updated));
@@ -517,6 +529,7 @@ impl ThreadRow {
         let mut notes = Vec::new();
         for (count, stand, label) in [
             (a.waiting, Stand::Waiting, "waiting"),
+            (a.held, Stand::Held, "with a result on hold"),
             (a.working, Stand::Working, "working"),
             (a.stopping, Stand::Stopping, "stopping"),
             (a.failed, Stand::Failed, "failed"),
@@ -950,6 +963,7 @@ mod tests {
 
     fn thread(title: &str, cwd: &str) -> ThreadSummary {
         ThreadSummary {
+            result_on_hold: false,
             finished: false,
             copy: None,
             side: None,
@@ -1026,6 +1040,33 @@ mod tests {
 
     fn row(thread: &ThreadSummary) -> ThreadRow {
         thread_row(thread, &instances(), Some("Sonnet 5.5".into()), &[], None, false, NOW)
+    }
+
+    #[test]
+    fn a_held_result_belongs_to_its_thread_and_never_makes_it_busy() {
+        let mut owner = thread("Review", "");
+        for flags in 0..32 {
+            owner.result_on_hold = true;
+            owner.working = flags & 1 != 0;
+            owner.waiting = flags & 2 != 0;
+            owner.queued = flags & 4 != 0;
+            owner.finished = flags & 8 != 0;
+            let view = row(&owner).with_draft(flags & 16 != 0);
+            let active = owner.working || owner.waiting || owner.queued;
+            assert_eq!(view.stand.active(), active);
+            assert_eq!(view.stand == Stand::Held, !active);
+            assert_eq!(view.stand == Stand::Waiting, owner.waiting);
+            assert!(view.name().to_lowercase().contains("result on hold"), "{view:?}");
+            let targets = Activity::all([&owner], &HashSet::new());
+            assert_eq!(
+                targets.held,
+                [ActivityTarget::Thread(owner.thread.clone(), owner.turns)]
+            );
+            assert_eq!(targets.has_live_work(), active);
+            owner.result_on_hold = false;
+            assert!(Activity::all([&owner], &HashSet::new()).held.is_empty());
+            assert!(!row(&owner).name().to_lowercase().contains("result on hold"));
+        }
     }
 
     #[test]

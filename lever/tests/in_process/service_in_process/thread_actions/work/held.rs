@@ -66,6 +66,17 @@ impl Working {
         waiting
     }
 
+    fn holding_results(&mut self) -> Vec<String> {
+        let list = by_person(&mut self.pair, &json!({"op":"list"}));
+        list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["result_on_hold"] == true)
+            .map(|row| row["thread"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     fn gives_together(&mut self, giver: &str) -> [String; 2] {
         let mut group = request("together", &[assign("fake"), assign("fake")]);
         group["report"] = json!("group");
@@ -141,9 +152,12 @@ fn work_brought_back_after_the_answer_waits_for_the_person_again_after_a_restart
         if ended {
             working.finishes(&bottom, 2);
         }
+        assert!(working.holding_results().is_empty());
 
         let mut working = working.restart_with_every_harness(HarnessKind::OpenCode);
         working.rows_until(|_| true);
+        assert_eq!(working.holding_results(), std::slice::from_ref(&middle));
+        assert!(working.listed_as_waiting().is_empty());
         let row = working.row_of(&middle, &bottom);
         let (state, recovery) = if ended {
             ("done", "held")
@@ -158,6 +172,7 @@ fn work_brought_back_after_the_answer_waits_for_the_person_again_after_a_restart
         let turns = "SELECT CAST(max(turn_number) AS TEXT) FROM turns WHERE thread_id=?1";
         assert_eq!(working.text(turns, &middle), "2");
         assert_eq!(working.brings_up(&middle, &bottom)["reply"], "ok");
+        assert!(working.holding_results().is_empty());
         let later = working.opens(&middle, 3, MODEL);
         assert!(later.contains(&working.task_id(&bottom)), "{later}");
         assert_eq!(later.contains(&format!("Answer 2 of {bottom}.")), ended, "{later}");
@@ -166,6 +181,7 @@ fn work_brought_back_after_the_answer_waits_for_the_person_again_after_a_restart
         working.rows_until(|_| true);
         assert_eq!(working.task_of(&middle), "done");
         assert_eq!(working.text(turns, &top), "2");
+        assert!(working.holding_results().is_empty());
     }
 }
 

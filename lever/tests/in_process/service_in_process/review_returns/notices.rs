@@ -147,6 +147,21 @@ impl Scene {
         }
     }
 
+    fn holds_result(&mut self) -> bool {
+        let list = self
+            .svc
+            .handle_request(1, true, false, &json!({"op":"list"}), &mut self.log)
+            .reply
+            .unwrap();
+        let parent = list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["thread"] == "parent")
+            .unwrap();
+        parent["result_on_hold"] == true
+    }
+
     fn see(&mut self, event: crowbar_lever::service::Broadcast) {
         if event.thread_id == "parent" {
             self.messages.push(event.message);
@@ -706,9 +721,11 @@ fn a_group_a_restart_held_closes_once_the_parent_has_read_every_answer() {
         for task in 0..3 {
             scene.finish(task);
         }
+        assert!(!scene.holds_result());
         let mut scene = scene.restarted(&dir);
         scene.wake();
         assert_eq!(scene.delivery(), "held");
+        assert!(scene.holds_result());
         let before = scene.shown();
         assert!(before.iter().all(|task| !task.return_pending));
         assert!((RecoveryAction::ReturnResults {}).request("parent", &before).is_some());
@@ -716,9 +733,11 @@ fn a_group_a_restart_held_closes_once_the_parent_has_read_every_answer() {
         assert_eq!(scene.answer(Answer::Taken).unwrap(), TASKS);
         for task in 0..3 {
             assert_eq!(scene.delivery(), "held");
+            assert!(scene.holds_result());
             scene.read(task);
         }
         assert_eq!(scene.delivery(), "manual");
+        assert!(!scene.holds_result());
         let after = scene.followed(before);
         assert!(
             after
@@ -808,6 +827,7 @@ fn a_result_put_on_hold_while_others_work_is_not_pending_until_the_next_one_ends
     assert!(!held[0].return_pending);
     assert_eq!(held[0].recovery.unwrap().state, RecoveryState::Held);
     assert!(held[1].recovery.is_none() && held[2].recovery.is_none());
+    assert!(!scene.holds_result());
     folder(&scene, "/tmp");
     scene.finish(1);
     assert_eq!(scene.reports(), [(3, vec!["first".to_owned(), "second".to_owned()])]);
