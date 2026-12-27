@@ -2539,7 +2539,7 @@ exercise the choices and verify which prompts reach the harness.
 
   ![The Centered layout over Signal Feather in Nullkeel Dark](docs/assets/lock-centered.webp)
 
-  [Split over a bright picture](docs/assets/lock-split.webp) ·
+  [Split over a gradient in Warm Paper](docs/assets/lock-split.webp) ·
   [Left in Nullkeel Light](docs/assets/lock-left.webp) ·
   [Minimal with Caps Lock on](docs/assets/lock-minimal.webp) ·
   [An error on a small display](docs/assets/lock-compact.webp)

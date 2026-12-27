@@ -277,3 +277,27 @@ fn only_the_picture_behind_the_words_decides() {
     lower.date.as_mut().unwrap().area.y = 860.;
     assert_ne!(Backing::behind(&lower, &bright_below, &palette).ink, palette.text);
 }
+
+#[test]
+fn a_calm_part_of_the_picture_keeps_its_look_beside_one_that_needs_a_shade() {
+    let geometry = Geometry::new(LockScreenLayout::Left, (1920., 1080.), TimeFormat::TwelveHour);
+    let words = geometry.time.area;
+    let mut rgba = [244, 241, 234, 255].repeat(192 * 108);
+    let (texels, _) = rgba.as_chunks_mut::<4>();
+    for (at, texel) in texels.iter_mut().enumerate() {
+        if at % 192 < ((words.x + 60.) / 10.) as usize {
+            *texel = [40, 40, 40, 255];
+        }
+    }
+    let half = SampleWallpaper {
+        image: Some((render_wallpaper(192, 108, rgba).unwrap(), (1920, 1080))),
+        ..SampleWallpaper::default()
+    };
+    let palette = UiPalette::from_theme(&crowbar_theme::builtin::nullkeel_light());
+    let backing = Backing::behind(&geometry, &half, &palette);
+    let over = |x: f32| shown((x, words.y + 40.), &geometry, &half, palette.canvas, &backing);
+    assert_eq!(backing.ink, palette.text);
+    assert!(relative_luminance(over(words.x + 10.)) > relative_luminance(0x28_2828) + 0.05);
+    assert_eq!(over(words.right() - 20.), 0xf4_f1ea);
+    assert!(backing.shade.unwrap().area.right() < words.right());
+}

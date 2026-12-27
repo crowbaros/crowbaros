@@ -15,12 +15,13 @@ const LARGE_TEXT: f64 = 3.;
 const TEXT: f64 = 4.5;
 const HIGH: f64 = 7.;
 const ROUNDING: f64 = 1.04;
-const PREFER_THEME: u8 = 14;
+const PREFER_THEME: f32 = 14.;
 const GROUND_STEPS: u16 = 64;
 const MOST_NODES: f32 = 160.;
 const NODE: f32 = 6.;
 const AROUND_TEXT: f32 = 2.;
-const ROUND: f32 = 2.6;
+const CELL: f32 = 0.3;
+const SOFT: f32 = 1.3;
 
 /// The ink of the clock and the date over a wallpaper, and the soft shade that lets them be read.
 #[derive(Clone)]
@@ -232,8 +233,9 @@ impl Backing {
     }
 
     /// Read the wallpaper behind the clock and the date, and choose the ink that needs the least
-    /// shade there. It is the theme's text color unless another needs clearly less. This reads
-    /// every pixel behind them, so it belongs off the frame path.
+    /// shade there. It is the theme's text color unless another needs clearly less. The shade is as
+    /// strong as each part of the wallpaper needs. This reads every pixel behind the words, so it
+    /// belongs off the frame path.
     pub fn behind(geometry: &Geometry, wallpaper: &SampleWallpaper, palette: &UiPalette) -> Self {
         let (time, date) = if palette.contrast == ContrastMode::High {
             (HIGH, HIGH)
@@ -245,13 +247,14 @@ impl Backing {
             canvas: rgb_components(palette.canvas).into(),
             display: geometry.display,
         };
+        let cell = (geometry.time.size * CELL).max(NODE);
         let words: Vec<_> = [
             Some((geometry.time.ink(), time)),
             geometry.date.map(|line| (line.ink(), date)),
         ]
         .into_iter()
         .flatten()
-        .map(|(area, least)| (around(area, AROUND_TEXT), least))
+        .flat_map(|(area, least)| cells(around(area, AROUND_TEXT), cell).map(move |part| (part, least)))
         .collect();
         let light = relative_luminance(palette.text) >= relative_luminance(palette.canvas);
         let needs = |tone: Tone| -> Vec<(Area, u8)> {
@@ -260,25 +263,21 @@ impl Backing {
                 .map(|(area, least)| (*area, tone.strength(&view, *area, *least)))
                 .collect()
         };
-        let most = |parts: &[(Area, u8)]| parts.iter().map(|part| part.1).max().unwrap_or(0);
+        let mean =
+            |needs: &[(Area, u8)]| needs.iter().map(|need| f32::from(need.1)).sum::<f32>() / needs.len().max(1) as f32;
         let own = Tone::new(palette.text, light, date);
-        let parts = needs(own);
-        let strongest = most(&parts);
-        let (tone, parts) = if strongest == 0 {
-            (own, parts)
-        } else {
+        let mut chosen = (own, needs(own));
+        if mean(&chosen.1) > 0. {
             let other = Tone::new(palette.canvas, !light, date);
             let others = needs(other);
-            let less = most(&others);
-            if less == 0 || less.saturating_add(PREFER_THEME) < strongest {
-                (other, others)
-            } else {
-                (own, parts)
+            if mean(&others) == 0. || mean(&others) + PREFER_THEME < mean(&chosen.1) {
+                chosen = (other, others);
             }
-        };
+        }
+        let (tone, needs) = chosen;
         Self {
             ink: tone.ink,
-            shade: Shade::over(&parts, geometry.time.size, tone.light),
+            shade: Shade::over(&needs, geometry.time.size, tone.light),
         }
     }
 
@@ -322,62 +321,42 @@ fn around(area: Area, by: f32) -> Area {
     }
 }
 
-struct Glow {
-    middle: (f32, f32),
-    inner: (f32, f32),
-    outer: (f32, f32),
-    strength: f32,
+fn cells(area: Area, edge: f32) -> impl Iterator<Item = Area> {
+    let count = |length: f32| (length / edge).ceil().max(1.) as u16;
+    let (columns, rows) = (count(area.width), count(area.height));
+    let (width, height) = (area.width / f32::from(columns), area.height / f32::from(rows));
+    (0..rows).flat_map(move |row| {
+        (0..columns).map(move |column| Area {
+            x: area.x + width * f32::from(column),
+            y: area.y + height * f32::from(row),
+            width,
+            height,
+        })
+    })
 }
 
-impl Glow {
-    fn new(area: Area, soft: f32, strength: u8) -> Self {
-        let around = 2_f32.powf(ROUND.recip());
-        let inner = (area.width / 2. * around, area.height / 2. * around);
-        Self {
-            middle: (area.x + area.width / 2., area.y + area.height / 2.),
-            inner,
-            outer: (inner.0 + 1.5 * soft, inner.1 + soft),
-            strength: f32::from(strength),
-        }
-    }
-
-    fn area(&self) -> Area {
-        Area {
-            x: self.middle.0 - self.outer.0,
-            y: self.middle.1 - self.outer.1,
-            width: 2. * self.outer.0,
-            height: 2. * self.outer.1,
-        }
-    }
-
-    fn at(&self, (x, y): (f32, f32)) -> u8 {
-        let across = ((x - self.middle.0).abs(), (y - self.middle.1).abs());
-        let reach =
-            |edge: (f32, f32)| ((across.0 / edge.0).powf(ROUND) + (across.1 / edge.1).powf(ROUND)).powf(ROUND.recip());
-        let (past, left) = ((reach(self.inner) - 1.).max(0.), (1. - reach(self.outer)).max(0.));
-        let away = if past == 0. { 0. } else { past / (past + left) };
-        (self.strength * (1. - away * away * (3. - 2. * away))).round() as u8
-    }
+fn fading(area: Area, (x, y): (f32, f32), soft: f32, strength: u8) -> u8 {
+    let beside = (area.x - x).max(x - area.right()).max(0.);
+    let above = (area.y - y).max(y - area.bottom()).max(0.);
+    let away = (beside.hypot(above) / soft).min(1.);
+    (f32::from(strength) * (1. - away * away * (3. - 2. * away))).round() as u8
 }
 
 impl Shade {
-    fn over(parts: &[(Area, u8)], text: f32, light_ink: bool) -> Option<Self> {
-        let shaded = parts.iter().filter(|part| part.1 > 0).copied();
-        let (words, strength) = shaded.reduce(|(one, least), (other, more)| {
+    fn over(needs: &[(Area, u8)], text: f32, light_ink: bool) -> Option<Self> {
+        let needs: Vec<_> = needs.iter().filter(|need| need.1 > 0).copied().collect();
+        let words = needs.iter().map(|need| need.0).reduce(|one, other| {
             let (x, y) = (one.x.min(other.x), one.y.min(other.y));
-            let both = Area {
+            Area {
                 x,
                 y,
                 width: one.right().max(other.right()) - x,
                 height: one.bottom().max(other.bottom()) - y,
-            };
-            (both, least.max(more))
+            }
         })?;
-        let soft = (text * 1.2).clamp(36., 180.);
-        let widest = Glow::new(words, soft, strength).area().width;
-        let node = NODE.max(widest / (MOST_NODES - 8.));
-        let glow = Glow::new(around(words, 1.5 * node), soft, strength);
-        let whole = around(glow.area(), node);
+        let soft = (text * SOFT).clamp(48., 200.);
+        let node = NODE.max((words.width.max(words.height) + 2. * soft) / (MOST_NODES - 8.));
+        let whole = around(words, soft + 2.5 * node);
         let count = |length: f32| (length / node).ceil() as u32 + 1;
         let (columns, rows) = (count(whole.width), count(whole.height));
         let place = |start: f32, length: f32, at: u32, of: u32| start + length * at as f32 / (of - 1) as f32;
@@ -387,7 +366,10 @@ impl Shade {
             let y = place(whole.y, whole.height, row, rows);
             for column in 0..columns {
                 let x = place(whole.x, whole.width, column, columns);
-                rgba.extend_from_slice(&[color, color, color, glow.at((x, y))]);
+                let strength = needs
+                    .iter()
+                    .map(|(area, strength)| fading(around(*area, 1.5 * node), (x, y), soft, *strength));
+                rgba.extend_from_slice(&[color, color, color, strength.max().unwrap_or(0)]);
             }
         }
         Some(Self {
