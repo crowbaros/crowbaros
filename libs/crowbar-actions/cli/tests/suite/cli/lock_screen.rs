@@ -77,7 +77,7 @@ fn the_lock_flag_moves_a_wallpaper_command_to_the_lock_screen_and_says_so() {
         assert!(before.iter().any(|shown| shown == line), "{line}");
     }
     let own = "The lock screen has its own wallpaper now.";
-    let another = "The lock screen shows another wallpaper.";
+    let changed = "The lock screen wallpaper was changed.";
     let adjusted = "The lock screen wallpaper is shown with other adjustments.";
     for (args, shown, change) in [
         (
@@ -91,19 +91,19 @@ fn the_lock_flag_moves_a_wallpaper_command_to_the_lock_screen_and_says_so() {
             adjusted,
         ),
         (
-            vec!["wallpaper", "set", "--lock", "nullkeel-black/black.png"],
-            "lock-wallpaper-choice: nullkeel-black/black.png",
-            another,
-        ),
-        (
             vec!["wallpaper", "set", "@solid", "--lock"],
             "lock-wallpaper-choice: @solid",
-            another,
+            changed,
+        ),
+        (
+            vec!["wallpaper", "set", "--lock", "nullkeel-black/black.png"],
+            "lock-wallpaper-choice: nullkeel-black/black.png",
+            changed,
         ),
         (
             vec!["wallpaper", "pin", photo, "--lock"],
             "lock-wallpaper-origin: personal",
-            another,
+            changed,
         ),
         (
             vec!["wallpaper", "follow", "--lock"],
