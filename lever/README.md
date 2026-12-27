@@ -2025,9 +2025,9 @@ ACP today:
     every 5 s until it can; when its thread moves to
     another project, Lever watches the same `path` under the new folder. What
     changed while it was not watched is not known. What changes while the
-    turn a file wait started still works adds nothing to that wait: the turn
-    is already looking, and its own edits would start the next. It comes
-    again for what changes after.
+    turn a file wait started is working, including on Retry, adds nothing
+    to that wait. Its own edits would otherwise start the next turn. The
+    wait comes again for what changes after.
   - `time` waits for an instant, a fixed interval or a local time of day.
     For one turn, give `at` as an RFC 3339 time with its offset or seconds
     since 1970, or give `in_minutes`. With `every_minutes` the interval
