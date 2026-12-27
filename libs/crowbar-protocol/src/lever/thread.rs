@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::copies::ThreadCopy;
 use super::delegate::{DelegateAccess, TurnDelegate};
 use super::desktop::{ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
@@ -364,7 +365,7 @@ pub const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
 pub struct TaskCopy {
     /// Where the copy is, or none while it is chosen and not made yet.
     #[serde(flatten)]
-    pub made: Option<super::copies::ThreadCopy>,
+    pub made: Option<ThreadCopy>,
     /// Why Lever chose a copy, when nobody asked for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -581,16 +582,15 @@ impl TaskSummary {
         Some(format!("Waits for {}{held}", names.join(" and ")))
     }
 
-    /// Says that the changes of an ended task are only in the child's own copy.
+    fn made_copy(&self) -> Option<&ThreadCopy> {
+        self.copy.as_ref()?.made.as_ref()
+    }
+
+    /// Says whether a task’s copy was removed or holds its changes.
     /// None when a file elsewhere changed too or may have, also when not every
     /// file is named.
     pub fn only_in_its_copy(&self) -> Option<&'static str> {
-        if self
-            .copy
-            .as_ref()
-            .and_then(|copy| copy.made.as_ref())
-            .is_some_and(|copy| copy.copy_removed)
-        {
+        if self.made_copy().is_some_and(|copy| copy.copy_removed) {
             return Some("Its copy was removed.");
         }
         let own = self.changes.iter().flat_map(|changes| {
@@ -607,7 +607,7 @@ impl TaskSummary {
         let all_named = known.iter().all(|(files, count)| *count as usize <= files.len());
         let mut changed = known.iter().flat_map(|(files, _)| *files).peekable();
         let in_its_copy = !self.state.is_active()
-            && self.copy.as_ref().is_some_and(|copy| copy.made.is_some())
+            && self.made_copy().is_some()
             && all_named
             && changed.peek().is_some()
             && changed.all(|file| !file.starts_with('/'));
@@ -728,6 +728,8 @@ impl TaskSummary {
     }
 
     pub fn supersedes(&self, previous: &Self) -> bool {
+        let removed = self.made_copy().is_some_and(|copy| copy.copy_removed);
+        let was_removed = previous.made_copy().is_some_and(|copy| copy.copy_removed);
         let messages = self.discussion.as_ref().map(|d| d.revision);
         let prior_messages = previous.discussion.as_ref().map(|d| d.revision);
         let revision = self.recovery.map_or(0, |r| r.revision);
@@ -757,6 +759,13 @@ impl TaskSummary {
             && self.turn == previous.turn
             && self.position == previous.position
             && self != previous
+            && (!was_removed || removed)
+            && (!removed
+                || !self.state.is_active()
+                    && self
+                        .made_copy()
+                        .zip(previous.made_copy())
+                        .is_none_or(|(now, old)| now.copy_id == old.copy_id))
             && (!previous.group_stopped || self.group_stopped)
             && !(self.group_stopped && self.return_pending)
             && (self.child.is_none() || self.child == previous.child || resumed || went_on || previous.waits_to_start())
@@ -769,6 +778,7 @@ impl TaskSummary {
                 resumed
                     || self.state == previous.state
                         && (revision > before
+                            || removed != was_removed
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
@@ -1089,7 +1099,7 @@ pub struct PendingRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
     #[serde(flatten)]
-    pub copy: Option<Box<super::copies::ThreadCopy>>,
+    pub copy: Option<Box<ThreadCopy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2111,7 +2121,7 @@ pub struct ResumedWire {
     #[serde(default, skip_serializing_if = "is_false")]
     pub needs_history: bool,
     #[serde(flatten)]
-    pub copy: Option<Box<super::copies::ThreadCopy>>,
+    pub copy: Option<Box<ThreadCopy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<Box<ForkOrigin>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2262,6 +2272,38 @@ mod proofs {
             after: Vec::new(),
             needs: None,
         }
+    }
+
+    /// For every task state and one unknown state, a copy-only removal
+    /// takes effect exactly when the task has ended. A subsequent update
+    /// missing the removal cannot take effect, for any new state, Stop
+    /// flag or discussion revision. The task and copy IDs are fixed and
+    /// strings and lists are empty. Unwind 3 covers their comparisons.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn removal_is_visible_and_a_stale_update_never_restores_the_copy() {
+        let copy = |copy_removed| {
+            Box::new(TaskCopy {
+                made: Some(ThreadCopy {
+                    copy_id: String::new(),
+                    copy_path: String::new(),
+                    copy_source: String::new(),
+                    copy_branch: None,
+                    copy_removed,
+                }),
+                why: None,
+                left_out: Vec::new(),
+            })
+        };
+        let state = kani::any();
+        let mut before = member(state, 0, false);
+        before.copy = Some(copy(false));
+        let mut removed = member(state, 0, false);
+        removed.copy = Some(copy(true));
+        assert!(removed.supersedes(&before) == !before.state.is_active());
+        let mut late = member(kani::any(), kani::any(), kani::any());
+        late.copy = kani::any::<bool>().then(|| copy(false));
+        assert!(!late.supersedes(&removed));
     }
 
     /// For the same task and outcome, an update advances the discussion or

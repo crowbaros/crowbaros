@@ -2485,6 +2485,34 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
 }
 
 #[test]
+fn finished_task_removal_reaches_the_drawer_and_no_late_event_restores_the_copy() {
+    let frame = json!({
+        "access":"parent","mode":"full-access","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
+        "copy":{"copy_id":"c-one","copy_path":"/state/copies/c-one","copy_source":"/work/Book"}
+    });
+    let task = |value: &Value| serde_json::from_value::<TaskSummary>(value.clone()).unwrap();
+    let kept = task(&frame);
+    let mut gone = frame.clone();
+    gone["copy"]["copy_removed"] = json!(true);
+    let removed = task(&gone);
+    assert!(removed.supersedes(&kept));
+    assert!(!removed.supersedes(&removed));
+    assert!(!kept.supersedes(&removed));
+    let mut updated = removed.clone();
+    updated.mode = "ask-first".into();
+    assert!(updated.supersedes(&removed));
+    for copy in [frame["copy"].clone(), Value::Null] {
+        let mut stale = frame.clone();
+        stale["mode"] = json!("ask-first");
+        stale["copy"] = copy;
+        assert!(!task(&stale).supersedes(&removed));
+    }
+    gone["copy"]["copy_id"] = json!("c-other");
+    assert!(!task(&gone).supersedes(&kept));
+}
+
+#[test]
 fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattach_it() {
     let original: TaskSummary = serde_json::from_value(json!({
         "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,

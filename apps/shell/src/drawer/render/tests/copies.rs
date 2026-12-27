@@ -223,6 +223,9 @@ fn the_parent_can_open_review_and_both_threads_keep_their_result_after_removal(c
     drawer.hear(&json!({"event":"task","thread":"parent","task":done(&copy)}));
     drawer.hear(&threads(in_project, child(&copy)));
     assert!(!drawer.shows("Review copies for retry"));
+    let stale = joined(done(&made(COPY)), &json!({"mode":"ask-first"}));
+    drawer.hear(&json!({"event":"task","thread":"parent","task":stale}));
+    assert!(!drawer.shows("Review copies for retry"));
     let label = row(&mut drawer);
     assert!(
         label.contains("Copy removed") && label.contains("Changed result.txt."),
