@@ -712,6 +712,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         ActionId::RemoteEnable => remote::enable(flags),
         ActionId::RemotePair => remote::pair(flags),
         ActionId::RemoteRevoke => match flags {
+            [end, id] if end == "--" && !id.is_empty() => Ok(json!({"id":id})),
             [id] if !id.is_empty() => Ok(json!({"id":id})),
             _ => Err(ActionError::invalid_input(
                 "Give one device ID from crowbar remote devices.",

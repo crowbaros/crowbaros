@@ -4,7 +4,7 @@ mod socket;
 
 use crate::{
     Auth, Error, bridge, http,
-    server::{self, Server, SharedAuth, now},
+    server::{self, Authority, Server, now},
     stream, tailscale,
 };
 use crowbar_fs::{ReadError, person_config_dir, person_state_dir, read_regular_bounded};
@@ -18,7 +18,7 @@ use std::{
     net::TcpListener,
     num::NonZeroU16,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, MutexGuard},
 };
 
 const LOCAL_PORT: u16 = 8371;
@@ -66,7 +66,7 @@ impl Defaults {
 
 struct Control<'a> {
     tailscale: tailscale::Client<'a>,
-    auth: SharedAuth,
+    auth: Arc<Authority>,
     person: PathBuf,
     local: u16,
     server: Option<Server>,
@@ -83,7 +83,7 @@ pub(super) fn run(home: &Path) -> io::Result<()> {
     let user = std::env::var("USER").unwrap_or_default();
     let mut control = Control {
         tailscale: tailscale::Client::installed(&user),
-        auth: Arc::new(Mutex::new(auth)),
+        auth: Authority::start(auth)?,
         person: crowbar_protocol::lever::default_person_socket_path(),
         local,
         server: None,
@@ -104,7 +104,7 @@ fn storage(_: Error) -> String {
 
 impl Control<'_> {
     fn auth(&self) -> Result<MutexGuard<'_, Auth>, String> {
-        self.auth.lock().map_err(|_| SAVE.into())
+        self.auth.state.lock().map_err(|_| SAVE.into())
     }
 
     fn route(&self) -> Result<Option<Route>, String> {
@@ -116,7 +116,10 @@ impl Control<'_> {
     }
 
     fn restore(&mut self) -> Result<(), String> {
-        if let Some(route) = self.route()?.filter(|r| r.enabled) {
+        if let Some(route) = self.route()? {
+            if !route.enabled {
+                return self.remove(route);
+            }
             let listener = server::bind(route.local.get()).map_err(|_| LISTEN)?;
             self.start(listener, &route)?;
         }
@@ -127,19 +130,23 @@ impl Control<'_> {
         let origin = http::origin(&route.origin).map_err(|_| LISTEN)?;
         let stream = stream::Stream::new().map_err(|_| LISTEN)?;
         let feed = stream.feed();
-        let bridge = bridge::start(self.person.clone(), stream).map_err(|_| LISTEN)?;
-        let server = server::serve(listener, self.auth.clone(), bridge, feed).map_err(|_| LISTEN)?;
-        {
+        let server = {
             let mut auth = self.auth()?;
-            if auth.state.settings.route.is_none() {
+            if !route.enabled {
                 let mut next = auth.state.clone();
-                next.settings.route = Some(route.clone());
+                next.settings.route = Some(Route {
+                    enabled: true,
+                    ..route.clone()
+                });
                 next.grants.clear();
                 next.tickets.clear();
                 auth.commit(next).map_err(storage)?;
             }
+            let bridge = bridge::start(self.person.clone(), stream).map_err(|_| LISTEN)?;
+            let server = server::serve(listener, self.auth.clone(), bridge, feed).map_err(|_| LISTEN)?;
             auth.origin = Some(origin);
-        }
+            server
+        };
         self.server = Some(server);
         Ok(())
     }
@@ -166,11 +173,19 @@ impl Control<'_> {
         let route = Route {
             origin,
             local,
-            enabled: true,
+            enabled: false,
         };
-        self.tailscale.enable(&route.origin, local.get())?;
-        if let Err(error) = self.start(listener, &route) {
-            if let Err(cleanup) = self.remove(route) {
+        let install = self.tailscale.enable(&route.origin, local.get(), || {
+            let mut auth = self.auth()?;
+            let mut next = auth.state.clone();
+            next.settings.route = Some(route.clone());
+            auth.commit(next).map_err(storage)
+        });
+        if let Err(error) = install.and_then(|()| self.start(listener, &route)) {
+            if self.route()?.is_some()
+                && let Err(cleanup) = self.remove(route)
+                && cleanup != error
+            {
                 return Err(format!("{error} {cleanup}"));
             }
             return Err(error);
@@ -205,9 +220,8 @@ impl Control<'_> {
             return Err(format!("{RETRY} {why}{warning}"));
         }
         let mut auth = self.auth()?;
-        let mut next = auth.state.clone();
-        next.settings.route = None;
-        auth.commit(next).map_err(storage)
+        auth.state.settings.route = None;
+        auth.save_removals().map_err(storage)
     }
 
     fn status(&self) -> Result<Status, String> {

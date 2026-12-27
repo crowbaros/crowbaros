@@ -33,7 +33,7 @@ fn start() -> Host {
     let stream = stream::Stream::new().unwrap();
     let feed = stream.feed();
     let bridge = bridge::start(path, stream).unwrap();
-    let server = server::serve(tcp, std::sync::Arc::new(std::sync::Mutex::new(auth)), bridge, feed).unwrap();
+    let server = server::serve(tcp, server::Authority::start(auth).unwrap(), bridge, feed).unwrap();
     let person = Person::accept(&listener, "Initial");
     let phone = Phone::pair(address, grant);
     let reader = Phone::pair(address, read);

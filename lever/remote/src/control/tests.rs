@@ -52,12 +52,14 @@ fn open<'a>(root: &Path, run: &'a impl Fn(&[&str]) -> Result<Vec<u8>, String>) -
     let auth = Auth::load(&root.join("state"), None, "Desktop".into()).unwrap();
     let mut control = Control {
         tailscale: tailscale::Client { user: "alex", run },
-        auth: Arc::new(Mutex::new(auth)),
+        auth: Authority::start(auth).unwrap(),
         person: root.join("person"),
         local: 0,
         server: None,
     };
-    control.restore().unwrap();
+    if let Err(message) = control.restore() {
+        assert!(message.starts_with(RETRY), "{message}");
+    }
     control
 }
 
@@ -195,8 +197,124 @@ fn a_storage_failure_leaves_no_listener_or_proxy_on_either_transition() {
     assert!(host.disable().is_err());
     assert!(!host.running());
     assert!(net.config.borrow().is_null());
+    assert!(host.route().unwrap().is_none());
     mode(0o700);
-    host.disable().unwrap();
+    assert!(host.status().unwrap().diagnostic.is_none());
     drop(host);
     assert!(!open(root.path(), &run).running());
+}
+
+#[test]
+fn a_lost_serve_reply_cannot_orphan_the_route() {
+    let root = tempfile::tempdir().unwrap();
+    let net = Tailnet::default();
+    let run = |args: &[&str]| {
+        let result = net.call(args)?;
+        if args.starts_with(&["serve", "--bg"]) {
+            return Err("No reply.".into());
+        }
+        Ok(result)
+    };
+    let mut host = open(root.path(), &run);
+    assert!(host.enable(None).is_err());
+    assert!(!host.running());
+    assert!(net.config.borrow().is_null());
+}
+
+#[test]
+fn a_restart_after_the_proxy_is_installed_can_finish_teardown() {
+    let root = tempfile::tempdir().unwrap();
+    let net = Tailnet::default();
+    let run = |args: &[&str]| {
+        let result = net.call(args)?;
+        if args.starts_with(&["serve", "--bg"]) {
+            panic!("interrupted after installation");
+        }
+        Ok(result)
+    };
+    let mut host = open(root.path(), &run);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.enable(None)));
+    assert!(stopped.is_err());
+    drop(host);
+    assert!(!net.config.borrow().is_null());
+    let mut host = open(root.path(), &run);
+    assert!(!host.running());
+    host.disable().unwrap();
+    assert!(net.config.borrow().is_null());
+}
+
+#[test]
+fn a_failed_revocation_is_retried_while_access_is_off() {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let net = Tailnet::default();
+    let run = |args: &[&str]| net.call(args);
+    let mut host = open(root.path(), &run);
+    host.enable(Some(443)).unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, host.route().unwrap().unwrap().local.get()));
+    let grant = host.auth().unwrap().pair(Scopes::READ_ONLY, now()).unwrap();
+    let _phone = Phone::pair(address, grant);
+    host.disable().unwrap();
+    let id = host.auth().unwrap().devices(now()).unwrap().devices[0]
+        .device_id
+        .clone();
+    let mode = |bits| fs::set_permissions(root.path().join("state"), fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o755);
+    assert!(host.handle(Request::Revoke { id }).is_err());
+    mode(0o700);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while host.auth().unwrap().pending_save && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(host);
+    let host = open(root.path(), &run);
+    assert!(host.auth().unwrap().state.sessions.is_empty());
+}
+
+#[test]
+fn a_temporarily_empty_serve_config_does_not_cancel_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let net = Tailnet::default();
+    let starting = Cell::new(false);
+    let run = |args: &[&str]| match args {
+        ["serve", "status", "--json"] if starting.get() => Ok(b"null".to_vec()),
+        ["status", ..] if starting.get() => Ok(br#"{"BackendState":"NoState"}"#.to_vec()),
+        _ => net.call(args),
+    };
+    let mut host = open(root.path(), &run);
+    host.enable(None).unwrap();
+    starting.set(true);
+    let message = host.disable().unwrap_err();
+    assert!(message.contains("starting"));
+    assert!(!host.running());
+    assert!(host.route().unwrap().is_some());
+    starting.set(false);
+    host.disable().unwrap();
+    assert!(net.config.borrow().is_null());
+}
+
+#[test]
+fn losing_storage_after_installation_rolls_back_once_before_contacting_lever() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let net = Tailnet::default();
+    let run = |args: &[&str]| {
+        let result = net.call(args)?;
+        if args.starts_with(&["serve", "--bg"]) {
+            fs::set_permissions(root.path().join("state"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Ok(result)
+    };
+    let mut host = open(root.path(), &run);
+    let person = UnixListener::bind(&host.person).unwrap();
+    person.set_nonblocking(true).unwrap();
+    let error = host.enable(None).unwrap_err();
+    assert_eq!(person.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(error, SAVE);
+    assert!(host.route().unwrap().is_none());
+    assert!(net.config.borrow().is_null());
 }

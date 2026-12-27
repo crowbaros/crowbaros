@@ -23,7 +23,36 @@ pub(crate) fn bind(port: u16) -> io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port))
 }
 
-pub(crate) type SharedAuth = Arc<Mutex<Auth>>;
+pub(crate) struct Authority {
+    pub(crate) state: Arc<Mutex<Auth>>,
+    checks: Option<mpsc::SyncSender<Check>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Authority {
+    pub(crate) fn start(auth: Auth) -> io::Result<Arc<Self>> {
+        let state = Arc::new(Mutex::new(auth));
+        let shared = state.clone();
+        let (checks, work) = mpsc::sync_channel(MAX_CLIENTS);
+        let worker = thread::Builder::new()
+            .name("remote-auth".into())
+            .spawn(move || authorize(shared, work))?;
+        Ok(Arc::new(Self {
+            state,
+            checks: Some(checks),
+            worker: Some(worker),
+        }))
+    }
+}
+
+impl Drop for Authority {
+    fn drop(&mut self) {
+        self.checks.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 pub(crate) struct Server {
     stop: async_channel::Sender<()>,
@@ -52,7 +81,7 @@ impl Drop for Server {
     }
 }
 
-pub(crate) fn serve(listener: TcpListener, auth: SharedAuth, bridge: Bridge, feed: Feed) -> io::Result<Server> {
+pub(crate) fn serve(listener: TcpListener, auth: Arc<Authority>, bridge: Bridge, feed: Feed) -> io::Result<Server> {
     if listener.local_addr()?.ip() != Ipv4Addr::LOCALHOST {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -62,39 +91,33 @@ pub(crate) fn serve(listener: TcpListener, auth: SharedAuth, bridge: Bridge, fee
     let listener = smol::net::TcpListener::try_from(listener)?;
     let (stop, shutdown) = async_channel::bounded(1);
     let worker = thread::Builder::new().name("remote".into()).spawn(move || {
-        thread::scope(|scope| {
-            let (checks, work) = mpsc::sync_channel(MAX_CLIENTS);
-            let _owner = thread::Builder::new()
-                .name("remote-auth".into())
-                .spawn_scoped(scope, move || authorize(auth, work))?;
-            let host = Host {
-                checks,
-                bridge,
-                feed,
-                streams: Semaphore::new(MAX_STREAMS),
-            };
-            let slots = Semaphore::new(MAX_CLIENTS);
-            let clients = LocalExecutor::new();
-            let accept = async {
-                loop {
-                    let slot = slots.acquire().await;
-                    let (stream, peer) = listener.accept().await?;
-                    let host = &host;
-                    clients
-                        .spawn(async move {
-                            let _slot = slot;
-                            host.client(stream, peer.ip()).await;
-                        })
-                        .detach();
-                    future::yield_now().await;
-                }
-            };
-            let stopped = async {
-                let _ = shutdown.recv().await;
-                Ok(())
-            };
-            smol::block_on(clients.run(future::or(stopped, accept)))
-        })
+        let host = Host {
+            auth,
+            bridge,
+            feed,
+            streams: Semaphore::new(MAX_STREAMS),
+        };
+        let slots = Semaphore::new(MAX_CLIENTS);
+        let clients = LocalExecutor::new();
+        let accept = async {
+            loop {
+                let slot = slots.acquire().await;
+                let (stream, peer) = listener.accept().await?;
+                let host = &host;
+                clients
+                    .spawn(async move {
+                        let _slot = slot;
+                        host.client(stream, peer.ip()).await;
+                    })
+                    .detach();
+                future::yield_now().await;
+            }
+        };
+        let stopped = async {
+            let _ = shutdown.recv().await;
+            Ok(())
+        };
+        smol::block_on(clients.run(future::or(stopped, accept)))
     })?;
     Ok(Server {
         stop,
@@ -111,7 +134,7 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
-fn authorize(auth: SharedAuth, work: mpsc::Receiver<Check>) {
+fn authorize(auth: Arc<Mutex<Auth>>, work: mpsc::Receiver<Check>) {
     let mut next = Instant::now();
     loop {
         if Instant::now() >= next {
@@ -133,7 +156,7 @@ fn authorize(auth: SharedAuth, work: mpsc::Receiver<Check>) {
 }
 
 struct Host {
-    checks: mpsc::SyncSender<Check>,
+    auth: Arc<Authority>,
     bridge: Bridge,
     feed: Feed,
     streams: Semaphore,
@@ -145,7 +168,10 @@ impl Host {
         run: impl FnOnce(&mut Auth, u64) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         let (reply, result) = async_channel::bounded(1);
-        self.checks
+        self.auth
+            .checks
+            .as_ref()
+            .ok_or(Error::Storage)?
             .try_send(Box::new(move |auth, now| {
                 let _ = reply.try_send(run(auth, now));
             }))

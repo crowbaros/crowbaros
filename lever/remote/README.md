@@ -48,7 +48,9 @@ Use the ID from `devices` to revoke a device and disconnect its streams.
 Disabling disconnects everyone and cancels unused grants and tickets.
 Paired devices stay listed and can be revoked while access is off. If
 Tailscale is unavailable during removal, run `crowbar remote disable`
-again once it is back. Only the matching root proxy is removed.
+again once it is back. The service records the route before asking Serve
+to install it and retries an interrupted cleanup on restart. Only the
+matching root proxy is removed.
 
 ## Local control and state
 

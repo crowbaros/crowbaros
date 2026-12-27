@@ -64,10 +64,13 @@ fn setup_skips_mutation_on_conflict_or_unrecognized_settings() {
     for origin in ["https://desktop.example.org", ORIGIN] {
         let route = Route::new(origin, 8371).unwrap();
         for body in [SERVING, b"{", b"[]", br#"{"TCP":[]}"#, br#"{"Handlers":{}}"#] {
-            let result = route.enable(|args| {
-                assert_eq!(args, SERVE);
-                Ok(body.to_vec())
-            });
+            let result = route.enable(
+                |args| {
+                    assert_eq!(args, SERVE);
+                    Ok(body.to_vec())
+                },
+                || panic!("conflicting port reserved"),
+            );
             assert!(result.is_err());
         }
     }
@@ -79,15 +82,18 @@ fn setup_requests_a_persistent_loopback_proxy_on_the_chosen_port() {
         let mut calls = 0;
         Route::new(ORIGIN, 8371)
             .unwrap()
-            .enable(|args| {
-                calls += 1;
-                if calls == 1 {
-                    assert_eq!(args, SERVE);
-                    return Ok(empty.to_vec());
-                }
-                assert_eq!(args, ["serve", "--bg", "--https=8443", "http://127.0.0.1:8371"]);
-                Ok(vec![])
-            })
+            .enable(
+                |args| {
+                    calls += 1;
+                    if calls == 1 {
+                        assert_eq!(args, SERVE);
+                        return Ok(empty.to_vec());
+                    }
+                    assert_eq!(args, ["serve", "--bg", "--https=8443", "http://127.0.0.1:8371"]);
+                    Ok(vec![])
+                },
+                || Ok(()),
+            )
             .unwrap();
         assert_eq!(calls, 2);
     }
@@ -123,9 +129,10 @@ fn teardown_leaves_a_missing_or_replaced_route_alone_and_checks_the_current_mach
     for config in [SERVING, b"null"] {
         Route::new(ORIGIN, 9020)
             .unwrap()
-            .disable(|args| {
-                assert_eq!(args, SERVE);
-                Ok(config.to_vec())
+            .disable(|args| match args {
+                SERVE => Ok(config.to_vec()),
+                STATUS => Ok(MACHINE.to_vec()),
+                _ => panic!("unexpected mutation"),
             })
             .unwrap();
     }
@@ -154,9 +161,10 @@ fn teardown_keeps_a_shared_tcp_listener_for_another_hostname() {
     let route = Route::new(ORIGIN, 8371).unwrap();
     let mut config: Value = serde_json::from_slice(SERVING).unwrap();
     config["Web"]["other.example.org:8443"] = json!({"Handlers":{"/":{"Text":"another service"}}});
-    let result = route.disable(|args| {
-        assert_eq!(args, SERVE);
-        Ok(serde_json::to_vec(&config).unwrap())
+    let result = route.disable(|args| match args {
+        SERVE => Ok(serde_json::to_vec(&config).unwrap()),
+        STATUS => Ok(MACHINE.to_vec()),
+        _ => panic!("unexpected mutation"),
     });
     assert!(result.unwrap_err().contains("shares this port"));
 }

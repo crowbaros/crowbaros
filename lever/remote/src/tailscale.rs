@@ -43,7 +43,8 @@ impl Status {
     fn name(&self) -> Result<&str, &'static str> {
         match self.state.as_str() {
             "Running" => {}
-            "NeedsLogin" | "NoState" => return Err("Sign in to Tailscale. Run tailscale up to get a sign-in link."),
+            "NoState" | "Starting" => return Err("Tailscale is starting. Try again in a moment."),
+            "NeedsLogin" => return Err("Sign in to Tailscale. Run tailscale up to get a sign-in link."),
             "NeedsMachineAuth" => return Err("Ask your tailnet administrator to approve this machine in Tailscale."),
             "Stopped" => return Err("Tailscale is stopped. Run tailscale up to reconnect."),
             _ => return Err("Tailscale is not connected. Check tailscale status and try again."),
@@ -161,19 +162,28 @@ impl Route {
         }
     }
 
-    fn enable(&self, mut call: impl FnMut(&[&str]) -> Result<Vec<u8>, String>) -> Result<(), String> {
+    fn enable(
+        &self,
+        mut call: impl FnMut(&[&str]) -> Result<Vec<u8>, String>,
+        reserve: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
         let port = self.port;
         if Serve::parse(&call(SERVE)?)?.occupies(port) {
             return Err(format!(
                 "Tailscale Serve already uses port {port}. Choose another with crowbar remote enable --port <port>."
             ));
         }
+        reserve()?;
         call(&["serve", "--bg", &format!("--https={port}"), &self.proxy])?;
         Ok(())
     }
 
     fn disable(&self, mut call: impl FnMut(&[&str]) -> Result<Vec<u8>, String>) -> Result<(), String> {
         let config = Serve::parse(&call(SERVE)?)?;
+        let status: Status = decode(&call(STATUS)?).map_err(|_| UNKNOWN)?;
+        if !status.name()?.eq_ignore_ascii_case(&self.host) {
+            return Err(CHANGED.into());
+        }
         let Some(web) = self.installed(&config) else {
             return Ok(());
         };
@@ -188,10 +198,6 @@ impl Route {
                 "Another Tailscale hostname shares this port. Check tailscale serve status before removing the route."
                     .into(),
             );
-        }
-        let status: Status = decode(&call(STATUS)?).map_err(|_| UNKNOWN)?;
-        if !status.name()?.eq_ignore_ascii_case(&self.host) {
-            return Err(CHANGED.into());
         }
         call(&["serve", &format!("--https={}", self.port), "--set-path=/", "off"])?;
         Ok(())
@@ -220,8 +226,13 @@ impl<'a> Client<'a> {
         Ok(origin)
     }
 
-    pub(crate) fn enable(&self, origin: &str, local: u16) -> Result<(), String> {
-        Route::new(origin, local)?.enable(self.run)
+    pub(crate) fn enable(
+        &self,
+        origin: &str,
+        local: u16,
+        reserve: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        Route::new(origin, local)?.enable(self.run, reserve)
     }
 
     pub(crate) fn disable(&self, origin: &str, local: u16) -> Result<(), String> {

@@ -124,6 +124,10 @@ mod tests {
         }
         assert_eq!(parse(ActionId::RemoteEnable, "").unwrap(), json!({}));
         assert_eq!(
+            parse(ActionId::RemoteRevoke, "-- -device_id").unwrap(),
+            json!({"id":"-device_id"})
+        );
+        assert_eq!(
             parse(ActionId::RemoteRevoke, "-device_id").unwrap(),
             json!({"id":"-device_id"})
         );

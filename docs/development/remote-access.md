@@ -49,8 +49,9 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   repository (`crowbar-mobile`) so mobile iteration stays decoupled from Base
   and Rust workspace guardrails.
 - **R03. Opt-in, loopback-only service over user-installed Tailscale.** Ship
-  `crowbar-remote` as a runit service that stays disabled by default and binds
-  strictly to `127.0.0.1` when enabled. Integrate with an already-installed
+  `crowbar-remote` under runit with only the local control socket available
+  by default. Bind strictly to `127.0.0.1` and connect to Lever only when
+  the person enables remote access. Integrate with an already-installed
   `tailscale` CLI via `tailscale serve` on a configurable HTTPS port
   (avoiding silent port-443 collisions when another service holds port 443).
   Do not bundle `tailscale` into Base, do not fall back to plain HTTP on a LAN

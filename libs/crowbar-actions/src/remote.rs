@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{ActionError, text::printable};
-use crowbar_ipc::{current_euid, frames::FramedStream, peer_uid};
+use crowbar_ipc::{
+    current_euid,
+    frames::{FrameError, FramedStream},
+    peer_uid,
+};
 use crowbar_protocol::remote::{
     Scopes,
     auth::{DeviceList, PairingGrant},
@@ -9,6 +13,7 @@ use crowbar_protocol::remote::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    io::ErrorKind as IoErrorKind,
     path::Path,
     time::{Duration, Instant},
 };
@@ -51,8 +56,10 @@ fn unexpected() -> ActionError {
     ActionError::io("Could not read the remote access reply. Check crowbar remote status before trying again.")
 }
 
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(35);
+
 fn exchange(path: &Path, uid: u32, request: &Request) -> Result<Reply, ActionError> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + CONTROL_TIMEOUT;
     let mut stream = FramedStream::connect_before(path, MAX_FRAME, deadline).map_err(|_| {
         ActionError::unavailable("Could not reach remote access. Check that the crowbar-remote service is running.")
     })?;
@@ -61,12 +68,21 @@ fn exchange(path: &Path, uid: u32, request: &Request) -> Result<Reply, ActionErr
             "The remote access service must run under your account.",
         ));
     }
-    stream.handshake_before(VERSION, deadline).map_err(|_| {
-        ActionError::permission_denied("Could not open remote access. Run this command in your own terminal.")
+    stream.handshake_before(VERSION, deadline).map_err(|error| {
+        let refused = matches!(error, FrameError::Closed)
+            || matches!(error, FrameError::Io(ref e) if matches!(e.kind(), IoErrorKind::BrokenPipe | IoErrorKind::ConnectionReset | IoErrorKind::PermissionDenied));
+        if refused {
+            ActionError::permission_denied("Could not open remote access. Run this command in your own terminal.")
+        } else if matches!(error, FrameError::TimedOut) {
+            ActionError::unavailable("Remote access is busy. Try again in a moment.")
+        } else {
+            unexpected()
+        }
     })?;
+    let deadline = Instant::now() + CONTROL_TIMEOUT;
     stream.write_frame_before(request, deadline).map_err(|_| unexpected())?;
     let response = stream
-        .read_secret_frame_before(MAX_FRAME, Instant::now() + Duration::from_secs(35))
+        .read_secret_frame_before(MAX_FRAME, deadline)
         .map_err(|_| unexpected())?;
     match serde_json::from_slice(response.as_bytes()).map_err(|_| unexpected())? {
         Reply::Error { message } => Err(ActionError::unavailable(printable(&message))),
@@ -171,6 +187,41 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::PermissionDenied);
         let (mut stream, _) = listener.accept().unwrap();
         assert_eq!(stream.read(&mut [0u8]).unwrap(), 0);
+    }
+
+    #[test]
+    fn remote_waits_for_a_slow_status_check_ahead_of_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| exchange(&path, current_euid(), &Request::Devices));
+            let (mut stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(3200));
+            if frames::state_version(&mut stream, VERSION, MAX_FRAME).is_ok() {
+                assert_eq!(
+                    frames::read_frame::<Request>(&mut stream, MAX_FRAME).unwrap(),
+                    Request::Devices
+                );
+                frames::write_frame(&mut stream, &Reply::Devices(DeviceList { devices: Vec::new() })).unwrap();
+            }
+            assert_eq!(
+                client.join().unwrap().unwrap(),
+                Reply::Devices(DeviceList { devices: Vec::new() })
+            );
+        });
+    }
+
+    #[test]
+    fn remote_keeps_a_refusal_before_the_handshake_distinct_from_a_busy_service() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| exchange(&path, current_euid(), &Request::Status));
+            drop(listener.accept().unwrap());
+            assert_eq!(client.join().unwrap().unwrap_err().kind, ErrorKind::PermissionDenied);
+        });
     }
 
     #[test]
