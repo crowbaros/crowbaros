@@ -152,8 +152,13 @@ impl OpenChild {
             return false;
         }
         let beside = self.parent(state);
-        let parent = beside.as_deref().unwrap_or(state);
-        if parent.thread() != Some(&request.thread) || parent.pending_move().is_some() {
+        let Some(parent) = std::iter::once(state)
+            .chain(beside.as_deref())
+            .find(|record| record.thread() == Some(request.thread.as_str()))
+        else {
+            return false;
+        };
+        if parent.pending_move().is_some() {
             return false;
         }
         std::iter::once(parent.earlier_tasks())
