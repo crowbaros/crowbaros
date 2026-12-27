@@ -68,7 +68,8 @@ null `in_place` does not mean that nothing is there.
 have to approve a call, 1Password asks them in a window of its own, which can name you
 only as an unknown application, or on a card that takes their CrowbarOS password. Only
 they can answer either. So tell them first that the request is yours, which item you
-need and why, and use no other. It asks them for each use of an SSH key.
+need and why, and use no other. When we tried it, each use of an SSH key asked them.
+It may remember a yes to one too.
 A yes to `op` covers the whole account until `op` goes unused for 10 minutes, or for 12
 hours at most. So a later command of yours can go through unasked, also in a later turn
 or one that a reminder starts: use it only for what the person asked for, and leave no
