@@ -86,7 +86,7 @@ fn an_independent_child_remembers_the_remote_origin_after_its_destination_is_del
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["id"] == child)
+        .find(|r| r["thread"] == child)
         .unwrap();
     assert_eq!(row["parent"], parent);
 }

@@ -202,6 +202,36 @@ fn only_the_current_contact_can_confirm_a_child_and_an_ended_result_cannot_be_re
 }
 
 #[test]
+fn a_late_detachment_can_hide_an_answer_but_never_replace_it_or_restore_control() {
+    for notice in [FleetResultNotice::Withheld, FleetResultNotice::Deleted] {
+        let store = store_in_temp("paired-notice");
+        let mut receipt = assign(&store, &["B"]).pop().unwrap();
+        receipt.state = State::Done;
+        receipt.result = Some("Checked.".into());
+        let first = store
+            .reconcile_fleet(contact(&store, &receipt), &receipt, 14)
+            .unwrap()
+            .unwrap();
+        let report = first.ready.unwrap();
+        let previous = first.assignment.1;
+        receipt.independent = true;
+        receipt.result = Some("Other text".into());
+        let next = contact(&store, &receipt);
+        assert!(store.reconcile_fleet(next, &receipt, 15).is_err());
+        receipt.notice = Some(notice);
+        receipt.result = Some(notice.text().into());
+        let changed = store.reconcile_fleet(next, &receipt, 16).unwrap().unwrap();
+        assert!(changed.ready.is_none());
+        let current = changed.assignment.1;
+        assert!(current.independent && current.supersedes(&previous));
+        assert!(!previous.supersedes(&current));
+        assert_eq!(store.group_results(&report).unwrap()[0].answer, receipt.result);
+        receipt.independent = false;
+        assert!(store.reconcile_fleet(contact(&store, &receipt), &receipt, 17).is_err());
+    }
+}
+
+#[test]
 fn closing_an_unconfirmed_member_is_final_and_releases_its_parent_branch_and_project_places() {
     let store = store_in_temp("paired-closed");
     begin_thread(&store, "parent", "Draft");
