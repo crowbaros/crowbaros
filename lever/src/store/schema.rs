@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 69;
+pub(super) const SCHEMA_VERSION: u32 = 70;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -872,7 +872,36 @@ CREATE TABLE project_notes (
 CREATE INDEX notes_by_project ON project_notes(project,created_at,sequence);
 CREATE TABLE project_conversations (
     project TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    thread TEXT NOT NULL UNIQUE REFERENCES threads(id) ON DELETE CASCADE
+    thread TEXT NOT NULL UNIQUE REFERENCES threads(id) ON DELETE CASCADE,
+    UNIQUE(project,thread)
+);
+CREATE TABLE project_goals (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    project TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    turn INTEGER NOT NULL,
+    FOREIGN KEY(project,thread) REFERENCES project_conversations(project,thread) ON DELETE CASCADE,
+    FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE
+);
+CREATE INDEX conversation_goals ON project_goals(project,thread,sequence);
+CREATE INDEX goals_by_turn ON project_goals(thread,turn);
+CREATE TABLE goal_keys (
+    key_hash BLOB PRIMARY KEY NOT NULL
+);
+CREATE TABLE goal_revisions (
+    goal TEXT NOT NULL REFERENCES project_goals(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK(revision>0),
+    text TEXT NOT NULL,
+    done_when TEXT,
+    stop_when TEXT,
+    state TEXT NOT NULL CHECK(state IN ('open','finished','stopped','awaiting-review')),
+    actor TEXT NOT NULL CHECK(actor IN ('drawer','terminal')),
+    action TEXT NOT NULL CHECK(action IN ('add','edit','finish','reopen')),
+    changed INTEGER NOT NULL,
+    key_hash BLOB NOT NULL UNIQUE REFERENCES goal_keys(key_hash),
+    digest BLOB NOT NULL,
+    PRIMARY KEY(goal,revision)
 );
 CREATE TRIGGER leave_project AFTER UPDATE OF project_id ON threads
 WHEN NEW.project_id IS NOT OLD.project_id

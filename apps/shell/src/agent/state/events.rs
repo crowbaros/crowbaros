@@ -1250,6 +1250,7 @@ impl AgentState {
             | AgentEvent::Dirs(_)
             | AgentEvent::Projects(..)
             | AgentEvent::ProjectSaved(_)
+            | AgentEvent::Goals(_)
             | AgentEvent::Notes(_)
             | AgentEvent::FilesEdited
             | AgentEvent::ProjectArchivePreview(_)

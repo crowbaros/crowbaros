@@ -12,9 +12,9 @@ use crowbar_protocol::lever::{
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, HistoryDelivery, Note, NoteReply, NotesEvent, Queued,
-    Request, RequestState, ResumedThread, ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn,
-    TurnState, calm_turn_error,
+    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, GoalsEvent, HistoryDelivery, Note, NoteReply,
+    NotesEvent, Queued, Request, RequestState, ResumedThread, ShareRequest, StatusInfo, Steer, Subagent, SubagentState,
+    Thought, Turn, TurnState, calm_turn_error,
 };
 
 /// Protocol version spoken on Lever's surface socket.
@@ -293,6 +293,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::Projects { projects, home, hidden } => Some(AgentEvent::Projects(hidden, projects, home)),
         WireReply::ProjectSaved { project } => Some(AgentEvent::ProjectSaved(project)),
+        WireReply::ProjectGoals(page) => Some(AgentEvent::Goals(GoalsEvent::Page(page))),
+        WireReply::GoalChanged(saved) => Some(AgentEvent::Goals(GoalsEvent::Saved(saved))),
         WireReply::ProjectNotes(found) => Some(AgentEvent::Notes(NotesEvent::Found(found))),
         WireReply::NoteKept {
             note,
@@ -401,6 +403,12 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::ProjectScript(run) => Some(AgentEvent::ProjectScript(run)),
         WireEvent::CapabilityStatus(_) => None,
         WireEvent::Projects { projects, hidden } => Some(AgentEvent::Projects(hidden, projects, None)),
+        WireEvent::GoalsChanged {
+            version,
+            project,
+            thread,
+        } => (version == crowbar_protocol::lever::GOAL_VERSION)
+            .then_some(AgentEvent::Goals(GoalsEvent::Changed { project, thread })),
         WireEvent::NotesChanged { project } => Some(AgentEvent::Notes(NotesEvent::Stale(project))),
         WireEvent::FilesEdited { .. } => Some(AgentEvent::FilesEdited),
         WireEvent::ThreadChanges {

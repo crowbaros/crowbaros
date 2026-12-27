@@ -8,6 +8,7 @@ mod code;
 mod columns;
 mod effects;
 mod focus;
+mod goals;
 mod lightbox;
 mod links;
 mod live_rows;
@@ -55,7 +56,7 @@ use window::show_agent_surface;
 use crate::{
     agent::{
         self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
-        controller::{NoteAction, QuoteAt, QuoteInput},
+        controller::{GoalAction, GoalsPanel, NoteAction, QuoteAt, QuoteInput},
         quote_place::QuotePlace,
     },
     channel::Receiver,
@@ -178,6 +179,7 @@ pub(crate) enum ProjectStep {
     /// A folder already there, looked for.
     Folder,
     Clone,
+    Goals,
     /// The project's notes.
     Notes,
 }
@@ -1047,6 +1049,14 @@ impl AgentSurface {
         Some((selected.extracted.markdown, source))
     }
 
+    fn goals_panel<'a>(&self, cx: &'a App) -> Option<&'a GoalsPanel> {
+        self.model.read(cx).agent.project().goals()
+    }
+
+    fn goal_form(&self) -> &goals::GoalForm {
+        &self.project_folder_input.goals
+    }
+
     fn note_form(&self) -> &notes::NoteForm {
         &self.project_folder_input.note
     }
@@ -1311,6 +1321,14 @@ impl AgentSurface {
                 }
                 ProjectStep::Sources => window.focus(&self.focus, cx),
                 ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),
+                ProjectStep::Goals => {
+                    let editing = self.goals_panel(cx).is_some_and(GoalsPanel::editing);
+                    if editing {
+                        window.focus(&self.goal_form().fields[0].focus_handle(cx), cx);
+                    } else {
+                        window.focus(&self.focus, cx);
+                    }
+                }
                 ProjectStep::Notes if self.editing_note(cx) => {
                     window.focus(&self.note_form().text.focus_handle(cx), cx);
                 }
@@ -1837,7 +1855,9 @@ impl AgentSurface {
                         {
                             window.focus(&self.focus, cx);
                         }
-                        FocusTarget::ProjectName if self.project_step == ProjectStep::Notes => {
+                        FocusTarget::ProjectName
+                            if matches!(self.project_step, ProjectStep::Notes | ProjectStep::Goals) =>
+                        {
                             self.focus_composer(window, cx);
                         }
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder => {
@@ -1864,7 +1884,14 @@ impl AgentSurface {
                 let project = self.model.read(cx).agent.project();
                 let hint = project_search_hint(project);
                 let typed = project.notes().map_or_default(|notes| notes.search.clone());
-                self.project_step = if project.notes().is_some() {
+                let fields = project
+                    .goals()
+                    .filter(|goals| goals.editing())
+                    .and_then(|goals| goals.edit.as_ref())
+                    .map(|edit| (edit.words.clone(), edit.paste_errors));
+                self.project_step = if project.goals().is_some() {
+                    ProjectStep::Goals
+                } else if project.notes().is_some() {
                     ProjectStep::Notes
                 } else if project.browse_open {
                     ProjectStep::Folder
@@ -1882,6 +1909,12 @@ impl AgentSurface {
                     input.set_placeholder(hint, cx);
                     input.set_text(typed, cx);
                 });
+                self.goal_form().placed.take();
+                if let Some((words, paste_errors)) = fields {
+                    self.goal_form().fill(words, paste_errors, cx);
+                } else {
+                    self.goal_form().clear(cx);
+                }
                 self.fill_note_form(cx);
                 cx.notify();
             }
@@ -1896,6 +1929,10 @@ impl AgentSurface {
                 self.scroll.active = reading::Reading::default();
             }
             ViewEffect::NotifyDrawer => {
+                if self.project_step == ProjectStep::Goals && self.goals_panel(cx).is_none_or(|panel| !panel.editing())
+                {
+                    self.goal_form().clear(cx);
+                }
                 if !self.model.read(cx).agent.project_form_open()
                     && !self.project_folder_input.remote.read(cx).is_empty()
                 {
@@ -1909,6 +1946,11 @@ impl AgentSurface {
     }
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        if let ThreadAction::Goal(GoalAction::Save(words)) = &action
+            && (!self.goal_form().can_save(cx) || self.goal_form().words(cx) != *words)
+        {
+            return;
+        }
         if self.ends_windows_too_soon(&action, cx) {
             return;
         }
@@ -2165,7 +2207,12 @@ impl AgentSurface {
             ProjectStep::Notes if self.editing_note(cx) => {
                 self.action(ThreadAction::Note(NoteAction::Cancel), window, cx);
             }
-            ProjectStep::Sources | ProjectStep::Notes => self.action(ThreadAction::CancelMakeProject, window, cx),
+            ProjectStep::Goals if project.goals().is_some_and(GoalsPanel::back) => {
+                self.action(ThreadAction::Goal(GoalAction::Back), window, cx);
+            }
+            ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals => {
+                self.action(ThreadAction::CancelMakeProject, window, cx);
+            }
             ProjectStep::Name | ProjectStep::Folder => {
                 self.show_project_step(ProjectStep::Sources, cx);
                 if self.model.read(cx).agent.project().browse_open {
