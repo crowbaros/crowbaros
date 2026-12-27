@@ -197,7 +197,22 @@ fn a_saved_order_needs_a_project_place_when_it_is_due_even_without_a_group_tag()
             .unwrap()
             .is_none()
     );
+    store.queue_project_wait(&old.task.id, "book", 1).unwrap();
+    store
+        .conn
+        .execute("UPDATE threads SET project_id='art' WHERE id='main'", [])
+        .unwrap();
     end(&store, &active, &TurnState::Done, 23).unwrap();
+    assert!(
+        store
+            .begin_waiting(&old.task.id, &started("wrong", PARENT), 23, 1)
+            .unwrap()
+            .is_none()
+    );
+    store
+        .conn
+        .execute("UPDATE threads SET project_id='book' WHERE id='main'", [])
+        .unwrap();
     assert_eq!(store.project_capacity("book", 1).unwrap().available(), 0);
     assert!(
         store

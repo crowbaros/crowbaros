@@ -1,4 +1,4 @@
-use super::{RequestOutcome, Service, storage};
+use super::{CatalogDirectory, RequestOutcome, Service, refused, storage};
 use crate::store::WaitingTask;
 use crowbar_protocol::lever::{DelegationSettings, ProjectCapacity};
 use std::collections::BTreeMap;
@@ -14,6 +14,25 @@ impl Service {
 
     pub(super) fn project_budget(&self, thread: &str) -> Result<Option<ProjectCapacity>, RequestOutcome> {
         self.project_load(thread).map_err(storage)
+    }
+
+    pub(super) fn checked_project_budget(
+        &self,
+        thread: &str,
+        directory: CatalogDirectory<'_>,
+    ) -> Result<Option<ProjectCapacity>, RequestOutcome> {
+        let budget = self.project_budget(thread)?;
+        if budget.is_none()
+            && !self
+                .recorded()
+                .projectless_assignment(thread, directory.folders.unwrap_or_default())
+                .map_err(storage)?
+        {
+            return Err(refused(
+                "Check the parent’s project and folder before giving this work.",
+            ));
+        }
+        Ok(budget)
     }
 
     fn project_load(&self, thread: &str) -> Result<Option<ProjectCapacity>, String> {
@@ -49,7 +68,7 @@ impl Service {
         };
         if *free == 0 {
             if waiting.task.project_limit != Some(limit) {
-                self.record().note_project_wait(&waiting.task.id, limit)?;
+                self.record().queue_project_wait(&waiting.task.id, project, limit)?;
             }
             return Ok(false);
         }

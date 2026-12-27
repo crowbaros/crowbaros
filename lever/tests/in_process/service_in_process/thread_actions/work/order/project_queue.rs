@@ -381,3 +381,29 @@ fn a_project_wait_makes_its_approved_copy_only_when_the_place_opens() {
     assert_eq!(plan.working.pair.copies().len(), 1);
     assert_eq!(plan.working.pair.count("tasks"), 2);
 }
+
+#[test]
+fn an_unresolved_project_cannot_turn_a_full_queue_into_unlimited_starts() {
+    let mut plan = limited(&[assign("fake")]);
+    let pair = &mut plan.working.pair;
+    let first = pair.target.clone();
+    pair.db
+        .execute(
+            "UPDATE threads SET project_id=NULL,project_choices=NULL,project_state='matched' WHERE id=?1",
+            [&first],
+        )
+        .unwrap();
+    let give = json!({"op":"delegate","thread":first,"turn":1,"key":"check","assignments":[assign("fake")]});
+    let denied = by_person(pair, &give);
+    assert_eq!(denied["code"], "refused", "{denied}");
+    assert_eq!(pair.count("tasks"), 1);
+    pair.db
+        .execute(
+            "UPDATE threads SET project_id=(SELECT id FROM projects) WHERE id=?1",
+            [&first],
+        )
+        .unwrap();
+    let admitted = give_to(&mut plan.working, &first, "check");
+    assert_eq!(admitted["project_limit"], 1);
+    assert_eq!(plan.working.pair.count("tasks"), 2);
+}

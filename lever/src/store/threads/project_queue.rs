@@ -70,7 +70,20 @@ impl Store {
         Ok(Some(capacity.available()))
     }
 
-    pub(crate) fn note_project_wait(&self, task: &str, limit: u8) -> Result<(), String> {
+    pub(crate) fn queue_project_wait(&self, task: &str, project: &str, limit: u8) -> Result<(), String> {
+        self.all_or_none("queue a task in its project", || {
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO meta (key,value) SELECT 'task_project:'||group_id,?2 FROM tasks
+                     WHERE id=?1 AND state='starting' AND ended_at IS NULL",
+                    params![task, project],
+                )
+                .map_err(failed)?;
+            self.note_project_wait(task, limit)
+        })
+    }
+
+    pub(super) fn note_project_wait(&self, task: &str, limit: u8) -> Result<(), String> {
         let changed = self
             .conn
             .execute(

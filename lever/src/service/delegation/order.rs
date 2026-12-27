@@ -395,6 +395,9 @@ impl Service {
             result,
             bindings_checked: check.targets.is_some(),
         };
+        if waiting.project.is_none() {
+            self.checked_project_budget(&waiting.parent, planning.directory)?;
+        }
         let unread = self.unread_offer(&choice.instance, planning.directory, &choice.model);
         let mut plan = self.plan_delegate(&planning, choice, &given).map_err(|refusal| {
             let reason = match refusal {

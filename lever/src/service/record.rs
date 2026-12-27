@@ -1126,6 +1126,10 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn projectless_assignment(&self, thread: &str, folders: &[Folder]) -> Result<bool, String> {
+        self.store.projectless_assignment(thread, folders)
+    }
+
     pub(super) fn delegation_project(&self, thread: &str) -> Result<Option<String>, String> {
         self.store.delegation_project(thread)
     }
@@ -2239,8 +2243,8 @@ impl<'a> Recorder<'a> {
         begun
     }
 
-    pub(super) fn note_project_wait(&self, task: &str, limit: u8) -> Result<(), String> {
-        self.store.note_project_wait(task, limit)
+    pub(super) fn queue_project_wait(&self, task: &str, project: &str, limit: u8) -> Result<(), String> {
+        self.store.queue_project_wait(task, project, limit)
     }
 
     pub(super) fn begin_waiting(

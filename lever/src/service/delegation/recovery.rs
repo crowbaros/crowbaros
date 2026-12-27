@@ -300,7 +300,7 @@ impl Service {
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
         self.require_places(&request.thread, plan.turns.len())?;
         if self
-            .project_budget(&request.thread)?
+            .checked_project_budget(&request.thread, directory)?
             .is_some_and(|budget| budget.available() < plan.turns.len())
         {
             return Err(refused("Wait for a place in this project before resuming the group.").into());

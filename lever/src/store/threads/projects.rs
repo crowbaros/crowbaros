@@ -422,6 +422,13 @@ impl Store {
         Err(ProjectError::Invalid("The project’s folder is unavailable.".into()))
     }
 
+    pub(crate) fn projectless_assignment(&self, thread: &str, folders: &[Folder]) -> Result<bool, String> {
+        let origin = self.lineage(thread)?.origin;
+        let failed = |error: ProjectError| error.message().to_owned();
+        let current = Membership::read(&self.conn, &origin).map_err(failed)?;
+        Ok(current.owner.is_none() && current.choices.is_none() && self.outside_projects(folders).map_err(failed)?)
+    }
+
     pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
         if let Some(matches) = self.copy_folder_matches(thread, folders)? {
             return Ok(matches);

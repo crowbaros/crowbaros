@@ -338,7 +338,7 @@ impl Service {
             result,
             bindings_checked: check.targets.is_some(),
         };
-        let budget = self.project_budget(&request.thread)?;
+        let budget = self.checked_project_budget(&request.thread, planning.directory)?;
         let mut places = budget.map_or(usize::MAX, |capacity| capacity.available());
         let until = self.time_for_copies(check);
         let mut orders = Vec::new();
