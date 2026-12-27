@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! The lock screen of each display, kept ready so that it opens with the right ink.
 
 use crate::theme::Wallpaper;
 use crowbar_theme::style::SurfaceStyle;

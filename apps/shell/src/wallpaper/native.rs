@@ -34,7 +34,6 @@ pub(crate) fn selected<'a>(
     .then_some(art)
 }
 
-/// The original artwork of the lock screen's own picture, unless the desktop draws the same.
 pub(crate) fn selected_for_lock<'a>(
     own: Option<&'a RenderedWallpaper>,
     desktop: Option<&OriginalArtwork>,

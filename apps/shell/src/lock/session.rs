@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! What the person types to unlock, and what became of it, whichever window shows it.
 
 use crate::model::Model;
 use gpui::{Context, Entity, KeyDownEvent};

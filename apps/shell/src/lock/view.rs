@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! The lock screen of one display: the shared face with typing, focus and unlocking.
 
 use super::{
     look::{self, follow_artwork, prepare},
@@ -11,7 +10,6 @@ use gpui::{prelude::*, *};
 
 const CAPS_LOCK: &str = "Caps Lock is on";
 
-/// Shown while the compositor has the session locked, and all it shows.
 pub(crate) struct LockScreen {
     model: Entity<Model>,
     session: Entity<Session>,

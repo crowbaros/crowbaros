@@ -76,7 +76,6 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     }
 }
 
-/// Tells the lock screen what the unlock helper said to the password.
 pub(crate) fn answered(model: &Entity<Model>, result: Result<(), String>, cx: &mut App) {
     if let Some(w) = model.read(cx).lock.and_then(|w| w.downcast::<LockScreen>()) {
         let _ = w.update(cx, |screen, _, cx| screen.answered(result, cx));

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! What the lock screen looks like on each display, made ready before it shows.
 
 use crate::{
     model::Model,
@@ -133,14 +132,11 @@ fn geometry(m: &Model, display: (f32, f32)) -> Geometry {
     Geometry::new(layout, display, m.time_format)
 }
 
-/// The lock screen on the plain canvas color, for as long as none is ready.
 pub(crate) fn plain(m: &Model, display: (f32, f32)) -> Face {
     let palette = m.palette();
     Face::plain(geometry(m, display), palette.ui, palette.style)
 }
 
-/// Makes the lock screen of every display ready, away from the frames, so that it opens finished.
-/// It keeps the last one until the next is ready. A preview never reaches it.
 pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
     if model.read(cx).trial_sequence.is_some() || model.read(cx).themes.is_none() {
         return;
@@ -196,7 +192,6 @@ fn make_next(model: &Entity<Model>, cx: &mut App) {
     .detach();
 }
 
-/// Draws `window` again when artwork the lock screen waits for is loaded, and then uses it.
 pub(crate) fn follow_artwork(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
     let Some(artwork) = model.read(cx).lock_faces.waiting() else {
         return;

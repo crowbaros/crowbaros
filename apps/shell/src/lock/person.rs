@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! What the lock screen calls the person.
 
 fn is_service_account(name: &str) -> bool {
     name.is_empty() || name == "root" || name == "nobody" || name.starts_with("crowbar-")

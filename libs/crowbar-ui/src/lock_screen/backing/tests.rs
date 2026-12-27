@@ -44,7 +44,6 @@ fn sample(image: &RenderImage, at: (f32, f32)) -> [f32; 4] {
     })
 }
 
-/// What a display shows at a place once the picture, the tint, the dimming and the shade are drawn.
 fn shown(at: (f32, f32), geometry: &Geometry, wallpaper: &SampleWallpaper, canvas: u32, backing: &Backing) -> u32 {
     let mut behind = channels(canvas);
     if let Some(ground) = wallpaper.ground {

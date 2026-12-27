@@ -189,7 +189,6 @@ pub(crate) struct Model {
     pub(crate) wallpaper: Option<crate::wallpaper::RenderedWallpaper>,
     pub(crate) wallpaper_info: Option<crowbar_theme::wallpaper::Info>,
     pub(crate) native: crate::wallpaper::native::Native,
-    /// The lock screen's own picture and the header it should have, while it does not follow the desktop.
     pub(crate) lock_wallpaper: Option<crate::wallpaper::RenderedWallpaper>,
     pub(crate) lock_wallpaper_info: Option<crowbar_theme::wallpaper::Info>,
     pub(crate) lock_native: crate::wallpaper::native::Native,
