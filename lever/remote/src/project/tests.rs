@@ -40,7 +40,7 @@ fn only_the_threads_current_prompts_have_answer_ids() {
 fn a_question_without_fields_keeps_its_offered_answers() {
     let request = from_value(json!({
         "request":"fallback","kind":"question","title":"Question",
-        "questions":[],"answers":[{"answer":"no","label":"Skip"}]
+        "questions":[],"answers":[{"answer":"no","name":"Skip"}]
     }))
     .unwrap();
     let Some(Prompt::Permission { id, title, answers, .. }) = prompt(&request) else {
