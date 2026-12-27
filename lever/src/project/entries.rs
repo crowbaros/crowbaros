@@ -197,11 +197,19 @@ pub(super) fn unchanged(file: &File, before: &Metadata) -> Result<()> {
 }
 
 pub(super) fn git_metadata(dir: &File) -> Result<bool> {
+    git_metadata_after(Some(dir), |_, _| false)
+}
+
+pub(super) fn git_metadata_after(dir: Option<&File>, added: impl Fn(&str, FileType) -> bool) -> Result<bool> {
     for (name, expected) in [
         ("HEAD", FileType::RegularFile),
         ("objects", FileType::Directory),
         ("refs", FileType::Directory),
     ] {
+        if added(name, expected) {
+            continue;
+        }
+        let Some(dir) = dir else { return Ok(false) };
         match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) if FileType::from_raw_mode(stat.st_mode) == expected => {}
             Ok(_) | Err(Errno::NOENT) => return Ok(false),

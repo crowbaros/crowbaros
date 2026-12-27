@@ -6,7 +6,9 @@ pub(super) use settle::settle;
 
 use super::super::ProjectError;
 use super::super::copies;
-use super::super::entries::{IGNORE_BYTES, Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
+use super::super::entries::{
+    IGNORE_BYTES, Ignores, READ_FILE, excluded_name, git_metadata, git_metadata_after, open_entry, unchanged,
+};
 use super::super::history::Scope;
 use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
@@ -26,6 +28,8 @@ use std::path::{Component, Path, PathBuf};
 const MAX_FILE: u64 = 16 << 20;
 pub(super) const GROUP: &str =
     "Lever can’t keep this file’s group in this folder. Check the group and folder permissions before trying again.";
+pub(super) const GIT_LAYOUT: &str =
+    "These additions would make the folder look like Git metadata and block recovery. Choose different files.";
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -304,6 +308,12 @@ impl<'a> Places<'a> {
                     let Some(made) = &mut made else {
                         return Ok(None);
                     };
+                    if self.integration
+                        && matches!(part.as_encoded_bytes(), b"objects" | b"refs")
+                        && git_metadata_after(Some(&folder), |name, kind| kind == FileType::Directory && part == name)?
+                    {
+                        return Err(lost(GIT_LAYOUT).into());
+                    }
                     mkdirat(&folder, part, Mode::from_raw_mode(0o700))?;
                     let new = File::from(openat(&folder, part, FOLDER, Mode::empty())?);
                     made.push(Made {
@@ -385,6 +395,41 @@ impl<'a> Places<'a> {
                 || rule.parent().is_none_or(|dir| !Path::new(path).starts_with(dir))
                 || matches!(self.ignored(path, &planned[..=index]), Ok(false))
         })
+    }
+
+    pub(super) fn keeps_layout(&self, file: &Wanted, planned: &[Wanted]) -> bool {
+        if file.now.is_some() || file.then.is_none() {
+            return true;
+        }
+        let path = Path::new(&file.path);
+        for part in path.ancestors() {
+            let Some(parent) = part.parent() else { break };
+            let name = part.file_name().and_then(OsStr::to_str);
+            if !(part == path && name == Some("HEAD") || part != path && matches!(name, Some("objects" | "refs"))) {
+                continue;
+            }
+            let head = parent.join("HEAD");
+            let Some(head) = head.to_str() else { return false };
+            let Ok(place) = self.place(head, None) else {
+                return false;
+            };
+            let added = |name: &str, kind: FileType| {
+                let entry = parent.join(name);
+                planned.iter().any(|item| {
+                    let target = Path::new(&item.path);
+                    item.then.is_some()
+                        && match kind {
+                            FileType::Directory => target != entry && target.starts_with(&entry),
+                            FileType::RegularFile => target == entry,
+                            _ => false,
+                        }
+                })
+            };
+            if !matches!(git_metadata_after(place.as_ref().map(|p| &p.folder), added), Ok(false)) {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn inherited_group(&self, path: &str) -> Option<u32> {
@@ -551,6 +596,9 @@ impl Restore<'_> {
         staged: &mut Vec<Place>,
     ) -> Result<(), Trouble> {
         for (index, file) in self.wanted.iter().enumerate() {
+            if places.integration && !places.keeps_layout(file, &self.wanted) {
+                return Err(lost(GIT_LAYOUT).into());
+            }
             let mut place = places
                 .place(&file.path, file.then.is_some().then_some(&mut *made))?
                 .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
@@ -604,6 +652,7 @@ impl Restore<'_> {
         if !places.still_holds(place, &file.path)
             || !places.look(&file.path).matches_file(file.now.as_ref())
             || progress::at(place, &place.name)? != place.progress.original
+            || places.integration && !places.keeps_layout(file, &self.wanted)
             || move_file(place, from, to, flags).is_err()
         {
             return place.discard(&temporary, then);

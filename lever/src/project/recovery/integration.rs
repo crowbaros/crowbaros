@@ -199,11 +199,14 @@ fn preview(
     planned: &[Wanted],
 ) -> IntegrationPreview {
     for file in &mut files {
-        if let Some(item) = planned.iter().find(|item| item.path == file.path)
-            && file.conflict.is_none()
-            && !places.keeps_group(item)
+        if file.conflict.is_none()
+            && let Some(item) = planned.iter().find(|item| item.path == file.path)
         {
-            file.conflict = Some(restore::GROUP.into());
+            if !places.keeps_layout(item, planned) {
+                file.conflict = Some(restore::GIT_LAYOUT.into());
+            } else if !places.keeps_group(item) {
+                file.conflict = Some(restore::GROUP.into());
+            }
         }
         if file.conflict.is_none() && !places.stays_visible(&file.path, planned) {
             file.conflict = Some(
