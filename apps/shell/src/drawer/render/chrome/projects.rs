@@ -804,7 +804,16 @@ impl AgentSurface {
         let busy = state.is_busy() || proj.saving || proj.opening_folder;
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
-        let stop = state.can_stop().then(|| {
+        let scheduled_jobs = step == ProjectStep::Goals
+            && available
+            && state.configured()
+            && proj.goals().is_some_and(|goals| {
+                goals.session_jobs
+                    && goals.can_change()
+                    && !goals.editing()
+                    && agent::controller::goal_conversation(state, proj) == Some((&goals.project, &goals.thread))
+            });
+        let stop = (state.can_stop() || scheduled_jobs).then(|| {
             if step == ProjectStep::Goals {
                 self.stop_button(state, Some("Stop thread"), "Stop thread", AgentIntent::StopTurn, p, cx)
             } else {

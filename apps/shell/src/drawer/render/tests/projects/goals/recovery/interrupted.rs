@@ -198,7 +198,7 @@ fn goal_review_drawer_names_the_session_jobs_that_keep_running(cx: &mut TestAppC
     let d = Drawer::open(cx);
     let warning = "Scheduled jobs continue. Stop thread ends them.";
     assert!(!has(d.win, Role::Status, warning));
-    for active in [true, false] {
+    for active in [true, false, true] {
         deliver(
             &d.view,
             d.win,
@@ -218,9 +218,13 @@ fn goal_review_drawer_names_the_session_jobs_that_keep_running(cx: &mut TestAppC
         }
         deliver(&d.view, d.win, result);
         assert_eq!(has(d.win, Role::Status, warning), active);
+        assert_eq!(has(d.win, Role::Button, "Stop thread"), active);
         assert!(has(d.win, Role::Button, "Stop goal"));
         d.no_save();
     }
+    deliver_event(&d.view, d.win, AgentEvent::Disconnected);
+    assert!(!has(d.win, Role::Status, warning));
+    assert!(!has(d.win, Role::Button, "Stop thread"));
 }
 
 #[gpui::test]
