@@ -338,6 +338,10 @@ impl Shelf {
     }
 
     fn take_void(&mut self, read: Loaded<Vec<VoidRow>>, incomplete: bool) {
+        if self.retrying_void && matches!(read, Loaded::Failed(_)) {
+            self.retrying_void = false;
+            return;
+        }
         self.of_void = places(read.ready().into_iter().flatten().map(|row| &row.name));
         self.void = read;
         self.void_incomplete = incomplete;

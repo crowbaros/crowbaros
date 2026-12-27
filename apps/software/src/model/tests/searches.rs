@@ -24,6 +24,10 @@ fn a_retry_keeps_partial_results_visible_while_it_looks_again() {
     shelf.try_again(Part::Void);
     assert_eq!(shelf.full_index(), Loaded::Loading);
     assert_eq!(found(&shelf, "calibre"), rows);
+    shelf.take(Reading::Void(Loaded::Failed("Offline".into())));
+    assert!(matches!(shelf.full_index(), Loaded::Failed(_)));
+    assert_eq!(found(&shelf, "calibre"), rows);
+    shelf.try_again(Part::Void);
     shelf.take(Reading::PartialVoid(sample::void()));
     assert!(matches!(shelf.full_index(), Loaded::Failed(_)));
     shelf.try_again(Part::Void);

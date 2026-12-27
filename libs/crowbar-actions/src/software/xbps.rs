@@ -480,7 +480,9 @@ fn look_up(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, ActionEr
     let mode = if fetch { "-MR" } else { "-R" };
     let out = run_xbps_raw(xbps_query, &[mode, "--", package])?;
     let err = String::from_utf8_lossy(&out.stderr);
-    let partial_miss = out.status.code() == Some(2) && !err.trim().is_empty() && err.trim().lines().all(unopened);
+    let partial_miss = matches!(out.status.code(), Some(2 | 95))
+        && err.lines().any(unopened)
+        && !err.lines().any(|line| !unopened(line) && has_xbps_stderr_error(line));
     if !missing(&out) && !partial_miss {
         let (repo_text, incomplete) = repository_answer(xbps_query, out)?;
         let mut pkg = parse_show(&repo_text)?;

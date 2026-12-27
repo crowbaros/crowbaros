@@ -586,7 +586,12 @@ case "$1" in
   -MRs|-MR)
     echo 'ERROR: failed to open repository: https://away.example.org: I/O error' >&2
     case "$3" in
-      down) exit 95 ;;
+      down|offline) exit 95 ;;
+      local)
+        echo 'Certificate verification failed for /CN=away.example.org' >&2
+        echo 'SSL_connect returned 1' >&2
+        exit 2 ;;
+      damaged) echo 'ERROR: database unreadable' >&2; exit 2 ;;
       broken) echo 'invalid data'; exit 0 ;;
       fetch) echo 'failed to fetch repodata' >&2 ;;
       other) echo 'ERROR: database unreadable' >&2 ;;
@@ -596,13 +601,20 @@ case "$1" in
       -MRs) echo '[-] tree-2_1 Recursive directory listing' ;;
       -MR) echo 'pkgver: tree-2_1' ;;
     esac ;;
-  --) exit 2 ;;
+  --)
+    [ "$2" = down ] && exit 2
+    printf 'pkgver: %s-1_1\nstate: installed\n' "$2" ;;
   *) exit 1 ;;
 esac
 "#,
     );
+    for package in ["local", "offline"] {
+        let installed = show_with(&script, package).unwrap();
+        assert!(installed.installed && installed.incomplete);
+    }
     for (query, expected) in [
         ("down", ErrorKind::Unavailable),
+        ("damaged", ErrorKind::Unavailable),
         ("broken", ErrorKind::CorruptState),
         ("fetch", ErrorKind::Unavailable),
         ("other", ErrorKind::Unavailable),
