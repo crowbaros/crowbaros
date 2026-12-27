@@ -1452,6 +1452,13 @@ impl TurnTracker {
 
     pub(super) fn lift_held_stop(&mut self, thread_id: &str) {
         self.held_stops.remove(thread_id);
+        if let Some(commands) = self.moved_commands.get_mut(thread_id) {
+            for command in commands.values_mut() {
+                if let Some(CommandStop::Thread(asked)) = command.stop_asked {
+                    command.stop_asked = Some(CommandStop::Scoped(asked));
+                }
+            }
+        }
     }
 
     pub(super) fn remember_side(&mut self, child: &str, parent: Option<&str>) {
@@ -2463,11 +2470,11 @@ impl Service {
         state: &ActState,
     ) -> bool {
         let changed = self.turns.note_moved_command(thread, turn, helper, call, state);
+        if !changed || *state != ActState::Background {
+            return changed;
+        }
         let held = self.turns.stop_held(thread);
-        if changed
-            && *state == ActState::Background
-            && (self.recorded().stop_caught(thread, turn)
-                || helper.is_none() && matches!(self.recorded().turn_state(thread, turn), Ok(Some(TurnState::Stopped))))
+        if (self.recorded().stop_caught(thread, turn) || helper.is_none() && self.recorded().turn_stopped(thread, turn))
             && let Some(command) = self
                 .turns
                 .moved_commands
@@ -4282,11 +4289,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_launchers_saved_turn_and_unsaved_ending_apply_even_with_a_newer_turn() {
-        let dir = TempDir::new();
+    fn stopped_launcher(dir: &TempDir) -> (Service, rusqlite::Connection) {
         let path = dir.0.join("lever.sqlite");
-        let mut service = Service::new(
+        let service = Service::new(
             Store::open(&path, unix_now()).unwrap(),
             None,
             Box::new(ProductionHarnessFactory),
@@ -4307,6 +4312,46 @@ mod tests {
                 VALUES ('sub','opencode','thread',1,'launcher','Launcher','done',1,1);",
         )
         .unwrap();
+        (service, db)
+    }
+
+    #[test]
+    fn goal_shutdown_a_late_helpers_stop_deadline_spares_the_new_message() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        service.stop_timeout = Duration::ZERO;
+        let asked = Instant::now();
+        let deadline = |service: &Service| service.stop_wait("thread", 1, Some(asked));
+        assert_eq!(deadline(&service), Some(Duration::ZERO));
+        let meta = service.recorded().meta("thread").unwrap().unwrap();
+        let mut next = WorkingTurn::harness(2, meta, TurnDispatch::WaitingForSession);
+        next.from_person = true;
+        service.turns.begin_working_turn("thread".into(), next);
+        assert_eq!(deadline(&service), None);
+        service.turns.hold_stop("thread".into());
+        assert_eq!(deadline(&service), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn goal_shutdown_a_late_commands_stop_deadline_spares_the_new_message() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        service.turns.hold_stop("thread".into());
+        assert!(service.track_command("thread", 1, None, "late", &ActState::Background));
+        let meta = service.recorded().meta("thread").unwrap().unwrap();
+        let mut next = WorkingTurn::harness(2, meta, TurnDispatch::WaitingForSession);
+        next.from_person = true;
+        service.turns.begin_working_turn("thread".into(), next);
+        assert_eq!(
+            service.turns.overdue_commands(Duration::ZERO),
+            [("thread".into(), Some("late".into()))]
+        );
+    }
+
+    #[test]
+    fn a_launchers_saved_turn_and_unsaved_ending_apply_even_with_a_newer_turn() {
+        let dir = TempDir::new();
+        let (mut service, db) = stopped_launcher(&dir);
         let stopped = |service: &Service| {
             service
                 .recorded()

@@ -2030,7 +2030,7 @@ impl Service {
                     .harnesses
                     .harness(&HarnessKey::Thread(thread.to_owned()))
                     .is_some_and(Harness::scheduling))
-            && self.recorded().goal_closed(thread, turn)
+            && (self.recorded().goal_closed(thread, turn) || self.recorded().turn_stopped(thread, turn))
         {
             return None;
         }

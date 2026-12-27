@@ -1015,9 +1015,12 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn turn_stopped(&self, thread: &str, turn: u64) -> bool {
+        matches!(self.turn_state(thread, turn), Ok(Some(TurnState::Stopped)))
+    }
+
     pub(super) fn stopped_launch(&self, thread_id: &str, child: &str, turn: u64) -> bool {
-        !self.turns.may_resume_subagent(thread_id, child)
-            && matches!(self.turn_state(thread_id, turn), Ok(Some(TurnState::Stopped)))
+        !self.turns.may_resume_subagent(thread_id, child) && self.turn_stopped(thread_id, turn)
     }
 
     pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {
@@ -1037,9 +1040,8 @@ impl<'a> Recorded<'a> {
             return Some(Instant::now());
         }
         if let Ok(Some(original)) = self.subagent_turn(thread_id, session) {
-            return (self.stop_caught(thread_id, original)
-                || self.turn_state(thread_id, original).ok().flatten() == Some(TurnState::Stopped))
-            .then(Instant::now);
+            return (self.stop_caught(thread_id, original) || self.turn_stopped(thread_id, original))
+                .then(Instant::now);
         }
         self.stop_over_new_subagent(thread_id, turn)
     }
