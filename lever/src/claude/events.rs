@@ -46,6 +46,12 @@ fn context_usage(body: &Value) -> Option<crate::harness::ContextUsage> {
 }
 
 impl ClaudeHarness {
+    pub(super) fn reset_main_stream(&mut self) {
+        self.main_stream_saw_text = false;
+        self.main_stream_saw_thinking = false;
+        self.main_active_thought_id = None;
+    }
+
     fn next_main_thought_id(&mut self) -> String {
         self.main_thought_seq += 1;
         format!("claude-think-{}-{}", crate::sys::random_hex(4), self.main_thought_seq)
@@ -1120,9 +1126,7 @@ impl ClaudeHarness {
                 if let Some(pid) = parent_id {
                     self.subagent_stream_saw_text.remove(pid);
                 } else {
-                    self.main_stream_saw_text = false;
-                    self.main_stream_saw_thinking = false;
-                    self.main_active_thought_id = None;
+                    self.reset_main_stream();
                 }
             }
             "content_block_start" => {
@@ -1812,6 +1816,9 @@ impl ClaudeHarness {
         match state {
             "started" => {
                 if self.prompt_uuid.as_deref() == Some(cmd_uuid) {
+                    if self.own_turn != OwnTurn::None {
+                        self.reset_main_stream();
+                    }
                     self.prompt_taken = true;
                     self.own_turn = OwnTurn::None;
                 }
@@ -1964,6 +1971,7 @@ impl ClaudeHarness {
 
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
         self.step_work.step_ended();
+        self.reset_main_stream();
         let ends_own_turn = value["origin"]["kind"] == "task-notification"
             || matches!(self.own_turn, OwnTurn::Working | OwnTurn::Abandoned(_));
         if self.active_turn.is_some() && !self.prompt_taken && ends_own_turn {
@@ -1992,9 +2000,6 @@ impl ClaudeHarness {
         }
         self.caller.result(value);
         let was_stopped = std::mem::take(&mut self.stop_requested);
-        self.main_stream_saw_text = false;
-        self.main_stream_saw_thinking = false;
-        self.main_active_thought_id = None;
 
         let is_error = value.get("is_error").and_then(Value::as_bool).unwrap_or(false);
         let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("success");
@@ -2083,9 +2088,7 @@ impl ClaudeHarness {
         self.suggestion_source = None;
         self.forget_context_request();
         self.api_failure = super::failure::ApiFailure::default();
-        self.main_stream_saw_text = false;
-        self.main_stream_saw_thinking = false;
-        self.main_active_thought_id = None;
+        self.reset_main_stream();
         events.push(HarnessEvent::OwnTurnBegan {
             thread_id,
             message: self.schedule.heading(),
@@ -2126,9 +2129,7 @@ impl ClaudeHarness {
         self.schedule = schedule::Schedule::default();
         self.deferred_turn_finish = None;
         self.stop_requested = false;
-        self.main_stream_saw_text = false;
-        self.main_stream_saw_thinking = false;
-        self.main_active_thought_id = None;
+        self.reset_main_stream();
         self.pending_steers.clear();
         self.pending_controls.clear();
         self.permissions.clear();
