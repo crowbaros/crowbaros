@@ -1763,6 +1763,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-remote"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "crowbar-fs",
+ "crowbar-protocol",
+ "getrandom 0.4.4",
+ "proptest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "crowbar-spelling"
 version = "0.1.0"
 dependencies = [

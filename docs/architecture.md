@@ -1749,7 +1749,7 @@ keep the display's physical pixels and Wayland's logical destination.
 CrowbarOS organizes its Rust crates into two Cargo workspaces:
 
 1. **Root workspace** ([`Cargo.toml`](../Cargo.toml)): shared libraries (`libs/`),
-   Base services (`base/`), Lever and its client (`lever/`), desktop apps
+   Base services (`base/`), Lever, its client and the remote bridge (`lever/`), desktop apps
    (`apps/`), and workspace tooling (`xtask/`).
 2. **Compositor workspace** ([`compositor/Cargo.toml`](../compositor/Cargo.toml)):
    Fulcrum (`crowbar-compositor`), its protocol code generator (`fulcrum-codegen`),
@@ -1760,8 +1760,8 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 ### Root workspace layers
 
 ```text
-  Layer 4 (leaf binaries — no crate may depend on these)
-    apps/*                 base/*                  lever/, lever/client
+  Layer 4 (leaf packages — no crate may depend on these)
+    apps/*                 base/*                  lever/, lever/client, lever/remote
     libs/crowbar-actions/cli (the crowbar command: no UI crates)
       │                      │                       │
       │                      ├──► base/person        │
@@ -1794,7 +1794,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **Apps** | `apps/*` (11 workspace crates) | `libs/*` except the `crowbar` command and `crowbar-transfer`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates except `crowbar-transfer`. It hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
 | **Base** | `crowbar-helpers`, `crowbar-identity`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, `crowbar-zone-suggestions`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers`, `crowbar-identity` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, time format, desktop entries, how many updates are ready, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the check's answer and for what is ready, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps`. `crowbar-zone-suggestions` uses `crowbar-actions` for its setting, the lookup, the time format and `time-zone set` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers`, `crowbar-identity` and `crowbar-launcher` may depend on `crowbar-person` |
-| **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
+| **Lever** | `crowbar-lever`, `crowbar-agent`, `crowbar-remote` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, edges between Lever packages except `crowbar-lever -> crowbar-agent` in tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
 ### Compositor workspace layers
@@ -3490,6 +3490,12 @@ work from what CrowbarOS ships today.
   `lever:secrets`, `remote:manage`, reserving `os:read` / `os:operate`).
   WebSocket upgrades use short-lived, single-use, proof-key-bound tickets
   minted over HTTP so long-lived tokens never appear in socket URLs.
+- **Host authorization.** [`crowbar-remote`](../lever/remote/README.md)
+  checks the public HTTPS origin, proofs and scopes before handing the
+  bridge a typed operation. One writer commits grant consumption, session
+  changes and replay records together in private state. Tickets and live
+  connections stay in memory. Revoking a device closes its connections
+  without disturbing another device or waiting for its next request.
 - **Agent isolation and desktop trust boundary.** `crowbar-remote`'s local
   Unix control socket checks `SO_PEERCRED` and refuses any caller inside
   Lever's control group or the buses' (matching `crowbar-recorder`), and

@@ -110,7 +110,7 @@ pub fn classify_crate(name: &str) -> Option<Layer> {
         "crowbar-cli" => Some(Layer::Command),
         "crowbar-helpers" | "crowbar-launcher" | "crowbar-notify" | "crowbar-person" | "crowbar-portal" | IDENTITY
         | RECORDER | TRANSFER_SERVICE | VENDOR_UPDATES | ZONE_SUGGESTIONS => Some(Layer::Base),
-        "crowbar-lever" | "crowbar-agent" => Some(Layer::Lever),
+        "crowbar-lever" | "crowbar-agent" | "crowbar-remote" => Some(Layer::Lever),
         "xtask" => Some(Layer::Tooling),
         "fulcrum-codegen" => Some(Layer::CompositorCodegen),
         "fulcrum-sys" | "fulcrum-wire" => Some(Layer::CompositorLowLevel),
@@ -182,7 +182,7 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
                     || dep_name == "fulcrum-wire"
                     || (dep_name == "crowbar-agent" && dep_kind == DepKind::Dev)
             }
-            "crowbar-agent" => matches!(dst_layer, Layer::Foundation),
+            "crowbar-agent" | "crowbar-remote" => matches!(dst_layer, Layer::Foundation),
             _ => false,
         },
         Layer::CompositorProbe => matches!(dst_layer, Layer::CompositorLowLevel),
@@ -752,6 +752,10 @@ mod tests {
                 "crowbar-agent",
                 vec![("crowbar-ipc", DepKind::Normal), ("crowbar-protocol", DepKind::Normal)],
             ),
+            (
+                "crowbar-remote",
+                vec![("crowbar-fs", DepKind::Normal), ("crowbar-protocol", DepKind::Normal)],
+            ),
             ("xtask", vec![("serde_json", DepKind::Normal)]),
             ("fulcrum-codegen", vec![]),
             (
@@ -826,6 +830,9 @@ mod tests {
         assert_edge_rejected("crowbaros-calc", "crowbar-person", DepKind::Normal);
         assert_edge_rejected("crowbar-lever", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-agent", "crowbar-lever", DepKind::Normal);
+        assert_edge_rejected("crowbar-remote", "crowbar-lever", DepKind::Normal);
+        assert_edge_rejected("crowbar-lever", "crowbar-remote", DepKind::Normal);
+        assert_edge_rejected("crowbar-remote", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbaros-calc", "crowbaros-editor", DepKind::Normal);
         assert_edge_rejected("crowbar-markup", "gpui-pre", DepKind::Normal);
         assert_edge_rejected("crowbar-markup", "crowbar-ui", DepKind::Normal);

@@ -2161,6 +2161,7 @@ class FormalVerification(unittest.TestCase):
             'crowbar-fs': 'Cargo.toml',
             'crowbar-markup': 'Cargo.toml',
             'crowbar-protocol': 'Cargo.toml',
+            'crowbar-remote': 'Cargo.toml',
         })
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

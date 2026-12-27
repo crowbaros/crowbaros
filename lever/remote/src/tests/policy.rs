@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+
+const LEVER: &str = include_str!("../../../../libs/crowbar-protocol/fixtures/remote/v1/lever.json");
+
+#[test]
+fn every_scope_combination_checks_each_v1_route_and_lever_operation_independently() {
+    let fixtures: Value = serde_json::from_str(LEVER).unwrap();
+    let negotiate = serde_json::to_vec(&Negotiate {
+        versions: vec!["v1".into()],
+        scopes: scopes(63),
+    })
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    for mask in 1..16 {
+        let granted = scopes(mask);
+        let client = Client::pair(&mut auth, granted);
+        let call = |auth: &mut Auth, route, body: &[u8]| client.call(auth, route, body, START);
+        assert!(matches!(call(&mut auth, routes::RENEW, &[]), Ok(Outcome::Session(_))));
+        let Outcome::Capabilities(Capabilities::V1 { scopes, .. }) =
+            call(&mut auth, routes::NEGOTIATE, &negotiate).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(scopes, granted);
+        for (route, body, scope) in [
+            (routes::DEVICES, &[][..], Scope::RemoteManage),
+            (routes::REVOKE, br#"{"device_id":"absent"}"#, Scope::RemoteManage),
+            (routes::TICKET, &[], Scope::LeverRead),
+        ] {
+            let result = call(&mut auth, route, body);
+            if granted.contains(scope) {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(Error::Forbidden)));
+            }
+        }
+        if granted.contains(Scope::LeverRead) {
+            let socket = client.connect(&mut auth, START);
+            assert!(auth.subscribe(&socket, b"{}", START).is_ok());
+            assert!(
+                auth.subscribe(
+                    &socket,
+                    br#"{"after":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"4"}}"#,
+                    START
+                )
+                .is_ok()
+            );
+        }
+        for (name, requests) in fixtures["requests"].as_object().unwrap() {
+            let scope = name.parse::<Scope>().unwrap();
+            for op in requests.as_array().unwrap() {
+                let body = serde_json::to_vec(op).unwrap();
+                let result = call(&mut auth, routes::LEVER, &body);
+                if granted.contains(scope) {
+                    let Outcome::Lever(authorized) = result.unwrap() else {
+                        panic!()
+                    };
+                    assert_eq!(authorized, decode(&body).unwrap());
+                } else {
+                    assert!(matches!(result, Err(Error::Forbidden)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn transport_downgrades_missing_proofs_and_unrecognized_requests_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    for invalid in [
+        "http://example.org",
+        "https://name@example.org",
+        "https://example.org/other",
+        "https://example.org?x",
+    ] {
+        assert!(Auth::open(dir.path(), invalid, "Desktop".into()).is_err());
+    }
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::PAIRING);
+    let token = client.session.access_token.as_str();
+    let header = format!("DPoP {token}");
+    let jwt = client.key.sign(
+        "POST",
+        &format!("{ORIGIN}{}", routes::RENEW),
+        Some(token),
+        START,
+        "valid",
+    );
+    let valid = || request(routes::RENEW, &[], Some(&header), &jwt);
+    for invalid in [
+        Request {
+            peer: Ipv4Addr::UNSPECIFIED.into(),
+            ..valid()
+        },
+        Request {
+            scheme: "http",
+            ..valid()
+        },
+        Request {
+            authority: "other.example.org",
+            ..valid()
+        },
+        Request {
+            authorization: None,
+            ..valid()
+        },
+        Request {
+            authorization: Some(&format!("Bearer {token}")),
+            ..valid()
+        },
+        Request { dpop: "", ..valid() },
+        Request {
+            method: "GET",
+            ..valid()
+        },
+        Request {
+            target: routes::RESERVED_SYSTEM_PREFIX,
+            ..valid()
+        },
+        Request {
+            target: routes::TICKET,
+            ..valid()
+        },
+        Request { body: b"{}", ..valid() },
+    ] {
+        assert!(auth.handle(invalid, START).is_err());
+    }
+    auth.handle(valid(), START).unwrap();
+    assert!(matches!(auth.handle(valid(), START), Err(Error::Unauthorized)));
+    assert!(
+        client
+            .call(&mut auth, routes::LEVER, br#"{"type":"approve_root"}"#, START)
+            .is_err()
+    );
+    assert!(auth.pair(scopes(17), START).is_err());
+    assert!(auth.pair(scopes(0), START).is_err());
+}
+
+#[test]
+fn a_failed_exchange_cannot_consume_a_grant_or_publish_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let key = Key::new();
+    let grant = auth.pair(Scopes::PAIRING, START).unwrap();
+    let mut exchange_body = ExchangeRequest {
+        grant: grant.grant.clone(),
+        device_name: "Phone".into(),
+        scopes: Scopes::PAIRING,
+    };
+    let body = serde_json::to_vec(&exchange_body).unwrap();
+    assert!(matches!(
+        auth.handle(request(routes::EXCHANGE, &body, None, ""), START),
+        Err(Error::Unauthorized)
+    ));
+    exchange_body.device_name = grant.grant.as_str().to_owned();
+    let body = serde_json::to_vec(&exchange_body).unwrap();
+    assert!(matches!(
+        send(&mut auth, &key, None, routes::EXCHANGE, &body, START, "invalid"),
+        Err(Error::BadRequest)
+    ));
+    let path = dir.path().join("remote");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        exchange(&mut auth, &key, &grant, Scopes::PAIRING, START),
+        Err(Error::Storage)
+    );
+    assert!(auth.devices(START).devices.is_empty());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    exchange(&mut auth, &key, &grant, Scopes::PAIRING, START).unwrap();
+}
+
+#[test]
+fn storage_device_lists_and_diagnostics_exclude_credentials_proofs_and_private_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let key = Key::new();
+    let grant = auth.pair(Scopes::PAIRING, START).unwrap();
+    let saved = || fs::read_to_string(dir.path().join("remote/auth.json")).unwrap();
+    assert!(!saved().contains(grant.grant.as_str()));
+    assert!(saved().contains(&digest(grant.grant.as_str().as_bytes())));
+    let session = exchange(&mut auth, &key, &grant, Scopes::PAIRING, START).unwrap();
+    let client = Client { key, session };
+    let ticket = client.ticket(&mut auth, START);
+    let answer = "sensitive-answer";
+    let body = json!({"type":"answer_secret","thread":"t1","prompt":"p1","answer":{"type":"provide","values":{"code":answer}}});
+    let jti = "sensitive-proof-id";
+    let Outcome::Lever(authorized) = send(
+        &mut auth,
+        &client.key,
+        Some(&client.session.access_token),
+        routes::LEVER,
+        &serde_json::to_vec(&body).unwrap(),
+        START,
+        jti,
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let devices = serde_json::to_string(&auth.devices(START)).unwrap();
+    let diagnostics = format!("{grant:?} {:?} {ticket:?} {authorized:?}", client.session);
+    let state = saved();
+    let token = client.session.access_token.as_str();
+    assert!(state.contains(&digest(token.as_bytes())));
+    assert!(!devices.contains(&client.session.cnf.jkt));
+    assert!(!devices.contains(&digest(token.as_bytes())));
+    for raw in [grant.grant.as_str(), token, ticket.ticket.as_str(), answer, jti] {
+        assert!(!state.contains(raw) && !devices.contains(raw) && !diagnostics.contains(raw));
+    }
+}
