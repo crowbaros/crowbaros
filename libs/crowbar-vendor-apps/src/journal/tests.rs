@@ -60,16 +60,17 @@ fn installed(home: &Home) -> (String, std::path::PathBuf) {
 
 #[test]
 fn a_step_can_register_a_linked_or_nested_launcher_entry() {
-    for (relative, id) in [
-        ("codex.desktop", "codex.desktop"),
-        ("maker/codex.desktop", "maker-codex.desktop"),
+    for (taken, relative, id) in [
+        ("codex.desktop", "codex.desktop", "codex.desktop"),
+        ("maker/codex.desktop", "maker/codex.desktop", "maker-codex.desktop"),
+        ("maker", "maker/codex.desktop", "maker-codex.desktop"),
     ] {
         let dir = TempDir::new().unwrap();
         let home = Home::at(dir.path());
         let lock = home.lock().unwrap();
         let mut journal = install(&home, &lock, "1", &Output::Discard);
         journal
-            .take_for_step(&format!(".local/share/applications/{relative}"))
+            .take_for_step(&format!(".local/share/applications/{taken}"))
             .unwrap();
         let entry = home.applications().join(relative);
         fs::create_dir_all(entry.parent().unwrap()).unwrap();

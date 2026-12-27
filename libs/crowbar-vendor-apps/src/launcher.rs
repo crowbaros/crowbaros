@@ -126,8 +126,7 @@ pub(crate) struct Links(bool);
 
 impl Links {
     pub(crate) fn changed(&mut self, relative: &Path) {
-        self.0 |=
-            relative.starts_with(PERSONAL_APPLICATIONS) && relative.extension().is_some_and(|ext| ext == "desktop");
+        self.0 |= relative.starts_with(PERSONAL_APPLICATIONS);
     }
 
     pub(crate) fn refresh(self, home: &Home, out: &Output<'_>) {

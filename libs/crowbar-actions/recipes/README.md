@@ -67,8 +67,9 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
   whose recipe has a `[desktop]`, gets a launcher entry in the home and icons
   when available. The shell lists the app through the launcher
   service's `launcher_entries` request (#459). When the installer adds,
-  removes or restores an entry, including one named in `install.creates`,
-  it runs `update-desktop-database` in `~/.local/share/applications`.
+  removes or restores an entry, it runs `update-desktop-database` in
+  `~/.local/share/applications`. This includes a step that names the entry
+  or its folder in `install.creates`.
   This keeps the links GTK apps can open through GIO in step with the
   entries there. The installer never edits `mimeapps.list` or changes
   the person's chosen defaults. For a file type with no chosen default,
