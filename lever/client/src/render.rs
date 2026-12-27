@@ -1823,7 +1823,7 @@ mod tests {
         let refused = row(json!({"state":"refused","child":null,"mode":""}));
         assert_eq!(line(&refused), "count  work · example · refused");
 
-        let elsewhere = "Its changes are in its own copy, not in the project.";
+        let elsewhere = "This task changed its copy. See Saved results for the project.";
         for (state, reported, says) in [
             ("done", "src/a.rs", true),
             ("working", "src/a.rs", false),

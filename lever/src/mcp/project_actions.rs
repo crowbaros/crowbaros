@@ -77,6 +77,7 @@ pub(crate) fn run_project_script_tool() -> Value {
                 "project":{"type":"string","minLength":1,"description":"Project ID or exact unique name."},
                 "script_id":{"type":"string","minLength":1,"description":"Saved action ID from list_projects."},
                 "expected_revision":{"type":"string","description":"Refuse if the reviewed project definition changed."},
+                "integration":{"type":"string","description":"Recovery point from this thread’s integrate_task. With expected_revision, check and record the combined result in the original project folder."},
                 "thread_id":{"type":"string","description":"Only this calling thread. Omit for the same result."},
                 "copy_path":{"type":"string","description":"Exact managed copy path for this action’s folder. Omit to use this thread’s copy, or the saved folder when this thread has no copy."}
             }
@@ -88,11 +89,16 @@ pub(crate) fn run_project_script_tool() -> Value {
 pub(crate) fn project_request_detail(tool: &str, input: &Value) -> String {
     let invalid = "Check the project and action choices.";
     let mut lines = Vec::new();
+    let mut run_fields = input.clone();
+    let point = run_fields.as_object_mut().and_then(|args| args.remove("integration"));
     if tool == TOOL_RUN_PROJECT_SCRIPT
-        && let Ok(run) = serde_json::from_value::<RunProjectScript>(input.clone())
+        && let Ok(run) = serde_json::from_value::<RunProjectScript>(run_fields)
     {
         lines.push(format!("Project    {}", run.project));
         lines.push(format!("Action    {}", run.script_id));
+        if let Some(Value::String(point)) = point {
+            lines.push(format!("Recovery point    {point}"));
+        }
         if let Some(path) = run.copy_path {
             lines.push(format!("Managed copy    {path}"));
         }

@@ -14,7 +14,7 @@ fn not_kept() -> ProjectError {
 }
 
 impl Service {
-    fn recovery_keeper(&mut self) -> Option<Keeper> {
+    pub(in crate::service) fn recovery_keeper(&mut self) -> Option<Keeper> {
         let state = self.recorded().state_dir()?.to_owned();
         self.turns.changes.keeper(&state).cloned()
     }

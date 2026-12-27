@@ -247,6 +247,17 @@ pub(crate) fn set_aside(copy: &ProjectCopy) -> Result<SetAside> {
     }
 }
 
+pub(in crate::project) fn present(copies: &Path, id: &str) -> bool {
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return true;
+    }
+    let absent = |path: PathBuf| {
+        path.symlink_metadata()
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    };
+    !absent(copies.join(format!("{PREPARED}{id}"))) || !absent(copies.join(id))
+}
+
 pub(crate) fn leftovers(copies: &Path) -> Result<Vec<Leftover>> {
     let Some(parent) = copies_folder(copies)? else {
         return Ok(Vec::new());

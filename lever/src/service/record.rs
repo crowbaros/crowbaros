@@ -246,6 +246,10 @@ impl<'a> Recorded<'a> {
         self.store.recovery_point(target)
     }
 
+    pub(super) fn turn_reports(&self, turn: i64) -> crate::project::recovery::ReadReports {
+        self.store.turn_reports(turn)
+    }
+
     pub(super) fn reported_edits(&self, target: &crate::store::ChangeTarget) -> crate::project::recovery::ReadReports {
         self.store.reported_edits(target)
     }
@@ -285,6 +289,14 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn removal_plan(&self, target: ReviewCopies, caller: Option<&str>) -> Result<Plan, ProjectError> {
         self.store.removal_plan(target, caller)
+    }
+
+    pub(super) fn integration_source(
+        &self,
+        copy: &ProjectCopy,
+        users: &[String],
+    ) -> Result<crate::project::recovery::integration::Source, ProjectError> {
+        self.store.integration_source(copy, users)
     }
 
     pub(super) fn interrupted_removals(&self) -> Result<Recovery, ProjectError> {

@@ -16,7 +16,7 @@ use drafts::DraftWriter;
 use images::OriginalFile;
 #[cfg(test)]
 pub(super) use images::viewed_reads;
-use project_actions::{CopyControl, LaunchControl};
+use project_actions::{CopyControl, IntegrationControl, LaunchControl};
 use std::{
     collections::HashMap,
     io::{self, ErrorKind, Write},
@@ -423,6 +423,7 @@ pub(super) fn start_with_stream_clone(
     let path_for_cmds = state_path.clone();
     std::thread::spawn(move || {
         let mut launch = Arc::new(LaunchControl::default());
+        let mut integrations: HashMap<String, std::sync::Weak<IntegrationControl>> = HashMap::new();
         let mut copies: HashMap<String, Arc<CopyControl>> = HashMap::new();
         for cmd in cmd_rx {
             let selection = match &cmd {
@@ -443,6 +444,7 @@ pub(super) fn start_with_stream_clone(
             let op = match &cmd {
                 AgentCommand::Fork(_) => "fork-thread",
                 AgentCommand::Launch(_) => "launch-thread",
+                AgentCommand::Integrate { .. } | AgentCommand::CancelIntegration(_) => "integrate-copies",
                 AgentCommand::ManageCopies {
                     confirmation: Some(_), ..
                 } => "remove-copies",
@@ -543,6 +545,24 @@ pub(super) fn start_with_stream_clone(
                         let outcome = projects.launch(*request, &control, &events);
                         let _ = events.send(AgentEvent::LaunchFinished { key, outcome });
                     });
+                    continue;
+                }
+                AgentCommand::Integrate { key, request } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    let control = Arc::new(IntegrationControl::default());
+                    integrations.retain(|_, control| control.strong_count() > 0);
+                    integrations.insert(key.clone(), Arc::downgrade(&control));
+                    std::thread::spawn(move || {
+                        let result = projects.integrate(*request, &control);
+                        let _ = events.send(AgentEvent::CopiesChecked { key, result });
+                    });
+                    continue;
+                }
+                AgentCommand::CancelIntegration(key) => {
+                    if let Some(control) = integrations.remove(&key).and_then(|saved| saved.upgrade()) {
+                        control.stop();
+                    }
                     continue;
                 }
                 AgentCommand::ManageCopies {
