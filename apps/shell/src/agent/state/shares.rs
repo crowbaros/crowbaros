@@ -300,16 +300,16 @@ impl AgentState {
         if request_view(&state, req) != RequestView::Waiting || req.kind != "question" {
             return None;
         }
-        let summary = if responses.len() == 1 {
-            responses
-                .values()
-                .next()
-                .cloned()
-                .unwrap_or_else(|| "reply".to_string())
-        } else {
-            format!("{} answers", responses.len())
+        for question in &mut req.questions {
+            question.answer = responses
+                .get(&question.id)
+                .map(|given| crate::agent::question_answer_name(question, given));
+        }
+        let summary = match req.questions.as_slice() {
+            [only] => only.answer.clone(),
+            _ => None,
         };
-        req.sending = Some(summary);
+        req.sending = Some(summary.unwrap_or_else(|| format!("{} answers", responses.len())));
         Some(thread)
     }
 

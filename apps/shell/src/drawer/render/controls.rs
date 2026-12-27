@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::agent::controller::{BriefPlace, DraftRecovery, NoteAction};
+use crate::drawer::focus::reveal_on_focus;
 use crowbar_protocol::lever::NoteKind;
 
 const LOG_LINE: f32 = 17.;
@@ -273,6 +274,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::OpenVideo(request) => format!("video:{}", request.id),
         ThreadAction::Act(id) => format!("act:{id}"),
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
+        ThreadAction::RequestWhole(id) => format!("request-whole:{id}"),
         ThreadAction::WorkBurst(key) => key.clone(),
         ThreadAction::Thought(id) => format!("thought:{id}"),
         ThreadAction::Brief(BriefPlace::Turn(turn)) => format!("brief:{turn}"),
@@ -1009,6 +1011,29 @@ impl AgentSurface {
 
     pub(super) fn toggle(&self, spec: ToggleSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         self.toggle_sized(spec, p, cx)
+    }
+
+    pub(super) fn whole_toggle(
+        &self,
+        (whole, action, focus_composer): (bool, ThreadAction, bool),
+        scroll: &ScrollHandle,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let toggle = self.toggle(
+            ToggleSpec {
+                label: if whole { "All of it" } else { "Show all of it" }.into(),
+                open: whole,
+                action,
+                color: p.muted,
+                stretch: false,
+                focus_composer,
+            },
+            p,
+            cx,
+        );
+        reveal_on_focus(toggle, &[scroll], window, cx)
     }
 
     pub(super) fn compact_toggle(

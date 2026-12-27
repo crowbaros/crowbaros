@@ -61,6 +61,7 @@ mod markdown_view;
 mod notes;
 mod picker;
 mod places;
+mod question_record;
 mod quotes;
 mod shares;
 pub(super) mod shimmer;

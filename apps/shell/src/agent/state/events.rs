@@ -1859,7 +1859,7 @@ impl AgentState {
                 self.loading &= self.is_opening();
                 for turn in &mut self.turns {
                     for request in &mut turn.requests {
-                        request.sending = None;
+                        request.stop_sending();
                     }
                     for request in &mut turn.share_requests {
                         request.sending = None;
