@@ -375,6 +375,7 @@ fn stopped_by_xbps(error: &str, installed_version: impl Fn(&str) -> Option<Strin
                     } else {
                         proposed.get_or_insert((name, name_of(other)));
                     }
+                    break;
                 }
             }
         }
