@@ -501,6 +501,7 @@ pub enum ClientRequest {
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
     ReviewCopies(super::ReviewCopies),
+    IntegrateCopies(super::IntegrateCopies),
     RemoveCopies(super::RemoveCopies),
     CheckWorkFolder(super::CheckWorkFolder),
     CancelProjectCopy(CancelProjectCopy),
@@ -960,6 +961,7 @@ pub enum Reply {
         before: Option<String>,
     },
     CopyReview(Box<super::CopyReview>),
+    CopyIntegration(Box<super::IntegrationResult>),
     CopiesRemoved {
         copies: Vec<String>,
     },

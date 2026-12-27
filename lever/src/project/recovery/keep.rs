@@ -1,13 +1,13 @@
 use super::super::ProjectError;
 use super::super::history::{Contents, Large, Scope, Snapshot, changed_paths, common_base};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_POINTS: i64 = 32;
 const MAX_KEPT: i64 = 1 << 30;
@@ -43,7 +43,59 @@ CREATE TABLE IF NOT EXISTS files (
     temporary TEXT,
     PRIMARY KEY(point,after,path)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS files_by_digest ON files(digest);";
+CREATE INDEX IF NOT EXISTS files_by_digest ON files(digest);
+CREATE TABLE IF NOT EXISTS restore_steps (
+    point TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    original BLOB,
+    created BLOB,
+    written INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(point,path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restore_folders (
+    point TEXT NOT NULL,
+    path TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    PRIMARY KEY(point,path),
+    FOREIGN KEY(point,path) REFERENCES restore_steps(point,path) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restore_access (
+    point TEXT NOT NULL,
+    path TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    mode INTEGER,
+    group_id INTEGER NOT NULL,
+    PRIMARY KEY(point,path,folder),
+    FOREIGN KEY(point,path) REFERENCES restore_steps(point,path) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restore_recreated (
+    point TEXT NOT NULL,
+    path TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    PRIMARY KEY(point,path,folder),
+    FOREIGN KEY(point,path,folder) REFERENCES restore_access(point,path,folder) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restore_groups (
+    point TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    group_id INTEGER NOT NULL,
+    PRIMARY KEY(point,path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restore_kept (
+    parent TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    PRIMARY KEY(parent,path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS integrations (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    point TEXT NOT NULL UNIQUE REFERENCES points(id) ON DELETE CASCADE,
+    preview TEXT NOT NULL UNIQUE,
+    receipt TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS integrations_by_project ON integrations(project,number);";
 
 pub(crate) type Digest = [u8; 32];
 
@@ -59,6 +111,7 @@ pub(super) struct Change {
     pub(super) before: Option<Entry>,
     pub(super) after: Option<Entry>,
     pub(super) temporary: Option<String>,
+    pub(super) group: Option<u32>,
 }
 
 pub(super) struct Point {
@@ -200,39 +253,68 @@ fn free_space(folder: &Path) -> Option<u64> {
     Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
+fn has_contents(conn: &Connection, digest: &Digest) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM contents WHERE digest=?1)")?
+        .query_row([digest], |row| row.get(0))
+}
+
+fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    let until = Instant::now() + BUSY_TIME;
+    loop {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(until.saturating_duration_since(Instant::now()))?;
+        match conn.execute_batch(
+            "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+             PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
+        ) {
+            Err(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) && Instant::now() < until =>
+            {
+                drop(conn);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => {
+                result?;
+                conn.busy_timeout(BUSY_TIME)?;
+                conn.execute_batch(SCHEMA)?;
+                return Ok(conn);
+            }
+        }
+    }
+}
+
 impl Book {
     pub(super) fn open(path: &Path) -> Result<Self, ProjectError> {
-        std::fs::OpenOptions::new()
-            .create(true)
+        if let Err(error) = std::fs::OpenOptions::new()
+            .create_new(true)
             .write(true)
-            .truncate(false)
             .mode(0o600)
             .open(path)
-            .map_err(|error| ProjectError::Storage(format!("Could not open the saved recovery points: {error}")))?;
-        let open = || {
-            let conn = Connection::open(path)?;
-            conn.busy_timeout(BUSY_TIME)?;
-            conn.execute_batch(
-                "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-                 PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
-            )?;
-            conn.execute_batch(SCHEMA)?;
-            Ok(conn)
-        };
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(ProjectError::Storage(format!(
+                "Could not open the saved recovery points: {error}"
+            )));
+        }
         Ok(Self {
-            conn: open().map_err(|error| storage(&error))?,
+            conn: connect(path).map_err(|error| storage(&error))?,
             free: free_space,
             folder: path.parent().unwrap_or(Path::new(".")).to_owned(),
         })
     }
 
     pub(super) fn has(&self, digest: &Digest) -> rusqlite::Result<bool> {
-        self.conn
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM contents WHERE digest=?1)")?
-            .query_row([digest], |row| row.get(0))
+        has_contents(&self.conn, digest)
     }
 
     pub(super) fn save_start(&mut self, start: &Start) -> Result<(), ProjectError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| storage(&error))?;
         let snapshot = &start.snapshot;
         let mut files = Vec::new();
         let mut size = 0u64;
@@ -246,7 +328,11 @@ impl Book {
                 Some(text) => Some(text.as_bytes()),
                 None => start.large.get(&entry.digest).map(Vec::as_slice),
             };
-            let bytes = bytes.filter(|_| !self.has(&entry.digest).unwrap_or_default());
+            let bytes = if bytes.is_some() && has_contents(&tx, &entry.digest).map_err(|error| storage(&error))? {
+                None
+            } else {
+                bytes
+            };
             size += bytes.map_or(0, <[u8]>::len) as u64;
             files.push((name, entry, bytes));
         }
@@ -255,8 +341,7 @@ impl Book {
                 "There is too little free space to keep the files from before a turn.".into(),
             ));
         }
-        let save = |conn: &mut Connection| -> rusqlite::Result<()> {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let save = |tx: rusqlite::Transaction<'_>| -> rusqlite::Result<()> {
             NewPoint {
                 id: &start.point,
                 project: &start.project,
@@ -281,7 +366,7 @@ impl Book {
             }
             tx.commit()
         };
-        save(&mut self.conn).map_err(|error| storage(&error))
+        save(tx).map_err(|error| storage(&error))
     }
 
     pub(super) fn save_end(&mut self, point: &str, ending: &Ending) -> Result<(), ProjectError> {
@@ -311,12 +396,27 @@ impl Book {
     }
 
     pub(super) fn prune(&self, live: &BTreeSet<String>) -> Result<(), ProjectError> {
-        self.conn
-            .execute(
-                "DELETE FROM points WHERE parent IS NULL AND id NOT IN (SELECT value FROM json_each(?1))",
-                [serde_json::json!(live).to_string()],
-            )
-            .map_err(|error| storage(&error))?;
+        let mut obsolete = Vec::new();
+        let mut query = self
+            .conn
+            .prepare("SELECT id FROM points WHERE parent IS NULL AND id NOT IN (SELECT point FROM integrations)")?;
+        for row in query.query_map([], |row| row.get::<_, String>(0))? {
+            let id = row?;
+            if let Some((copy, _)) = id.split_once(':')
+                && copy.starts_with("c-")
+                && (live.contains(copy) || super::super::copies::present(&self.folder.join("copies"), copy))
+            {
+                continue;
+            }
+            if !live.contains(&id) {
+                obsolete.push(id);
+            }
+        }
+        drop(query);
+        self.conn.execute(
+            "DELETE FROM points WHERE id IN (SELECT value FROM json_each(?1))",
+            [serde_json::json!(obsolete).to_string()],
+        )?;
         self.drop_unused().map_err(|error| storage(&error))
     }
 
@@ -329,20 +429,26 @@ impl Book {
         self.conn.execute(
             "DELETE FROM points WHERE number IN (SELECT number FROM
                 (SELECT number,row_number() OVER (PARTITION BY project ORDER BY number DESC) AS place
-                 FROM points WHERE parent IS NULL) WHERE place>?1)
+                 FROM points WHERE parent IS NULL AND id NOT LIKE 'c-%'
+                   AND id NOT IN (SELECT point FROM integrations)) WHERE place>?1)
              AND NOT EXISTS (SELECT 1 FROM points restore WHERE restore.parent=points.id AND restore.ended=0)",
             [points],
         )?;
         self.drop_unused()?;
         while self.conn.query_row(
-            "SELECT coalesce(sum(length(data)),0)>?1 FROM contents",
+            "SELECT coalesce(sum(length(data)),0)>?1 FROM contents
+             WHERE EXISTS(SELECT 1 FROM files f JOIN points p ON p.id=f.point
+               WHERE f.digest=contents.digest AND p.id NOT LIKE 'c-%'
+                 AND coalesce(p.parent,p.id) NOT IN (SELECT point FROM integrations))",
             [bytes],
             |row| row.get(0),
         )? {
             let dropped = self.conn.execute(
-                "DELETE FROM points WHERE number=(SELECT min(number) FROM points point WHERE parent IS NULL AND NOT EXISTS
+                "DELETE FROM points WHERE number=(SELECT min(number) FROM points point WHERE parent IS NULL
+                 AND id NOT LIKE 'c-%' AND id NOT IN (SELECT point FROM integrations) AND NOT EXISTS
                      (SELECT 1 FROM points restore WHERE restore.parent=point.id AND restore.ended=0))
-                 AND number<(SELECT max(number) FROM points WHERE parent IS NULL)",
+                 AND number<(SELECT max(number) FROM points WHERE parent IS NULL AND id NOT LIKE 'c-%'
+                              AND id NOT IN (SELECT point FROM integrations))",
                 [],
             )?;
             if dropped == 0 {
@@ -400,8 +506,9 @@ impl Book {
     pub(super) fn changes(&self, point: &str) -> rusqlite::Result<Vec<Change>> {
         self.conn
             .prepare_cached(
-                "SELECT a.path,b.digest,b.mode,a.digest,a.mode,a.temporary FROM files a
+                "SELECT a.path,b.digest,b.mode,a.digest,a.mode,a.temporary,g.group_id FROM files a
                  LEFT JOIN files b ON b.point=a.point AND b.after=0 AND b.path=a.path
+                 LEFT JOIN restore_groups g ON g.point=a.point AND g.path=a.path
                  WHERE a.point=?1 AND a.after=1 ORDER BY a.path",
             )?
             .query_map([point], |row| {
@@ -416,6 +523,7 @@ impl Book {
                     before: entry(row.get(1)?, row.get(2)?),
                     after: entry(row.get(3)?, row.get(4)?),
                     temporary: row.get(5)?,
+                    group: row.get(6)?,
                 })
             })?
             .collect()
@@ -453,6 +561,13 @@ impl Book {
             .query_row([digest], |row| row.get(0))
             .optional()?;
         Ok(data.filter(|data| Digest::from(Sha256::digest(data)) == *digest))
+    }
+
+    pub(super) fn kept_beside(&self, parent: &str) -> rusqlite::Result<Vec<String>> {
+        self.conn
+            .prepare_cached("SELECT path FROM restore_kept WHERE parent=?1 ORDER BY path")?
+            .query_map([parent], |row| row.get(0))?
+            .collect()
     }
 
     pub(super) fn restores(&self, point: &str) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {

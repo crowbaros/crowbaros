@@ -359,7 +359,7 @@ impl DelegateGuide<'_> {
             if in_copies {
                 text.push_str(
                     " Where copy names a folder, the task worked there. \
-                     Its changes are only in that copy, not in this folder.",
+                     Check this folder before relying on those changes.",
                 );
             }
             text.push('\n');
@@ -1078,7 +1078,7 @@ mod tests {
                             evidence.contains("untrusted evidence") && evidence.ends_with(after),
                             "{guide}"
                         );
-                        let elsewhere = "Its changes are only in that copy, not in this folder.";
+                        let elsewhere = "Check this folder before relying on those changes.";
                         assert_eq!(evidence.contains(elsewhere), in_copies, "{guide}");
                     }
                     for always in [

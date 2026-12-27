@@ -456,7 +456,7 @@ fn reveal_row(scrolls: &[&ScrollHandle], prefer_bottom: bool, moved: impl FnOnce
 /// came up from More, which the keyboard then returns to.
 pub(super) struct HeaderMenuFocus {
     pub(super) more: FocusHandle,
-    pub(super) items: [FocusHandle; 3],
+    pub(super) items: [FocusHandle; 4],
     pub(super) from_more: std::cell::Cell<bool>,
 }
 
@@ -464,7 +464,7 @@ impl HeaderMenuFocus {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
             more: cx.focus_handle().tab_stop(true),
-            items: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
+            items: [(); 4].map(|()| cx.focus_handle().tab_stop(true)),
             from_more: std::cell::Cell::new(false),
         }
     }
@@ -472,7 +472,7 @@ impl HeaderMenuFocus {
     /// The item the keyboard steps to from where it is, among those that
     /// can be taken: the first or the last when it is outside the menu, and
     /// around the ends.
-    pub(super) fn step(&self, takes: [bool; 3], forward: bool, window: &Window) -> Option<FocusHandle> {
+    pub(super) fn step(&self, takes: [bool; 4], forward: bool, window: &Window) -> Option<FocusHandle> {
         let order: Vec<usize> = (0..self.items.len()).filter(|&i| takes[i]).collect();
         let at = order.iter().position(|&i| self.items[i].is_focused(window));
         let next = match at {

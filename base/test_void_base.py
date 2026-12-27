@@ -1244,6 +1244,9 @@ class Desktop(BuildFixture):
         )
         self.assertIn(shows, told)
         self.assertIn('Never delete a file here only because a copy lacks it.', ' '.join(delegation.split()))
+        for phrase in ('`integrate_task`', 'leave the choice to them', 'the recovery point as `integration`',
+                       'no permission to publish or delete'):
+            self.assertIn(phrase, ' '.join(delegation.split()))
         for told in (delegation, council):
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
             self.assertIn('`list_harnesses`', unread)

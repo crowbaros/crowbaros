@@ -181,7 +181,29 @@ pub(crate) enum TaskPlace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IntegrationChoice {
+    Copy(String),
+    Compare,
+    Keep(String),
+    Preview,
+    Reselect,
+    Apply(String),
+    History(Option<String>),
+    Review(String),
+    Recover {
+        point: String,
+        preview: String,
+    },
+    Check {
+        point: String,
+        script: String,
+        revision: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FolderAction {
+    Integrate(IntegrationChoice),
     Manage,
     Review(crowbar_protocol::lever::ReviewCopies),
     ConfirmRemoval { confirmation: String, discard: bool },

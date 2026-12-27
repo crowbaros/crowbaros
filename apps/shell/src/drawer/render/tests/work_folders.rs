@@ -646,3 +646,234 @@ fn removing_copies_from_the_keyboard_reviews_names_and_waits_for_a_second_decisi
     assert!(!has(win, Role::Dialog, "Project copies"));
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
 }
+
+#[gpui::test]
+fn a_wide_project_thread_reopens_saved_results_when_no_copy_remains(cx: &mut TestAppContext) {
+    use crate::agent::types::CopyResponse;
+    use crowbar_protocol::lever::{IntegrationAction, ReviewCopies};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = super::child_drawer(cx);
+    let (sender, commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| m.agent_tx = Some(sender));
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(1280.), px(860.)));
+    win.update(|window, cx| window.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[{"id":"one","name":"Books","primary":"/work/Books"}]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Read","project":"one","cwd":"/work/Books","mode":"full-access"}
+        ]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","mode":"full-access","turns":[
+            {"turn":1,"message":"Read","state":"done","answer":"Done."}
+        ]}),
+    );
+    for (width, more) in [(888., true), (919., true), (920., false), (1280., false)] {
+        win.simulate_resize(size(px(width), px(860.)));
+        win.run_until_parked();
+        assert_eq!(has(win, Role::Button, "More for this thread"), more, "{width}");
+        assert_eq!(has(win, Role::Button, "Project copies"), !more, "{width}");
+    }
+    focus_button(win, "Project copies");
+    win.simulate_keystrokes("enter");
+    let (key, target) = commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ManageCopies {
+                key,
+                target,
+                confirmation: None,
+            } => Some((key, target)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(&target, ReviewCopies::Project { project, .. } if project == "one"));
+    let review = serde_json::from_value(json!({"target":target,"copies":[],"discard":false})).unwrap();
+    hear(
+        &view,
+        win,
+        AgentEvent::CopiesChecked {
+            key,
+            result: Ok(CopyResponse::Review(review)),
+        },
+    );
+    focus_button(win, "Saved results");
+    win.simulate_keystrokes("enter");
+    assert!(commands.try_iter().any(|command| matches!(command,
+        AgentCommand::Integrate { request, .. } if request.project == "one"
+            && matches!(request.action, IntegrationAction::History { before: None }))));
+}
+
+#[gpui::test]
+fn keyboard_copy_choices_do_not_apply_until_confirmed_and_recovery_uses_its_own_preview(cx: &mut TestAppContext) {
+    use crate::agent::types::CopyResponse;
+    use crowbar_protocol::lever::IntegrationAction as Action;
+    let (model, commands) = desk(cx, true);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 400., false, cx));
+    win.simulate_resize(size(px(400.), px(610.)));
+    win.update(|window, cx| window.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let choose = |win: &mut VisualTestContext, label: &str| {
+        focus_button(win, label);
+        win.simulate_keystrokes("enter");
+    };
+    let next = || {
+        let (key, request) = commands
+            .try_iter()
+            .find_map(|command| match command {
+                AgentCommand::Integrate { key, request } => Some((key, request)),
+                _ => None,
+            })
+            .expect("one review step");
+        assert_eq!(request.project, "one");
+        (key, request.action)
+    };
+    let reply = |key: String, response: Value| AgentEvent::CopiesChecked {
+        key,
+        result: Ok(CopyResponse::Integration {
+            view: Box::new(serde_json::from_value(response).unwrap()),
+            check: None,
+        }),
+    };
+    let destination = json!({"path":"/work/Books","identity":"source"});
+    let source = json!({"copy":"c-one","thread":"t-one","folder":{"path":"/copies/c-one","identity":"copy"},
+        "task":null,"start":"earlier","revision":"latest"});
+    let change =
+        json!({"id":"one","path":"chapter.txt","kind":"modified","line":1,"copy":"c-one","detail":"-noon\n+nine\n"});
+    let comparison = json!({"type":"compared","sources":[source],"changes":[change],
+        "destination":destination,"other_acts":1,"incomplete":false});
+    let file = json!({"path":"chapter.txt","changes":["one"],"detail":"-noon\n+nine\n","unchanged":false});
+    let preview = json!({"type":"preview","files":[file],"sources":[source],"other_acts":1,
+        "destination":destination,"digest":"apply"});
+    let row = json!({
+        "copy":{"id":"c-one","project":"one","key":"a","start":"current","created_at":1,"files":1,"bytes":26,
+            "exclusions":[],"source":destination,"working":source["folder"]},
+        "used_by":{"thread":"t-one","title":"Check sailing times"},"bytes":4096,
+        "work":{"unique":{"edits":1,"paths":["chapter.txt"],"commits":0,"revisions":[]}}
+    });
+    let open = |win: &mut VisualTestContext| {
+        choose(win, "Choose where to work");
+        deliver(&view, win, json!({"reply":"project-copies","copies":[]}));
+        folder(&view, win, &json!({}));
+        choose(win, "Manage copies");
+        let (key, target) = commands
+            .try_iter()
+            .find_map(|command| match command {
+                AgentCommand::ManageCopies { key, target, .. } => Some((key, target)),
+                _ => None,
+            })
+            .unwrap();
+        let review = serde_json::from_value(json!({"target":target,"copies":[row],"discard":false})).unwrap();
+        hear(
+            &view,
+            win,
+            AgentEvent::CopiesChecked {
+                key,
+                result: Ok(CopyResponse::Review(review)),
+            },
+        );
+        choose(win, "Select copy c-one");
+        choose(win, "Compare (1)");
+        let (key, action) = next();
+        assert_eq!(
+            action,
+            Action::Compare {
+                copies: vec!["c-one".into()]
+            }
+        );
+        hear(&view, win, reply(key, comparison.clone()));
+        assert!(has(win, Role::Dialog, "Choose changes"));
+        choose(win, "Keep change · Edit chapter.txt · line 1 · c-one");
+        choose(win, "Preview (1)");
+        let (key, action) = next();
+        assert_eq!(
+            action,
+            Action::Preview {
+                copies: vec!["c-one".into()],
+                selected: vec!["one".into()]
+            }
+        );
+        hear(&view, win, reply(key, preview.clone()));
+        assert!(has(win, Role::Dialog, "Review selected changes"));
+    };
+    open(win);
+    win.simulate_keystrokes("escape");
+    assert!(
+        !commands
+            .try_iter()
+            .any(|command| matches!(command, AgentCommand::Integrate { .. }))
+    );
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    open(win);
+    choose(win, "Apply selection");
+    let (cancelled, submitting) = next();
+    assert!(matches!(submitting, Action::Apply { .. }));
+    assert!(has(win, Role::Button, "Stop"));
+    win.simulate_keystrokes("escape");
+    assert!(
+        commands
+            .try_iter()
+            .any(|command| matches!(command, AgentCommand::CancelIntegration(key) if key == cancelled))
+    );
+    assert!(has(
+        win,
+        Role::Alert,
+        "Stop requested. Review saved results to see which files changed."
+    ));
+    hear(&view, win, reply(cancelled, preview.clone()));
+    assert!(!has(win, Role::Button, "Apply selection"));
+    assert!(has(win, Role::Button, "Saved results"));
+    win.simulate_keystrokes("escape");
+    open(win);
+    choose(win, "Apply selection");
+    let (key, action) = next();
+    assert_eq!(
+        action,
+        Action::Apply {
+            copies: vec!["c-one".into()],
+            selected: vec!["one".into()],
+            preview: "apply".into()
+        }
+    );
+    let mut saved = json!({"type":"receipt","point":"i-first","project":"one","destination":destination,
+        "destination_revision":"new","at":1,"sources":[source],"selected":[change],
+        "state":"applied","written":["chapter.txt"],"left":[],"other_acts":1});
+    hear(&view, win, reply(key, saved.clone()));
+    assert!(has(win, Role::Status, "Applied · no project check"));
+    choose(win, "Review result");
+    let (key, action) = next();
+    assert_eq!(
+        action,
+        Action::Review {
+            point: "i-first".into()
+        }
+    );
+    let reviewed = json!({"type":"review","receipt":saved,"current":true,"revision":"project","checks":[],
+        "recovery":{"destination":destination,"digest":"undo","files":[file]}});
+    hear(&view, win, reply(key, reviewed));
+    choose(win, "Recover files");
+    let (key, action) = next();
+    assert_eq!(
+        action,
+        Action::Recover {
+            point: "i-first".into(),
+            preview: "undo".into()
+        }
+    );
+    saved["state"] = json!("recovered");
+    hear(&view, win, reply(key, saved));
+    assert!(has(win, Role::Status, "Recovered"));
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+}

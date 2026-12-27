@@ -1597,8 +1597,20 @@ exercise the choices and verify which prompts reach the harness.
   Lever can’t account for, or one that another thread changed too. The row
   shows two of these lines and says how many more there are. They update after the
   task ends, as Lever learns more. If the thread has its own copy, Lever names every
-  known change and all are in it, the row adds **Its changes are in its own copy, not in the
-  project.** A copy that can’t be made leaves a refused row with the reason.
+  known change and all are in it, the row adds **This task changed its copy. See Saved results
+  for the project.** A copy that can’t be made leaves a refused row with the reason.
+  **Review copies** opens **Compare changes** for a task or group. In a
+  project thread, **Project copies** also offers independent copies
+  and **Saved results**. Find it in the header or under **More** when
+  space is short. Select a copy or a change with Tab and Enter.
+  **Preview** shows the combined changes and any conflicts. Escape cancels
+  before **Apply selection** and restores the draft. **Review result**
+  shows the recovery point, saved checks and a fresh recovery preview.
+  After Stop, open **Saved results** to see which files changed. **No files
+  changed** means there is nothing to recover. If recovery stopped before
+  the first file, the earlier result and checks remain available.
+  [Applying, checking and recovering](../../lever/README.md#integrate-copies)
+  are separate decisions.
   A task that [comes after others](../../lever/README.md#starting-after-other-tasks)
   shows a clock in place of its time. The line below says what it waits for,
   such as **Waits for “Check the API”**, or **Ready to start** once they have all succeeded.
@@ -1806,8 +1818,9 @@ exercise the choices and verify which prompts reach the harness.
   A thread's header holds **Fork** and its root allowance beside **Make a project**:
   **Act as root**, which asks Fulcrum for its ask (`ask_root_allowance`), or,
   while the thread holds one, an amber **Root ✕** chip that ends it at once
-  (`end_root_allowance`). When the thread is narrow the three sit
-  in one menu under **More** (`thread-more`), and the amber chip stays in
+  (`end_root_allowance`). A project thread also offers **Project copies**.
+  When the thread is narrow these actions sit in one menu under
+  **More** (`thread-more`), and the amber chip stays in
   the header. Enter on More opens the menu on its first item that can be
   taken. Tab and Shift+Tab or Down and Up move among its items only, Enter
   takes one, and Escape closes the menu and returns to More. Other plain
@@ -1816,7 +1829,7 @@ exercise the choices and verify which prompts reach the harness.
   the menu only closes it. Opening the menu puts away Share and the model
   picker. The request chooser, Ctrl+K, Ctrl+L to the list beside and the
   model picker put the menu away in turn. The menu closes when the header
-  grows wide enough to show the three itself, and the keyboard on More or
+  grows wide enough to show the actions itself, and the keyboard on More or
   in the menu moves to the message box. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
   whose ask waits, and of a thread before its allowance is asked for

@@ -356,6 +356,7 @@ impl Service {
                 | ClientRequest::ChooseForkCopy(_)
                 | ClientRequest::CreateProjectCopy(_)
                 | ClientRequest::ProjectCopies(_)
+                | ClientRequest::IntegrateCopies(_)
                 | ClientRequest::ReviewCopies(_)
                 | ClientRequest::RemoveCopies(_)
                 | ClientRequest::CheckWorkFolder(_)
@@ -652,6 +653,7 @@ impl Service {
             ClientRequest::ChooseForkCopy(request) => self.choose_fork_copy(peer_id, request),
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
+            ClientRequest::IntegrateCopies(request) => self.integrate_copies(peer_id, is_person, request),
             ClientRequest::ReviewCopies(request) => self.review_copies(peer_id, request, None),
             ClientRequest::RemoveCopies(request) => self.confirm_copy_removal(peer_id, &request.confirmation, log),
             ClientRequest::CheckWorkFolder(request) => self.check_work_folder(peer_id, &request),

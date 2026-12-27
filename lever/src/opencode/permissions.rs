@@ -206,6 +206,7 @@ fn ask_first_permission_for_with_actions(
         crate::mcp::TOOL_RUN_PROJECT_SCRIPT,
         crate::mcp::TOOL_GENERATE_IMAGE,
         crate::mcp::TOOL_CANCEL_TASK,
+        crate::mcp::TOOL_INTEGRATE_TASK,
         crate::mcp::TOOL_TASK_WORKSPACE,
         crate::mcp::TOOL_SEND_THREAD,
         crate::mcp::TOOL_STOP_THREAD,

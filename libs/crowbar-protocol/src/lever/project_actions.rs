@@ -157,6 +157,17 @@ pub enum ProjectScriptStatus {
 }
 
 impl ProjectScriptStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "Starting",
+            Self::Running => "Running",
+            Self::Succeeded => "Succeeded",
+            Self::Failed => "Failed",
+            Self::Stopped => "Stopped",
+            Self::TimedOut => "Timed out",
+        }
+    }
+
     pub fn finished(self) -> bool {
         !matches!(self, Self::Starting | Self::Running)
     }
