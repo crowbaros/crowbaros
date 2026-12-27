@@ -91,7 +91,15 @@ fn an_app_that_still_runs_is_named_once_it_is_updated_or_removed_and_no_process_
             "First is still running its old version. Close it and open it again to use the new one."
         )
     );
-    for of_another in [removed.replace("first's", "second's"), format!("  {old}")] {
+    let part = "first has a part in the background that runs its old version until you restart.\n";
+    let told = result(&view(&done, JobState::Finished, part).unwrap()).unwrap();
+    let words = "First has a part in the background that runs its old version until you restart.";
+    assert_eq!(told.words, words);
+    for of_another in [
+        removed.replace("first's", "second's"),
+        format!("  {old}"),
+        format!("  {part}"),
+    ] {
         assert_eq!(result(&view(&done, JobState::Finished, &of_another).unwrap()), None);
     }
 }

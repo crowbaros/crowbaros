@@ -81,7 +81,7 @@ fn file_at(path: &Path) -> io::Result<(u64, u64)> {
 }
 
 fn is_person_only(pid: u32) -> bool {
-    Runs::of(pid).may_be_one_of(Action::ALL.into_iter().map(Action::program))
+    Runs::of(pid).may_be_one_of(Action::ALL.into_iter().map(Action::place))
 }
 
 fn tell(compositor: &Path, is_person_only: impl Fn(u32) -> bool) -> Result<Infallible, String> {
@@ -126,6 +126,7 @@ pub(crate) fn start(compositor: &Path) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crowbar_ipc::root_helper::SystemFilesRule;
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::io::{Read, Write};
@@ -269,6 +270,18 @@ pub(crate) mod tests {
                 expected,
                 "{started:?}"
             );
+        }
+    }
+
+    #[test]
+    fn every_program_that_has_the_person_checked_is_where_its_shipped_rule_puts_it() {
+        let shipped = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../libs/crowbar-actions/system-files"
+        ));
+        for action in Action::ALL {
+            let rule = SystemFilesRule::read(shipped, action.system_files()).unwrap().unwrap();
+            assert_eq!(Path::new(&rule.folder).join(action.program()), action.place());
         }
     }
 

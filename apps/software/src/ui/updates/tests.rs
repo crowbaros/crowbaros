@@ -111,6 +111,7 @@ fn result(outcome: UpdateOutcome) -> UpdateResult {
         no_snapshot: None,
         updated: Vec::new(),
         failed: Vec::new(),
+        alone: Vec::new(),
         reopen: Vec::new(),
         restart: Vec::new(),
         cleaned: None,
@@ -681,6 +682,46 @@ fn a_result_left_while_an_app_is_tried_again_stays_left_when_that_is_done(cx: &m
     }
 }
 
+#[gpui::test]
+fn an_app_updated_alone_leaves_the_updates_found_since_in_the_list(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for is_open in [true, false] {
+        let mut page = Screen::open(cx);
+        let jobs = Jobs::at(page.folder.path().to_path_buf());
+        let writer = begun(&jobs);
+        let found = ready();
+        let last = UpdateResult {
+            alone: found.apps.clone(),
+            ..result(UpdateOutcome::NothingToDo)
+        };
+        let found = ReadyUpdates {
+            checked_at: last.finished_at + 1,
+            ..found
+        };
+        writer.change(|job| job.result = Some(last));
+        let id = writer.id();
+        drop(writer);
+        std::fs::write(ReadyUpdates::file(&jobs), serde_json::to_vec(&found).unwrap()).unwrap();
+        let read = |page: &mut Screen<'_>| {
+            let ready = ReadyUpdates::read(&jobs);
+            page.set(|app, cx| app.found(ready, cx));
+            page.set(Updates::read_again);
+        };
+        if is_open {
+            read(&mut page);
+            assert_window_tree(page.win).assert_visible(Role::Heading, "Updates");
+        }
+        updates::updated_since(&jobs, Some(&id), &ghostty_updated()).unwrap();
+        read(&mut page);
+        if !is_open {
+            page.set(Updates::open);
+        }
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Heading, "Updates");
+        tree.assert_visible(Role::Group, "mesa · 26.2.8_1 → 26.2.8_2");
+    }
+}
+
 fn ghostty_updated() -> VendorAppUpdateItem {
     VendorAppUpdateItem {
         name: "ghostty".into(),
@@ -1084,6 +1125,143 @@ fn an_app_that_no_update_takes_changes_nothing_else_on_the_page(cx: &mut TestApp
             *name = name.replace("Everything else is", "Everything is");
         }
         assert_eq!(with, without);
+    }
+}
+
+fn vault() -> VendorAppCheckItem {
+    VendorAppCheckItem {
+        name: "vault".into(),
+        label: "Vault".into(),
+        status: VendorAppCheckStatus::Available,
+        release: Some("2.0".into()),
+        version: Some("1.0".into()),
+        message: Some("Only root can change its files, so update it on its own.".into()),
+        running: Vec::new(),
+        download: Some(9_000_000),
+    }
+}
+
+const OF_THE_VAULT: &str = "Vault · 1.0 → 2.0. Only root can change its files, so update it on its own.";
+
+#[gpui::test]
+fn an_app_updated_alone_has_a_line_with_an_update_of_its_own_in_the_list_and_in_the_result(cx: &mut TestAppContext) {
+    let mut alone = ReadyUpdates {
+        checked_at: 1_798_211_000,
+        ..ReadyUpdates::default()
+    };
+    alone.apps.push(vault());
+    let mut with_others = ready();
+    with_others.apps.push(vault());
+    let mut done = result(UpdateOutcome::Updated);
+    done.alone = vec![vault()];
+    done.updated = vec![Updated {
+        kind: UpdatedKind::App,
+        name: "ghostty".into(),
+        label: Some("Ghostty".into()),
+        from: Some("1.3".into()),
+        to: "v1.4".into(),
+    }];
+    let mut only_alone = result(UpdateOutcome::NothingToDo);
+    only_alone.alone = vec![vault()];
+    let mut before_a_restart = only_alone.clone();
+    before_a_restart.restart = vec![RestartReason::Kernel];
+    for (ready, last, says, updates_everything) in [
+        (with_others, None, "3 ready · 59 MB to download · Checked", true),
+        (alone.clone(), None, "1 ready · 9.0 MB to download · Checked", false),
+        (
+            alone.clone(),
+            Some(only_alone),
+            "1 ready · 9.0 MB to download · Checked",
+            false,
+        ),
+        (
+            alone.clone(),
+            Some(before_a_restart),
+            "Everything else was up to date at",
+            false,
+        ),
+        (alone, Some(done), "1 update at", false),
+    ] {
+        let is_the_list = says.ends_with("Checked");
+        let mut page = Screen::open(cx);
+        page.set(|app, _| {
+            app.ready = ready;
+            if let Some(last) = last {
+                app.report = UpdateReport {
+                    state: JobState::Finished,
+                    job: Some(job(Some(last))),
+                };
+            }
+        });
+        let tree = assert_window_tree(page.win);
+        let state = tree
+            .controls
+            .iter()
+            .find(|c| c.role == Role::Status && c.name.starts_with(says));
+        assert!(state.is_some(), "{says}: {:?}", controls(&mut page));
+        tree.assert_visible(Role::Group, OF_THE_VAULT);
+        assert!(!tree.controls.iter().any(|c| c.name.contains("wasn't updated")));
+        assert_eq!(
+            tree.find(Role::Button, "Update everything").is_some(),
+            updates_everything
+        );
+        let is_up_to_date = tree.find(Role::Label, "Everything else is up to date").is_some();
+        assert_eq!(is_up_to_date, is_the_list && !updates_everything, "{says}");
+
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let hears = heard.clone();
+        page.win.update(|_, cx| {
+            cx.subscribe(&page.page, move |_, event: &UpdatesEvent, _| {
+                hears.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        page.set(|app, cx| app.wait_for(Some("Zoom is being installed.".into()), true, cx));
+        let tree = assert_window_tree(page.win);
+        assert!(tree.assert_visible(Role::Button, "Update Vault").disabled);
+        tree.assert_visible(Role::Status, "Zoom is being installed.");
+        page.set(|app, cx| app.wait_for(None, true, cx));
+        page.click("Update Vault");
+        assert_eq!(*heard.borrow(), [UpdatesEvent::UpdateApp("vault".into())]);
+    }
+}
+
+#[gpui::test]
+fn an_update_that_keeps_the_version_says_that_it_brings_new_files(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.set(|app, _| {
+        app.ready.checked_at = 1_798_211_000;
+        app.ready.apps = vec![VendorAppCheckItem {
+            release: Some("v1.0".into()),
+            ..vault()
+        }];
+    });
+    assert_window_tree(page.win).assert_visible(
+        Role::Group,
+        "Vault · New files for 1.0. Only root can change its files, so update it on its own.",
+    );
+}
+
+#[gpui::test]
+fn an_app_updated_alone_waits_while_the_system_goes_back_to_a_snapshot(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.app.update(page.win, |app, _| {
+        let is_it = |app: &&mut AppItem| app.id == ItemId::App("slack".into());
+        app.shelf.catalog.iter_mut().find(is_it).unwrap().has_root_change_files = true;
+    });
+    for goes_back in [false, true] {
+        page.set(|app, _| {
+            app.goes_back_to = goes_back.then(|| "before-work".into());
+            app.ready.apps = vec![VendorAppCheckItem {
+                name: "slack".into(),
+                label: "Slack".into(),
+                ..vault()
+            }];
+        });
+        let update = assert_window_tree(page.win)
+            .assert_visible(Role::Button, "Update Slack")
+            .disabled;
+        assert_eq!(update, goes_back);
     }
 }
 
