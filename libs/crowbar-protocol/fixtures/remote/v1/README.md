@@ -3,7 +3,8 @@
 These JSON files hold examples for the Rust and TypeScript codecs. Send
 one object at a time. The file names, grouping keys and arrays of examples
 are for the tests. Compare decoded JSON values, ignoring whitespace and
-object key order. Reject unknown operations and unknown request fields.
+object key order. Rust readers use `remote::decode` at the message boundary.
+Reject unknown operations and unknown request fields.
 
 | Method and route | Request | Success | Authority |
 | --- | --- | --- | --- |
@@ -29,7 +30,8 @@ uses the `DPoP` header with a signed proof containing `proof_header` and
 `proof_claims`, including the token hash `ath`. Times are Unix seconds.
 For the socket upgrade use `Authorization: DPoP <ticket>` and a fresh
 proof from the same key with `ath` bound to that single-use ticket
-(`upgrade_proof_claims`). The URL carries no credentials.
+(`upgrade_proof_claims`). The URL carries no credentials. This v1 upgrade requires a native client
+that can set WebSocket handshake headers.
 Keep grants, tokens, tickets and private answers out of logs and transcripts.
 
 [protocol.json](protocol.json) offers versions and scopes. The server
@@ -50,6 +52,18 @@ each reply with its request. Use `send` with a new target to start a thread
 or a thread target to reply or steer. Turn IDs are unsigned 64-bit decimal
 strings. Text offsets and row positions count UTF-8 bytes. Page back with
 `before` and continue reading text at `next_offset` until it is null.
+
+Each read reply includes the cursor through which that result is current.
+Buffer events during a read. For the records it covers, apply only events
+after its cursor. Keep newer cached records over a stale reply. A partial
+read never advances the whole stream's cursor or skips unrelated events.
+Resync on an epoch mismatch.
+
+Sort threads by `updated` (Unix seconds) and then `order`, signed decimal
+strings. A `queued` reply means Lever holds the message. Show its state
+from the turn's queue without sending it again. The `cut` list names
+truncated texts available through `read_text`. Preserve subagent item
+order and count only messages for a subagent message index.
 
 Image IDs refer to records in the named thread. The bridge checks membership
 and bounds the response before returning base64 data. Only pending harness

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Scope, Secret};
+use super::{Cursor, Scope, Secret};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -137,25 +137,71 @@ pub enum Target {
 pub enum TextSource {
     Message {},
     Answer {},
-    Work { id: String },
-    Thought { id: String },
-    SubagentMessage { subagent: String, index: u32 },
-    SubagentWork { subagent: String, id: String },
+    Work {
+        id: String,
+    },
+    Thought {
+        id: String,
+    },
+    /// Zero-based index counting only messages in the ordered items.
+    SubagentMessage {
+        subagent: String,
+        index: u32,
+    },
+    SubagentWork {
+        subagent: String,
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
     Ok {},
-    Error { message: String },
-    Sent { thread: String },
-    Projects { projects: Vec<Project> },
-    Threads { threads: Vec<Thread> },
-    Turns { turns: Vec<Turn>, more: bool },
-    Choices { instances: Vec<Instance> },
-    Text { text: String, next_offset: Option<u32> },
-    TurnChanges { summary: Changes, files: Vec<ChangedFile> },
-    Image { mime_type: String, data_base64: String },
+    Error {
+        message: String,
+    },
+    Sent {
+        thread: String,
+    },
+    Queued {
+        thread: String,
+        turn: TurnId,
+        id: String,
+        state: QueuedState,
+    },
+    Projects {
+        cursor: Cursor,
+        projects: Vec<Project>,
+    },
+    Threads {
+        cursor: Cursor,
+        threads: Vec<Thread>,
+    },
+    Turns {
+        cursor: Cursor,
+        turns: Vec<Turn>,
+        more: bool,
+    },
+    Choices {
+        cursor: Cursor,
+        instances: Vec<Instance>,
+    },
+    Text {
+        cursor: Cursor,
+        text: String,
+        next_offset: Option<u32>,
+    },
+    TurnChanges {
+        cursor: Cursor,
+        summary: Changes,
+        files: Vec<ChangedFile>,
+    },
+    Image {
+        cursor: Cursor,
+        mime_type: String,
+        data_base64: String,
+    },
 }
 
 /// Each update replaces its named record except for answer deltas, which append.
@@ -170,7 +216,7 @@ pub enum Event {
         removed: Vec<String>,
     },
     Turn {
-        turn: Turn,
+        turn: Box<Turn>,
     },
     AnswerDelta {
         thread: String,
@@ -205,7 +251,7 @@ pub struct Instance {
     pub id: String,
     pub name: String,
     pub models: Vec<Model>,
-    pub modes: Vec<String>,
+    pub modes: Vec<Choice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,12 +259,14 @@ pub struct Instance {
 pub struct Model {
     pub id: String,
     pub name: String,
-    pub efforts: Vec<String>,
+    pub efforts: Vec<Choice>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Thread {
+    pub updated: SortKey,
+    pub order: Option<SortKey>,
     pub id: String,
     pub title: String,
     pub project: Option<String>,
@@ -293,7 +341,10 @@ pub struct Turn {
     pub state: State,
     pub message: String,
     pub answer: String,
+    pub error: Option<String>,
     pub rows: Vec<Row>,
+    pub queued: Vec<Queued>,
+    pub cut: Vec<TextSource>,
     pub images: Vec<String>,
     pub changes: Option<Changes>,
 }
@@ -330,8 +381,7 @@ pub enum Row {
         id: String,
         title: String,
         state: State,
-        messages: Vec<Message>,
-        work: Vec<Work>,
+        items: Vec<SubagentItem>,
     },
 }
 
@@ -345,10 +395,53 @@ pub struct Work {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SubagentItem {
+    Message { role: String, text: String },
+    Work { work: Work },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Message {
-    pub role: String,
+pub struct Queued {
+    pub id: String,
     pub text: String,
+    pub state: QueuedState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuedState {
+    Queued,
+    Steering,
+    Confirming,
+    Uncertain,
+    Going,
+    Dropped,
+    Sent,
+    Removed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SortKey(pub i64);
+
+impl From<SortKey> for String {
+    fn from(key: SortKey) -> Self {
+        key.0.to_string()
+    }
+}
+
+impl TryFrom<String> for SortKey {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse::<i64>()
+            .ok()
+            .filter(|n| n.to_string() == text)
+            .map(Self)
+            .ok_or("expected canonical signed decimal")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

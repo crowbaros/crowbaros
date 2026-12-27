@@ -27,6 +27,11 @@ impl Cursor {
         })
     }
 
+    /// Compare a read with a stream position. A changed epoch requires resync.
+    pub fn is_after(&self, other: &Self) -> Option<bool> {
+        (self.epoch == other.epoch).then_some(self.sequence > other.sequence)
+    }
+
     pub fn follows(&self, previous: &Self) -> bool {
         self.epoch == previous.epoch && previous.sequence.checked_add(1) == Some(self.sequence)
     }

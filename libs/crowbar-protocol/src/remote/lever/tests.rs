@@ -65,3 +65,21 @@ fn turn_ids_preserve_levers_full_range_in_javascript() {
     assert_eq!(serde_json::to_value(request).unwrap(), message);
     assert!(serde_json::from_value::<Request>(json!({"type":"stop","thread":"t","turn":1})).is_err());
 }
+
+#[test]
+fn thread_sort_keys_preserve_signed_precision_and_reject_ambiguous_decimals() {
+    for value in [i64::MIN, -1, 0, i64::MAX] {
+        let encoded = serde_json::to_value(SortKey(value)).unwrap();
+        assert_eq!(encoded, value.to_string());
+        assert_eq!(serde_json::from_value::<SortKey>(encoded).unwrap(), SortKey(value));
+    }
+    for invalid in [
+        json!("-0"),
+        json!("01"),
+        json!("+1"),
+        json!("9223372036854775808"),
+        json!(1),
+    ] {
+        assert!(serde_json::from_value::<SortKey>(invalid).is_err());
+    }
+}

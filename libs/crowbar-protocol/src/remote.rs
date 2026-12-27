@@ -11,6 +11,32 @@ pub use stream::{Cursor, Frame, Resume};
 
 use serde::{Deserialize, Serialize};
 
+/// Decode one HTTP payload, DPoP object or WebSocket message. Reject positional arrays.
+pub fn decode<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> serde_json::Result<T> {
+    use serde::Deserializer;
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+    use std::marker::PhantomData;
+
+    struct Object<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a remote message object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    let mut json = serde_json::Deserializer::from_slice(bytes);
+    let message = json.deserialize_map(Object(PhantomData))?;
+    json.end()?;
+    Ok(message)
+}
+
 pub mod routes {
     pub const EXCHANGE: &str = "/api/v1/auth/exchange";
     pub const RENEW: &str = "/api/v1/auth/renew";

@@ -128,3 +128,30 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn remote_messages_are_single_objects() {
+    assert!(decode::<Negotiate>(br#"[["v1"],["lever:read"]]"#).is_err());
+    assert!(decode::<auth::RevokeRequest>(br#"["device-1"]"#).is_err());
+    assert!(decode::<Resume>(b"[null]").is_err());
+    assert!(decode::<Resume>(br#"{"after":null} {}"#).is_err());
+    assert!(decode::<Resume>(br#"{"after":null,"after":null}"#).is_err());
+    assert_eq!(decode::<Resume>(br#"{"after":null}"#).unwrap().after, None);
+}
+
+#[test]
+fn a_read_includes_deltas_through_its_cursor_only() {
+    let read = |sequence: &str| {
+        let wire = json!({"type":"turns","turns":[],"more":false,
+            "cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":sequence}});
+        let lever::Reply::Turns { cursor, .. } = decode(&serde_json::to_vec(&wire).unwrap()).unwrap() else {
+            panic!()
+        };
+        cursor
+    };
+    let delta = read("8");
+    assert_eq!(delta.is_after(&read("7")), Some(true));
+    assert_eq!(delta.is_after(&read("8")), Some(false));
+    assert_eq!(delta.is_after(&read("9")), Some(false));
+    assert_eq!(delta.is_after(&Cursor::start().unwrap()), None);
+}
