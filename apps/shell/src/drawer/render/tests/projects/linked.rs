@@ -329,6 +329,11 @@ fn the_machine_control_leaves_the_folder_order_alone_and_waits_for_pastes_before
     assert!(has(win, Role::Dialog, "New thread on Writer"));
     win.simulate_input("See");
     let field = view.read_with(win, |v, _| v.linked_input().clone());
+    win.update(|w, cx| field.update(cx, |f, cx| f.replace_and_mark_text_in_range(None, "かん", None, w, cx)));
+    win.simulate_keystrokes("ctrl-enter escape");
+    assert!(has(win, Role::Dialog, "New thread on Writer"));
+    assert!(field.read_with(win, |f, _| f.is_composing()));
+    win.update(|w, cx| field.update(cx, |f, cx| f.replace_text_in_range(None, "", w, cx)));
     field.update(win, |field, cx| {
         let delay = cx.background_executor().timer(Duration::from_secs(2));
         let read = cx.background_executor().spawn(async move {

@@ -1531,10 +1531,6 @@ impl Render for AgentSurface {
                             .update(cx, crate::composer::Composer::close_context_menu);
                         return;
                     }
-                    if this.linked_input().focus_handle(cx).is_focused(w) && this.linked_input().read(cx).is_composing()
-                    {
-                        return;
-                    }
                     this.project_back(w, cx);
                     return;
                 }
