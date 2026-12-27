@@ -69,7 +69,11 @@ impl Repository {
             return Ok(None);
         }
         let (author, message) = filtered_details(&commit)?;
-        let bytes = repo.commit_create_buffer(&author, &author, &message, &self.tree_at(tree, root)?, &[])?;
+        let _tree = self.objects.pin(tree)?;
+        if self.kind(tree)? != ObjectType::Tree {
+            return Err(invalid());
+        }
+        let bytes = repo.commit_create_buffer(&author, &author, &message, &repo.find_tree(tree)?, &[])?;
         Ok((Oid::hash_object(ObjectType::Commit, &bytes)? == id).then_some(original))
     }
 }
