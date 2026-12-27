@@ -13,12 +13,13 @@ pub(in crate::project::recovery) struct Target {
     parents: BTreeMap<String, Folder>,
     file: Option<progress::Identity>,
     create: BTreeMap<String, (u32, u32)>,
+    empty_parent: Option<String>,
     recreated: bool,
     pub(in crate::project::recovery) changed_group: bool,
 }
 
 impl Target {
-    fn observe(places: &Places<'_>, path: &str) -> Option<(Self, Option<Place>)> {
+    fn observe(places: &Places<'_>, path: &str) -> Option<Self> {
         let mut target = Self::default();
         let place = places
             .walk(path, None, |name, dir| {
@@ -29,26 +30,42 @@ impl Target {
         if let Some(place) = &place {
             target.file = progress::at(place, &place.name).ok()?;
         }
-        Some((target, place))
+        Some(target)
     }
 
     fn restore_parents(
         &mut self,
+        places: &Places<'_>,
         path: &str,
-        place: Option<&Place>,
-        inherited: Option<u32>,
         saved: &BTreeMap<String, Saved>,
         recovered: &BTreeMap<String, String>,
     ) -> bool {
+        let Some(parent_place) = places.nearest(path) else {
+            return false;
+        };
+        let inherited = parent_place.inherited_group();
         let path = Path::new(path);
         for parent in path.ancestors().skip(1).take_while(|p| !p.as_os_str().is_empty()) {
             let Some(name) = parent.to_str() else { return false };
             let Some(original) = saved.get(name) else {
-                if !saved.is_empty() || self.parents.contains_key(name) {
+                if !saved.is_empty() {
                     return false;
                 }
                 let Some(group) = inherited else { return false };
-                self.create.insert(name.into(), (0o700, group));
+                if let Some(now) = self.parents.get(name) {
+                    if !now.ordinary || now.group != group {
+                        return false;
+                    }
+                    if recovered.get(name) == Some(&now.identity) {
+                        continue;
+                    }
+                    if self.create.is_empty() {
+                        return false;
+                    }
+                    self.empty_parent.get_or_insert_with(|| name.into());
+                } else {
+                    self.create.insert(name.into(), (0o700, group));
+                }
                 continue;
             };
             if let Some(now) = self.parents.get(name) {
@@ -58,13 +75,13 @@ impl Target {
                 if !now.ordinary || now.group != original.group {
                     return false;
                 }
-                if recovered.get(name) == Some(&now.identity) {
+                if recovered.get(name) == Some(&now.identity) || original.recreated.as_ref() == Some(&now.identity) {
                     continue;
                 }
-                if path.parent() != Some(parent) || !place.is_some_and(empty) {
+                if path.parent() != Some(parent) {
                     return false;
                 }
-                self.recreated = true;
+                self.empty_parent = Some(name.into());
             } else {
                 let Some(mode) = original.mode else { return false };
                 if inherited != Some(original.group) {
@@ -73,7 +90,7 @@ impl Target {
                 self.create.insert(name.into(), (mode, original.group));
             }
         }
-        true
+        self.empty_parent.is_none() || empty(&parent_place)
     }
 
     pub(in crate::project::recovery) fn review(
@@ -83,7 +100,7 @@ impl Target {
         change: &Change,
     ) -> rusqlite::Result<Option<Self>> {
         let path = &change.path;
-        let Some((mut target, place)) = Self::observe(places, path) else {
+        let Some(mut target) = Self::observe(places, path) else {
             return Ok(None);
         };
         let step = Progress::load(book, point, path)?;
@@ -106,12 +123,12 @@ impl Target {
             if !finished || target.file.is_some() {
                 return Ok(None);
             }
+            target.recreated = true;
             if change.before.is_some()
                 && (change.after.is_some()
                     || !target.restore_parents(
+                        places,
                         path,
-                        place.as_ref(),
-                        places.inherited_group(path),
                         &saved_folders(book, point, path)?,
                         &recovered_folders(book, point)?,
                     ))
@@ -139,6 +156,10 @@ impl Target {
         self.create.iter().map(|(path, (mode, _))| (path.clone(), *mode))
     }
 
+    pub(super) fn guarded(&self) -> impl Iterator<Item = &Path> {
+        self.empty_parent.iter().chain(self.create.keys()).map(Path::new)
+    }
+
     fn accepts(&self, name: &str, folder: &Folder, made: &[Made]) -> bool {
         if let Some(saved) = self.parents.get(name) {
             return folder == saved;
@@ -159,7 +180,7 @@ impl Target {
         path: &str,
         staged: Option<&[Made]>,
     ) -> bool {
-        let Some((now, place)) = Self::observe(places, path) else {
+        let Some(now) = Self::observe(places, path) else {
             return false;
         };
         if self.changed_group
@@ -172,7 +193,8 @@ impl Target {
             return false;
         }
         let Some(made) = staged else {
-            return now.parents.len() == self.parents.len() && (!self.recreated || place.as_ref().is_some_and(empty));
+            return now.parents.len() == self.parents.len()
+                && (self.empty_parent.is_none() || places.nearest(path).as_ref().is_some_and(empty));
         };
         self.create.keys().all(|name| now.parents.contains_key(name))
             && now

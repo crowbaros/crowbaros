@@ -262,11 +262,30 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   even after Editor replaces the file on save. If the file changes again
   after the preview, reopen the point. Overlapping edits block recovery.
 
+  An edit also needs its original folder. Switching Git branches can
+  remove and recreate it. If it moved, set any replacement aside safely,
+  put the original back and reopen the point. If the original is gone,
+  save your work and use the selected edits, the copy or Git history to
+  reverse just those edits by hand.
+
   If the selection added a file, recovery leaves a replacement alone
   even when its contents match. An addition you already removed needs
   no deletion. For a selected deletion, Lever can recreate missing
   folders with their saved permissions or use a compatible empty parent
-  you recreated, keeping its permissions.
+  you recreated, keeping its permissions. Unrelated entries that appear
+  before a write stop recovery. An older point without folder modes can
+  recreate missing folders privately under the project root or a
+  compatible empty subfolder you own.
+
+  Two points that deleted files from the same folder can share a folder
+  Lever recreated and verified for recovery. A check still needs the
+  original. Reopening a point after an interruption clears only verified
+  empty folders Lever made for canceled writes. If a replacement blocks
+  recovery of a completed deletion, or a stop left an unverified private
+  folder, set that folder aside with all its contents. Reopen the point
+  with the folder absent to restore the file and saved permissions.
+  Compare before bringing your work back, keeping both versions if they
+  differ.
 
   **Left for review** lists paths Lever can’t verify. Use the preview
   for the other files. If a folder moved during a swap, return it and

@@ -417,7 +417,9 @@ impl Job {
                     recovery.files.push(IntegrationFile {
                         path: path.clone(),
                         changes: Vec::new(),
-                        conflict: Some("Lever can’t verify this file or its folder. Return the original file or folder and review again.".into()),
+                        conflict: Some(
+                            "Lever can’t verify the file or folder. Return the original if you can, or use the selected edits to recover by hand.".into(),
+                        ),
                         detail: String::new(),
                         unchanged: false,
                     });

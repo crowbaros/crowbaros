@@ -86,6 +86,25 @@ fn a_restart_after_one_write_restores_access_to_the_shared_and_unwritten_folders
 }
 
 #[test]
+fn moving_a_staged_tree_keeps_its_empty_subfolder_in_the_new_location() {
+    let (kit, point) = missing_ancestors();
+    let docs = kit.root.join("docs");
+    let away = kit.state.join("away");
+    let mut calls = 0;
+    let result = kit.job(recovery(&kit, &point)).run(|| {
+        calls += 1;
+        if calls == 2 {
+            fs::rename(&docs, &away).unwrap();
+        }
+        true
+    });
+    assert!(result.is_err());
+    assert!(!docs.exists());
+    assert_eq!(fs::read_dir(away.join("part")).unwrap().count(), 0);
+    assert_eq!(fs::metadata(away.join("part")).unwrap().mode() & 0o7777, 0o700);
+}
+
+#[test]
 fn cleanup_after_creation_leaves_an_unconfirmed_file_or_an_empty_substitute_alone() {
     for moved in [false, true] {
         let (mut kit, point) = missing_ancestors();
@@ -209,7 +228,7 @@ fn a_replacement_at_a_siblings_staging_name_blocks_the_first_write_too() {
 
 #[test]
 fn an_older_deletion_below_a_surviving_empty_ancestor_recreates_the_missing_folder_privately() {
-    let mut kit = Kit::new(&[("docs/part/page", b"original")], 1);
+    let mut kit = Kit::new(&[("docs/part/page", b"original"), ("docs/part/title", b"heading")], 1);
     let docs = kit.root.join("docs");
     let part = docs.join("part");
     fs::set_permissions(&docs, fs::Permissions::from_mode(0o710)).unwrap();
@@ -226,14 +245,17 @@ fn an_older_deletion_below_a_surviving_empty_ancestor_recreates_the_missing_fold
     fs::write(docs.join("notes"), "mine").unwrap();
     assert!(kit.review(&point).1.digest.is_none());
     fs::rename(docs.join("notes"), kit.state.join("notes")).unwrap();
+    interrupt(&kit, &point, Stop::Written);
+    kit.restart();
+    assert_eq!(kit.review(&point).0.restored, ["docs/part/page"]);
     assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
     assert_eq!(fs::read(part.join("page")).unwrap(), b"original");
+    assert_eq!(fs::read(part.join("title")).unwrap(), b"heading");
     assert_eq!(fs::metadata(&docs).unwrap().mode() & 0o7777, 0o710);
     assert_eq!(fs::metadata(&part).unwrap().mode() & 0o7777, 0o700);
 }
 
-#[test]
-fn two_receipts_can_recover_siblings_only_in_the_same_verified_folder() {
+fn separate_receipts(same_origin: bool) {
     let mut kit = Kit::new(&[("docs/a", b"one"), ("docs/b", b"two")], 1);
     let docs = kit.root.join("docs");
     fs::remove_dir_all(kit.copy(0).join("docs")).unwrap();
@@ -247,12 +269,23 @@ fn two_receipts_can_recover_siblings_only_in_the_same_verified_folder() {
         applied(&kit, kit.apply(vec![selected.id])).point
     };
     let a = apply("docs/a");
+    if !same_origin {
+        let old = kit.state.join("original");
+        fs::rename(&docs, &old).unwrap();
+        fs::create_dir(&docs).unwrap();
+        fs::rename(old.join("b"), docs.join("b")).unwrap();
+    }
     let b = apply("docs/b");
     fs::remove_dir(&docs).unwrap();
     assert_eq!(kit.recover(&a).state, IntegrationState::Recovered);
     kit.restart();
     let (_, preview, current) = kit.review(&b);
     assert!(!current);
+    if !same_origin {
+        assert!(preview.digest.is_none());
+        assert!(!docs.join("b").exists());
+        return;
+    }
     assert!(preview.digest.is_some(), "{preview:?}");
     let away = kit.state.join("away");
     fs::rename(&docs, &away).unwrap();
@@ -265,4 +298,10 @@ fn two_receipts_can_recover_siblings_only_in_the_same_verified_folder() {
     assert_eq!(kit.recover(&b).state, IntegrationState::Recovered);
     assert_eq!(fs::read(docs.join("a")).unwrap(), b"later");
     assert_eq!(fs::read(docs.join("b")).unwrap(), b"two");
+}
+
+#[test]
+fn two_receipts_can_recover_siblings_only_in_the_same_verified_folder() {
+    separate_receipts(true);
+    separate_receipts(false);
 }

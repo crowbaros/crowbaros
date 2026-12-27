@@ -128,7 +128,11 @@ fn settle_one(
             Err(_) => ended = Ended::NotYet,
         }
     }
-    if places.integration && !applying {
+    if let Some(apply) = application.filter(|_| !applying) {
+        if !done.left.is_empty() {
+            record_left(book, &point.id, &done.left, &kept)?;
+        }
+        access::remove_unused(book, &places, &point.id, apply)?;
         access::open_created(book, &places, &point.id, &done)?;
     }
     finish(book, &point.id, &done, &kept, ended, places.integration)?;

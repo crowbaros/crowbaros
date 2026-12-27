@@ -23,9 +23,12 @@ impl Folder {
         })
     }
 
+    fn private(&self) -> bool {
+        self.ordinary && matches!(self.mode, 0o700 | 0o2700)
+    }
+
     pub(super) fn made_here(&self, name: &str, made: &[Made]) -> bool {
-        self.ordinary
-            && matches!(self.mode, 0o700 | 0o2700)
+        self.private()
             && made.iter().any(|entry| {
                 entry.path == name && DirectoryIdentity::of(&entry.folder).is_ok_and(|id| id.0 == self.identity)
             })
@@ -79,11 +82,21 @@ pub(super) struct Saved {
     pub(super) identity: String,
     pub(super) mode: Option<u32>,
     pub(super) group: u32,
+    pub(super) recreated: Option<String>,
+}
+
+impl Saved {
+    fn matches(&self, now: &Folder) -> bool {
+        self.identity == now.identity && self.group == now.group && (self.mode.is_none() || now.private())
+    }
 }
 
 pub(super) fn saved_folders(book: &Book, point: &str, path: &str) -> rusqlite::Result<BTreeMap<String, Saved>> {
     book.conn
-        .prepare_cached("SELECT folder,identity,mode,group_id FROM restore_access WHERE point=?1 AND path=?2")?
+        .prepare_cached(
+            "SELECT a.folder,a.identity,a.mode,a.group_id,r.identity FROM restore_access a
+             LEFT JOIN restore_recreated r USING(point,path,folder) WHERE a.point=?1 AND a.path=?2",
+        )?
         .query_map([point, path], |row| {
             Ok((
                 row.get(0)?,
@@ -91,10 +104,28 @@ pub(super) fn saved_folders(book: &Book, point: &str, path: &str) -> rusqlite::R
                     identity: row.get(1)?,
                     mode: row.get(2)?,
                     group: row.get(3)?,
+                    recreated: row.get(4)?,
                 },
             ))
         })?
         .collect()
+}
+
+fn share_created(book: &Book, id: &str, path: &str, folder: &Path, dir: &File) -> Result<(), Trouble> {
+    book.conn
+        .prepare_cached(
+            "INSERT OR REPLACE INTO restore_recreated(point,path,folder,identity)
+             SELECT a.point,a.path,a.folder,?4 FROM points recovery
+             JOIN restore_access old ON old.point=('apply-'||recovery.parent) AND old.path=?2 AND old.folder=?3
+             JOIN restore_access a ON a.folder=old.folder AND a.identity=old.identity
+                 AND a.group_id=old.group_id AND a.mode=old.mode
+             JOIN points other ON other.id=a.point AND other.id=('apply-'||other.parent)
+                 AND other.project=recovery.project AND other.scope=recovery.scope AND other.parent<>recovery.parent
+             JOIN files f ON f.point=a.point AND f.path=a.path AND f.after AND f.digest IS NULL AND f.temporary IS NULL
+             WHERE recovery.id=?1",
+        )?
+        .execute(params![id, path, folder.to_str(), DirectoryIdentity::of(dir)?.0])?;
+    Ok(())
 }
 
 pub(super) fn recovered_folders(book: &Book, apply: &str) -> rusqlite::Result<BTreeMap<String, String>> {
@@ -112,6 +143,51 @@ pub(super) fn recovered_folders(book: &Book, apply: &str) -> rusqlite::Result<BT
         .collect()
 }
 
+pub(super) fn remove_unused(book: &Book, places: &Places<'_>, id: &str, apply: &str) -> Result<(), Trouble> {
+    let mut cancelled = book.conn.prepare_cached(
+        "SELECT DISTINCT a.path FROM restore_access a
+         JOIN restore_steps s USING(point,path)
+         JOIN files deletion ON deletion.point=?2 AND deletion.path=a.path AND deletion.after
+         WHERE a.point=?1 AND a.mode IS NOT NULL AND NOT s.written AND deletion.digest IS NULL
+           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.point=a.point AND f.path=a.path)",
+    )?;
+    let remaining = book.changes(id)?;
+    let mut unused = BTreeMap::new();
+    for path in cancelled.query_map([id, apply], |row| row.get::<_, String>(0))? {
+        let path = path?;
+        let saved = saved_folders(book, id, &path)?;
+        let mut parent = None;
+        let mut same = true;
+        let _ = places.walk(&path, None, |name, dir| {
+            if !name.is_empty() {
+                let now = Folder::read(dir)?;
+                let recorded = saved.get(name);
+                same &= recorded.is_some_and(|entry| entry.matches(&now));
+                if same
+                    && recorded.is_some_and(|entry| entry.mode.is_some())
+                    && !remaining.iter().any(|file| Path::new(&file.path).starts_with(name))
+                    && let Some(parent) = parent.take()
+                    && let Some(part) = Path::new(name).file_name()
+                {
+                    unused.insert(
+                        name.to_owned(),
+                        Made {
+                            parent,
+                            folder: dir.try_clone()?,
+                            name: part.to_owned(),
+                            path: name.into(),
+                        },
+                    );
+                }
+            }
+            parent = Some(dir.try_clone()?);
+            Ok(())
+        });
+    }
+    remove_empty(places, &unused.into_values().collect::<Vec<_>>());
+    Ok(())
+}
+
 fn verified(
     places: &Places<'_>,
     change: &Change,
@@ -124,9 +200,8 @@ fn verified(
         .walk(&change.path, None, |name, dir| {
             if let Some(original) = saved.get(name) {
                 let now = Folder::read(dir)?;
-                same &= now.identity == original.identity && now.group == original.group;
+                same &= original.matches(&now);
                 if let Some(mode) = original.mode {
-                    same &= now.ordinary && matches!(now.mode, 0o700 | 0o2700);
                     folders.push((PathBuf::from(name), dir.try_clone()?, mode));
                 }
             }
@@ -160,6 +235,52 @@ fn only_restored(dir: &File, path: &Path, entries: &BTreeSet<PathBuf>) -> bool {
     present
 }
 
+pub(super) fn only_staged(
+    guarded: &BTreeSet<&Path>,
+    restore: &Restore<'_>,
+    staged: &[Place],
+    restored: &[String],
+    made: &[Made],
+) -> bool {
+    if guarded.is_empty() {
+        return true;
+    }
+    let mut entries = BTreeSet::new();
+    let mut folders = BTreeMap::new();
+    for folder in made {
+        let path = Path::new(&folder.path);
+        if let Some(parent) = path.parent().filter(|dir| guarded.contains(*dir)) {
+            if !folder.in_place() {
+                return false;
+            }
+            folders.insert(parent, &folder.parent);
+            entries.insert(path.to_owned());
+        }
+    }
+    for (index, (place, file)) in staged.iter().zip(&restore.wanted).enumerate() {
+        let Some(parent) = Path::new(&file.path).parent().filter(|dir| guarded.contains(*dir)) else {
+            continue;
+        };
+        let name = if restored.contains(&file.path) {
+            place.name.clone()
+        } else {
+            restore.temporary(index).into()
+        };
+        if place.progress.created.is_none()
+            || !matches!(progress::at(place, &name), Ok(id) if id == place.progress.created)
+            || !place.read(&name).matches_file(file.then.as_ref())
+        {
+            return false;
+        }
+        folders.insert(parent, &place.folder);
+        entries.insert(parent.join(name));
+    }
+    folders.len() == guarded.len()
+        && folders
+            .into_iter()
+            .all(|(path, dir)| only_restored(dir, path, &entries))
+}
+
 pub(super) fn open_created(book: &Book, places: &Places<'_>, id: &str, done: &Done) -> Result<(), Trouble> {
     let mut collected = BTreeMap::new();
     let mut entries = BTreeSet::new();
@@ -172,16 +293,17 @@ pub(super) fn open_created(book: &Book, places: &Places<'_>, id: &str, done: &Do
             && let Some(step) = Progress::load(book, id, &change.path)?
             && let Some(folders) = verified(places, &change, &step, &saved)
         {
-            entries.insert(PathBuf::from(change.path));
+            entries.insert(PathBuf::from(&change.path));
             for (path, folder, mode) in folders {
-                collected.insert(path, (folder, mode));
+                collected.insert(path, (folder, mode, change.path.clone()));
             }
         }
     }
-    for (path, (dir, mode)) in collected.into_iter().rev() {
+    for (path, (dir, mode, file)) in collected.into_iter().rev() {
         if only_restored(&dir, &path, &entries) {
             fchmod(&dir, Mode::from_raw_mode(mode))?;
             dir.sync_all()?;
+            share_created(book, id, &file, &path, &dir)?;
             entries.insert(path);
         }
     }

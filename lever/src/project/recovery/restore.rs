@@ -276,21 +276,23 @@ impl<'a> Places<'a> {
         self
     }
 
-    fn ready(&self, restored: &[String], made: &[Made]) -> bool {
+    fn ready(&self, restore: &Restore<'_>, staged: &[Place], restored: &[String], made: &[Made]) -> bool {
         self.reviewed.as_ref().is_none_or(|targets| {
+            let guarded = targets.values().flat_map(Target::guarded).collect();
             targets
                 .iter()
                 .all(|(path, target)| restored.contains(path) || target.matches(self, path, Some(made)))
+                && access::only_staged(&guarded, restore, staged, restored, made)
         })
     }
 
     /// Whether the path still leads to the folder found for it before.
-    fn still_holds(&self, place: &Place, path: &str) -> bool {
+    fn still_holds(&self, folder: &File, path: &str) -> bool {
         let same = || {
             let (_, source, _) = self.root(&self.base.join(path))?;
             verified(source).ok()?;
             let now = self.place(path, None).ok()??.folder.metadata().ok()?;
-            let then = place.folder.metadata().ok()?;
+            let then = folder.metadata().ok()?;
             Some((now.dev(), now.ino()) == (then.dev(), then.ino()))
         };
         same().unwrap_or(false)
@@ -471,13 +473,17 @@ impl<'a> Places<'a> {
         true
     }
 
-    pub(super) fn inherited_group(&self, path: &str) -> Option<u32> {
+    fn nearest(&self, path: &str) -> Option<Place> {
         for name in Path::new(path).ancestors() {
             if let Some(place) = self.place(name.to_str()?, None).ok()? {
-                return place.inherited_group();
+                return Some(place);
             }
         }
         None
+    }
+
+    pub(super) fn inherited_group(&self, path: &str) -> Option<u32> {
+        self.nearest(path)?.inherited_group()
     }
 
     pub(super) fn keeps_group(&self, file: &Wanted) -> bool {
@@ -531,6 +537,15 @@ pub(super) struct Made {
     parent: File,
     name: OsString,
     path: String,
+}
+
+impl Made {
+    fn in_place(&self) -> bool {
+        matches!(
+            (self.folder.metadata(), statat(&self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW)),
+            (Ok(meta), Ok(stat)) if (meta.dev(), meta.ino()) == (stat.st_dev, stat.st_ino)
+        )
+    }
 }
 
 #[derive(Default)]
@@ -646,7 +661,7 @@ impl Restore<'_> {
                 && (!reviewed
                     .get(&file.path)
                     .is_some_and(|target| target.matches(places, &file.path, Some(made)))
-                    || !places.still_holds(&place, &file.path)
+                    || !places.still_holds(&place.folder, &file.path)
                     || !place.read(&place.name).matches_file(file.now.as_ref()))
             {
                 return Err(lost("The file or its folder changed. Review the saved result again.").into());
@@ -698,7 +713,7 @@ impl Restore<'_> {
         if !place.read(&temporary).matches(then) || progress::at(place, &temporary)? != place.progress.created {
             return Ok(Swapped::Beside);
         }
-        if !places.still_holds(place, &file.path)
+        if !places.still_holds(&place.folder, &file.path)
             || !places.look(&file.path).matches_file(file.now.as_ref())
             || progress::at(place, &place.name)? != place.progress.original
             || places.integration && !places.keeps_layout(file, &self.wanted)
@@ -709,7 +724,7 @@ impl Restore<'_> {
         if let Some(now) = &file.now {
             let replaced = place.read(&temporary);
             if !replaced.matches_file(Some(now))
-                || !places.still_holds(place, &file.path)
+                || !places.still_holds(&place.folder, &file.path)
                 || progress::at(place, &temporary)? != place.progress.original
             {
                 return Ok(put_back(place, &temporary, then));
@@ -763,7 +778,7 @@ impl Restore<'_> {
                     );
                 }
             }
-            remove_empty(&made);
+            remove_empty(places, &made);
             if clean {
                 let _ = book.conn.execute("DELETE FROM points WHERE id=?1", [&self.id]);
             } else {
@@ -777,7 +792,7 @@ impl Restore<'_> {
         for (index, place) in staged.iter().enumerate() {
             let path = self.wanted[index].path.clone();
             let swapped = if current(&path, done.left.is_empty() && beside_kept.is_empty())
-                && places.ready(&done.restored, &made)
+                && places.ready(self, &staged, &done.restored, &made)
             {
                 self.swap(book, places, index, place)
             } else {
@@ -791,13 +806,9 @@ impl Restore<'_> {
             done.record(swapped, path, &self.temporary(index), &mut beside_kept);
         }
         if !made.is_empty() && !done.left.is_empty() {
-            let uncertain = |_| lost(UNCONFIRMED);
-            let tx = book.conn.transaction().map_err(uncertain)?;
-            save_left(&tx, &self.id, &done.left, &beside_kept)
-                .and_then(|()| tx.commit())
-                .map_err(uncertain)?;
+            record_left(book, &self.id, &done.left, &beside_kept).map_err(|_| lost(UNCONFIRMED))?;
         }
-        remove_empty(&made);
+        remove_empty(places, &made);
         if !places.integration {
             self.open_up(&made);
         } else if !self.folders.is_empty() {
@@ -812,14 +823,13 @@ impl Restore<'_> {
     }
 }
 
-fn remove_empty(made: &[Made]) {
+fn remove_empty(places: &Places<'_>, made: &[Made]) {
     for folder in made.iter().rev() {
-        if let (Ok(meta), Ok(stat)) = (
-            folder.folder.metadata(),
-            statat(&folder.parent, &folder.name, AtFlags::SYMLINK_NOFOLLOW),
-        ) && (meta.dev(), meta.ino()) == (stat.st_dev, stat.st_ino)
+        if places.still_holds(&folder.parent, &folder.path)
+            && folder.in_place()
+            && unlinkat(&folder.parent, &folder.name, AtFlags::REMOVEDIR).is_ok()
         {
-            let _ = unlinkat(&folder.parent, &folder.name, AtFlags::REMOVEDIR);
+            let _ = folder.parent.sync_all();
         }
     }
 }
@@ -844,6 +854,12 @@ fn save_left(tx: &rusqlite::Transaction<'_>, id: &str, left: &[String], beside: 
         tx.execute("DELETE FROM restore_groups WHERE point=?1 AND path=?2", [id, path])?;
     }
     Ok(())
+}
+
+fn record_left(book: &mut Book, id: &str, left: &[String], beside: &[String]) -> rusqlite::Result<()> {
+    let tx = book.conn.transaction()?;
+    save_left(&tx, id, left, beside)?;
+    tx.commit()
 }
 
 fn finish(

@@ -7404,6 +7404,13 @@ it. Overlapping edits need review. A replacement after the preview,
 even one with identical contents, needs a fresh preview. Lever also
 rechecks the contents, permissions, group and folders before writing.
 
+An edit needs the original folder that held the file. Switching Git
+branches can remove and recreate that folder even if the file looks
+identical. If the original moved, set any replacement aside safely,
+return the original and reopen the result. If the original folder is
+gone, save your current work. Compare the selected edits with the copy
+or Git history and reverse just those edits by hand.
+
 Recovery can remove a file the selection **added** only if Lever can
 verify the same file and its access. A replacement with identical bytes
 stays in place. Older results without the added file’s identity leave it
@@ -7414,9 +7421,21 @@ For a file the selection **deleted**, Lever can recreate missing folders
 with their saved permissions when it can keep the original access.
 Folders start private. Lever restores their permissions only after
 verifying the files it put back. An older result without folder modes
-can recreate missing folders privately. If you recreated the empty
-parent yourself, Lever checks it and keeps its permissions. Recovery
-never replaces a file that appeared at the deleted path.
+can recreate missing folders privately under the project root or an
+empty subfolder you own with a compatible group. If you recreated the
+empty parent yourself, Lever keeps its permissions. It checks before
+each write for unrelated entries, including ones that arrived during
+staging. Recovery never replaces a file that appeared at the deleted
+path.
+
+When two results deleted files from the same folder, Lever can recognize
+the folder it recreated for the first recovery. A check still needs the
+original folder. A replacement can block recovery of a completed
+deletion. An interruption can also leave a private folder before Lever
+records that it made it. In either case, set that folder aside with all
+its contents. Reopen the result with the folder absent to recover the
+deletion and the saved permissions. Compare the files before bringing
+the other work back, keeping both versions wherever they differ.
 
 **After interruption.** Before the first swap Lever records the state
 about to change in `recovery.db`. It stages every file, then rechecks the
@@ -7425,7 +7444,9 @@ can leave some changes in place. Open **Saved results** before retrying.
 Review the files and the recovery preview. **No files changed** means
 there is nothing to put back. A conflict in the preview blocks that
 recovery. Stopping before the first file goes back keeps the earlier
-result and check. Resuming skips files Lever already put back.
+result and check. When you reopen the result, Lever removes an empty
+folder only if its records confirm it made that folder for a canceled
+write. Resuming skips files Lever already put back.
 
 If Lever can’t verify a file or folder, **Left for review** names the
 affected paths when you open the result. Lever keeps the recovery point
