@@ -2387,6 +2387,16 @@ class LeverChecks(unittest.TestCase):
         '"harnesses":[{"id":"opencode","name":"OpenCode","kind":"opencode"}],"free_hosted_models":false}'
     )
 
+    def test_remote_access_needs_both_the_disabled_status_and_a_refused_thread(self):
+        command, ok = next((command, ok) for name, command, ok, *_ in boot_checks.CHECKS
+                           if name.startswith("remote access starts off"))
+        self.assertIn(f"{boot_checks.LEVER_CGROUP}/threads/", command)
+        self.assertEqual(command.count("crowbar remote status --json"), 2)
+        self.assertTrue(ok("off\nthread 5\n"))
+        self.assertFalse(ok("thread 5\n"))
+        for code in (0, 1, 2, 3, 4, 6):
+            self.assertFalse(ok(f"off\nthread {code}\n"))
+
     def test_lever_is_built_and_wired_into_base(self):
         self.assertEqual(image.PROGRAMS['crowbar-lever'], 'lever')
         self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever/client')

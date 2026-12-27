@@ -2412,6 +2412,17 @@ CHECKS = [
      f"{LEVER_CGROUP}/cgroup.subtree_control {LEVER_CGROUP}/cgroup.threads "
      f"{LEVER_CGROUP}/lever {LEVER_CGROUP}/lever/cgroup.procs {LEVER_CGROUP}/threads",
      lambda out: lever_cgroup_ready(out)),
+    ("remote access starts off and refuses a Lever thread under the same account",
+     PERSON_IN_GUEST
+     + 'chpst -u "$u" env HOME="$h" /usr/local/bin/crowbar remote status --json | '
+     "python3 -c 'import json,sys; d=json.load(sys.stdin); "
+     'print("off" if d["enabled"] is False and d["origin"] is None and d["sessions"] == 0 else "unexpected")\'; '
+     f"cg={LEVER_CGROUP}/threads/t-remotecheck0; "
+     'chpst -u "$u" mkdir "$cg" || exit 1; '
+     'sh -c \'echo $$ > "$1/cgroup.procs" && exec chpst -u "$2" env HOME="$3" '
+     '/usr/local/bin/crowbar remote status --json\' _ "$cg" "$u" "$h" >/dev/null 2>&1; '
+     'echo "thread $?"; rmdir "$cg"',
+     lambda out: out.splitlines() == ["off", "thread 5"]),
     ("the agent's memory stays below the desktop's",
      f"echo \"high $(cat {LEVER_CGROUP}/memory.high)\"; "
      f"echo \"max $(cat {LEVER_CGROUP}/memory.max)\"; "
