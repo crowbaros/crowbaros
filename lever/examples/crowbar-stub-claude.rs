@@ -154,6 +154,8 @@ enum Step {
         begins_ms: u64,
         #[serde(default)]
         before_submit: Option<PathBuf>,
+        #[serde(default)]
+        notification_only: bool,
     },
     #[serde(rename = "command")]
     Command {
@@ -527,6 +529,7 @@ struct BackgroundWork {
     until: Option<PathBuf>,
     begins_ms: u64,
     before_submit: Option<PathBuf>,
+    notification_only: bool,
 }
 
 struct Foreground {
@@ -1315,6 +1318,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 until,
                 begins_ms,
                 before_submit,
+                notification_only,
             } => {
                 if let Some(id) = tool_use_id {
                     let session = lock.lock().unwrap().session_id.clone();
@@ -1342,6 +1346,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     until: until.clone(),
                     begins_ms: *begins_ms,
                     before_submit: before_submit.clone(),
+                    notification_only: *notification_only,
                 });
                 emit(out, &guard.background_tasks());
                 let mut started = json!({"type":"system","subtype":"task_started","session_id":guard.session_id,
@@ -1657,6 +1662,11 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
             "task_id":id,"run_id":run,"tool_use_id":work.tool_use_id,"output_file":file,"status":"completed"}),
         );
         emit(ctx.out, &guard.background_tasks());
+        if work.notification_only {
+            guard.turn_running = false;
+            cv.notify_all();
+            continue;
+        }
         guard.prompts += 1;
         drop(guard);
         thread::sleep(Duration::from_millis(work.begins_ms));

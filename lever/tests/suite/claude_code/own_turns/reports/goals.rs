@@ -18,7 +18,11 @@ impl Conversation {
         Self::with_launch(dir, next, command("draft", report))
     }
 
-    fn with_launch(dir: &Path, next: Value, mut launch: Value) -> Self {
+    fn with_launch(dir: &Path, next: Value, launch: Value) -> Self {
+        Self::configured(dir, next, launch, &[])
+    }
+
+    fn configured(dir: &Path, next: Value, mut launch: Value, args: &[String]) -> Self {
         launch["until"] = json!(dir.join("ready"));
         let script = json!({"version":"2.1.358","rules":[
             {"contains":"Read the index","steps":[launch,
@@ -28,7 +32,7 @@ impl Conversation {
             {"contains":"Compare endings","steps":next},
             {"contains":"","steps":[{"step":"text","text":"Ready."}]}
         ]});
-        let (lever, mut peer) = configured_parent(dir, script);
+        let (lever, mut peer) = configured_parent_with_args(dir, script, args);
         let mut person = handshake(&lever.person);
         let folder = dir.join("work");
         std::fs::create_dir(&folder).unwrap();

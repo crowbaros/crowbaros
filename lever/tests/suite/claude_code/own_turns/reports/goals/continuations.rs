@@ -142,3 +142,26 @@ fn goal_continuation_stop_reaches_only_the_new_command_before_its_tool_result() 
     assert_eq!(page["goals"][1]["scope"]["background"], 1, "{page}");
     assert_eq!(book.page()["goals"][0]["scope"]["background"], 1);
 }
+
+#[test]
+fn goal_arrival_a_completion_without_a_report_releases_the_waiting_message() {
+    let dir = TempDir::new();
+    let mut draft = command("draft", json!([]));
+    draft["notification_only"] = json!(true);
+    let mut book = Conversation::configured(
+        &dir.0,
+        json!([{"step":"text","text":"Compared."}]),
+        draft,
+        &["--wake-quiet-ms".into(), "500".into()],
+    );
+    announced(&mut book, &dir.0, "ready");
+    let saved = book.submit(1, "Compare endings");
+    assert!(matches!(saved["reply"].as_str(), Some("queued" | "sent")), "{saved}");
+    book.peer
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let events = turn_events(&mut book.peer, &book.thread, 3);
+    assert_eq!(text_of(&events), "Compared.");
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert!(book.page()["goals"][1].get("scope").is_none());
+}
