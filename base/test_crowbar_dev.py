@@ -1119,6 +1119,7 @@ class SetupHelpers(unittest.TestCase):
                 calls.append(args)
                 for tool in ("cargo-clippy", "clippy-driver", "rustfmt", "cargo-fmt"):
                     (tc / "bin" / tool).write_bytes(b"installed")
+                    (tc / "bin" / tool).chmod(0o755)
 
             installed = crowbar_dev.ensure_rust_dev_components(
                 tc, archive_fn=lambda: archive, runner=fake_run
@@ -1134,8 +1135,14 @@ class SetupHelpers(unittest.TestCase):
             self.assertFalse(second)
             self.assertEqual(len(calls), 1)
 
-            for tool in ("cargo-fmt", "clippy-driver"):
-                (tc / "bin" / tool).unlink()
+            for tool in crowbar_dev.RUST_DEV_TOOLS:
+                binary = tc / "bin" / tool
+                binary.chmod(0o644)
+                self.assertTrue(crowbar_dev.ensure_rust_dev_components(
+                    tc, archive_fn=lambda: archive, runner=fake_run
+                ))
+                self.assertTrue(os.access(binary, os.X_OK))
+                binary.unlink()
                 self.assertTrue(crowbar_dev.ensure_rust_dev_components(
                     tc, archive_fn=lambda: archive, runner=fake_run
                 ))

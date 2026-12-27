@@ -1,9 +1,12 @@
 #!/bin/sh
 set -eu
-tools=$HOME/.local/share/crowbaros
+launcher=$(/usr/bin/readlink -f "$0")
+tools=${launcher%/*}
 tool=${0##*/}
 if [ "$tool" = cargo ]; then
-    export PATH="$tools/rust/bin:$HOME/.local/bin:$PATH:${CARGO_HOME:-$HOME/.cargo}/bin"
+    bin=${0%/*}
+    home=${HOME:-${bin%/.local/bin}}
+    export PATH="$tools/rust/bin:$bin:$PATH:${CARGO_HOME:-$home/.cargo}/bin"
     exec "$tools/rust/bin/cargo" "$@"
 fi
 export KANI_HOME="$tools/kani"

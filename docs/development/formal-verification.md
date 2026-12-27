@@ -22,8 +22,10 @@ and bounds.
 
 CrowbarOS pins Kani in [`.github/workflows/verify.py`](../../.github/workflows/verify.py)
 and [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) (`kani-verifier`
-`0.68.0`, toolchain `nightly-2026-08-21`). Ordinary `cargo build`, `cargo clippy`,
-and `cargo test` require neither Kani nor its toolchain.
+`0.68.0`, toolchain `nightly-2026-08-21`). When changing either version,
+update its archive hash in [`base/dev_kani.py`](../../base/dev_kani.py) as
+well. Ordinary `cargo build`, `cargo clippy` and `cargo test` require neither
+Kani nor its toolchain.
 
 On x86_64 CrowbarOS, run this from the repository root.
 

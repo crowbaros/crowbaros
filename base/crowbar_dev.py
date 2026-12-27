@@ -1409,7 +1409,8 @@ def write_plan_file(plan):
 def ensure_rust_dev_components(toolchain, archive_fn=None, runner=None):
     """Install clippy and rustfmt from the pinned Rust archive into toolchain."""
     toolchain = Path(toolchain)
-    if all((toolchain / "bin" / tool).is_file() for tool in RUST_DEV_TOOLS):
+    tools = (toolchain / "bin" / tool for tool in RUST_DEV_TOOLS)
+    if all(tool.is_file() and os.access(tool, os.X_OK) for tool in tools):
         return False
     name = CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
     archive = (

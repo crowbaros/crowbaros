@@ -156,6 +156,18 @@ echo 'Kani Rust Verifier {dev_kani.KANI_VERSION} (cargo plugin)'
         self.assertEqual(self.snapshot(), snapshot)
         self.assertEqual(len(self.started), 2)
 
+    def test_the_launcher_finds_the_installation_from_another_home(self):
+        crowbar_dev.main(["setup", "kani"])
+        other = self.home.parent / "harness home"
+        other.mkdir()
+        with patch.dict(os.environ, HOME=str(other)):
+            self.check_ordinary_tools()
+            self.assertIsNone(dev_kani.check_kani_available())
+            del os.environ["HOME"]
+            os.environ["CARGO_HOME"] = str(other / ".cargo")
+            self.check_ordinary_tools()
+            self.assertIsNone(dev_kani.check_kani_available())
+
     def test_setup_preserves_unrelated_commands(self):
         for tool in ("cargo", "cargo-kani", "kani"):
             with self.subTest(tool=tool):
