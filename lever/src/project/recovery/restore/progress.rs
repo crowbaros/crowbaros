@@ -10,6 +10,15 @@ pub(super) enum Identity {
     Earlier([u8; 16]),
 }
 
+impl Identity {
+    pub(super) fn with_group(mut self, group: u32) -> Self {
+        if let Self::Local(bytes) = &mut self {
+            bytes[24..].copy_from_slice(&group.to_le_bytes());
+        }
+        self
+    }
+}
+
 impl FromSql for Identity {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         if value.as_blob()?.len() == 16 {
@@ -46,7 +55,13 @@ pub(super) fn opened(folder: &File, file: &File) -> io::Result<Identity> {
     let (folder, device) = (folder.metadata()?.dev(), meta.dev());
     #[cfg(test)]
     let (folder, device) = super::super::tests::staging::devices(folder, device);
-    identity(folder, device, meta.ino(), meta.created().ok(), meta.gid())
+    identity(
+        folder,
+        device,
+        meta.ino(),
+        meta.created().ok(),
+        crate::project::entries::group_id(&meta),
+    )
 }
 
 pub(super) fn at(place: &Place, name: &OsStr) -> Result<Option<Identity>, Trouble> {

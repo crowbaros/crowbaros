@@ -469,13 +469,21 @@ impl<'a> Places<'a> {
         };
         let step = Progress::load(book, point, &change.path)?;
         let created = step.as_ref().and_then(|step| step.created);
+        let finished = change.temporary.is_none() && step.as_ref().is_some_and(|step| step.written);
         if step
             .as_ref()
             .and_then(|step| step.folder.as_ref())
             .is_some_and(|saved| saved != &target.folder)
-            || target.file.is_some()
-                && (change.before.is_none() || matches!(created, Some(progress::Identity::Local(_))))
-                && created != target.file
+            || target.file.is_some_and(|file| {
+                if change.before.is_none() {
+                    created != Some(file)
+                        && !change
+                            .group
+                            .is_some_and(|group| created == Some(file.with_group(group)))
+                } else {
+                    !finished && matches!(created, Some(progress::Identity::Local(_))) && created != Some(file)
+                }
+            })
         {
             return Ok(None);
         }

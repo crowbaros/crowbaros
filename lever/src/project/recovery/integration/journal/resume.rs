@@ -82,6 +82,7 @@ pub(super) fn remaining(book: &Book, receipt: &mut IntegrationReceipt, places: &
     }
     let apply = original(&receipt.point);
     let uncertain = remaining.read_pending(book, &receipt.point, &apply)?;
+    let pending = !remaining.held.is_empty();
     let completed = restored(book, &receipt.point)?;
     let mut written = Vec::new();
     for change in book.changes(&apply)? {
@@ -116,6 +117,10 @@ pub(super) fn remaining(book: &Book, receipt: &mut IntegrationReceipt, places: &
             left.push(path.clone());
         }
     }
+    if receipt.state == IntegrationState::Applied && !pending && completed.is_empty() {
+        receipt.left = left;
+        return Ok(remaining);
+    }
     let state = if !remaining.held.is_empty() {
         IntegrationState::Interrupted
     } else if written.is_empty() {
@@ -126,7 +131,7 @@ pub(super) fn remaining(book: &Book, receipt: &mut IntegrationReceipt, places: &
         } else {
             IntegrationState::Interrupted
         }
-    } else if receipt.state == IntegrationState::Applied || left.is_empty() && same(receipt, places) {
+    } else if left.is_empty() && same(receipt, places) {
         IntegrationState::Applied
     } else {
         IntegrationState::Interrupted

@@ -151,6 +151,19 @@ fn same(receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
     revision(receipt, places).is_ok_and(|current| current == receipt.destination_revision)
 }
 
+fn verified_result(book: &Book, receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
+    let apply = original(&receipt.point);
+    same(receipt, places)
+        && book.changes(&apply).is_ok_and(|changes| {
+            changes.len() == receipt.written.len()
+                && changes.iter().all(|change| {
+                    change.temporary.is_none()
+                        && receipt.written.contains(&change.path)
+                        && matches!(places.recovery_target(book, &apply, change), Ok(Some(_)))
+                })
+        })
+}
+
 pub(crate) struct ProjectFiles {
     head: String,
     snapshot: history::Snapshot,
@@ -330,7 +343,8 @@ impl Job {
         include_kept(book, &mut receipt)?;
         let places = Places::for_integration(&root, &self.plan.registered)?;
         let mut remaining = resume::remaining(book, &mut receipt, &places)?;
-        let current = receipt.state == IntegrationState::Applied && same(&receipt, &places);
+        let current =
+            receipt.state == IntegrationState::Applied && remaining.held.is_empty() && same(&receipt, &places);
         let (mut files, mut wanted, mut stamps) = (Vec::new(), Vec::new(), Vec::new());
         for change in std::mem::take(&mut remaining.files) {
             let path = change.path;
@@ -520,7 +534,8 @@ impl Check {
         let root = scope(destination);
         let observed = project_files(destination, &self.registered);
         let finished = run.status.finished();
-        let changed = !Places::for_integration(&root, &self.registered).is_ok_and(|places| same(&receipt, &places))
+        let changed = !Places::for_integration(&root, &self.registered)
+            .is_ok_and(|places| verified_result(&book, &receipt, &places))
             || finished
                 && self
                     .readable_at_start
