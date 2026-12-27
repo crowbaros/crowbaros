@@ -13,6 +13,7 @@ fn plan(copies: &[&ProjectCopy]) -> Plan {
     let rows = copies
         .iter()
         .map(|copy| ReviewedCopy {
+            chosen: None,
             copy: (*copy).clone(),
             used_by: None,
             group: None,

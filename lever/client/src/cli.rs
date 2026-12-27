@@ -2,7 +2,7 @@ use crate::commands::{AddHarnessArgs, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{
     Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
     LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
-    RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport,
+    RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport, VersionsRequest,
 };
 use std::collections::BTreeMap;
 
@@ -121,6 +121,11 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                      [--context TEXT] [--file PATH]... [--done-when TEXT]
                      [--stop-when TEXT] BRIEF
                                               give a task to another thread
+       crowbar-agent alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL
+                     [--key KEY] [--copy FROM] [--exclude PATH]... BRIEF BRIEF [BRIEF]
+                                              try two or three versions in separate copies
+       crowbar-agent versions THREAD GROUP [--review DIGEST (--choose TASK ... | --clear)]
+                                              compare versions or save your choice
        ACCESS is parent, files-only, commands or commands-with-scratch
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent switches [--harness ID] M
@@ -225,6 +230,7 @@ pub(crate) enum Command {
     Goals(crate::talk::project::goals::GoalCommand),
     Copies(CheckWorkFolder),
     RemoveCopy(ReviewCopies),
+    Versions(VersionsRequest),
     Integrate(crowbar_protocol::lever::IntegrateCopies),
     FilesBefore(PreviewRecoveryPoint),
     RestoreFiles(RestoreRecoveryPoint),
@@ -720,17 +726,82 @@ fn parse_launch(args: &[String], conversation: bool) -> Result<Command, String> 
     })
 }
 
-fn parse_delegate(args: &[String]) -> Result<Command, String> {
-    let usage = "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID] [--copy FROM] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF.";
-    let [thread, turn, options @ .., brief] = args else {
+fn parse_versions(args: &[String]) -> Result<Command, String> {
+    let usage = "Use versions THREAD GROUP to compare. To save a choice, add --review DIGEST and --choose TASK for each version, or --clear.";
+    let valid =
+        |s: &str| !s.trim().is_empty() && s.len() <= 128 && !s.starts_with('-') && !s.contains(char::is_control);
+    let [thread, group, options @ ..] = args else {
         return Err(usage.into());
     };
+    if !valid(thread) || !valid(group) {
+        return Err(usage.into());
+    }
+    let mut request = VersionsRequest {
+        thread: thread.clone(),
+        group: group.clone(),
+        review: None,
+        selected: None,
+    };
+    if !options.is_empty() {
+        let [flag, review, rest @ ..] = options else {
+            return Err(usage.into());
+        };
+        if flag != "--review" || review.len() != 64 || !review.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(usage.into());
+        }
+        let mut chosen = Vec::new();
+        if !matches!(rest, [clear] if clear == "--clear") {
+            let mut remaining = rest;
+            while let [flag, task, tail @ ..] = remaining {
+                if flag != "--choose" || !valid(task) || chosen.contains(task) {
+                    return Err(usage.into());
+                }
+                chosen.push(task.clone());
+                remaining = tail;
+            }
+            if !remaining.is_empty() || !(1..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES).contains(&chosen.len()) {
+                return Err(usage.into());
+            }
+        }
+        request.review = Some(review.clone());
+        request.selected = Some(chosen);
+    }
+    Ok(Command::Versions(request))
+}
+
+fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String> {
+    let usage = if alternatives {
+        "Use alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--copy FROM] [--exclude PATH]... BRIEF BRIEF [BRIEF]."
+    } else {
+        "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID] [--copy FROM] [--exclude PATH]... [--branch NAME] [--compare-with COMMIT] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
+    };
+    let [thread, turn, rest @ ..] = args else {
+        return Err(usage.into());
+    };
+    let options_end = rest
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .take_while(|pair| pair[0].starts_with("--"))
+        .count()
+        * 2;
+    let (options, briefs) = rest.split_at(options_end);
     let Some(turn) = turn.parse::<u64>().ok().filter(|n| (1..=i64::MAX as u64).contains(n)) else {
         return Err(usage.into());
     };
     let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
     let text = |value: &str, max: usize| !value.trim().is_empty() && value.len() <= max;
-    if !valid(thread) || !text(brief, MAX_ASSIGNMENT_BYTES) || brief.starts_with("--") {
+    let count = if alternatives {
+        2..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES
+    } else {
+        1..=1
+    };
+    if !valid(thread)
+        || !count.contains(&briefs.len())
+        || briefs
+            .iter()
+            .any(|brief| !text(brief, MAX_ASSIGNMENT_BYTES) || brief.starts_with("--"))
+    {
         return Err(usage.into());
     }
     let mut access = None;
@@ -776,7 +847,19 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
         compare_with: values.remove("--compare-with"),
         existing: None,
     };
-    let workspace = place.workspace()?;
+    if alternatives && place.branch.is_some() {
+        return Err("Leave out --branch. Each alternative gets its own branch.".into());
+    }
+    let mut workspace = place.workspace()?;
+    if alternatives {
+        if values.contains_key("--child")
+            || access.is_some_and(DelegateAccess::limited)
+            || matches!(workspace, Some(LaunchWorkspace::Root { .. }))
+        {
+            return Err("Alternatives need fresh threads with writable copies.".into());
+        }
+        workspace.get_or_insert_with(|| LaunchWorkspace::Copy(Box::default()));
+    }
     if values.contains_key("--child")
         && workspace
             .as_ref()
@@ -787,29 +870,48 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
     if matches!(workspace, Some(LaunchWorkspace::Copy(_))) && access.is_some_and(DelegateAccess::limited) {
         return Err("This asks for a copy and for read-only access. Leave out --copy or --access.".into());
     }
+    let mut assignment = Assignment {
+        instance: values.remove("--harness").ok_or(usage)?,
+        model: values.remove("--model").ok_or(usage)?,
+        effort: values.remove("--effort").ok_or(usage)?,
+        purpose: values.remove("--purpose"),
+        brief: String::new(),
+        access,
+        continue_child: values.remove("--child"),
+        context: values.remove("--context"),
+        files,
+        done_when: values.remove("--done-when"),
+        stop_when: values.remove("--stop-when"),
+        after: Vec::new(),
+        workspace,
+    };
+    let purpose = if alternatives { assignment.purpose.take() } else { None };
+    let assignments = briefs
+        .iter()
+        .enumerate()
+        .map(|(i, brief)| {
+            let mut choice = assignment.clone();
+            choice.brief.clone_from(brief);
+            if alternatives {
+                choice.purpose = Some(format!("Version {}", i + 1));
+            }
+            choice
+        })
+        .collect();
     Ok(Command::Delegate(DelegateRequest {
         thread: thread.clone(),
         turn,
         key: values.remove("--key").unwrap_or_default(),
-        purpose: None,
+        purpose,
         messages: false,
         earlier_turns: false,
-        report: TaskReport::Each,
-        assignments: vec![Assignment {
-            instance: values.remove("--harness").ok_or(usage)?,
-            model: values.remove("--model").ok_or(usage)?,
-            effort: values.remove("--effort").ok_or(usage)?,
-            purpose: values.remove("--purpose"),
-            brief: brief.clone(),
-            access,
-            continue_child: values.remove("--child"),
-            context: values.remove("--context"),
-            files,
-            done_when: values.remove("--done-when"),
-            stop_when: values.remove("--stop-when"),
-            after: Vec::new(),
-            workspace,
-        }],
+        alternatives,
+        report: if alternatives {
+            TaskReport::Group
+        } else {
+            TaskReport::Each
+        },
+        assignments,
     }))
 }
 
@@ -1099,8 +1201,11 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 _ => Err(format!("Use {first} THREAD.")),
             };
         }
-        if first == "delegate" {
-            return parse_delegate(&args[1..]);
+        if first == "delegate" || first == "alternatives" {
+            return parse_delegate(&args[1..], first == "alternatives");
+        }
+        if first == "versions" {
+            return parse_versions(&args[1..]);
         }
         if first == "targets" {
             let valid = |s: &str| !s.trim().is_empty() && !s.starts_with('-');
@@ -1808,6 +1913,115 @@ mod tests {
         }
     }
 
+    #[test]
+    fn version_review_requires_separate_branch_names_for_alternatives() {
+        let options = [
+            "parent",
+            "1",
+            "--harness",
+            "work",
+            "--model",
+            "example",
+            "--effort",
+            "high",
+            "--copy",
+            "current",
+            "--branch",
+            "ending",
+        ];
+        assert!(read(&[&["delegate"][..], &options, &["Brief"]].concat()).is_ok());
+        let refused = read(&[&["alternatives"][..], &options, &["Brief", "Long"]].concat()).unwrap_err();
+        assert!(refused.contains("--branch"), "{refused}");
+    }
+
+    #[test]
+    fn alternatives_give_each_brief_a_fresh_copy_of_the_same_start() {
+        let ask = |rest: &[&str]| {
+            let mut args = vec![
+                "alternatives",
+                "parent",
+                "7",
+                "--harness",
+                "work",
+                "--model",
+                "example",
+                "--effort",
+                "high",
+            ];
+            args.extend_from_slice(rest);
+            read(&args)
+        };
+        for (flags, briefs) in [
+            (&[][..], &["Brief", "Long"][..]),
+            (
+                &["--copy", "last-commit", "--purpose", "Endings"][..],
+                &["Long", "Short", "Quiet"][..],
+            ),
+        ] {
+            let Command::Delegate(request) = ask(&[flags, briefs].concat()).unwrap() else {
+                panic!()
+            };
+            assert!(request.alternatives);
+            assert_eq!(request.report, TaskReport::Group);
+            assert_eq!(request.purpose.as_deref(), (!flags.is_empty()).then_some("Endings"));
+            assert_eq!(request.assignments.len(), briefs.len());
+            for (i, assignment) in request.assignments.iter().enumerate() {
+                assert_eq!(assignment.brief, briefs[i]);
+                assert_eq!(assignment.purpose, Some(format!("Version {}", i + 1)));
+                assert!(assignment.continue_child.is_none());
+                assert!(matches!(assignment.workspace, Some(LaunchWorkspace::Copy(_))));
+                assert_eq!(assignment.workspace, request.assignments[0].workspace);
+            }
+        }
+        for bad in [
+            &["Only one"][..],
+            &["One", "Two", "Three", "Four"],
+            &["One", " "],
+            &["--child", "old", "One", "Two"],
+            &["--copy", "none", "One", "Two"],
+            &["--access", "files-only", "One", "Two"],
+            &["One", "Two", "--key"],
+        ] {
+            assert!(ask(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn versions_only_saves_a_reviewed_set_or_an_explicit_clear() {
+        let review = "a".repeat(64);
+        let compare = |rest: &[&str]| {
+            let mut args = vec!["versions", "parent", "group"];
+            args.extend_from_slice(rest);
+            read(&args)
+        };
+        let request = |selected: Option<Vec<String>>| {
+            Command::Versions(VersionsRequest {
+                thread: "parent".into(),
+                group: "group".into(),
+                review: selected.as_ref().map(|_| review.clone()),
+                selected,
+            })
+        };
+        assert_eq!(compare(&[]), Ok(request(None)));
+        assert_eq!(compare(&["--review", &review, "--clear"]), Ok(request(Some(vec![]))));
+        assert_eq!(
+            compare(&["--review", &review, "--choose", "b", "--choose", "a"]),
+            Ok(request(Some(vec!["b".into(), "a".into()])))
+        );
+        for bad in [
+            &["--choose", "a"][..],
+            &["--clear"],
+            &["--review", "bad", "--clear"],
+            &["--review", &review],
+            &["--review", &review, "--choose", "a", "--choose", "a"],
+            &["--review", &review, "--choose", "a", "--clear"],
+            &["--review", &review, "--clear", "--choose", "b"],
+            &["--review", &review, "--apply", "a"],
+        ] {
+            assert!(compare(bad).is_err(), "{bad:?}");
+        }
+    }
+
     fn delegate(flags: &[&str]) -> Result<DelegateRequest, String> {
         let mut args = vec!["delegate", "parent", "7", "--harness", "work", "--model", "example"];
         args.extend_from_slice(&["--effort", "high"]);
@@ -1828,6 +2042,7 @@ mod tests {
             purpose: None,
             messages: false,
             earlier_turns: false,
+            alternatives: false,
             report: TaskReport::Each,
             assignments: vec![Assignment {
                 instance: "work".into(),

@@ -3,6 +3,80 @@ use super::*;
 mod copies;
 mod recovery;
 
+#[test]
+fn alternatives_leave_every_brief_unsent_until_the_project_has_room_for_the_whole_group() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let parent = working.parent.clone();
+    let other = working.pair.target.clone();
+    std::fs::write(working.pair.project.join("text"), "first").unwrap();
+    let args = super::super::versions::alternatives("endings");
+    let call = tool(&working.pair, "main", "delegate", args);
+    assert!(capacity(&mut working, &parent)["project"]["limit"].as_u64().unwrap() >= 3);
+    settings(&mut working, json!({"per_project":2}));
+    working.pair.service.hold_copies_for_test(true);
+    let reply = working.pair.begin(&call).expect("refused before ordering any copies");
+    refused(&reply, "2 of 2 places free");
+    assert_eq!(working.pair.count("tasks"), 0);
+    assert_eq!(working.pair.count("project_copies"), 0);
+    settings(&mut working, json!({"per_project":3}));
+    let member = give_to(&mut working, &other, "index");
+    let child = member["child"].as_str().unwrap();
+    working.opens(child, 1, MODEL);
+    let busy = working.pair.begin(&call).expect("the other parent holds a place");
+    refused(&busy, "2 of 3 places free");
+    assert_eq!(working.pair.count("tasks"), 1);
+    assert_eq!(working.pair.count("project_copies"), 0);
+    assert!(working.pair.copies().is_empty());
+    assert_eq!(
+        capacity(&mut working, &parent)["project"],
+        json!({"limit":3,"active":1,"queued":0})
+    );
+    working.done(child, 1);
+    std::fs::write(working.pair.project.join("text"), "current").unwrap();
+    working.pair.service.hold_copies_for_test(false);
+    let given = receipt(&working.pair.response(&call));
+    let tasks = given["tasks"].as_array().unwrap();
+    assert_eq!((tasks.len(), working.pair.copies().len()), (3, 3));
+    for task in tasks {
+        let path = PathBuf::from(task["copy"]["copy_path"].as_str().unwrap());
+        assert_eq!(std::fs::read(path.join("text")).unwrap(), b"current");
+        assert_eq!(
+            task["copy"]["alternative"]["basis"],
+            tasks[0]["copy"]["alternative"]["basis"]
+        );
+        assert!(task.get("project_limit").is_none());
+        working.opens(task["child"].as_str().unwrap(), 1, MODEL);
+    }
+    assert_eq!(
+        capacity(&mut working, &parent)["project"],
+        json!({"limit":3,"active":3,"queued":0})
+    );
+    assert_eq!(receipt(&working.pair.response(&call))["group"], given["group"]);
+    assert_eq!(working.pair.count("tasks"), 4);
+}
+
+#[test]
+fn a_refused_comparison_neither_joins_nor_displaces_the_ordinary_queue() {
+    let mut plan = limited(&[assign("fake"), assign("fake")]);
+    plan.waits(1);
+    let mut args = super::super::versions::alternatives("new");
+    args["op"] = json!("delegate");
+    args["thread"] = json!(plan.working.pair.target);
+    args["turn"] = json!(1);
+    let refused = by_person(&mut plan.working.pair, &args);
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("start together"));
+    assert_eq!(plan.working.pair.count("tasks"), 2);
+    assert!(plan.working.pair.copies().is_empty());
+    plan.waits(1);
+    assert_eq!(plan.row(1)["project_limit"], 1);
+    plan.finish(0, "The first is ready.");
+    plan.open(1);
+    assert_eq!(plan.row(1)["id"], plan.ids[1]);
+    assert_eq!(plan.row(1)["state"], "working");
+    assert_eq!(plan.working.pair.count("tasks"), 2);
+}
+
 fn settings(working: &mut Working, delegation: Value) {
     let pair = &mut working.pair;
     let snapshot = by_person(pair, &json!({"op":"instances"}));

@@ -31,6 +31,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
 | [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | The `drawer-copies-*.png` frames cover keyboard selection, cancellation, the applied result, a combined check, recovery, removal, a refused copy and Stop |
 | [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Five `drawer-workspace-*.png` frames, two children, a workspace visit, a return and **Bring here** |
+| [Comparing versions](#compare-versions) | `lab/void/desktop_check.py --only alternatives` | Nine `drawer-alternatives-*.png` frames, three visits, a revision, a saved choice, a restart and a separate decision about unique work |
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
@@ -756,6 +757,32 @@ move. The parent’s attempt to send a key to Files needs its own share,
 which the check declines. The scripted Agent visits Editor, returns and
 brings it over. It also tries a mismatched task, an already moved window
 and a closed window. None may redirect input.
+
+### Compare versions
+
+Run `lab/void/desktop_check.py --only alternatives` on its own. The
+[scenario](scenarios/alternatives.py) uses a [scripted Codex
+session](scenarios/alternatives_turn.py) in the disposable guest. It needs
+no account or live Model. Three threads edit separate copies of a short
+guide with an uncommitted paragraph and an untracked file. They open the
+real Editor on their own workspaces. Open `drawer-alternatives-*.png` in
+order.
+
+| Input | Frame | What to look for |
+| --- | --- | --- |
+| Type **Keep the map** and use **Visit** and **Back** on each row. | 01–03 | Each Editor has a different last line. The draft and the parent stay in the drawer. Back returns to the same numbered workspace. |
+| Choose **Compare versions**. | 04 | The group shares a starting point. Each row gives its own answer, changed file and actions. |
+| Press Tab twice and Enter. Send **Mention the tide**. | 05 | The first child answers in its own thread. Escape returns to the parent and its draft. |
+| Compare again. Press Tab and Space. | 06 | The first version has a second turn. **Deselect** and **Save choice** are available. The choice is still local to the drawer. |
+| Choose **Save choice**. | 07 | Check the saved turn number and the message that the files are unchanged. |
+| Visit the chosen ending and return. Restart Lever and read `crowbar-agent versions`. Compare again. Tab six times and press Enter to review the second copy, then review unique work. | 08 | The terminal and drawer agree. The warning names the second copy’s unique work. **Keep** and **Discard and remove** are separate. |
+| Press Escape. Repeat that review and confirm discard. Switch to light colors and 20 px text, compare again and press Tab. | 09 | The second copy is gone. Its assignment stays readable. The first choice remains. Check that focus, wrapping and controls fit. |
+
+The route checks the window IDs, workspace owners, starting points, draft,
+grants, recorded turns and file contents. An edit in one version leaves
+both siblings and the original intact. Closing the discard question keeps
+every copy. The final check compares the surviving files with the versions
+that were reviewed.
 
 ### Review delegates in copies
 

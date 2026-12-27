@@ -357,6 +357,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ProjectCopies(_)
         | ClientRequest::IntegrateCopies(_)
         | ClientRequest::ReviewCopies(_)
+        | ClientRequest::Versions(_)
         | ClientRequest::RemoveCopies(_)
         | ClientRequest::CheckWorkFolder(_)
         | ClientRequest::PreviewRecoveryPoint(_)
@@ -541,7 +542,7 @@ const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
 const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
      Access, after, continue_child, context, files, workspace, done_when and stop_when belong to one assignment. \
-     Messages, earlier_turns and report belong to the whole request.";
+     Messages, earlier_turns, alternatives and report belong to the whole request.";
 
 pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
     let invalid = |message: &str| error_outcome(ErrorCode::InvalidRequest, message);
@@ -636,6 +637,22 @@ pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), 
         return invalid(
             "Earlier turns go only to delegates that exchange messages. Turn messages on or choose text for context.",
         );
+    }
+    if group.alternatives {
+        if !(2..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES).contains(&group.assignments.len()) {
+            return invalid("Give two or three alternatives to compare.");
+        }
+        for choice in &group.assignments {
+            if choice.continue_child.is_some()
+                || !choice.after.is_empty()
+                || choice.access.is_some_and(DelegateAccess::limited)
+                || !matches!(choice.workspace, None | Some(LaunchWorkspace::Copy(_)))
+            {
+                return invalid(
+                    "Each alternative needs a fresh thread and a writable copy. Leave out after and continue_child.",
+                );
+            }
+        }
     }
     if let Err(reason) = check_order(group) {
         return invalid(&reason);
@@ -1317,6 +1334,34 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             Ok(request) => request,
             Err(_) => return refused("Check the project, the note and its revision."),
         },
+        "versions" => {
+            let Ok(ClientRequest::Versions(request)) = serde_json::from_value(value.clone()) else {
+                return refused("Give a thread and an alternatives group.");
+            };
+            if request.thread.is_empty()
+                || request.thread.len() > 128
+                || request.group.is_empty()
+                || request.group.len() > 128
+                || value.get("review").is_some() != request.selected.is_some()
+                || value.get("selected").is_some() != request.review.is_some()
+                || request
+                    .review
+                    .as_ref()
+                    .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                || request.selected.as_ref().is_some_and(|tasks| {
+                    tasks.len() > crowbar_protocol::lever::MAX_ACTIVE_DELEGATES
+                        || tasks
+                            .iter()
+                            .enumerate()
+                            .any(|(i, task)| task.is_empty() || task.len() > 128 || tasks[..i].contains(task))
+                })
+            {
+                return refused(
+                    "To choose versions, give the review and each chosen task once. Give an empty list to clear your choice.",
+                );
+            }
+            ClientRequest::Versions(request)
+        }
         "create-project-copy"
         | "project-copies"
         | "integrate-copies"
@@ -2717,6 +2762,18 @@ mod tests {
             }),
             ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Group { group: "team".into() }),
             ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Task { task: "one".into() }),
+            ClientRequest::Versions(crowbar_protocol::lever::VersionsRequest {
+                thread: "parent".into(),
+                group: "team".into(),
+                review: None,
+                selected: None,
+            }),
+            ClientRequest::Versions(crowbar_protocol::lever::VersionsRequest {
+                thread: "parent".into(),
+                group: "team".into(),
+                review: Some("a".repeat(64)),
+                selected: Some(vec!["one".into(), "two".into()]),
+            }),
             ClientRequest::IntegrateCopies(crowbar_protocol::lever::IntegrateCopies {
                 project: "project".into(),
                 action: crowbar_protocol::lever::IntegrationAction::Compare {
@@ -2818,6 +2875,7 @@ mod tests {
                 purpose: some("Check the count"),
                 messages: true,
                 earlier_turns: false,
+                alternatives: false,
                 report: crowbar_protocol::lever::TaskReport::Group,
                 assignments: vec![crowbar_protocol::lever::Assignment {
                     instance: "work".into(),

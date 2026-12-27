@@ -207,7 +207,7 @@ fn duplicate_and_invalid_outputs_never_get_extra_layers_or_disturb_the_lock(cx: 
         open_backgrounds(&model, cx);
         lock::set_lock_screen(&model, true, cx);
     });
-    let lock = model.read_with(cx, |m, _| m.lock.unwrap());
+    let lock = cx.update(|cx| lock::sign_in_screen(&model, cx)).unwrap().into();
     let initial = backgrounds(cx);
     assert_eq!(initial.len(), 1);
     assert!(initial.contains_key(&first));

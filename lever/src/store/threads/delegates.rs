@@ -6,11 +6,12 @@ use super::{
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
+use crate::project::copies::version::StartingPaths;
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
     MAX_ACTIVE_DELEGATES, ProjectCopy, RESULT_EXCERPT_BYTES, Switches, TaskChild, TaskReport, TaskState, TaskSummary,
-    ThreadLaunch, ThreadState, TurnDelegate, thread_link,
+    ThreadLaunch, ThreadState, TurnDelegate, TurnState, VersionReview, VersionTurn, thread_link,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
@@ -293,6 +294,103 @@ impl Store {
             }
             self.stop_unanswered(giver.as_slice())?;
             self.group_tasks(&stop.parent, &stop.group)
+        })
+    }
+
+    pub(crate) fn has_alternative(&self, child: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE child_thread=?1 AND copy->'$.alternative' IS NOT NULL)",
+                [child],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the child's starting files: {e}"))
+    }
+
+    pub(crate) fn version_paths(&self, parent: &str, group: &str, basis: &str) -> Result<StartingPaths, String> {
+        self.conn
+            .query_row(
+                "SELECT p.paths,p.fingerprint FROM task_version_paths p JOIN task_groups g ON g.id=p.group_id
+                 WHERE p.group_id=?1 AND g.parent_thread=?2",
+                params![group, parent],
+                |row| {
+                    Ok(StartingPaths::read(
+                        row.get_ref(0)?.as_blob()?,
+                        basis,
+                        row.get_ref(1)?.as_blob()?,
+                    ))
+                },
+            )
+            .map_err(|e| format!("could not read the starting paths: {e}"))?
+            .ok_or_else(|| "the starting paths do not match this group".into())
+    }
+
+    pub(crate) fn version_turn(&self, child: &str) -> Result<VersionTurn, String> {
+        let last = self
+            .waited_turn(child, None)
+            .map_err(|e| format!("could not read this version: {e}"))?;
+        let turn = last.turn.ok_or("the version has no turn")?;
+        let mut files = self.task_files(child, turn)?;
+        let mut omitted = files.omitted;
+        for paths in [&mut files.reported, &mut files.unattributed] {
+            omitted += paths.len().saturating_sub(8);
+            paths.truncate(8);
+        }
+        let outcome = TurnState::from(last.state.as_str());
+        Ok(VersionTurn {
+            turn,
+            excerpt: (outcome == TurnState::Done)
+                .then(|| super::single_line_preview(last.preview))
+                .flatten(),
+            outcome,
+            reported: files.reported,
+            unattributed: files.unattributed,
+            comparison: files.comparison.into(),
+            omitted,
+        })
+    }
+
+    pub(crate) fn save_versions(&self, review: &VersionReview) -> Result<Vec<TaskSummary>, String> {
+        self.all_or_none("save the chosen versions", || {
+            let tasks = self.group_tasks(&review.thread, &review.group)?;
+            let changed = "the alternatives changed";
+            if tasks.len() != review.versions.len() {
+                return Err(changed.into());
+            }
+            for (task, version) in tasks.iter().zip(&review.versions) {
+                let previous = task.alternative().ok_or(changed)?;
+                let mut next = previous.clone();
+                next.decision = previous.decision.checked_add(1).ok_or(changed)?;
+                next.chosen.clone_from(&version.alternative.chosen);
+                if task.id != version.task
+                    || version.alternative != next
+                    || version.child != task.child
+                    || version.assigned != task.state
+                    || task.copy.as_ref().and_then(|c| c.made.as_ref()) != Some(&version.copy)
+                    || next.chosen.is_some() && !version.chosen_and_current()
+                {
+                    return Err(changed.into());
+                }
+                let saved = serde_json::to_string(&next).map_err(|e| e.to_string())?;
+                if self
+                    .conn
+                    .execute(
+                        "UPDATE tasks SET copy=json_set(copy,'$.alternative',json(?1))
+                     WHERE id=?2 AND group_id=?3 AND copy->>'$.alternative.decision'=?4",
+                        params![
+                            saved,
+                            task.id,
+                            review.group,
+                            i64::try_from(previous.decision).map_err(|_| changed)?
+                        ],
+                    )
+                    .map_err(|e| format!("could not save the selection: {e}"))?
+                    != 1
+                {
+                    return Err(changed.into());
+                }
+            }
+            self.group_tasks(&review.thread, &review.group)
         })
     }
 
@@ -804,6 +902,7 @@ impl Store {
             let below_last_level = taken.level + 1 < limits.levels;
             if count == 0
                 || plans.len() != request.assignments.len()
+                || !request.matching_alternatives(plans)
                 || !limits.room(taken).is_ok_and(|room| count <= room)
                 || within.as_ref().is_some_and(|task| task.stopped)
             {
@@ -841,6 +940,23 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
+            if request.alternatives {
+                let version = plans
+                    .first()
+                    .and_then(DelegatePlan::copy)
+                    .and_then(|copy| copy.alternative.as_ref())
+                    .ok_or("the group has no starting files")?;
+                self.conn
+                    .execute(
+                        "INSERT INTO task_version_paths (group_id,paths,fingerprint) VALUES (?1,?2,?3)",
+                        params![
+                            group,
+                            version.paths.bytes(),
+                            version.paths.fingerprint(&version.details.basis)
+                        ],
+                    )
+                    .map_err(|e| format!("could not save the starting paths: {e}"))?;
+            }
             if request.messages {
                 self.conn
                     .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])
@@ -1121,7 +1237,7 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE tasks AS t SET chosen=nullif(?1,access),copy=coalesce(?3,(
-                     SELECT e.copy FROM tasks e WHERE e.child_thread=t.child_thread AND e.child_turn<t.child_turn
+                     SELECT json_remove(e.copy,'$.alternative') FROM tasks e WHERE e.child_thread=t.child_thread AND e.child_turn<t.child_turn
                      ORDER BY e.child_turn DESC LIMIT 1))
                  WHERE id=?2",
                 params![own_mode, task, copy],

@@ -7,7 +7,7 @@ use super::capabilities::{
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
-use super::delegate::{DelegateAccess, DelegateTarget, SendDelegate, TurnDelegate};
+use super::delegate::{DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, SendDelegate, TurnDelegate};
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
@@ -64,6 +64,9 @@ pub struct DelegateRequest {
     /// Whether the delegates get the parent's earlier turns.
     #[serde(default, skip_serializing_if = "is_false")]
     pub earlier_turns: bool,
+    /// Start fresh, writable copies together only after checking that they agree.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alternatives: bool,
     /// When the parent hears of the results once its turn has ended.
     #[serde(default = "each_result", skip_serializing_if = "is_each_result")]
     pub report: TaskReport,
@@ -172,7 +175,6 @@ pub enum DelegateOutcome {
     },
 }
 
-pub const MAX_ACTIVE_DELEGATES: usize = 3;
 pub const MAX_TASK_PURPOSE_CHARS: usize = 96;
 
 const GIVE_WORK: &str = "Give this work to another thread?";
@@ -505,6 +507,7 @@ pub enum ClientRequest {
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
     ReviewCopies(super::ReviewCopies),
+    Versions(super::VersionsRequest),
     IntegrateCopies(super::IntegrateCopies),
     RemoveCopies(super::RemoveCopies),
     CheckWorkFolder(super::CheckWorkFolder),
@@ -963,6 +966,7 @@ pub enum Reply {
         before: Option<String>,
     },
     CopyReview(Box<super::CopyReview>),
+    Versions(Box<super::VersionReview>),
     CopyIntegration(Box<super::IntegrationResult>),
     CopiesRemoved {
         copies: Vec<String>,

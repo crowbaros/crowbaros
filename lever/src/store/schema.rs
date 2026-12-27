@@ -727,6 +727,11 @@ CREATE INDEX task_groups_history ON task_groups(parent_thread, seq);
 CREATE INDEX held_task_groups ON task_groups(parent_thread, parent_turn, seq) WHERE delivery='held';
 CREATE INDEX ready_task_groups ON task_groups(parent_thread,id) WHERE delivery='ready';
 CREATE INDEX groups_within_task ON task_groups(within_task) WHERE within_task IS NOT NULL;
+CREATE TABLE task_version_paths (
+    group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
+    paths BLOB NOT NULL,
+    fingerprint BLOB NOT NULL CHECK(length(fingerprint) = 32)
+);
 CREATE TABLE task_discussions (
     group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL DEFAULT 0,

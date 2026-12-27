@@ -111,6 +111,9 @@ impl Service {
         request: &DelegateGroup,
         shown: &[Proposed],
     ) -> Option<Elsewhere> {
+        if request.alternatives {
+            return None;
+        }
         let (movable, places): (Vec<_>, Vec<_>) = shown
             .iter()
             .enumerate()

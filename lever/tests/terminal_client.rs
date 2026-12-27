@@ -1581,6 +1581,169 @@ fn project_definitions_keep_only_the_id_and_authored_text_in_git() {
     assert_eq!(blobs, [text.as_bytes()]);
 }
 
+fn endings_reply(saved: bool) -> Value {
+    let versions = [("task-quiet", "t-first"), ("task-practical", "t-second")].map(|(task, thread)| {
+        let mut row = json!({
+            "task":task, "name":task, "assigned":"done", "child":{"thread":thread,"turn":1},
+            "copy":{"copy_id":format!("c-{task}"),"copy_path":format!("/copies/{task}"),"copy_source":"/book"},
+            "alternative":{"project":"book","source_identity":"book","working_identity":thread,"basis":"a".repeat(64),
+                "observed":1,"decision":u8::from(saved)},
+            "latest":{"turn":1,"outcome":"done","reported":["chapter.txt"],"unattributed":[],"comparison":"complete","omitted":0},
+            "revision":"b".repeat(64)
+        });
+        if saved {
+            row["alternative"]["chosen"] = json!({"turn":1,"outcome":"done","revision":row["revision"],"at":2});
+        }
+        row
+    });
+    json!({"reply":"versions","thread":"t-book","group":"g-endings","review":"c".repeat(64),"versions":versions})
+}
+
+#[test]
+fn version_review_never_confirms_a_missing_extra_or_outdated_choice_in_the_terminal() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    for case in [
+        "missing",
+        "empty",
+        "different",
+        "duplicate",
+        "stale",
+        "stopped",
+        "clear",
+    ] {
+        let mut reply = endings_reply(true);
+        let rows = &mut reply["versions"];
+        match case {
+            "missing" => rows[0]["alternative"]["chosen"] = Value::Null,
+            "empty" => *rows = json!([]),
+            "different" => rows[1]["task"] = json!("other"),
+            "duplicate" => rows[1]["task"] = json!("task-quiet"),
+            "stale" => rows[1]["revision"] = json!("d".repeat(64)),
+            "stopped" => rows[1]["assigned"] = json!("stopped"),
+            _ => {}
+        }
+        let digest = "a".repeat(64);
+        let mut args = vec!["versions", "t-book", "g-endings", "--review", &digest];
+        if case == "clear" {
+            args.push("--clear");
+        } else {
+            args.extend(["--choose", "task-quiet", "--choose", "task-practical"]);
+        }
+        let mut client = Running::start(lab.agent(&args));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut peer), json!({"version":1}));
+        write_framed(&mut peer, &json!({"version":1}));
+        assert_eq!(read_framed(&mut peer)["op"], "versions");
+        write_framed(&mut peer, &reply);
+        drop(peer);
+        assert_ne!(client.ended(), 0, "{case}");
+        assert!(!client.out.lock().unwrap().contains("Choice"));
+        assert!(client.err.lock().unwrap().contains("Compare"), "{case}");
+    }
+}
+
+fn try_documented_versions(
+    lab: &Lab,
+    listener: &std::os::unix::net::UnixListener,
+    blocks: &[Value],
+) -> std::collections::BTreeSet<String> {
+    let mut examples = blocks.iter().filter(|v| v["op"] == "versions").cloned();
+    let inspect = examples.next().unwrap();
+    let choose = examples.next().unwrap();
+    assert!(examples.next().is_none());
+    let endings = blocks
+        .iter()
+        .find(|v| v["op"] == "delegate" && v["alternatives"] == true)
+        .unwrap()
+        .clone();
+    let digest = choose["review"].as_str().unwrap().to_owned();
+    let listener = listener.try_clone().unwrap();
+    let server = std::thread::spawn(move || {
+        let connect = || {
+            let (mut peer, _) = listener.accept().unwrap();
+            assert_eq!(read_framed(&mut peer), json!({"version":1}));
+            write_framed(&mut peer, &json!({"version":1}));
+            peer
+        };
+        let mut peer = connect();
+        assert_eq!(read_framed(&mut peer), json!({"op":"list"}));
+        write_framed(&mut peer, &json!({"reply":"list","threads":[]}));
+        assert_eq!(read_framed(&mut peer), json!({"op":"projects"}));
+        write_framed(&mut peer, &json!({"reply":"projects","projects":[],"hidden":[]}));
+        assert_eq!(read_framed(&mut peer), endings);
+        write_framed(
+            &mut peer,
+            &json!({
+                "reply":"delegated","thread":"t-book","turn":2,"key":"endings","group":"g-endings",
+                "tasks":[
+                    {"task":"task-quiet","child":"t-first","access":"parent","mode":"full-access","overlaps":[]},
+                    {"task":"task-practical","child":"t-second","access":"parent","mode":"full-access","overlaps":[]}
+                ]
+            }),
+        );
+        let mut ops = std::collections::BTreeSet::new();
+        for example in [&inspect, &choose] {
+            let mut peer = connect();
+            let request = read_framed(&mut peer);
+            assert_eq!(&request, example);
+            ops.insert(request["op"].as_str().unwrap().to_owned());
+            let mut reply = endings_reply(example == &choose);
+            if example == &inspect {
+                reply["review"] = choose["review"].clone();
+            }
+            write_framed(&mut peer, &reply);
+        }
+        ops
+    });
+    let given = lab.run(
+        &[
+            "alternatives",
+            "t-book",
+            "2",
+            "--harness",
+            "work",
+            "--model",
+            "work/one",
+            "--effort",
+            "high",
+            "--key",
+            "endings",
+            "--purpose",
+            "Try two endings",
+            "--file",
+            "chapter.txt",
+            "Close with a picture of the harbor.",
+            "Close with the last ferry time.",
+        ],
+        "",
+    );
+    assert_eq!(given.status, 0, "{given:?}");
+    assert!(
+        given
+            .out
+            .contains("Compare with crowbar-agent versions t-book g-endings")
+    );
+    let args = ["versions", "t-book", "g-endings"];
+    let compared = lab.run(&args, "");
+    assert_eq!(compared.status, 0, "{compared:?}");
+    assert!(compared.out.contains(&digest));
+    let select = [
+        "--review",
+        &digest,
+        "--choose",
+        "task-quiet",
+        "--choose",
+        "task-practical",
+    ];
+    let saved = lab.run(&[&args[..], &select[..]].concat(), "");
+    assert_eq!(saved.status, 0, "{saved:?}");
+    assert!(saved.out.contains("No files were applied."));
+    server.join().unwrap()
+}
+
 #[test]
 fn client_speaks_and_reads_every_message_documented_in_readme() {
     use std::collections::BTreeSet;
@@ -1643,7 +1806,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let sock_path = sock_dir.join("person");
     let listener = UnixListener::bind(&sock_path).expect("bind mock Lever socket");
 
-    let sent_ops = Arc::new(Mutex::new(BTreeSet::<String>::new()));
+    let versions = try_documented_versions(&lab, &listener, &blocks);
+    let sent_ops = Arc::new(Mutex::new(versions));
     let ops_ref = sent_ops.clone();
     let delegates = blocks.iter().find(|block| block["delegates"].is_object()).unwrap()["delegates"].clone();
     let reply_status = find_reply("status");
@@ -1662,18 +1826,25 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
     let stop_command = blocks.iter().find(|v| v["op"] == "stop-command").unwrap().clone();
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
-    let requests: Vec<_> = blocks.iter().filter(|b| b["op"] == "delegate").cloned().collect();
+    let requests: Vec<_> = blocks
+        .iter()
+        .filter(|b| b["op"] == "delegate" && b["alternatives"] != true)
+        .cloned()
+        .collect();
     let [request, continued] = <[Value; 2]>::try_from(requests).unwrap();
     let both = find_reply("delegated");
-    let member = |position: usize| {
+    let member = |position: usize, sent: &Value| {
         let mut receipt = both.clone();
+        for field in ["thread", "turn", "key"] {
+            receipt[field] = sent[field].clone();
+        }
         receipt["tasks"] = json!([both["tasks"][position]]);
         receipt
     };
-    let mut receipt = member(0);
+    let mut receipt = member(0, &request);
     receipt["tasks"][0]["overlaps"] = json!([{"thread":"t-abcdef012349","title":"Restart\u{1b}[2J",
         "evidence":"expected","files":["src/jobs.rs"],"count":1}]);
-    let refused_receipt = member(1);
+    let refused_receipt = member(1, &continued);
     let source = receipt["tasks"][0].clone();
     let reply_targets = find_reply("delegate-targets");
     let reply_free_models = find_reply("free-models");
