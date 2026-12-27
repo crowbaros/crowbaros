@@ -139,7 +139,7 @@ impl Trust {
             return Err(Failure::AlreadyPaired);
         }
         if saved.pairs.len() >= MAX_PEERS {
-            return Err(Failure::Busy);
+            return Err(Failure::PairingLimit);
         }
         saved.pairs.push(pair.clone());
         self.write(&saved)
@@ -171,6 +171,32 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn a_full_pairing_list_requires_removal_before_another_machine_can_join() {
+        let directory = tempfile::tempdir().unwrap();
+        let trust = Trust::new(directory.path().to_owned());
+        let (local, _) = trust.identity("Writer".into()).unwrap();
+        let pair = |n| {
+            let id = super::super::transport::encode(&[n; 32]);
+            FleetPair {
+                local: local.clone(),
+                peer: FleetMachine {
+                    id: crowbar_protocol::lever::MachineId(id.clone()),
+                    name: format!("Reader {n}"),
+                },
+                pairing: id,
+            }
+        };
+        let mut saved = trust.read().unwrap().unwrap();
+        saved.pairs = (0..u8::try_from(MAX_PEERS).unwrap()).map(pair).collect();
+        trust.write(&saved).unwrap();
+        let next = pair(u8::MAX);
+        assert_eq!(trust.remember(&next), Err(Failure::PairingLimit));
+        trust.revoke(&pair(0)).unwrap();
+        trust.remember(&next).unwrap();
+        assert!(trust.key_for(&next).is_ok());
+    }
 
     #[test]
     fn unreadable_replaced_or_public_trust_is_never_taken_for_a_new_identity() {

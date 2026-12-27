@@ -36,8 +36,10 @@ fn pairing_in_a_terminal_hides_the_code_and_reviews_both_public_ids() {
         .unwrap();
     let mut shown = Vec::new();
     screen_until(&mut keys, &mut shown, "One-time code (hidden): ");
+    assert!(String::from_utf8_lossy(&shown).contains("Ctrl+D cancels pairing."));
+    keys.write_all(b" ").unwrap();
     keys.write_all(code.as_bytes()).unwrap();
-    keys.write_all(b"\n").unwrap();
+    keys.write_all(b" \n").unwrap();
     let review = read_framed(&mut person);
     assert_eq!(review["result"], "review");
     let pair = &review["pair"];
@@ -132,11 +134,13 @@ fn a_remote_question_displays_the_origin_and_returns_only_its_original_ticket() 
     );
     let ticket = json!({"origin":id,"destination":local["id"],"pairing":"session","route":"one",
         "thread":"t-same","turn":7,"request":"r-original","subagent":"s-helper"});
+    keys.write_all(b"/decline\n").unwrap();
     write_framed(
         &mut person,
         &json!({"reply":"fleet","result":"received","destination":destination,
         "response":{"report":"question","ticket":ticket,"title":"Question","can_decline":true,
-        "questions":[{"prompt":"Choose\n\u{1b}[2J a draft","multi_select":false,"choices":[{"label":"First"},{"label":"Latest"}]}]}}),
+        "questions":[{"prompt":"What's the \"latest\" draft?\n\u{1b}[2J Check the title.","multi_select":false,
+        "choices":[{"label":"First"},{"label":"Latest","description":"Today's draft"}]}]}}),
     );
     let mut shown = Vec::new();
     screen_until(&mut keys, &mut shown, "Number or your answer: ");
@@ -144,6 +148,11 @@ fn a_remote_question_displays_the_origin_and_returns_only_its_original_ticket() 
     assert!(text.contains("Verified question from Writer"));
     assert!(text.contains("Thread t-same  Turn 7  Request r-original"));
     assert!(text.contains("Subagent s-helper"));
+    assert!(
+        text.replace("\r\n", "\n")
+            .contains("What's the \"latest\" draft?\n    ␛[2J Check the title.")
+    );
+    assert!(text.contains("2. Latest (Today's draft)"));
     assert!(!text.contains('\u{1b}'));
     keys.write_all(b"2\n").unwrap();
     assert_eq!(

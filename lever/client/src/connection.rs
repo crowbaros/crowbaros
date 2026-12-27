@@ -332,6 +332,13 @@ impl Connection {
         self.typing_ended = true;
     }
 
+    pub(crate) fn start_terminal_choice(&mut self) -> Result<()> {
+        crowbar_ipc::secret::wipe(&mut self.typed);
+        self.typed.clear();
+        rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush)?;
+        Ok(())
+    }
+
     /// Waits for the next thing to happen: a server message, Ctrl-C, or, as
     /// `typing` has it, a line from the person or the end of their typing.
     pub(crate) fn next(&mut self, typing: Typing) -> Result<Happening> {

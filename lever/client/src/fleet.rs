@@ -1,10 +1,10 @@
 use crate::commands::confirm;
-use crate::connection::{Connection, Happening, PrivateInput, Typing};
+use crate::connection::{Connection, Happening, PrivateInput, Typing, plain};
 use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
     ClientRequest, FleetAnswer, FleetCall, FleetDecision, FleetDestination, FleetMachine, FleetPair, FleetQuestion,
-    FleetReply, FleetReport, FleetRequest, MachineId, Reply, SecretField, SecretValue,
+    FleetReply, FleetReport, FleetRequest, MachineId, Reply, SecretValue,
 };
 use std::io::{self, IsTerminal};
 use std::net::SocketAddr;
@@ -170,13 +170,7 @@ pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
 }
 
 fn read_code(lever: &mut Connection) -> io::Result<Result<SecretValue, Ended>> {
-    let Some(mut private) = PrivateInput::open(&[SecretField {
-        name: "code".into(),
-        label: "One-time code".into(),
-        placeholder: None,
-        secret: true,
-        optional: false,
-    }]) else {
+    let Some(mut private) = PrivateInput::pairing() else {
         eprintln!("Could not hide the code in this terminal. Pairing cancelled.");
         return Ok(Err(Ended::Refused));
     };
@@ -206,7 +200,7 @@ fn review(lever: &mut Connection, action: FleetRequest, name: &str, local: Optio
     }
     show(&pair);
     eprintln!("Compare both public IDs on the two machines. Each must show the other as its destination.");
-    rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush)?;
+    lever.start_terminal_choice()?;
     if let Some(ended) = confirm(lever, "Pair these two machines?", None)? {
         if ended != Ended::Stopped {
             request(lever, FleetRequest::Cancel {})?;
@@ -225,7 +219,7 @@ fn review(lever: &mut Connection, action: FleetRequest, name: &str, local: Optio
 fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> io::Result<Ended> {
     match operation {
         Operation::Remove => {
-            rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush)?;
+            lever.start_terminal_choice()?;
             if let Some(ended) = confirm(lever, "Remove this pairing and close its routes here?", None)? {
                 return Ok(ended);
             }
@@ -357,13 +351,25 @@ fn choice(q: &FleetQuestion, line: &str) -> Option<String> {
             .and_then(|i| q.choices.get(i))
             .map(|c| c.label.as_str())
     };
+    let label =
+        |part: &str| number(part).or_else(|| q.choices.iter().find(|c| c.label == part).map(|c| c.label.as_str()));
     if q.multi_select
         && line.contains(',')
-        && let Some(labels) = line.split(',').map(number).collect::<Option<Vec<_>>>()
+        && let Some(labels) = line
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(label)
+            .collect::<Option<Vec<_>>>()
+        && !labels.is_empty()
     {
         return Some(labels.join(", "));
     }
     Some(number(line).unwrap_or(line).to_owned())
+}
+
+fn prompt_text(text: &str) -> String {
+    plain(text).replace('\n', "\n    ")
 }
 
 fn answer(lever: &mut Connection, destination: &FleetDestination, decision: FleetDecision) -> io::Result<Ended> {
@@ -378,7 +384,9 @@ fn answer(lever: &mut Connection, destination: &FleetDestination, decision: Flee
     if let Some(subagent) = &ticket.subagent {
         eprintln!("Subagent {}", subagent.escape_debug());
     }
-    eprintln!("Question  {}", decision.title.escape_debug());
+    if !decision.questions.first().is_some_and(|q| q.prompt == decision.title) {
+        eprintln!("Question  {}", prompt_text(&decision.title));
+    }
     eprintln!("Your answer goes into that thread. Keep credentials private. /cancel leaves it waiting.");
     if decision.can_decline {
         eprintln!("Use /decline to decline the whole request.");
@@ -387,18 +395,18 @@ fn answer(lever: &mut Connection, destination: &FleetDestination, decision: Flee
     let mut decline = false;
     for (index, q) in decision.questions.iter().enumerate() {
         if let Some(header) = &q.header {
-            eprintln!("  {}", header.escape_debug());
+            eprintln!("  {}", prompt_text(header));
         }
         eprintln!(
             "  {}/{}  {}",
             index + 1,
             decision.questions.len(),
-            q.prompt.escape_debug()
+            prompt_text(&q.prompt)
         );
         for (i, option) in q.choices.iter().enumerate() {
-            eprint!("    {}. {}", i + 1, option.label.escape_debug());
+            eprint!("    {}. {}", i + 1, prompt_text(&option.label));
             if let Some(description) = &option.description {
-                eprint!(" ({})", description.escape_debug());
+                eprint!(" ({})", prompt_text(description));
             }
             eprintln!();
         }
@@ -407,6 +415,7 @@ fn answer(lever: &mut Connection, destination: &FleetDestination, decision: Flee
             (false, true) => "Numbers separated by commas or your answer",
             (false, false) => "Number or your answer",
         };
+        lever.start_terminal_choice()?;
         loop {
             eprint!("{prompt}: ");
             match lever.next(Typing::Wanted)? {
@@ -517,6 +526,8 @@ mod tests {
                 .into(),
         };
         assert_eq!(choice(&question, "2, 1").as_deref(), Some("Second, First"));
+        assert_eq!(choice(&question, "2, First,").as_deref(), Some("Second, First"));
+        assert_eq!(choice(&question, "1,2,").as_deref(), Some("First, Second"));
         assert_eq!(choice(&question, "2").as_deref(), Some("Second"));
         assert_eq!(choice(&question, "Another draft").as_deref(), Some("Another draft"));
         assert_eq!(choice(&question, " "), None);

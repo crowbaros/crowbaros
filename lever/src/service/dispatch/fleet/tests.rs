@@ -86,6 +86,16 @@ fn only_a_complete_live_harness_question_has_a_public_view() {
         |w| w.record.questions[0].answer = Some("settled".into()),
         |w| w.record.questions[0].prompt.clear(),
         |w| w.record.questions[0].options[0].label.clear(),
+        |w| {
+            let choices = &mut w.record.questions[0].options;
+            choices[0].id = "choice-1".into();
+            choices.push(RequestQuestionOption {
+                id: "choice-2".into(),
+                label: "choice-1".into(),
+                description: None,
+                preview: None,
+            });
+        },
         |w| w.record.questions[0].options[0].preview = Some("private preview".into()),
     ];
     for exclude in exclusions {

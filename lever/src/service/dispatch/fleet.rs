@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::super::requests::public_fields;
+use super::super::requests::{public_fields, resolve_question_display_value};
 use super::super::turns::{RequestTarget, Waiting};
 use super::{RequestSender, Service, wire};
 use crate::fleet::{Failure, Route, Update};
@@ -49,7 +49,9 @@ fn decision(route: &Route, waiting: &Waiting) -> Option<FleetDecision> {
         if q.id.is_empty()
             || !ids.insert(&q.id)
             || q.answer.is_some()
-            || q.options.iter().any(|option| option.preview.is_some())
+            || q.options.iter().any(|option| {
+                option.preview.is_some() || resolve_question_display_value(q, &option.label) != option.label
+            })
         {
             return None;
         }
@@ -219,13 +221,13 @@ impl Service {
                 let Some(waiting) = self.recorded().waiting_request(&ticket.request) else {
                     return FleetReport::Stale {};
                 };
-                let mapped: BTreeMap<_, _> = waiting
-                    .record
-                    .questions
-                    .iter()
-                    .map(|q| q.id.clone())
-                    .zip(answers)
-                    .collect();
+                let mut mapped = BTreeMap::new();
+                for (question, value) in waiting.record.questions.iter().zip(answers) {
+                    if resolve_question_display_value(question, &value) != value {
+                        return FleetReport::Invalid {};
+                    }
+                    mapped.insert(question.id.clone(), value);
+                }
                 ("reply", Some(mapped))
             }
             _ => return FleetReport::Invalid {},

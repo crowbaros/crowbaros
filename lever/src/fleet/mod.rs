@@ -16,6 +16,8 @@ pub(crate) enum Failure {
     Identity,
     Name,
     AlreadyPaired,
+    PairingLimit,
+    InvalidCode,
     Unpaired,
     Address,
     Unavailable,
@@ -47,6 +49,14 @@ impl Failure {
             Self::AlreadyPaired => (
                 Refused,
                 "These machines are already paired. Remove the old pairing before pairing again.",
+            ),
+            Self::PairingLimit => (
+                Refused,
+                "The list of paired machines is full. Remove a pairing before adding another.",
+            ),
+            Self::InvalidCode => (
+                InvalidRequest,
+                "Check the one-time code and enter it again while the offer is open.",
             ),
             Self::Unpaired => (
                 Refused,

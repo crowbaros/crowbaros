@@ -2,6 +2,7 @@ use super::{Failure, Result};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use crowbar_protocol::lever::{FleetPair, MachineId, SecretValue};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use serde::{Serialize, de::DeserializeOwned};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use std::io::{self, Read, Write};
@@ -109,9 +110,37 @@ pub(super) fn accept(listener: &TcpListener, stop: &UnixStream, until: Option<Du
     }
 }
 
-pub(super) fn connect(address: SocketAddr) -> Result<TcpStream> {
+pub(super) fn connect(address: SocketAddr, stop: &UnixStream) -> Result<TcpStream> {
     validate(address, false)?;
-    Ok(TcpStream::connect_timeout(&address, IO_LIMIT)?)
+    let family = if address.is_ipv4() {
+        AddressFamily::INET
+    } else {
+        AddressFamily::INET6
+    };
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    let socket = rustix::net::socket_with(family, SocketType::STREAM, flags, None).map_err(io::Error::from)?;
+    match rustix::net::connect(&socket, &address) {
+        Ok(()) | Err(rustix::io::Errno::INPROGRESS) => (),
+        Err(_) => return Err(Failure::Unavailable),
+    }
+    let stream = TcpStream::from(socket);
+    match wait(stop, &stream, PollFlags::OUT, Some(now().saturating_add(IO_LIMIT))) {
+        Ok(()) if stream.take_error()?.is_none() => Ok(stream),
+        Ok(()) | Err(Failure::Expired) => Err(Failure::Unavailable),
+        Err(reason) => Err(reason),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_cancelled_connection_does_not_wait_for_a_peer() {
+    let listener = listen((std::net::Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let (cancel, stop) = UnixStream::pair().unwrap();
+    drop(cancel);
+    assert!(matches!(
+        connect(listener.local_addr().unwrap(), &stop),
+        Err(Failure::Cancelled)
+    ));
 }
 
 struct Frames<'a> {

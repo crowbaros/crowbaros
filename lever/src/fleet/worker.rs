@@ -98,10 +98,10 @@ impl Worker {
             FleetRequest::List {} => self.trust.list(),
             FleetRequest::Offer { name, listen } => self.offer(name, listen, CODE_LIFETIME),
             FleetRequest::Join { name, address, code } => {
-                let code = decode(code.as_str())?;
+                let code = decode(code.as_str().trim()).map_err(|_| Failure::InvalidCode)?;
                 let (local, private) = self.trust.identity(name)?;
                 self.pair(
-                    connect(address)?,
+                    connect(address, &self.stop)?,
                     Role::Initiator,
                     local,
                     private,
@@ -193,7 +193,7 @@ impl Worker {
         {
             return Err(Failure::Unpaired);
         }
-        let stream = connect(destination.address)?;
+        let stream = connect(destination.address, &self.stop)?;
         let mut channel = Channel::paired(stream, &self.stop, Role::Initiator, &key, pair)?;
         self.trust.key_for(pair)?;
         channel.send(&operation)?;

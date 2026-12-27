@@ -1,5 +1,5 @@
 use super::{call, send, start};
-use crate::common::{RunningLever, TempDir, handshake, read_until, resume, text_of, turn_events};
+use crate::common::{RunningLever, TempDir, handshake, read_until, resume, text_of, turn_events, wait_until};
 use crowbar_protocol::lever::{
     ClientRequest, FleetAnswer, FleetCall, FleetDecision, FleetDestination, FleetPair, FleetReply, FleetReport,
     FleetRequest, FleetTicket, Reply, SecretValue, ServerMessage,
@@ -267,6 +267,14 @@ fn displayless_question_is_answered_once_at_its_verified_origin_after_reconnect(
         },
     };
     assert_eq!(report(&reader, &destination, partial), FleetReport::Invalid {});
+    let hidden_choice = FleetCall::Answer {
+        ticket: ticket.clone(),
+        answer: FleetAnswer::Reply {
+            answers: vec!["choice-1".into(), "Recovery".into()],
+        },
+    };
+    assert_eq!(report(&reader, &destination, hidden_choice), FleetReport::Invalid {});
+    assert_eq!(pending(&reader, &destination), decision);
     assert_eq!(
         report(&reader, &destination, answer(ticket)),
         FleetReport::Answered { ticket: ticket.clone() }
@@ -338,6 +346,8 @@ fn pairing_needs_a_fresh_code_and_the_same_two_confirmations_on_the_original_con
     let mut here = handshake(&owner.person);
     let mut there = handshake(&reader.person);
     let (closed, cancelled) = offer(&mut here);
+    write(&mut there, join(closed, SecretValue::new("short")));
+    assert!(read(&mut there).unwrap_err().contains("while the offer is open"));
     assert_eq!(request(&mut here, FleetRequest::Cancel {}), FleetReply::Cancelled {});
     rejected(&mut there, join(closed, cancelled));
     let (pair, old_code) = review(&mut here, &mut there);
@@ -442,6 +452,11 @@ fn a_second_route_a_local_answer_and_a_stop_each_invalidate_an_offered_question(
     let (control, first) = route(&owner, &pair, &thread);
     let earlier = pending(&reader, &first);
     drop(control);
+    wait_until("the first route closes with its terminal", || {
+        let mut person = handshake(&reader.person);
+        write(&mut person, contact(&first, FleetCall::Verify {}));
+        read(&mut person).is_err()
+    });
     let (_control, second) = route(&owner, &pair, &thread);
     let current = pending(&reader, &second);
     assert_ne!(earlier.ticket.route, current.ticket.route);

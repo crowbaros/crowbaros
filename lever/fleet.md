@@ -57,7 +57,8 @@ fails the check. No contact falls back to a local thread or another peer.
    multiple choice, or type an ordinary answer. The owner records it in
    the originating thread. Keep credentials out of answers. Use
    `/decline` when offered to decline the whole request. Use `/cancel`
-   or Ctrl+D to leave it waiting without sending any answers.
+   or Ctrl+D to leave it waiting without sending any answers. Wait for
+   each prompt before typing. The terminal discards earlier input.
 
 A receipt confirms that the owner accepted that request. If an answer
 might have gone out and its receipt is missing, check the original
@@ -123,9 +124,11 @@ turn, request and optional subagent. Preserve every field. On the
 answering machine `ticket.comes_from(&destination.pair)` checks the two
 IDs and pairing. The owner checks the issued ticket and compares it with
 the current live request. Only it maps `FleetAnswer::Reply` strings, in
-question order, to the harness's private question IDs. `Decline` works
-only when offered. A Stop, withdrawal, local answer, another route or
-another pairing invalidates the old choice.
+question order, to the harness's private question IDs. A choice whose
+label would resolve to different text stays local. The owner also
+refuses a reply that would change meaning when interpreted as a private
+option ID. `Decline` works only when offered. A Stop, withdrawal, local
+answer, another route or another pairing invalidates the old choice.
 
 For [project links](https://github.com/crowbaros/crowbaros/issues/1339)
 and [assignments](https://github.com/crowbaros/crowbaros/issues/1087),

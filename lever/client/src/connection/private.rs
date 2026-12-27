@@ -24,6 +24,23 @@ pub(crate) struct PrivateInput {
 
 impl PrivateInput {
     pub(crate) fn open(fields: &[SecretField]) -> Option<Self> {
+        Self::with_hint(fields, "Ctrl+D declines this request.")
+    }
+
+    pub(crate) fn pairing() -> Option<Self> {
+        Self::with_hint(
+            &[SecretField {
+                name: "code".into(),
+                label: "One-time code".into(),
+                placeholder: None,
+                secret: true,
+                optional: false,
+            }],
+            "Ctrl+D cancels pairing.",
+        )
+    }
+
+    fn with_hint(fields: &[SecretField], hint: &str) -> Option<Self> {
         let input = stdin();
         if !input.is_terminal() || !(1..=MAX_SECRET_FIELDS).contains(&fields.len()) {
             return None;
@@ -45,7 +62,7 @@ impl PrivateInput {
             escape: Escape::None,
             values: BTreeMap::new(),
         };
-        eprintln!("  Ctrl+D declines this request.");
+        eprintln!("  {hint}");
         entry.prompt();
         Some(entry)
     }
