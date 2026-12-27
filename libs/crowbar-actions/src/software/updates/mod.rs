@@ -574,7 +574,9 @@ pub(crate) fn note_install_refusal(mut error: ActionError) -> ActionError {
     if root_helper::waits_for_an_update(&error.message)
         && let Err(why) = Jobs::for_user().and_then(|jobs| ReadyUpdates::note_behind(&jobs, now()))
     {
-        error.message.push_str(&format!("\nSoftware couldn't be told to check for updates. {why}"));
+        error
+            .message
+            .push_str(&format!("\nSoftware couldn't be told to check for updates. {why}"));
     }
     error
 }

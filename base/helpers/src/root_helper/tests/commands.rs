@@ -931,7 +931,11 @@ fn xbps_itself_changes_nothing_that_is_there_for_an_install() {
     runs("/usr/bin/xbps-install", &["-r", at, "-y", "lib", "old"]);
     let new: [(&str, &str, &[&str]); 8] = [
         ("lib-2.0_1", "usr/lib/lib.so.2", &[]),
-        ("clash", "usr/bin/clash", &["-D", "lib>=2.0_1", "--conflicts", "lib>=2.0_1"]),
+        (
+            "clash",
+            "usr/bin/clash",
+            &["-D", "lib>=2.0_1", "--conflicts", "lib>=2.0_1"],
+        ),
         ("modern", "usr/bin/modern", &["--conflicts", "lib<2.0_1"]),
         ("needy", "usr/bin/needy", &["-D", "lib>=2.0_1"]),
         ("newold", "usr/bin/newold", &["--replaces", "old>=0"]),
