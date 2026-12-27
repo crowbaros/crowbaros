@@ -340,6 +340,85 @@ fn an_ignored_read_only_build_directory_can_be_removed() {
 }
 
 #[test]
+fn hooks_written_in_a_copy_need_a_discard_decision_including_edits_to_the_sample() {
+    let fixture = Fixture::repository();
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let root = at(&copy);
+    assert_eq!(work(&copy), (vec![], vec![]));
+    let hooks = [
+        ".git/hooks/README.sample",
+        ".git/hooks/helpers/check",
+        ".git/hooks/pre-commit",
+    ];
+    for hook in hooks {
+        put(root, hook, "local script");
+    }
+    assert_eq!(work(&copy).0, hooks);
+    put(&fixture.source, hooks[2], "local script");
+    assert_eq!(work(&copy).0, hooks[..2]);
+}
+
+#[test]
+fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktrees() {
+    let fixture = Fixture::repository();
+    put(&fixture.source, ".gitignore", "/build/\n");
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let root = at(&copy);
+    let library = root.join("build/_deps/lib-src");
+    let source = fixture.source.to_str().unwrap();
+    git(root, &["clone", "-q", source, library.to_str().unwrap()]);
+    git(
+        &library,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source,
+            "dep",
+        ],
+    );
+    assert!(library.join(".git/modules/dep/HEAD").exists());
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    assert_eq!(work(&copy), (vec![], vec![]));
+    let decision = approved(&[&copy]);
+    let other = fixture.root.join("external");
+    git(
+        &library.join("dep"),
+        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+    );
+    let check = inspect(plan(&[&copy]).review);
+    assert!(
+        check.review.copies[0]
+            .blocked
+            .as_ref()
+            .is_some_and(|s| s.contains("worktree"))
+    );
+    assert!(matches!(remove(&decision).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(git(&other, &["show", "HEAD:page"]), "original");
+}
+
+#[test]
+fn a_repository_that_isnt_build_output_keeps_its_submodules() {
+    for path in [".git/modules/lib/HEAD", "library/.git/modules/lib/HEAD"] {
+        let fixture = Fixture::repository();
+        fixture.commit("start");
+        let copy = made(&fixture);
+        put(at(&copy), path, "ref: refs/heads/main\n");
+        let check = inspect(plan(&[&copy]).review);
+        assert!(
+            check.review.copies[0]
+                .blocked
+                .as_ref()
+                .is_some_and(|s| s.contains("submodule"))
+        );
+    }
+}
+
+#[test]
 fn a_linked_git_hook_is_named_and_its_target_is_kept() {
     let fixture = Fixture::repository();
     fixture.commit("start");
@@ -468,6 +547,10 @@ fn an_interrupted_review_update_keeps_its_only_backups_even_after_removal_was_ap
     let copy = made(&fixture);
     let decision = approved(&[&copy]);
     put(at(&copy), ".git/lever-update/0", "draft");
+    put(at(&copy), ".git/index.lock", "");
+    put(at(&copy), ".git/HEAD.lock", "");
+    let branch = &copy.git.as_ref().unwrap().branch;
+    put(at(&copy), format!(".git/refs/heads/{branch}.lock"), "");
     let check = inspect(plan(&[&copy]).review);
     let blocked = &check.review.copies[0].blocked;
     assert!(

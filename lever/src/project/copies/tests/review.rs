@@ -12,10 +12,15 @@ struct Review {
 
 impl Review {
     fn new() -> Self {
+        Self::with_source(|_| {})
+    }
+
+    fn with_source(prepare: impl FnOnce(&Path)) -> Self {
         let fixture = Fixture::repository();
         let root = &fixture.source;
         put(root, ".gitignore", "/target/\n");
         let base = fixture.commit("base");
+        prepare(root);
         put(root, "page", "first");
         put(root, "old", "old");
         let first = fixture.commit("change");
@@ -236,6 +241,37 @@ fn unfinished_work_in_the_update_journal_blocks_launch_and_refresh() {
     );
     assert_eq!(fs::read(root.join(".git/lever-update/0")).unwrap(), b"unsaved");
     review.original();
+}
+
+#[test]
+fn only_reproducible_filtered_commits_are_exempt_across_refused_and_accepted_updates() {
+    use super::removal::work;
+    let mut review = Review::with_source(|root| symlink("page", root.join("alias")).unwrap());
+    let root = at(&review.initial).to_owned();
+    let first = git(&root, &["rev-parse", "HEAD"]);
+    assert_ne!(first, review.first);
+    assert_eq!(work(&review.initial), (vec![], vec![]));
+    review.update(|| Ok(()), false).unwrap();
+    let refused = work(&review.initial);
+    review.initial = review.update(|| Ok(()), true).unwrap();
+    let accepted = work(&review.initial);
+    let second = git(&root, &["rev-parse", "HEAD"]);
+    put(&review.fixture.source, "page", "fixed again");
+    review.fix.start = CopyStart::Revision(review.fixture.commit("second fix"));
+    review.initial = review.update(|| Ok(()), true).unwrap();
+    git(&root, &["repack", "-ad"]);
+    let again = work(&review.initial);
+    assert_eq!([refused, accepted, again], std::array::from_fn(|_| (vec![], vec![])));
+    let message = format!("Project copy of {} with exclusions", review.first);
+    put(&root, "page", "a reviewer's own idea");
+    git(&root, &["commit", "-qam", &message]);
+    let own = git(&root, &["rev-parse", "HEAD"]);
+    assert_eq!(work(&review.initial).1, std::slice::from_ref(&own));
+    let tip = review.initial.git.as_ref().unwrap().base_revision.clone().unwrap();
+    git(&review.fixture.source, &["reset", "--hard", &review.base]);
+    let mut expected = vec![first, second, tip, own];
+    expected.sort();
+    assert_eq!(work(&review.initial).1, expected);
 }
 
 #[test]
