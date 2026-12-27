@@ -208,6 +208,9 @@ impl LinkedView {
     }
 
     fn begin(&mut self, serial: u64, request: Request, saving: bool, effects: &mut Vec<AgentEffect>) {
+        if !effects.iter().any(|effect| matches!(effect, AgentEffect::Focus(_))) {
+            effects.push(AgentEffect::Focus(FocusTarget::Composer));
+        }
         let request = Box::new(request);
         if !saving {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::LinkedProject {
