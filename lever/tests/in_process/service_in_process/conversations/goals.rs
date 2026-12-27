@@ -620,6 +620,42 @@ fn a_stopped_acknowledgement_starts_the_other_goals_queued_turn() {
 }
 
 #[test]
+fn goal_stop_scope_rejects_a_late_helper_and_request_after_done_and_resume() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [first, _] = book.two_goals(&thread);
+    let start = book.goal_work(&thread, &first, "working", "Check the references");
+    let sent = book.call_as(TERMINAL, &start);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let stop = book.change(
+        &thread,
+        3,
+        json!({"kind":"stop","goal":first["goal"],"expected_revision":1}),
+    );
+    assert_eq!(book.call(stop)["goal"]["state"], "stopped");
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let resume = book.change(
+        &thread,
+        4,
+        json!({"kind":"resume","goal":first["goal"],"expected_revision":2}),
+    );
+    assert_eq!(book.call(resume)["goal"]["state"], "open");
+    book.harness.take_calls();
+    book.harness.register_subagent("helper", None);
+    book.harness
+        .push_events([command_request(&thread, 87), task_helper(&thread, "working")]);
+    let late = book.svc.on_harness_readable(&mut book.log);
+    let answers = permission_answers(&book.harness);
+    assert_eq!(task_cancellations(&book.harness), ["helper"]);
+    assert_eq!(answers, [(87, None)]);
+    assert!(!asks_the_person(&late));
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][1]["state"], "done");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn goal_work_requires_a_person_and_the_exact_message_receipt_conversation_revision_and_access() {
     let mut book = Book::open();
     let thread = book.idle();

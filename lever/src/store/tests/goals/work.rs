@@ -408,6 +408,28 @@ fn a_reused_child_only_answers_to_the_goal_of_its_current_assignment() {
 }
 
 #[test]
+fn goal_stop_scope_counts_a_ready_individual_report_while_its_group_is_collecting() {
+    let (tree, query, [first, _]) = setup("goal-each");
+    start(&tree, &message(&first, 1, "one")).unwrap();
+    let tasks = tree.give("book", &["reader", "sibling"]);
+    tree.end("book", &TurnState::Done);
+    tree.end("reader", &TurnState::Done);
+    assert_eq!(tree.delivery(&tasks[0]), "collecting");
+    assert_eq!(tree.arrival(&tasks[0]), "next");
+    let page = tree.store.project_goals(&query, false).unwrap();
+    let scope = page.goals[0].scope.as_deref().unwrap();
+    assert_eq!((scope.groups, scope.working, scope.reports), (1, 1, 1));
+    tree.store
+        .change_goal(&stop(&query, &first, 1), false, GoalActor::Drawer, 24)
+        .unwrap();
+    tree.end("sibling", &TurnState::Stopped);
+    assert_eq!(tree.state(&tasks[0]), "done");
+    assert_eq!(tree.arrival(&tasks[0]), "never");
+    assert!(tree.deliver("book").is_none());
+    tree.close();
+}
+
+#[test]
 fn a_saved_recovery_cannot_deliver_a_held_result_after_stop_even_after_resume() {
     let (mut tree, query, [first, second]) = setup("goal-held");
     start(&tree, &message(&first, 1, "one")).unwrap();
