@@ -655,6 +655,15 @@ fn commit_fix(project: &std::path::Path) -> String {
         .to_string()
 }
 
+fn shared_user(working: &mut Working, child: &str) -> String {
+    let (user, _) = working.child_of(child, "shared", &assign("fake"));
+    working.finishes(&user, 1);
+    working.finishes(child, 1);
+    assert!(working.prompt_in(child, 2).is_some());
+    working.done(child, 2);
+    user
+}
+
 fn pending_review(shared: bool) -> (Working, PathBuf, usize) {
     let mut working = working(project(FULL));
     let base = repository(&working.pair.project);
@@ -663,13 +672,11 @@ fn pending_review(shared: bool) -> (Working, PathBuf, usize) {
     let (_, path) = working.copy_of(&child);
     let path = PathBuf::from(path);
     let user = if shared {
-        let (user, _) = working.child_of(&child, "shared", &assign("fake"));
-        working.done(&user, 1);
-        user
+        shared_user(&mut working, &child)
     } else {
+        working.done(&child, 1);
         child.clone()
     };
-    working.done(&child, 1);
     working.turn_to(&parent);
     working.child = user;
     let pair = &mut working.pair;
@@ -777,11 +784,9 @@ fn a_review_update_waits_for_work_in_a_shared_subthread() {
     let parent = working.parent.clone();
     let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
     let (_, path) = working.copy_of(&child);
-    let (user, _) = working.child_of(&child, "shared", &assign("fake"));
-    working.done(&user, 1);
-    working.done(&child, 1);
+    let user = shared_user(&mut working, &child);
     working.child.clone_from(&user);
-    let sent = recheck(&mut working);
+    let sent = person(&mut working.pair, &json!({"op":"send","thread":user,"text":"Go on."}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     assert!(working.prompt(2).is_some());
     let fix = commit_fix(&working.pair.project);
