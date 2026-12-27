@@ -516,13 +516,35 @@ struct Written {
     known: Option<Oid>,
 }
 
+#[derive(Default)]
+struct Visited {
+    entries: usize,
+    path_bytes: usize,
+}
+
+impl Visited {
+    fn visit(&mut self, path: &Path) -> Result<()> {
+        self.entries += 1;
+        self.path_bytes += path.as_os_str().len();
+        if self.entries > MAX_ENTRIES
+            || self.path_bytes > MAX_PATH_BYTES
+            || path.components().count() > MAX_DEPTH
+            || path.as_os_str().len() > MAX_PATH
+        {
+            return Err(failure(
+                "This folder has too many entries or is too deep to copy. Choose another place to work.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 struct Progress<'a> {
     request: &'a CreateProjectCopy,
     task: Option<&'a CopyTask>,
     cancel: &'a AtomicBool,
     deadline: Instant,
-    entries: usize,
-    path_bytes: usize,
+    visited: Visited,
     files: u64,
     bytes: u64,
     remaining: u64,
@@ -552,8 +574,7 @@ impl<'a> Progress<'a> {
             task,
             cancel,
             deadline,
-            entries: 0,
-            path_bytes: 0,
+            visited: Visited::default(),
             files: 0,
             bytes: 0,
             remaining: MAX_BYTES,
@@ -598,18 +619,7 @@ impl<'a> Progress<'a> {
 
     fn visit(&mut self, path: &Path) -> Result<()> {
         self.check()?;
-        self.entries += 1;
-        self.path_bytes += path.as_os_str().len();
-        if self.entries > MAX_ENTRIES
-            || self.path_bytes > MAX_PATH_BYTES
-            || path.components().count() > MAX_DEPTH
-            || path.as_os_str().len() > MAX_PATH
-        {
-            return Err(failure(
-                "This folder has too many entries or is too deep to copy. Choose another place to work.",
-            ));
-        }
-        Ok(())
+        self.visited.visit(path)
     }
 
     fn charge(&mut self, size: u64) -> Result<()> {

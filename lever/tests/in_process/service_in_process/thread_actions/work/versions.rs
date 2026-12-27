@@ -241,7 +241,15 @@ fn a_git_combination_is_bound_to_the_reviewed_files_and_invalidates_an_earlier_r
         let refused = by_person(&mut work.pair, &request);
         assert_eq!(refused["reply"], "error", "{refused}");
     }
-    assert_eq!(person(&mut work.pair, &save)["reply"], "error");
+    for is_person in [false, true] {
+        let pair = &mut work.pair;
+        let refused = pair
+            .service
+            .handle_thread_request(PERSON, is_person, &work.parent, &save, &mut pair.log);
+        let reply = refused.reply.unwrap();
+        assert_eq!(reply["reply"], "error", "{reply}");
+        assert_eq!(reply["code"], "unauthorized", "{reply}");
+    }
     assert_eq!(inspect(&mut work, &group), review);
     let remove = json!({"op":"review-copies","type":"task","task":tasks[0]["task"]});
     let old = by_person(&mut work.pair, &remove);

@@ -67,6 +67,24 @@ fn a_git_start_compares_the_staged_version_even_when_the_working_files_are_the_s
 }
 
 #[test]
+fn the_copy_and_its_review_count_every_directory_and_file_against_the_same_limits() {
+    let fixture = Fixture::new();
+    let copy = made(&fixture, "one");
+    let folder = (0..MAX_DEPTH).fold(at(&copy).to_owned(), |path, _| path.join("d"));
+    fs::create_dir_all(&folder).unwrap();
+    let check = || version::revision(&copy, Instant::now() + TIME_LIMIT, false);
+    assert!(check().is_ok());
+    fs::write(folder.join("file"), "extra").unwrap();
+    assert!(check().is_err());
+    let mut visited = Visited {
+        entries: MAX_ENTRIES - 1,
+        ..Visited::default()
+    };
+    assert!(visited.visit(Path::new("d")).is_ok());
+    assert!(visited.visit(Path::new("d/file")).is_err());
+}
+
+#[test]
 fn checking_a_version_never_follows_a_link_or_accepts_a_replaced_folder_or_an_expired_scan() {
     let fixture = Fixture::new();
     let copy = made(&fixture, "one");

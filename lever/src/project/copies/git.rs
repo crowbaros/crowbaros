@@ -384,14 +384,11 @@ fn compared(
     }
     let left_out = std::mem::take(&mut progress.excluded);
     let submodules = std::mem::take(&mut progress.submodules);
-    let visited = (
-        std::mem::take(&mut progress.entries),
-        std::mem::take(&mut progress.path_bytes),
-    );
+    let visited = std::mem::take(&mut progress.visited);
     let based = Snapshot::new(from, repository, Index::new()?, false)?.base(progress, repository, commit, None)?;
     progress.excluded = left_out;
     progress.submodules = submodules;
-    (progress.entries, progress.path_bytes) = visited;
+    progress.visited = visited;
     repository.reference("refs/lever-base", based.id, false, "commit to compare with")?;
     if let Some(project) = project {
         project.close()?;

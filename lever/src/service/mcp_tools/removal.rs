@@ -463,10 +463,8 @@ impl Service {
                     let Some(peer) = job.peer else { continue };
                     self.offer_removal(peer, *pending, log)
                 }
-                Ok(Done::Versions(checked)) => {
-                    let Some(_) = job.peer else { continue };
-                    self.versions_result(*checked)
-                }
+                Ok(Done::Versions(_)) if job.peer.is_none() => continue,
+                Ok(Done::Versions(checked)) => self.versions_result(*checked),
                 Ok(Done::Removed(entries, outcomes)) => self.removal_result(job.agent, &entries, &outcomes, log),
             };
             if job.peer.is_none() {
