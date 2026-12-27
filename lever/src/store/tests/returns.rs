@@ -615,6 +615,33 @@ fn an_interrupted_task_keeps_its_choice_and_only_its_own_report_waits_for_the_pe
     }
 }
 
+#[test]
+fn stopping_a_held_group_updates_its_owners_list_row() {
+    in_parent("stop-held", |store| {
+        give_both(store, &TaskReport::Group);
+        end(store, "chosen", &TurnState::Done);
+        store.take_list_changes().unwrap();
+        end(store, "other", &TurnState::Interrupted);
+        let changed = || {
+            let ids = store.take_list_changes().unwrap();
+            store
+                .changed_threads(&ids)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == "parent")
+                .unwrap()
+        };
+        assert!(changed().result_on_hold);
+        let group: String = store
+            .conn
+            .query_row("SELECT id FROM task_groups", [], |row| row.get(0))
+            .unwrap();
+        let stop = store.group_to_stop("parent", &group, true).unwrap().unwrap();
+        store.stop_group(&stop, 14).unwrap();
+        assert!(!changed().result_on_hold);
+    });
+}
+
 struct Standing {
     report: &'static str,
     within: bool,
@@ -833,6 +860,13 @@ fn check_readers(store: &Store, every: &[Standing]) {
         }
         let held = state.is_some_and(RecoveryState::held);
         assert!(!held || !next && standing.arrived().is_none(), "{said}");
+        if !standing.within {
+            let interrupted = standing.state == "interrupted" && standing.returned.is_none();
+            let outstanding = standing.other == "done" || standing.state == "done" && standing.arrived().is_none();
+            let needs_release = standing.on_hold && ended && standing.other != "working" && outstanding;
+            let expected = standing.delivery == "held" && (interrupted || needs_release);
+            assert_eq!(summary_of(store, "parent").result_on_hold, expected, "{said}");
+        }
 
         let untold = store
             .untold_tasks("parent")

@@ -202,6 +202,7 @@ pub(crate) const SCENES: [&str; 176] = [
     "delegate-waiting",
     "delegate-order",
     "delegate-order-held",
+    "delegate-result-held",
     "delegate-grandchild",
     "delegate-copies-preparing",
     "delegate-copies",
@@ -1129,6 +1130,17 @@ mod tests {
                             .collect::<Vec<_>>(),
                         [false, false, true]
                     );
+                }
+                "delegate-result-held" => {
+                    assert!(state.list_view());
+                    let owners: Vec<_> = state
+                        .threads()
+                        .iter()
+                        .filter(|row| row.result_on_hold)
+                        .map(|row| row.thread.as_str())
+                        .collect();
+                    assert_eq!(owners, ["restart"]);
+                    assert!(state.threads().iter().all(|row| !row.waiting && !row.working));
                 }
                 "delegate-order-held" => {
                     let snapshot = controller.render_snapshot();
