@@ -553,3 +553,52 @@ fn a_very_long_answer_shows_its_first_lines_until_all_of_it_is_asked_for_by_keyb
     click_drawer_control(&view, win, "request-whole:r-long");
     assert_eq!(answer(&view, win), whole);
 }
+
+#[gpui::test]
+fn the_codex_request_from_lever_shows_each_answer_in_the_thread_and_the_subagents_pane(cx: &mut TestAppContext) {
+    let (view, win) = open(cx, 420., 13);
+    let request: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../lever/tests/shared/codex-question.json"
+    )))
+    .unwrap();
+    let mut helper = of_helper(request.clone());
+    helper["request"] = "r-helper".into();
+    let mut skipped = request.clone();
+    skipped["request"] = "r-skip".into();
+    skipped["answer"] = "no".into();
+    for q in skipped["questions"].as_array_mut().unwrap() {
+        q.as_object_mut().unwrap().remove("answer");
+    }
+    resume(&view, win, json!([request, helper, skipped]));
+    let answers = [
+        "Question: Which draft? Answer: Latest",
+        "Question: Which section? Answer: Recovery",
+    ];
+    let shown = said(win);
+    for label in answers {
+        assert_eq!(shown.iter().filter(|found| *found == label).count(), 2, "{shown:?}");
+    }
+    for label in ["Question: Which draft? Skipped", "Question: Which section? Skipped"] {
+        assert!(shown.iter().any(|found| found == label), "{shown:?}");
+    }
+    let has_action = |view: &Entity<AgentSurface>, win: &mut VisualTestContext| {
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            frame
+                .controls
+                .iter()
+                .any(|(id, _, _)| id.starts_with("burst:") || id.starts_with("act:"))
+        })
+    };
+    assert!(!has_action(&view, win));
+    win.simulate_resize(size(px(360.), px(HEIGHT)));
+    click_drawer_control(&view, win, "subagent:helper");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let shown = said(win);
+    for label in answers {
+        assert_eq!(shown.iter().filter(|found| *found == label).count(), 1, "{shown:?}");
+    }
+    assert!(!has_action(&view, win));
+}

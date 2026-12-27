@@ -379,6 +379,11 @@ for line in sys.stdin:
         elif frame["id"] == "pick-part":
             assert response == {"answers": {"part": {"answers": ["Recovery"]}}}
             done("Checked recovery")
+        elif frame["id"] == "review":
+            assert response["answers"] in ({}, {"draft": {"answers": ["Latest"]}, "part": {"answers": ["Recovery"]}})
+            if reviewer != sid:
+                emit("turn/completed", threadId=reviewer, turn={"id": "work", "status": "completed"})
+            done("Reviewed." if response["answers"] else "Skipped.")
         elif "answers" in response:
             done("private" if not response["answers"] else "answered")
         else:
@@ -989,6 +994,17 @@ for line in sys.stdin:
             send(id="pick-part", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",
                 "questions": [{"id": "part", "question": "Which change should I check?"}]})
+        elif text in ("Review questions", "Helper questions"):
+            reviewer = sid
+            if text == "Helper questions":
+                reviewer = f"worker-{sid}-{turn}"
+                emit("thread/started", thread={"id": reviewer, "parentThreadId": sid, "agentNickname": "Helper"})
+                emit("turn/started", threadId=reviewer, turn={"id": "work"})
+            send(id="review", method="item/tool/requestUserInput", params={
+                "threadId": reviewer, "turnId": str(turn) if reviewer == sid else "work", "itemId": "ask",
+                "questions": [{"id": "draft", "question": "Which draft?",
+                               "options": [{"label": "First"}, {"label": "Latest"}]},
+                              {"id": "part", "question": "Which section?"}]})
         elif text == "Many questions":
             send(id="many", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",

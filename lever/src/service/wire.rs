@@ -650,7 +650,7 @@ pub(super) struct RecordPart {
 }
 
 pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
-    TurnWire {
+    let mut turn = TurnWire {
         turn: t.turn,
         changes: t.changes,
         message: t.message.clone(),
@@ -680,6 +680,38 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         steered: t.steered.iter().map(steer_wire).collect(),
         queued: t.queued.iter().map(queued_wire).collect(),
         cut: Vec::new(),
+    };
+    separate_questions_from_acts(&mut turn);
+    turn
+}
+
+fn separate_questions_from_acts(turn: &mut TurnWire) {
+    for request in &mut turn.requests {
+        if request.kind != "question" || request.questions.is_empty() {
+            continue;
+        }
+        let Some(id) = request.act.take() else { continue };
+        let acts = match &request.subagent {
+            None => &mut turn.acts,
+            Some(owner) => {
+                let Some(sub) = turn.subagents.iter_mut().find(|s| &s.id == owner) else {
+                    continue;
+                };
+                &mut sub.acts
+            }
+        };
+        if let Some(index) = acts.iter().position(|act| {
+            act.id == id
+                && act.kind == "question"
+                && act.state == wire::ActState::Pending
+                && act.title == request.title
+                && act.detail.is_none()
+                && act.generated_image.is_none()
+                && act.viewed_images.is_empty()
+        }) {
+            acts.remove(index);
+            request.title = "Question".into();
+        }
     }
 }
 

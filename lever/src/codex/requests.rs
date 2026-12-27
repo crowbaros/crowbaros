@@ -202,7 +202,7 @@ impl Codex {
                 prompts = questions(params).unwrap_or_default();
                 supported = !prompts.is_empty();
                 options.remove(0);
-                (Kind::Questions, "question", "Codex has a question")
+                (Kind::Questions, "question", "Question")
             }
             "mcpServer/elicitation/request" => {
                 supported = params["mode"] == "form"
@@ -263,6 +263,8 @@ impl Codex {
             handle,
             harness_call_id: if method == "item/commandExecution/requestApproval" {
                 p.command_id(sid, item)
+            } else if matches!(req.kind, Kind::Questions) {
+                String::new()
             } else {
                 item.into()
             },
