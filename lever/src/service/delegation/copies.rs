@@ -245,6 +245,13 @@ impl Service {
             };
             slots.insert(member, slot);
         }
+        if check.prepared {
+            return if self.prepare_more(peer, check, &digest, slots) {
+                RequestOutcome::default()
+            } else {
+                super::refused(UNVERIFIED)
+            };
+        }
         let writers = check.request.assignments.iter().zip(&check.proposed);
         let shared = writers
             .filter(|(_, member)| member.shares_the_folder())
@@ -324,8 +331,8 @@ impl Service {
                 })))
             }
             Place::Copy { why, options, .. } => match self.slot(&check.request, member) {
-                None if !check.prepared => Ok(Taken::ToMake(options.clone(), None)),
-                None | Some(Slot::Ordered(_) | Slot::Updated(_)) => Err(denied(UNVERIFIED)),
+                None => Ok(Taken::ToMake(options.clone(), None)),
+                Some(Slot::Ordered(_) | Slot::Updated(_)) => Err(denied(UNVERIFIED)),
                 Some(Slot::Failed(error)) => Err(not_made(error.message(), why.is_some())),
                 Some(Slot::Made(copy, read)) => self
                     .take(&check.folders, choice, (copy, read), why.clone(), result)

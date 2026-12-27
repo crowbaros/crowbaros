@@ -162,6 +162,30 @@ impl Service {
         self.instances.preparing.push(entry);
     }
 
+    pub(in crate::service) fn prepare_more(
+        &mut self,
+        peer: u64,
+        check: AssignmentCheck,
+        digest: &str,
+        slots: BTreeMap<usize, Slot>,
+    ) -> bool {
+        let current = self.instances.preparing.iter_mut().find(|entry| {
+            !entry.peer_gone
+                && entry.peer == peer
+                && entry.request.is(&check.request)
+                && entry.digest == digest
+                && entry.check.is_none()
+                && slots.keys().all(|member| !entry.slots.contains_key(member))
+        });
+        let Some(entry) = current else {
+            self.drop_copies(slots.into_values());
+            return false;
+        };
+        entry.slots.extend(slots);
+        entry.check = Some(Box::new(check));
+        true
+    }
+
     fn listened_to(&self) -> impl Iterator<Item = &Preparing> {
         self.instances.preparing.iter().filter(|entry| !entry.peer_gone)
     }
@@ -342,7 +366,11 @@ impl Service {
                 continue;
             };
             check.prepared = true;
-            check.copies.extend(entry.made().cloned());
+            for copy in entry.made() {
+                if !check.copies.iter().any(|known| known.id == copy.id) {
+                    check.copies.push(copy.clone());
+                }
+            }
             check.folders = self.folder_rules(check.folders.cwd);
             let outcome = self.check_project_folders(peer, ProjectCheck::Assign(*check));
             if let Some(refusal) = outcome.reply {
