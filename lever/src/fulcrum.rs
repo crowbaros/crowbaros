@@ -87,6 +87,7 @@ pub(crate) fn format_desktop_context_json(
     };
     let mut payload = json!({
         "workspace": ctx.workspace,
+        "visiting": ctx.visiting,
         "active": ctx.active.as_ref().map(encode_window),
         "locked": ctx.locked,
         "pointer_display": ctx.pointer_display,
@@ -863,6 +864,7 @@ mod tests {
         };
         let ctx = DesktopContext {
             workspace: 2,
+            visiting: Some("child".into()),
             active: Some(w2.clone()),
             locked: false,
             pointer_display: Some("Virtual-2".into()),
@@ -895,6 +897,7 @@ mod tests {
         assert_eq!(raw_mcp["windows"][1]["mode"], "floating");
         assert_eq!(raw_mcp["windows"][1]["minimized"], false);
         let parsed_mcp: DesktopContext = serde_json::from_str(&mcp_json).expect("valid DesktopContext JSON");
+        assert_eq!(parsed_mcp.visiting.as_deref(), Some("child"));
         assert_eq!(parsed_mcp.pointer_display.as_deref(), Some("Virtual-2"));
         assert_eq!(parsed_mcp.displays.len(), 2);
         assert_eq!(parsed_mcp.windows[0].mode.as_deref(), Some("tiled"));

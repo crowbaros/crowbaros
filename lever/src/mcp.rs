@@ -23,7 +23,7 @@ pub(crate) use project_actions::{
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::lever::{
-    CopyStart, LaunchWorkspace, MAX_IMAGE_PROMPT_BYTES, MAX_REFERENCE_IMAGES, McpImageBlock,
+    CopyStart, LaunchWorkspace, MAX_IMAGE_PROMPT_BYTES, MAX_REFERENCE_IMAGES, McpImageBlock, WorkspaceAction,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -40,8 +40,8 @@ pub use crowbar_protocol::lever::{
     TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
     TOOL_REMOVE_TASK_COPIES, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER,
     TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING,
-    TOOL_STOP_THREAD, TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT,
-    TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_STOP_THREAD, TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE,
+    TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
@@ -244,6 +244,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_TASK_MESSAGE
             | TOOL_CANCEL_TASK
             | TOOL_INTEGRATE_TASK
+            | TOOL_TASK_WORKSPACE
             | TOOL_REMOVE_TASK_COPIES
             | TOOL_SEND_THREAD
             | TOOL_STOP_THREAD
@@ -268,6 +269,7 @@ pub(crate) const MAIN_TOOLS: &[&str] = &[
     TOOL_TASK_MESSAGES,
     TOOL_CANCEL_TASK,
     TOOL_INTEGRATE_TASK,
+    TOOL_TASK_WORKSPACE,
     TOOL_REMOVE_TASK_COPIES,
     TOOL_LAUNCH_THREAD,
     TOOL_SEND_THREAD,
@@ -509,9 +511,28 @@ pub(crate) const STOP_APPROVAL_TITLE: &str = "Stop another thread";
 pub(crate) fn is_task_tool(tool: &str) -> bool {
     matches!(
         tool,
-        TOOL_DELEGATE_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK
+        TOOL_DELEGATE_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK | TOOL_TASK_WORKSPACE
     )
 }
+
+pub(crate) fn workspace_approval_title(action: WorkspaceAction, workspace: i32) -> String {
+    match action {
+        WorkspaceAction::Visit => "Visit the child’s workspace and give its window the keyboard?".into(),
+        WorkspaceAction::Return => format!("Return to workspace {workspace}?"),
+        WorkspaceAction::BringHere => format!("Bring the child’s window to workspace {workspace}?"),
+    }
+}
+
+static WORKSPACE_APPROVAL_TITLES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    [
+        WorkspaceAction::Visit,
+        WorkspaceAction::Return,
+        WorkspaceAction::BringHere,
+    ]
+    .into_iter()
+    .flat_map(|action| (1..=9).map(move |workspace| workspace_approval_title(action, workspace)))
+    .collect()
+});
 
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
     if matches!(
@@ -522,7 +543,8 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
             | STOP_APPROVAL_TITLE
             | UPDATE_PROJECT_TITLE
             | RUN_PROJECT_SCRIPT_TITLE
-    ) || crowbar_protocol::lever::gives_work(title)
+    ) || WORKSPACE_APPROVAL_TITLES.contains(title)
+        || crowbar_protocol::lever::gives_work(title)
         || crowbar_protocol::lever::CopyReview::is_question(title)
     {
         return true;
@@ -823,6 +845,17 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
         }),
         json!({
+            "name": TOOL_TASK_WORKSPACE,
+            "description":format!("When the person asks, visit an assigned child’s window, return to the person’s workspace or bring that window here. Give the current task ID from the receipt. Use the numbered workspace from desktop_context. For visit or bring_here give the child’s window ID on workspace 0. For return, match visiting to the child and omit window, even after the last window closes. A visit restores the window and gives it the keyboard. Bringing a window restores it, ends any visit and leaves it with the child. Neither grants a share or allows you to see or use the window. {TASK_TURNS}"),
+            "inputSchema":{"type":"object","properties":{
+                "task":{"type":"string","minLength":1,"maxLength":128},
+                "action":{"type":"string","enum":["visit","return","bring_here"]},
+                "window":{"type":"string","pattern":"^0x[0-9a-f]{1,16}$"},
+                "workspace":{"type":"integer","minimum":1,"maximum":9}
+            },"required":["task","action","workspace"],"additionalProperties":false},
+            "annotations":change
+        }),
+        json!({
             "name": TOOL_CANCEL_TASK,
             "description":format!("Stop one attached assignment with its task ID, or all unfinished attached assignments in one group with the group ID from the receipt. This also stops the work given under it. A group Stop also cancels its pending automatic return. Completed answers and independent threads stay available. {TASK_TURNS}"),
             "inputSchema":{"type":"object","properties":{"task":name,"group":name},
@@ -1038,7 +1071,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DESKTOP_CONTEXT,
-            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. Returns metadata only. closed_while_idle lists your windows that closed after Lever asked them to while this thread was idle.",
+            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. visiting names the thread being visited, even if its workspace is empty. Returns metadata only. closed_while_idle lists your windows that closed after Lever asked them to while this thread was idle.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

@@ -241,6 +241,8 @@ pub enum ClientRequest {
     },
     Resume {
         thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
     },
     SearchHistory(HistoryQuery),
     OpenHistory {
@@ -318,12 +320,17 @@ pub enum ClientRequest {
     },
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_key: Option<String>,
         /// The client's own ID for this message. A refusal carries it back.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_start: Option<Box<ProjectStart>>,
+        /// The access shown for this project message. Reject a change before accepting it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_mode: Option<String>,
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry: Option<super::SendRetry>,
@@ -824,6 +831,8 @@ pub enum Reply {
     DraftResolved {
         key: String,
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        retired: bool,
     },
     /// `switches` is what a thread this message began starts with.
     Sent {

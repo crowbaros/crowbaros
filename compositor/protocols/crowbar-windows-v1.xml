@@ -67,7 +67,7 @@
     window.
   </description>
 
-  <interface name="crowbar_windows_v1" version="8">
+  <interface name="crowbar_windows_v1" version="9">
     <description summary="arrange the person's windows and workspaces">
       Each request makes an object that is answered exactly once. Window IDs
       are Fulcrum's stable IDs (0x...), as the desktop context gives them.
@@ -183,9 +183,33 @@
       <arg name="window" type="string"/>
       <arg name="token" type="string"/>
     </request>
+
+    <enum name="workspace_action">
+      <entry name="visit" value="0"/>
+      <entry name="return" value="1"/>
+      <entry name="bring_here" value="2"/>
+    </enum>
+
+    <request name="arrange_agent_workspace" since="9">
+      <description summary="arrange a window with its owner and workspace checked at execution">
+        workspace and visiting must still match the person's numbered
+        workspace and current visit. A null visiting means no visit. Visit
+        and bring_here require a window in the named thread's own Agent
+        workspace. Visit restores and focuses the window. Return requires
+        a null window and the named thread's visit, even if empty. Bring_here
+        restores the window, moves it to workspace and ends any visit in
+        one operation. A refusal leaves the desktop unchanged.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+      <arg name="action" type="uint" enum="workspace_action"/>
+      <arg name="thread" type="string"/>
+      <arg name="window" type="string" allow-null="true"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="visiting" type="string" allow-null="true"/>
+    </request>
   </interface>
 
-  <interface name="crowbar_windows_list_v1" version="8">
+  <interface name="crowbar_windows_list_v1" version="9">
     <description summary="the answer to one list request">
       Fulcrum sends a window event for each window and then done, or sends
       refused, and nothing after.
@@ -273,7 +297,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_windows_op_v1" version="8">
+  <interface name="crowbar_windows_op_v1" version="9">
     <description summary="the answer to one action">
       Fulcrum sends exactly one of done, refused, closed, or still_open.
       closed and still_open answer close_window alone, from version 3.

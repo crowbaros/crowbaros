@@ -856,10 +856,8 @@ fn a_fresh_read_only_session_must_confirm_its_folder_and_restrictions_before_the
     }
 }
 
-#[test]
-fn moves_between_different_access_policies_wait_for_a_persons_choice_in_both_directions() {
-    let dir = TempDir::new();
-    let script = dir.0.join("acp.json");
+fn different_access_policies(dir: &Path) -> RunningLever {
+    let script = dir.join("acp.json");
     std::fs::write(
         &script,
         json!({"modes":false,"models":[{"id":"other-model","name":"Other"}],
@@ -869,7 +867,71 @@ fn moves_between_different_access_policies_wait_for_a_persons_choice_in_both_dir
     .unwrap();
     let instance = json!({"id":"other","kind":"acp","name":"Other","enabled":true,
         "program":crate::common::stub_bin(),"args":["--script",script]});
-    let lever = start_with_instances(&dir.0, vec![instance]);
+    start_with_instances(dir, vec![instance])
+}
+
+#[test]
+fn a_project_receipt_survives_choose_access_without_authorizing_a_new_message() {
+    let dir = TempDir::new();
+    let lever = different_access_policies(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let folder = dir.0.join("Book");
+    let saved = call(&mut peer, json!({"op":"open-project","path":folder,"create":true}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let project = &saved["project"];
+    let mut message = json!({"op":"send","project":project,"conversation":project,"cwd":folder,
+        "draft_key":"index","instance":"other","text":"Check the index","expected_mode":"ask-first"});
+    let sent = call(&mut peer, message.clone());
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, thread, 1)), "other answer");
+    drop(peer);
+    let mut drawer = handshake(&lever.surface);
+    let moved = call(
+        &mut drawer,
+        json!({"op":"set-model","thread":thread,"instance":"fixture","model":"fixture"}),
+    );
+    assert_eq!(moved["reply"], "model-set", "{moved}");
+    let mut peer = handshake(&lever.person);
+    let pending = resume(&mut peer, thread);
+    assert_eq!(pending["mode"], "choose-access", "{pending}");
+
+    message["expected_mode"] = json!("choose-access");
+    message.as_object_mut().unwrap().remove("project");
+    message.as_object_mut().unwrap().remove("cwd");
+    message["thread"] = json!(thread);
+    let recovered = call(&mut peer, message.clone());
+    assert_eq!(recovered["reply"], "draft-resolved", "{recovered}");
+    assert_eq!(recovered["thread"], thread);
+    assert_eq!(recovered["key"], "index");
+    message["text"] = json!("Send new work");
+    assert_eq!(call(&mut peer, message.clone())["reply"], "error");
+    message["draft_key"] = json!("new");
+    for mode in [Value::Null, json!("ask-first")] {
+        message["mode"] = mode;
+        let refused = call(&mut peer, message.clone());
+        assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    }
+    let still = resume(&mut peer, thread);
+    assert_eq!(still["pending_move"], pending["pending_move"]);
+    assert_eq!(still["mode"], "choose-access");
+    assert_eq!(still["turns"].as_array().unwrap().len(), 1);
+    assert!(still["turns"][0].get("queued").is_none());
+    assert!(!dir.0.join("opened").exists());
+
+    message["instance"] = json!("fixture");
+    message["mode"] = json!("read-only");
+    message["expected_mode"] = json!("read-only");
+    let allowed = call(&mut peer, message);
+    assert_eq!(allowed["reply"], "sent", "{allowed}");
+    assert_eq!(text_of(&turn_events(&mut peer, thread, 2)), "answered");
+    assert_eq!(resume(&mut peer, thread)["mode"], "read-only");
+}
+
+#[test]
+fn moves_between_different_access_policies_wait_for_a_persons_choice_in_both_directions() {
+    let dir = TempDir::new();
+    let lever = different_access_policies(&dir.0);
     let mut peer = handshake(&lever.person);
     let initial = call(
         &mut peer,

@@ -6,6 +6,7 @@ mod catalog;
 mod changes;
 mod closing_windows;
 mod composer_delegate;
+mod conversations;
 mod copies;
 mod drafts;
 mod first_folder;

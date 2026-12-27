@@ -414,7 +414,7 @@ impl ProjectCheck {
         match self {
             Self::Destination { request, .. } => match request.as_ref() {
                 DirectoryRequest::Client(client_req) => match client_req.as_ref() {
-                    ClientRequest::Resume { thread }
+                    ClientRequest::Resume { thread, .. }
                     | ClientRequest::SetMode { thread, .. }
                     | ClientRequest::SetModel { thread, .. }
                     | ClientRequest::SetEffort { thread, .. }

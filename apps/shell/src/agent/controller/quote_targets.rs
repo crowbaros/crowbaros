@@ -3,6 +3,16 @@ use crowbar_protocol::lever::ProjectSummary;
 use std::collections::HashMap;
 
 impl QuoteTarget {
+    pub(super) fn conversation(project: &ProjectSummary, thread: Option<String>) -> Self {
+        Self::Conversation {
+            project: Box::new(ProjectSummary {
+                start: Default::default(),
+                ..project.clone()
+            }),
+            thread,
+        }
+    }
+
     pub(super) fn new_in_project(project: &ProjectSummary) -> Self {
         Self::NewInProject(Box::new(ProjectSummary {
             start: Default::default(),
@@ -26,7 +36,20 @@ impl AgentController {
             detail: display_folder_path(&project.primary, home),
             project: Some(project.id.clone()),
         }));
-        for draft in self.unsent_drafts() {
+        for project in self.project().saved.iter() {
+            let row = project.conversation(self.state().threads());
+            if row.is_some_and(|row| row.archived) {
+                continue;
+            }
+            let folder = row.map_or(&project.primary, |row| &row.cwd);
+            choices.push(QuoteChoice {
+                target: QuoteTarget::conversation(project, row.map(|row| row.thread.clone())),
+                title: format!("Project conversation in {}", project.name),
+                detail: display_folder_path(folder, home),
+                project: Some(project.id.clone()),
+            });
+        }
+        for draft in self.visible_drafts() {
             let detail = match &draft.project {
                 Some(project) if self.project().destination(project).is_some() => {
                     format!("{} · {}", project.name, display_folder_path(&project.primary, home))
@@ -77,12 +100,23 @@ impl AgentController {
         for choice in &choices {
             *counts.entry((choice.title.clone(), choice.detail.clone())).or_insert(0) += 1;
         }
+        let mut roots = HashMap::new();
+        for project in self.project().saved.iter() {
+            *roots.entry((&project.name, &project.primary)).or_insert(0) += 1;
+        }
         for choice in &mut choices {
-            if let QuoteTarget::Thread(id) | QuoteTarget::Draft(id) = &choice.target
-                && counts[&(choice.title.clone(), choice.detail.clone())] > 1
-            {
-                choice.detail = format!("{id} · {}", choice.detail);
+            if counts[&(choice.title.clone(), choice.detail.clone())] == 1 {
+                continue;
             }
+            let label = match &choice.target {
+                QuoteTarget::Thread(id) | QuoteTarget::Draft(id) => id.clone(),
+                QuoteTarget::Conversation { project, .. } if roots[&(&project.name, &project.primary)] == 1 => {
+                    display_folder_path(&project.primary, home)
+                }
+                QuoteTarget::Conversation { project, .. } | QuoteTarget::NewInProject(project) => project.id.clone(),
+                QuoteTarget::NewThread => continue,
+            };
+            choice.detail = format!("{label} · {}", choice.detail);
         }
         let default = self.default_global_quote_target().0;
         if let Some(index) = choices.iter().position(|choice| choice.target == default) {

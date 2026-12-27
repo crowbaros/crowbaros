@@ -1321,6 +1321,7 @@ mod tests {
 
     #[test]
     fn read_thread_messages_vs_activity_and_anchored_moves_without_raw_shares() {
+        use crowbar_protocol::lever::WorkspaceAction::{BringHere, Return, Visit};
         let ts = TempStore::new("views");
         let t1 = seed_turn(&ts.store, "t-1", "Build", "Run checks", "All passed", 100);
         ts.store
@@ -1372,6 +1373,25 @@ mod tests {
                 101,
             )
             .unwrap();
+        for action in [Visit, Return, BringHere] {
+            ts.store
+                .insert_request(
+                    &NewRequest {
+                        thread_id: "t-1",
+                        turn_number: t1,
+                        act: None,
+                        subagent: None,
+                        kind: "other",
+                        title: &crate::mcp::workspace_approval_title(action, 4),
+                        detail: Some("Task SHOULD_NEVER_APPEAR · Window 0xab"),
+                        path: None,
+                        answers: &[("once".into(), "Allow".into()), ("no".into(), "Decline".into())],
+                        questions: &[],
+                    },
+                    102,
+                )
+                .unwrap();
+        }
         let (_, sub) = ts
             .store
             .upsert_subagent(
@@ -1435,7 +1455,15 @@ mod tests {
         let activity: Value = serde_json::from_str(&activity_raw).unwrap();
         let turn1 = &activity["turns"][1];
         assert_eq!(turn1["acts"].as_array().unwrap().len(), 2);
-        assert_eq!(turn1["requests"].as_array().unwrap().len(), 1);
+        let requests = turn1["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 4);
+        for request in requests {
+            if request["kind"] == "command" {
+                assert_eq!(request["detail"], "cargo test");
+            } else {
+                assert!(request.get("detail").is_none(), "{request}");
+            }
+        }
         assert_eq!(turn1["subagents"][0]["messages"][0]["text"], "Found root cause");
         assert_eq!(turn1["notes"][0]["text"], "A note");
 

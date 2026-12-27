@@ -84,6 +84,56 @@ fn send_reply(svc: &mut Service, log: &mut Log, request: &Value) -> Value {
 }
 
 #[test]
+fn a_project_can_queue_a_second_reviewed_message_before_the_harness_confirms_configured_access() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let config = HarnessConfig {
+        kind: HarnessKind::Codex,
+        ..fake_config()
+    };
+    let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, config);
+    let project = register(&mut svc, &mut log, &book);
+    let idle = svc.wait_poll_fds().len();
+    let models = json!({"op":"models","cwd":book.0});
+    assert!(svc.handle_request(1, true, false, &models, &mut log).reply.is_none());
+    finish_checks(&mut svc, &mut log, idle);
+    handle.push_event(HarnessEvent::Initialized);
+    assert!(svc.on_harness_readable(&mut log).replies.is_empty());
+    finish_checks(&mut svc, &mut log, idle);
+    let catalog = ModelCatalog {
+        modes: vec!["read-only".into(), "unrestricted".into()],
+        ..one_model_catalog("writer")
+    };
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: book.0.to_str().unwrap().into(),
+        result: Ok(catalog),
+    });
+    let offer = &project_replies(&mut svc, &mut log, 1)[0].message;
+    assert_eq!(offer["modes"][0]["id"], "read-only", "{offer}");
+    let first = |key: &str, mode: &str| {
+        json!({
+            "op":"send","project":project,"conversation":project,"cwd":book.0,
+            "draft_key":key,"text":key,"expected_mode":mode
+        })
+    };
+    let stale = send_reply(&mut svc, &mut log, &first("Review", "unrestricted"));
+    assert_eq!(stale["code"], "invalid-mode", "{stale}");
+    let sent = send_reply(&mut svc, &mut log, &first("Review", "read-only"));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let second = svc.handle_request(5, true, false, &first("Continue", "read-only"), &mut log);
+    assert!(second.reply.is_none());
+    let queued = &project_replies(&mut svc, &mut log, 1)[0];
+    assert_eq!(queued.peer_id, 5);
+    assert_eq!(queued.message["reply"], "queued", "{}", queued.message);
+    assert_eq!(sent["thread"], queued.message["thread"]);
+    assert_eq!(queued.subscribe.as_deref(), sent["thread"].as_str());
+    let list = send_reply(&mut svc, &mut log, &json!({"op":"list"}));
+    assert_eq!(list["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(list["threads"][0]["mode"], "read-only");
+    assert_eq!(list["threads"][0]["queued"], true);
+}
+
+#[test]
 fn targets_only_show_saved_models_and_efforts_for_the_verified_parent_folder() {
     let dir = TempDir::new();
     let book = TempDir::new();

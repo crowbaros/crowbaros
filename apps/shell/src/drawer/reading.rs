@@ -86,6 +86,7 @@ pub(super) struct ScrollState {
     pub(super) decision: Option<super::focus::DecisionFocus>,
     pub(super) task_focus: Vec<super::focus::TaskFocus>,
     pub(super) closing: Option<super::focus::ClosingNotice>,
+    pub(super) workspace_feedback: super::WorkspaceFeedback,
     pub(super) keyboard: bool,
     pub(super) pending_steps: Vec<fn(&mut Window, &mut App)>,
     pub(super) header_menu: Option<Rc<super::focus::HeaderMenuFocus>>,

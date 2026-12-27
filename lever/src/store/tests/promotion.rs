@@ -145,6 +145,7 @@ fn archive_recovery_drops_queued_follow_ups_only_inside_the_attached_branch() {
         store.finish_task(thread_id, 1, 19).unwrap().finished().unwrap();
         store
             .insert_queued(NewQueuedTurn {
+                conversation: None,
                 thread_id,
                 catalog_folder: None,
                 turn_number: 1,

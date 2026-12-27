@@ -49,7 +49,8 @@ impl AgentController {
         }
 
         self.fetches.catalog_changed(&self.state);
-        self.fetches.ask_for_thread_instances(&self.state, effects);
+        self.fetches
+            .ask_for_thread_instances(&self.state, self.composer.in_conversation_draft(), effects);
 
         let menu = self.menu();
         let menu_kind = menu.as_ref().map(|m| m.kind);
@@ -65,7 +66,9 @@ impl AgentController {
         }
 
         if !self.fetches.reading_history {
-            self.fetches.prefetch_offer(&mut self.state, effects);
+            if !self.in_project_conversation() {
+                self.fetches.prefetch_offer(&mut self.state, effects);
+            }
             self.fetches.ask_for_open_picker(&mut self.state, effects);
             self.fetches.ask_for_menu(&mut self.state, menu.as_ref(), effects);
         }

@@ -73,7 +73,7 @@ impl Folders {
     }
 }
 
-fn visit(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Visited> {
+pub(crate) fn visit(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Visited> {
     match lever.request(&ClientRequest::CheckWorkFolder(request.clone()))? {
         Reply::WorkFolder(folder) => Ok(Ok(folder)),
         reply => {
@@ -98,19 +98,19 @@ fn copy_facts(copy: &ProjectCopy) -> Vec<String> {
     lines
 }
 
-fn show_copy(copy: &ProjectCopy) {
+pub(crate) fn show_copy(copy: &ProjectCopy) {
     eprintln!("Separate copy  {}", plain(&copy.working.path));
     for line in copy_facts(copy) {
         eprintln!("{line}");
     }
 }
 
-fn prepare(
+pub(crate) fn prepare(
     lever: &mut Connection,
     folder: &WorkFolder,
     options: &LaunchCopy,
     key: String,
-) -> Result<Option<LaunchWorkspace>> {
+) -> Result<Option<ProjectCopy>> {
     eprintln!("Copying {}. Ctrl-C cancels and nothing is sent.", plain(&folder.folder));
     let reply = lever.request(&ClientRequest::CreateProjectCopy(CreateProjectCopy {
         project: folder.project.clone(),
@@ -127,10 +127,7 @@ fn prepare(
         return Ok(None);
     };
     show_copy(&copy);
-    Ok(Some(LaunchWorkspace::ExistingCopy {
-        id: Some(copy.id),
-        path: None,
-    }))
+    Ok(Some(*copy))
 }
 
 pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Result<bool> {
@@ -186,10 +183,13 @@ pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Resul
         return Ok(true);
     }
     let key = launch.request_id.clone().unwrap_or_default();
-    let place = prepare(lever, &folder, &wanted, key)?;
-    let ready = place.is_some();
-    if ready {
-        launch.workspace = place;
+    let copy = prepare(lever, &folder, &wanted, key)?;
+    let ready = copy.is_some();
+    if let Some(copy) = copy {
+        launch.workspace = Some(LaunchWorkspace::ExistingCopy {
+            id: Some(copy.id),
+            path: None,
+        });
     } else {
         let options = if launch.workspace.is_some() {
             ""

@@ -555,11 +555,12 @@ fn antigravity_promotion_preserves_the_read_only_session_and_stop_in_the_new_roo
 
 const MAIN: &str = "0a1b2c3d-0000-4000-8000-000000000001";
 const HELPER: &str = "0a1b2c3d-0000-4000-8000-000000000002";
-const MAIN_ONLY: [&str; 11] = [
+const MAIN_ONLY: [&str; 12] = [
     "delegate_targets",
     "delegate",
     "task_result",
     "cancel_task",
+    "task_workspace",
     "task_message",
     "task_messages",
     "launch_thread",

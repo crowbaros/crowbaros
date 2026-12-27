@@ -188,7 +188,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             watch: false,
             archived: false,
         },
-        ClientRequest::Resume { thread: thread() },
+        ClientRequest::Resume {
+            thread: thread(),
+            conversation: None,
+        },
         ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
             request: 1,
             text: "summer".into(),
@@ -299,8 +302,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         }),
         ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {
+            conversation: None,
             request: None,
             draft_key: None,
+            expected_mode: None,
             expected_start: None,
             project: None,
             thread: Some(thread()),

@@ -107,7 +107,7 @@ impl Launcher {
                     cx.notify();
                     return;
                 }
-                self.open_agent_action(ThreadAction::InspectProject(id.clone()), window, cx);
+                self.open_agent_action(ThreadAction::ProjectConversation(id.clone()), window, cx);
             }
             ItemKind::Window { address, .. } => {
                 let address = address.clone();

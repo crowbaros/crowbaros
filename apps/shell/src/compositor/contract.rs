@@ -125,6 +125,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "move_window",
         "close_window",
         "show_agent_workspace",
+        "arrange_agent_workspace",
         "return_window",
         "launching",
         "set_theme",
@@ -178,6 +179,17 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.move_window(PERSONS_WINDOW, 3).unwrap();
     compositor.close_window(PERSONS_WINDOW).unwrap();
     compositor.show_agent_workspace(THREAD).unwrap();
+    compositor
+        .arrange_agent_workspace(
+            crowbar_protocol::lever::WorkspaceAction::BringHere,
+            Some(THREADS_WINDOW),
+            &crowbar_protocol::lever::WorkspaceExpectation {
+                thread: THREAD.into(),
+                workspace: 3,
+                visiting: Some(THREAD.into()),
+            },
+        )
+        .unwrap();
     compositor.return_window(THREADS_WINDOW).unwrap();
     let launching: serde_json::Value = serde_json::from_str(contract!("launching", ".reply")).unwrap();
     assert_eq!(compositor.launching().unwrap().as_str(), launching["token"]);

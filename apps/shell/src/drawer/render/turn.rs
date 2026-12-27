@@ -2403,7 +2403,17 @@ impl AgentSurface {
                     .child(self.inline_subagent_row(controller, turn, sub, view, cx))
                     .into_any_element(),
                 agent::TimelineItem::TaskGroup(group) => self
-                    .inline_task_group(controller, &controller.state, group, p, now, cx)
+                    .inline_task_group(
+                        tasks::TaskRows {
+                            controller,
+                            parent: &controller.state,
+                            palette: p,
+                            now,
+                        },
+                        group,
+                        window,
+                        cx,
+                    )
                     .into_any_element(),
                 agent::TimelineItem::Prose(text) => {
                     let prefix = if prose_idx == 0 {

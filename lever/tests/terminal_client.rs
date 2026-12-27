@@ -9,6 +9,9 @@
     reason = "tests read the uid, open and poll a pseudo-terminal, and signal the client they start through libc"
 )]
 
+#[path = "terminal_client/project.rs"]
+mod project;
+
 use crowbar_lever::store::database_in;
 use serde_json::{Value, json};
 use std::fs;

@@ -22,9 +22,18 @@ enum Cancel {
 }
 
 pub(super) enum TaskTool {
-    Targets { instance: Option<String> },
+    Targets {
+        instance: Option<String>,
+    },
     Give(Box<Proposal>),
-    Result { page: TaskResultPage, cwd: String },
+    Result {
+        page: TaskResultPage,
+        cwd: String,
+    },
+    Workspace(
+        super::task_workspace::Selection,
+        Option<Box<super::task_workspace::Reviewed>>,
+    ),
     Stop(TaskStop),
     StopWaiting(String),
     StopGroup(GroupStop),
@@ -191,6 +200,17 @@ impl Service {
                     }
                 }
                 TaskTool::Give(Box::new(proposal))
+            }
+            mcp::TOOL_TASK_WORKSPACE => {
+                let selection = super::task_workspace::Selection::parse(args)
+                    .ok_or_else(|| bad_request("Give the task, action and current numbered workspace. Visit and Bring here also need a window ID."))?;
+                let reviewed = approval
+                    .map(|a| {
+                        a.workspace
+                            .ok_or_else(|| bad_request("The workspace approval is no longer available."))
+                    })
+                    .transpose()?;
+                TaskTool::Workspace(selection, reviewed)
             }
             mcp::TOOL_TASK_RESULT => {
                 let page = serde_json::from_value::<TaskResultPage>(args)
@@ -389,6 +409,9 @@ impl Service {
                     ..
                 } = *proposal;
                 self.check_assignment(peer, request, members, allowed, parent.cwd, Some(caller))
+            }
+            TaskTool::Workspace(selection, reviewed) => {
+                self.task_workspace(peer, thread, &caller, &selection, reviewed.as_deref(), log)
             }
             TaskTool::Stop(stop) => self.cancel_delegate(stop, log),
             TaskTool::StopWaiting(task) => self.stop_waiting_task(&task),

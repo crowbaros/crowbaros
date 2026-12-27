@@ -478,6 +478,17 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         compositor.move_window("0x1", 3).unwrap();
         compositor.close_window("0x1").unwrap();
         compositor.show_agent_workspace("t-1").unwrap();
+        compositor
+            .arrange_agent_workspace(
+                crowbar_protocol::lever::WorkspaceAction::Visit,
+                Some("0x4"),
+                &crowbar_protocol::lever::WorkspaceExpectation {
+                    thread: "t-1".into(),
+                    workspace: 2,
+                    visiting: None,
+                },
+            )
+            .unwrap();
         compositor.return_window("0x4").unwrap();
         let _ = compositor.launching();
         compositor
@@ -606,6 +617,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"move_window","id":"0x1","workspace":3}"#,
             r#"{"op":"close_window","id":"0x1"}"#,
             r#"{"op":"show_agent_workspace","thread":"t-1"}"#,
+            r#"{"op":"arrange_agent_workspace","action":"visit","thread":"t-1","window":"0x4","workspace":2,"visiting":null}"#,
             r#"{"op":"return_window","id":"0x4"}"#,
             r#"{"op":"launching"}"#,
             r##"{"op":"set_theme","focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c"}"##,

@@ -857,10 +857,35 @@ CREATE TABLE project_notes (
     revision INTEGER NOT NULL
 );
 CREATE INDEX notes_by_project ON project_notes(project,created_at,sequence);
+CREATE TABLE project_conversations (
+    project TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    thread TEXT NOT NULL UNIQUE REFERENCES threads(id) ON DELETE CASCADE
+);
+CREATE TRIGGER leave_project AFTER UPDATE OF project_id ON threads
+WHEN NEW.project_id IS NOT OLD.project_id
+BEGIN
+    DELETE FROM project_conversations WHERE thread=OLD.id;
+END;
 CREATE TABLE draft_sends (
     key TEXT PRIMARY KEY NOT NULL,
-    thread_id TEXT UNIQUE
+    thread_id TEXT,
+    conversation TEXT,
+    queued TEXT,
+    digest BLOB,
+    withdrawn INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX draft_thread ON draft_sends(thread_id);
+CREATE INDEX draft_queue ON draft_sends(queued) WHERE queued IS NOT NULL;
+CREATE TRIGGER withdraw_conversation_message AFTER UPDATE OF state ON queued
+WHEN NEW.state='dropped'
+BEGIN
+    UPDATE draft_sends SET thread_id=NULL,queued=NULL,digest=NULL,withdrawn=1 WHERE queued=NEW.id;
+END;
+CREATE UNIQUE INDEX first_draft ON draft_sends(thread_id) WHERE conversation IS NULL;
+CREATE TRIGGER retire_conversation AFTER DELETE ON project_conversations
+BEGIN
+    UPDATE draft_sends SET thread_id=NULL,queued=NULL,digest=NULL WHERE thread_id=OLD.thread AND conversation=OLD.project;
+END;
 CREATE TABLE turn_changes (
     turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

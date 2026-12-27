@@ -371,6 +371,7 @@ pub(crate) fn discussion_lines<'a>(
 
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
+    pub(crate) observed_mode: Option<(String, String)>,
     tasks: HashMap<String, TaskSummary>,
     /// Titles, by Lever ID.
     pub(crate) titles: HashMap<String, String>,

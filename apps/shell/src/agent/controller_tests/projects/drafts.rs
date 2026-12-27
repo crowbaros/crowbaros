@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod conversations;
 mod work_folder;
 
 use super::*;

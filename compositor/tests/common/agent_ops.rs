@@ -59,6 +59,7 @@ pub(crate) struct ContextWindow {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ContextState {
     pub workspace: u32,
+    pub visiting: Option<String>,
     pub active_window: Option<String>,
     pub locked: bool,
     pub pointer_display: Option<String>,
@@ -79,6 +80,10 @@ impl ContextState {
                 self.active_window = active_window;
                 self.locked = locked != 0;
                 self.pointer_display = pointer_display;
+                false
+            }
+            crowbar_agent_context_v1::Event::Visiting { thread } => {
+                self.visiting = thread;
                 false
             }
             crowbar_agent_context_v1::Event::Display {
