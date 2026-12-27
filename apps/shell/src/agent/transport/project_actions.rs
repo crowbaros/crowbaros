@@ -228,11 +228,17 @@ impl ProjectActions {
         &self,
         request: Box<crowbar_protocol::lever::LinkedProjectRequest>,
     ) -> Result<Box<crowbar_protocol::lever::LinkedProjectReply>, String> {
+        use crowbar_protocol::lever::LinkedProjectRequest;
+        let keyed =
+            matches!(request.as_ref(), LinkedProjectRequest::Visit { operation, .. } if operation.key().is_some());
         let deadline = Instant::now() + LOOK_DEADLINE;
         let mut stream = self.connect(Instant::now() + INIT_DEADLINE).ok_or(OFFLINE)?;
         match exchange(&mut stream, &ClientRequest::LinkedProject(request), deadline) {
             Some(Reply::LinkedProject(answer)) => Ok(answer),
             Some(Reply::Error { message, .. }) => Err(message),
+            _ if keyed => Err(
+                "Lever did not confirm the result. The owner may still be processing the message. Wait, then choose Check receipt before sending again.".into(),
+            ),
             _ => Err("Lever did not confirm the request. Check the destination and try again.".into()),
         }
     }

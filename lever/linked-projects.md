@@ -86,9 +86,11 @@ A launch never binds a second project conversation or creates a task
 group. The receipt includes the owner's ID, project, folder, thread,
 turn and starting choices, including the switches the harness uses. The
 terminal prints a return command. A local thread with the same ID is a
-different record. On the owner, Stop all also cancels pending launches
-and replies while Lever checks a folder, image capability or harness.
-The route stays open.
+different record. After the harness responds, the owner verifies that
+the access and starting choices still match. If they changed while you
+waited, refresh the destination and review the new choices before sending.
+On the owner, Stop all also cancels pending launches and replies while
+Lever checks a folder, image capability or harness. The route stays open.
 
 ### When a connection closes
 
@@ -101,8 +103,11 @@ widens access. A project link never authorizes software installation.
 The drawer saves an outgoing message locally before dispatch and keeps
 its key until it receives confirmation. Return through the same link
 and choose **Check receipt** if the connection was lost. In the terminal,
-use `resolve` with the original key, including after restarting. A missing
-receipt means no acceptance was found yet. Retry only that message with
+use `resolve` with the original key, including after restarting. If the
+request or receipt check times out, the owner may still be checking the
+harness or processing the message. Wait and check the same receipt again.
+
+A missing receipt means no acceptance was found yet. Retry only that message with
 the same key. An explicit edit as a new message is a separate operation.
 A retired key means the owner accepted the message and the thread is no
 longer available at this destination. Check the original machine. Use

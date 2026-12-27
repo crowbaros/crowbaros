@@ -44,8 +44,8 @@ fn unavailable(reason: &str) -> ProjectReport {
 fn visit_unavailable(link: LinkedProject, operation: &ProjectVisit, reason: &str) -> wire::RequestOutcome {
     let reason = match operation {
         ProjectVisit::Threads { .. } => format!("Results are incomplete. {reason}"),
-        ProjectVisit::Launch { .. } | ProjectVisit::Reply { .. } => {
-            format!("{reason} Check the receipt before sending again.")
+        ProjectVisit::Launch { .. } | ProjectVisit::Reply { .. } | ProjectVisit::Resolve { .. } => {
+            format!("{reason} Check the receipt with the original key before sending again.")
         }
         _ => reason.to_owned(),
     };
@@ -183,7 +183,14 @@ impl Service {
             Err(error) => {
                 let (code, reason) = error.explanation();
                 return match request {
-                    Request::Visit { link, operation } => visit_unavailable(link, &operation, reason),
+                    Request::Visit { link, operation } => {
+                        let reason = if error == Failure::Unavailable && operation.key().is_some() {
+                            "No answer from the owner. It may still be checking the harness or processing the message."
+                        } else {
+                            reason
+                        };
+                        visit_unavailable(link, &operation, reason)
+                    }
                     _ => wire::error_outcome(code, reason),
                 };
             }

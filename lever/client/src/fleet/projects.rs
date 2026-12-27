@@ -292,6 +292,15 @@ pub(super) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
     Ok(Ended::Done)
 }
 
+fn receipt_command(link: &LinkedProject, key: &str) {
+    eprintln!(
+        "Check the receipt with crowbar-agent fleet resolve {} {} {}",
+        link.local.escape_debug(),
+        link.place.owner.0.escape_debug(),
+        key.escape_debug()
+    );
+}
+
 fn visit(lever: &mut Connection, link: &LinkedProject, operation: ProjectVisit) -> io::Result<Option<ProjectReport>> {
     if !operation.valid_at(&link.place) {
         eprintln!(
@@ -305,10 +314,8 @@ fn visit(lever: &mut Connection, link: &LinkedProject, operation: ProjectVisit) 
     };
     let result = request(lever, action).inspect_err(|_| {
         if let Some(key) = operation.key() {
-            eprintln!(
-                "No receipt. Check key {} with fleet resolve before sending again.",
-                key.escape_debug()
-            );
+            eprintln!("No answer from Lever. The owner may still be processing the message.");
+            receipt_command(link, key);
         }
     })?;
     let Some(Answer::Visited {
@@ -324,6 +331,9 @@ fn visit(lever: &mut Connection, link: &LinkedProject, operation: ProjectVisit) 
     }
     if let ProjectReport::Unavailable { reason } = *response {
         eprintln!("{}", plain(&reason));
+        if let Some(key) = operation.key() {
+            receipt_command(link, key);
+        }
         return Ok(None);
     }
     Ok(Some(*response))
