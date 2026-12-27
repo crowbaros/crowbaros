@@ -75,7 +75,7 @@ impl Installed {
             };
             let name = needs.split_once(['<', '>', '=']).map_or(needs, |(name, _)| name);
             let required = self.packages_behind(name);
-            if required.len() > 1 && !required.is_subset(&self.set_up) {
+            if required.len() > 1 {
                 ambiguous.insert(package.to_string());
             }
             self.dependencies.entry(package.into()).or_default().extend(required);
@@ -99,12 +99,7 @@ impl Installed {
         let mut ordered = Vec::new();
         while let Some((name, visited)) = pending.pop() {
             if self.half_removed.contains(&name) {
-                let users: Vec<_> = self
-                    .dependencies
-                    .iter()
-                    .filter(|(_, required)| required.contains(&name))
-                    .map(|(user, _)| user.as_str())
-                    .collect();
+                let users = self.dependents(&name);
                 let remove = if users.is_empty() {
                     name.clone()
                 } else {
@@ -127,6 +122,19 @@ impl Installed {
             }
         }
         Ok(ordered)
+    }
+
+    fn dependents(&self, package: &str) -> Vec<&str> {
+        let mut found = BTreeSet::new();
+        let mut pending = vec![package];
+        while let Some(dependency) = pending.pop() {
+            for (name, needs) in &self.dependencies {
+                if name != package && needs.contains(dependency) && found.insert(name.as_str()) {
+                    pending.push(name);
+                }
+            }
+        }
+        found.into_iter().collect()
     }
 
     pub(super) fn packages_behind(&self, asked: &str) -> BTreeSet<String> {

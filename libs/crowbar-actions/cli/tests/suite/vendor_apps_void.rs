@@ -349,6 +349,10 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
     let library = "lib-1_1 install x86_64 https://repo.example.org 4000 1000\n";
     let with_library = format!("{library}{new}");
     let stale_library = and_missing_dependency.replace("lib>=0", "lib>=2_1");
+    let and_virtual_breakage = and_missing_dependency.replace(
+        "ERROR: Transaction aborted",
+        "user-1_1 broken, needs 'virt<2' virtual pkg\nERROR: Transaction aborted",
+    );
     let and_unresolved = format!("{no_answer}\n{unresolved}");
     for (now, says, status, before, refusal) in [
         (new, "", 0, "", None),
@@ -360,6 +364,13 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         (new, &*and_broken, 0, new, Some(broken)),
         ("", &*and_missing, 2, new, None),
         ("", &*and_missing_dependency, 19, &*with_library, None),
+        (
+            "",
+            &*and_virtual_breakage,
+            19,
+            &*with_library,
+            Some("The system has to be updated first"),
+        ),
         (
             "",
             &*stale_library,

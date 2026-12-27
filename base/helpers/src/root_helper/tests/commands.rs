@@ -833,6 +833,24 @@ fn only_the_provider_xbps_selected_is_configured() {
 }
 
 #[test]
+fn an_unselected_providers_own_dependencies_are_left_alone() {
+    for listed in [
+        "uu app-1_1 A\nii new-1_1 N\nii old-1_1 O\nuu other-1_1 X\n",
+        "uu app-1_1 A\nii new-1_1 N\nii old-1_1 O\nhr other-1_1 X\n",
+    ] {
+        let installed = Installed::read(&Listed {
+            listed,
+            provided: "new-1_1: virtual-2_1\nold-1_1: virtual-1_1\n",
+            dependencies: "app-1_1: virtual>=2_1\nold-1_1: other>=0\n",
+            tree: "new-1_1\n",
+            ..NOTHING_THERE
+        })
+        .unwrap();
+        assert_eq!(installed.half_installed(&["app".into()]).unwrap(), ["app"]);
+    }
+}
+
+#[test]
 fn an_install_is_unfinished_when_its_dependency_still_needs_setup() {
     let before = Listed {
         listed: "uu app-1_1 A\nuu lib-1_1 L\n",
@@ -856,8 +874,8 @@ fn an_install_is_unfinished_when_its_dependency_still_needs_setup() {
 fn a_half_removed_package_stops_the_install_before_the_ask_and_names_what_to_remove() {
     let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
     backend.installed = Installed::read(&Listed {
-        listed: "hr lib-1_1 L\nuu app-1_1 A\n",
-        dependencies: "app-1_1: lib>=0\n",
+        listed: "hr lib-1_1 L\nii mid-1_1 M\nuu app-1_1 A\n",
+        dependencies: "app-1_1: mid>=0\nmid-1_1: lib>=0\n",
         ..NOTHING_THERE
     })
     .unwrap();
@@ -867,7 +885,7 @@ fn a_half_removed_package_stops_the_install_before_the_ask_and_names_what_to_rem
         assert_eq!(code, RootErrorCode::Conflict);
         assert_eq!(
             why,
-            "lib was only partly removed. Remove it together with app first, then try again."
+            "lib was only partly removed. Remove it together with app, mid first, then try again."
         );
     }
 }

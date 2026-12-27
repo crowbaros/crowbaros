@@ -79,6 +79,7 @@ pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Ve
                 && error.message.contains("due to unresolved dependencies")
                 && !error.message.contains("CONFLICT:")
                 && !error.message.contains("breaks installed pkg")
+                && !error.message.contains(" broken, needs '")
                 && let Ok(rows) = plan(false)
                 && supplies_missing(&error.message, &rows)
             {
