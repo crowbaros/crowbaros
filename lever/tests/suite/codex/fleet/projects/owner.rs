@@ -75,6 +75,22 @@ impl Machines {
         });
         resume(&mut peer, &target.thread)
     }
+
+    fn hold_launch(&self) -> (std::path::PathBuf, UnixStream) {
+        let hold = self.here.0.join("hold-launch-catalog");
+        std::fs::write(&hold, &self.link.place.folder).unwrap();
+        let mut visitor = handshake(&self.visitor.person);
+        frame(Request::Visit {
+            link: self.link.clone(),
+            operation: Box::new(launch(&self.offer.start, "held", "Stop before launch")),
+        })
+        .write_to(&mut visitor)
+        .unwrap();
+        wait_until("the owner to check its launch catalog", || {
+            self.here.0.join("checking-launch-catalog").exists()
+        });
+        (hold, visitor)
+    }
 }
 
 #[test]
@@ -191,20 +207,49 @@ fn a_reply_reports_a_waiting_request_without_revealing_the_question() {
 }
 
 #[test]
+fn revoking_a_pair_during_harness_selection_withdraws_the_launch_while_the_person_socket_stays_open() {
+    let mut machines = Machines::new(false);
+    let (hold, mut visitor) = machines.hold_launch();
+    let mut person = handshake(&machines.owner.person);
+    let preview = json!({"op":"preview-project-archive","project":machines.link.place.project});
+    let checking = call(&mut person, preview.clone());
+    assert_eq!(checking["reply"], "error", "{checking}");
+    assert!(
+        checking["message"].as_str().unwrap().contains("in progress"),
+        "{checking}"
+    );
+    revoke(&machines.owner, &machines.link.destination.pair.reversed());
+    assert!(read(&mut machines.route).is_err());
+    std::fs::remove_file(hold).unwrap();
+    let catalog = call(
+        &mut person,
+        json!({"op":"models","instance":"fixture","cwd":machines.link.place.folder}),
+    );
+    assert_eq!(catalog["reply"], "models", "{catalog}");
+    wait_until("the owner to settle every pending launch in the project", || {
+        call(&mut person, preview.clone())["reply"] == "project-archive-preview"
+    });
+    let owned = threads(&machines.owner);
+    assert!(owned.is_empty(), "work started after revocation: {owned:?}");
+    assert!(threads(&machines.visitor).is_empty());
+    let FleetReply::List { pairs, .. } = request(&mut machines.route, FleetRequest::List {}) else {
+        panic!("the person socket should remain usable")
+    };
+    assert!(pairs.is_empty());
+    let frame = read_until(&mut visitor, |v| v.get("reply").is_some());
+    let ServerMessage::Reply(Reply::LinkedProject(answer)) = serde_json::from_value(frame.clone()).unwrap() else {
+        panic!("expected the visitor's report: {frame}")
+    };
+    assert!(
+        matches!(*answer, Answer::Visited { response, .. } if matches!(*response, ProjectReport::Unavailable { .. })),
+        "{frame}"
+    );
+}
+
+#[test]
 fn stop_all_during_harness_selection_refuses_the_visitor_without_closing_the_project_route() {
     let mut machines = Machines::new(false);
-    let hold = machines.here.0.join("hold-launch-catalog");
-    std::fs::write(&hold, &machines.link.place.folder).unwrap();
-    let mut visitor = handshake(&machines.visitor.person);
-    frame(Request::Visit {
-        link: machines.link.clone(),
-        operation: Box::new(launch(&machines.offer.start, "held", "Stop before launch")),
-    })
-    .write_to(&mut visitor)
-    .unwrap();
-    wait_until("the owner to check its launch catalog", || {
-        machines.here.0.join("checking-launch-catalog").exists()
-    });
+    let (hold, mut visitor) = machines.hold_launch();
     let mut surface = handshake(&machines.owner.surface);
     let stopped = call(&mut surface, json!({"op":"stop-all"}));
     std::fs::remove_file(hold).unwrap();
