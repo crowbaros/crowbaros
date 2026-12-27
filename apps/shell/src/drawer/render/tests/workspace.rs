@@ -223,6 +223,42 @@ fn a_changed_owner_or_an_unavailable_desktop_explains_why_visit_failed(cx: &mut 
 }
 
 #[gpui::test]
+fn opening_the_child_drops_the_parents_notice_and_any_pending_reply(cx: &mut TestAppContext) {
+    for pending in [false, true] {
+        let (model, view, win, mut peer) = parent_surface(cx, false, short_parent());
+        win.run_until_parked();
+        let unavailable = "The desktop is unavailable. Try again.";
+        let refuse = |peer: &mut UnixStream| {
+            expect(
+                peer,
+                json!({"op":"snapshot"}),
+                json!({"reply":"error","message":"desktop unavailable"}),
+            );
+        };
+        click_drawer_control(&view, win, "task-workspace:right");
+        if !pending {
+            refuse(&mut peer);
+            workspace_alert(win, unavailable);
+        }
+        click_drawer_control(&view, win, "task:right");
+        model.update(win, |m, cx| {
+            let child = json!({"reply":"resumed","thread":"two","parent":children()["threads"][2]["parent"],
+                "turns":[{"turn":1,"message":"Check the ending","origin":"assignment","state":"done","answer":"Ready."}]});
+            m.agent.handle_event(parse_agent_event(&child).unwrap());
+            assert_eq!(m.agent.state().thread(), Some("two"));
+            cx.notify();
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        if pending {
+            refuse(&mut peer);
+        }
+        assert!(!has(win, Role::Alert, unavailable));
+        view.read_with(win, |v, _| assert!(v.scroll.workspace_feedback.waiting.is_none()));
+    }
+}
+
+#[gpui::test]
 fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mut TestAppContext) {
     let (model, view, win, mut peer) = parent_surface(cx, false, versions());
     win.simulate_input("Keep this draft");
@@ -310,7 +346,7 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
         arrangement("bring_here", Some("0x3"), Some("two")),
         json!({"reply":"error","message":"no such window"}),
     );
-    let refused = "Couldn’t bring that window here. Check the task and try again.";
+    let refused = "Couldn’t confirm the move. Check the window before trying again.";
     workspace_alert(win, refused);
     assert_eq!(place(win), before_refusal);
     assert_eq!(
@@ -440,7 +476,10 @@ fn task_workspace_regression_wide_drawer_returns_from_a_sibling_even_after_its_l
                 arrangement("return", None, Some("two")),
                 json!({"reply":"error","message":"the workspace changed"}),
             );
-            workspace_alert(win, "Couldn’t return to your workspace. Try again.");
+            workspace_alert(
+                win,
+                "Couldn’t confirm the return. Check your workspace before trying again.",
+            );
             win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
             click_drawer_control(&view, win, "agent-workspace");
         } else {

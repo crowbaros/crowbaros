@@ -170,7 +170,7 @@ fn task_workspace_caller_cannot_end_an_empty_visit_if_replaced_during_socket_acq
     assert!(
         result["replies"][0]["error"]
             .as_str()
-            .is_some_and(|message| message.contains("live main session")),
+            .is_some_and(|message| message.contains("live main session") && message.contains("new turn")),
         "{result}"
     );
 }
