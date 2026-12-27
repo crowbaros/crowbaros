@@ -72,6 +72,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_stop_recording",
             "crowbar_task_message",
             "crowbar_task_messages",
+            "crowbar_remove_task_copies",
         ] {
             rules[tool] = rules["crowbar_desktop_context"].clone();
         }

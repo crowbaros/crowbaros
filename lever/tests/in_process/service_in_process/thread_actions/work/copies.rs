@@ -919,6 +919,7 @@ fn a_cancelled_review_update_never_discards_the_existing_copy() {
     let parent = working.parent.clone();
     let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
     let (id, path) = working.copy_of(&child);
+    let previous = working.text("SELECT id FROM tasks WHERE child_thread=?1", &child);
     working.done(&child, 1);
     working.turn_to(&parent);
     let pair = &mut working.pair;
@@ -936,6 +937,10 @@ fn a_cancelled_review_update_never_discards_the_existing_copy() {
         }
     };
     assert_eq!(note["text"], "Updating the delegate’s copy of Book.", "{note}");
+    let review = json!({"op":"review-copies","type":"task","task":previous});
+    let denied = person(pair, &review);
+    assert_eq!(denied["reply"], "error", "{denied}");
+    assert!(denied["message"].as_str().unwrap().contains("prepared"), "{denied}");
     pair.service.on_peer_gone(TOOL);
     pair.service.hold_copies_for_test(false);
     pair.until("the update ends", |pair| {
@@ -947,6 +952,8 @@ fn a_cancelled_review_update_never_discards_the_existing_copy() {
     assert_eq!(fs::read(root.join("text")).unwrap(), b"original");
     assert!(!root.join(".git/refs/lever-previous").exists());
     assert!(pair.notes_shown().is_empty());
+    let released = person(pair, &review);
+    assert!(released["confirmation"].is_string(), "{released}");
 }
 
 #[test]

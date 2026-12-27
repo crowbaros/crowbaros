@@ -20,6 +20,8 @@ pub(crate) enum CopySetup {
     },
     Task(String),
     Used,
+    Removing(copies::removal::Removal),
+    Removed,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

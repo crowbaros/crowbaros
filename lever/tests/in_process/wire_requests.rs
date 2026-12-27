@@ -82,6 +82,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ChooseForkCopy(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
+        | ClientRequest::ReviewCopies(_)
+        | ClientRequest::RemoveCopies(_)
         | ClientRequest::CheckWorkFolder(_)
         | ClientRequest::PreviewRecoveryPoint(_)
         | ClientRequest::RestoreRecoveryPoint(_)
@@ -460,6 +462,13 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             branch: None,
             exclude: vec![],
             compare_with: None,
+        }),
+        ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Copy {
+            project: "p-book".into(),
+            id: "c-draft".into(),
+        }),
+        ClientRequest::RemoveCopies(crowbar_protocol::lever::RemoveCopies {
+            confirmation: "check".into(),
         }),
         ClientRequest::ProjectCopies(crowbar_protocol::lever::ProjectCopies {
             project: "p-book".into(),

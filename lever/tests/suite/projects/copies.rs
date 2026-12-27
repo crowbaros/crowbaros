@@ -1,3 +1,5 @@
+mod removal;
+
 use super::folders::open;
 use crate::common::*;
 use serde_json::{Value, json};

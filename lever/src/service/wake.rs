@@ -77,6 +77,7 @@ impl Service {
         fds.extend(self.image_gen_wake_fd());
         fds.extend(self.project_check_fds());
         fds.extend(self.copy_fds());
+        fds.extend(self.removal_fds());
         if !self.checking_instances() {
             fds.extend(self.catalog_search_fds());
             fds.extend(self.catalog_key_fds());
@@ -245,6 +246,9 @@ impl Service {
                 }
                 CopyCompletion::Task(key, result) => self.task_copy_ended(&key, result, log),
             }
+        }
+        for (peer, outcome) in self.advance_removals(log) {
+            effects.push_outcome(peer, outcome);
         }
         effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();

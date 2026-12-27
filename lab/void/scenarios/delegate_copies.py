@@ -153,6 +153,58 @@ def open_parent(stub, guide, project):
     return parent
 
 
+def removed_group(view, parent, expected):
+    tasks = in_own_copies(view, parent, ['done'] * len(expected))
+    return bool(tasks and [t['id'] for t in tasks] == expected
+                and all(t['copy'].get('copy_removed') is True for t in tasks))
+
+
+def remove_group(stub, parent, repair, plan, copies):
+    session = stub.session
+    review = 'review-group-copies:' + repair['group']
+    expected = [repair['id'], plan['id']]
+    saved = [side.record(stub, t['child']['thread']) for t in (repair, plan)]
+    names = names_in(stub, copies)
+
+    def click(name):
+        stub.click_control(name, click=session.click)
+
+    def ask_again():
+        click(review)
+        click('remove-copies')
+        session.wait('Lever asks separately about the edits', lambda: 'discard-copy-work' in side.controls(session.agent_view()))
+
+    click(review)
+    session.wait('Lever offers a decision for both copies', lambda: 'remove-copies' in side.controls(session.agent_view()))
+    shown = drawer.frame(session, 'copies-04a-review', min_canvas=0.02)
+    click('remove-copies')
+    session.wait('the second decision is ready', lambda: 'discard-copy-work' in side.controls(session.agent_view()))
+    drawer.frame(session, 'copies-04b-discard', previous=shown, min_canvas=0.02)
+    session.key('esc')
+    session.wait('Escape leaves both tasks in view without a decision',
+                 lambda: review in side.controls(session.agent_view()) and 'work-folder-close' not in side.controls(session.agent_view()))
+    session.check('both copies remain, with the repair', names_in(stub, copies) == names
+                  and files(stub, repair['copy']['copy_path'])['chapter.txt'] != files(stub, plan['copy']['copy_path'])['chapter.txt'])
+    ask_again()
+    click('discard-copy-work')
+    session.wait('Lever removes both folders and marks both tasks',
+                 lambda: 'manage-copies' in side.controls(session.agent_view())
+                 and removed_group(session.agent_view(), parent, expected) and not names_in(stub, copies))
+    click('work-folder-close')
+    session.wait('the parent keeps both results without a removal action',
+                 lambda: removed_group(session.agent_view(), parent, expected)
+                 and not {review, 'work-folder-close'}.intersection(side.controls(session.agent_view())))
+    drawer.frame(session, 'copies-04c-removed', min_canvas=0.20)
+    for earlier in saved:
+        thread = earlier['thread']
+        kept = side.record(stub, thread)
+        session.check('the child still has its answer and says the copy is gone',
+                      kept.get('copy_removed') is True and kept['turns'][-1]['answer'] == earlier['turns'][-1]['answer'])
+        refused = side.person(stub, op='send', thread=thread, text='Continue')
+        session.check('Lever points to a new thread in the project',
+                      refused['reply'] == 'error' and 'new thread in the project' in refused.get('message', ''))
+
+
 def exercise(stub, parent, guide):
     session = stub.session
     copies = f'{stub.home}/.local/state/crowbaros/lever/copies'
@@ -212,6 +264,9 @@ def exercise(stub, parent, guide):
     session.wait('both results return to the parent',
                  lambda: in_own_copies(session.agent_view(), parent, ['done', 'done']) and returned(turn + 1, PASSED))
 
+    latest()
+    remove_group(stub, parent, repair, plan, copies)
+    session.check('the project is unchanged after removing the copies', files(stub, guide) == original)
     briefs = side.read(stub, 'briefs')
     kept = names_in(stub, copies)
     turn, _ = give('missing', assignment('Check the project', CHECK, workspace={'type': 'root'}),

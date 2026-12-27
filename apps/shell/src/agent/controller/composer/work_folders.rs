@@ -2,10 +2,10 @@
 use super::{AgentEffect, AgentState, Composer, DraftPlace, DraftWorkspace};
 use crate::agent::controller::child::own_copy;
 use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState, UnsentThreadDraft};
-use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
+use crate::agent::types::{AgentCommand, AgentEvent, CopyResponse, ThreadSummary};
 use crowbar_protocol::lever::{
-    CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyStart, CreateProjectCopy, ProjectCopies, ProjectCopy,
-    ProjectCopyStatus, WorkFolder,
+    CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyReview, CopyStart, CreateProjectCopy, ProjectCopies,
+    ProjectCopy, ProjectCopyStatus, ReviewCopies, WorkFolder,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -40,6 +40,7 @@ impl WorkPlace {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Owner {
+    Thread(String),
     Fork(String),
     Draft(String),
 }
@@ -58,6 +59,9 @@ pub(crate) struct FolderPicker {
     pub(crate) unchecked: Option<String>,
     pub(crate) checking: bool,
     pub(crate) copies: Vec<ProjectCopyStatus>,
+    pub(crate) managing: bool,
+    pub(crate) review: Option<Box<CopyReview>>,
+    pub(crate) removed: Option<String>,
     pub(crate) before: Option<String>,
     pub(crate) all_branches: bool,
     pub(crate) error: Option<String>,
@@ -67,6 +71,16 @@ pub(crate) struct FolderPicker {
 impl FolderPicker {
     pub(crate) fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(crate) fn removing(&self) -> bool {
+        matches!(
+            self.pending,
+            Some(AgentCommand::ManageCopies {
+                confirmation: Some(_),
+                ..
+            })
+        )
     }
 
     pub(crate) fn copying(&self) -> bool {
@@ -99,6 +113,9 @@ impl FolderPicker {
             unchecked: None,
             checking: false,
             copies: Vec::new(),
+            managing: false,
+            review: None,
+            removed: None,
             before: None,
             all_branches: false,
             error: None,
@@ -160,6 +177,35 @@ impl FolderPicker {
 
     fn hear(&mut self, event: &AgentEvent) -> bool {
         match (event, &self.pending) {
+            (
+                AgentEvent::CopiesChecked { key, result },
+                Some(AgentCommand::ManageCopies {
+                    key: pending, target, ..
+                }),
+            ) if key == pending => match result {
+                Ok(CopyResponse::Review(page)) if &page.target == target => {
+                    let mut page = page.clone();
+                    if matches!(target, ReviewCopies::Project { before: Some(_), .. })
+                        && let Some(previous) = self.review.take()
+                    {
+                        page.copies.splice(0..0, previous.copies);
+                    }
+                    self.review = Some(page);
+                    self.pending = None;
+                }
+                Ok(CopyResponse::Removed(ids)) if self.removing() => {
+                    self.review = None;
+                    self.pending = None;
+                    self.removed = Some(if ids.len() == 1 {
+                        "Copy removed. You can still read its thread.".into()
+                    } else {
+                        format!("Removed {} copies. You can still read the threads.", ids.len())
+                    });
+                }
+                Err(reason) => self.failed(reason.clone()),
+                _ => self.failed("The copies changed. Check them again.".into()),
+            },
+            (_, Some(AgentCommand::ManageCopies { .. })) => return false,
             (AgentEvent::ProjectCopies { copies, before }, Some(AgentCommand::ProjectCopies(query))) => {
                 if query.before.is_none() {
                     self.copies.clear();
@@ -191,7 +237,7 @@ impl FolderPicker {
     fn shown(&self, state: &AgentState, draft: &str) -> bool {
         !state.list_view()
             && match &self.owner {
-                Owner::Fork(thread) => state.thread() == Some(thread),
+                Owner::Thread(thread) | Owner::Fork(thread) => state.thread() == Some(thread),
                 Owner::Draft(key) => state.thread().is_none() && key == draft,
             }
     }
@@ -254,6 +300,7 @@ pub(in crate::agent::controller) struct WorkFolders {
     making: HashMap<String, Making>,
     copies: HashMap<String, CopyFacts>,
     looked_up: Option<String>,
+    next_review: u64,
 }
 
 impl WorkFolders {
@@ -267,7 +314,10 @@ impl WorkFolders {
 
     fn look_up_own_copy(&mut self, state: &AgentState, showing: bool, effects: &mut Vec<AgentEffect>) {
         let project = state.open_thread_summary().and_then(|row| row.project.as_ref());
-        let open = own_copy(state).zip(project).filter(|_| showing && state.connected());
+        let open = own_copy(state)
+            .filter(|copy| !copy.copy_removed)
+            .zip(project)
+            .filter(|_| showing && state.connected());
         let Some((copy, project)) = open else {
             self.looked_up = None;
             return;
@@ -345,7 +395,8 @@ impl Composer {
     }
 
     pub(in crate::agent::controller) fn own_copy_facts(&self, state: &AgentState) -> Option<String> {
-        let known = self.folders.copies.get(&own_copy(state)?.copy_id)?;
+        let copy = own_copy(state).filter(|copy| !copy.copy_removed)?;
+        let known = self.folders.copies.get(&copy.copy_id)?;
         Some(format!("Made from: {}\n{}", known.start, left_out(&known.left_out)))
     }
 
@@ -395,7 +446,7 @@ impl Composer {
         let busy = shown.as_ref().is_some_and(FolderPicker::busy);
         match action {
             FolderAction::Close => {
-                if busy {
+                if shown.as_ref().is_some_and(|p| p.removing() || !p.managing && busy) {
                     return false;
                 }
                 if let Some(picker) = shown {
@@ -421,6 +472,10 @@ impl Composer {
                 return true;
             }
             _ if busy || !desk.state.connected() => return false,
+            FolderAction::Manage | FolderAction::Review(_) | FolderAction::ConfirmRemoval { .. } => {
+                return self.manage_copies(action, shown, desk, effects);
+            }
+            _ if shown.as_ref().is_some_and(|picker| picker.managing) => return false,
             FolderAction::Show | FolderAction::ShowFork => return self.show_folders(desk, effects),
             FolderAction::Retry => {
                 let Some(workspace) = self.workspace(desk.state).cloned() else {
@@ -458,6 +513,7 @@ impl Composer {
                 picker.all_branches = false;
             }
             FolderAction::Folder => match picker.owner {
+                Owner::Thread(_) => return false,
                 Owner::Fork(_) => {
                     let Some(command) = picker.selected.clone().and_then(|id| picker.choose(id, true)) else {
                         return false;
@@ -518,6 +574,66 @@ impl Composer {
         let project = draft.project.as_ref()?;
         let workspace = self.workspaces.get(&draft.id).filter(|w| w.project == project.id);
         Some(workspace.map_or(&project.primary, DraftWorkspace::path))
+    }
+
+    fn manage_copies(
+        &mut self,
+        action: FolderAction,
+        shown: Option<FolderPicker>,
+        desk: &Desk<'_>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        let mut picker = if let Some(picker) = shown {
+            picker
+        } else if let Some(thread) = desk.state.open_thread_summary()
+            && let Some(project) = &thread.project
+        {
+            FolderPicker::new(Owner::Thread(thread.thread.clone()), project.clone(), None, None)
+        } else {
+            return false;
+        };
+        let (target, confirmation) = match action {
+            FolderAction::Manage => (
+                ReviewCopies::Project {
+                    project: picker.project.clone(),
+                    before: None,
+                },
+                None,
+            ),
+            FolderAction::Review(target) => (target, None),
+            FolderAction::ConfirmRemoval { confirmation, discard } => {
+                let Some(review) = &picker.review else { return false };
+                if review.confirmation.as_ref() != Some(&confirmation)
+                    || review.discard != discard
+                    || review.copies.is_empty()
+                    || review.copies.iter().any(|row| row.blocked.is_some())
+                    || matches!(review.target, ReviewCopies::Project { .. })
+                {
+                    return false;
+                }
+                (review.target.clone(), Some(confirmation))
+            }
+            _ => return false,
+        };
+        if !matches!(target, ReviewCopies::Project { before: Some(_), .. }) {
+            picker.review = None;
+        }
+        picker.managing = true;
+        picker.removed = None;
+        picker.source = None;
+        self.folders.next_review = self.folders.next_review.wrapping_add(1);
+        let key = self.folders.next_review.to_string();
+        picker.request(
+            AgentCommand::ManageCopies {
+                key,
+                target,
+                confirmation,
+            },
+            effects,
+        );
+        self.folders.keep(picker);
+        effects.push(AgentEffect::Focus(FocusTarget::Surface));
+        true
     }
 
     fn show_folders(&mut self, desk: &mut Desk<'_>, effects: &mut Vec<AgentEffect>) -> bool {
@@ -766,6 +882,11 @@ impl Composer {
                 }
             }
             AgentEvent::CopyFound(copy) => self.folders.remember(copy),
+            AgentEvent::CopiesChecked { .. } => {
+                if self.hear_pickers(event, state, effects) && self.folder_picker(state).is_some() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                }
+            }
             _ => {
                 if let AgentEvent::ProjectCopies { copies, .. } = event {
                     copies.iter().for_each(|row| self.folders.remember(&row.copy));

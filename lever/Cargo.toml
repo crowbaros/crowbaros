@@ -43,6 +43,7 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
 shlex = "2.0"
 similar = "2.7"
+tempfile = { workspace = true }
 unicase = { workspace = true }
 ureq = { workspace = true }
 # Accessibility bus for tree bridge (#530): async-io runs the bus thread, blocking-api matches Base.

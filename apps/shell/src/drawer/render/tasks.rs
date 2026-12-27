@@ -1018,6 +1018,32 @@ impl AgentSurface {
             );
         }
         let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(heading);
+        if parent.thread() == state.thread()
+            && tasks.iter().any(|task| {
+                task.copy
+                    .as_deref()
+                    .and_then(|copy| copy.made.as_ref())
+                    .is_some_and(|copy| !copy.copy_removed)
+            })
+        {
+            let target = crowbar_protocol::lever::ReviewCopies::Group {
+                group: first.group.clone(),
+            };
+            let action = crate::agent::controller::FolderAction::Review(target);
+            col = col.child(
+                div().flex().child(
+                    self.button(
+                        SharedString::from(format!("review-group-copies:{}", first.group)),
+                        "Review copies",
+                        ThreadAction::WorkFolder(action),
+                        state.connected(),
+                        p,
+                        cx,
+                    )
+                    .aria_label(format!("Review copies for {label}")),
+                ),
+            );
+        }
         if tasks.iter().any(|t| t.recovery.is_some()) {
             return col
                 .child(self.recovery_group(controller, parent, tasks, p, now, cx))

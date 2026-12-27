@@ -545,3 +545,104 @@ fn the_keyboard_works_after_the_line_goes_with_the_button_it_was_on(cx: &mut Tes
         );
     }
 }
+
+#[gpui::test]
+fn removing_copies_from_the_keyboard_reviews_names_and_waits_for_a_second_decision(cx: &mut TestAppContext) {
+    use crate::agent::types::CopyResponse;
+    use crowbar_protocol::lever::ReviewCopies;
+
+    let (model, commands) = desk(cx, true);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 400., false, cx));
+    win.simulate_resize(size(px(400.), px(620.)));
+    win.update(|window, cx| window.focus(&view.read(cx).input.focus_handle(cx), cx));
+    focus_button(win, "Choose where to work");
+    win.simulate_keystrokes("enter");
+    deliver(&view, win, json!({"reply":"project-copies","copies":[]}));
+    folder(&view, win, &json!({}));
+    focus_button(win, "Manage copies");
+    win.simulate_keystrokes("enter");
+    let query = || {
+        let checks = commands
+            .try_iter()
+            .filter_map(|command| match command {
+                AgentCommand::ManageCopies {
+                    key,
+                    target,
+                    confirmation,
+                } => Some((key, target, confirmation)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        checks.into_iter().next().unwrap()
+    };
+    let row = json!({
+        "copy":{"id":"c-one","project":"one","key":"a","start":"current","created_at":1,"files":3,"bytes":26,
+            "exclusions":[],"source":{"path":"/work/Books","identity":"source"},
+            "working":{"path":"/state/copies/c-one","identity":"copy"}},
+        "used_by":{"thread":"t-one","title":"Check the map"},"group":"g-test","bytes":4096,
+        "work":{"unique":{"edits":1,"paths":["map.svg"],"commits":0,"revisions":[]}}
+    });
+    let reply = |key: String, target: &ReviewCopies, confirmation: Option<&str>, discard: bool| {
+        let review = serde_json::from_value(json!({
+            "target":target,"copies":[row],"confirmation":confirmation,"discard":discard,
+        }))
+        .unwrap();
+        AgentEvent::CopiesChecked {
+            key,
+            result: Ok(CopyResponse::Review(review)),
+        }
+    };
+    let (key, target, token) = query();
+    assert_eq!(
+        target,
+        ReviewCopies::Project {
+            project: "one".into(),
+            before: None
+        }
+    );
+    assert!(token.is_none());
+    hear(&view, win, reply(key, &target, None, false));
+    assert!(has(win, Role::Dialog, "Project copies"));
+    assert!(has(
+        win,
+        Role::Group,
+        "Check the map (t-one) · 4.0 KiB\nc-one\nGroup g-test\n1 unique file · map.svg"
+    ));
+    assert!(has(win, Role::Button, "Review removal · c-one"));
+    focus_button(win, "Review group g-test");
+    win.simulate_keystrokes("enter");
+    let (key, target, token) = query();
+    assert_eq!(target, ReviewCopies::Group { group: "g-test".into() });
+    assert!(token.is_none());
+    hear(&view, win, reply(key, &target, Some("first"), false));
+    assert!(has(win, Role::Dialog, "Remove this copy?"));
+    assert!(!has(win, Role::Button, "Discard and remove"));
+    focus_button(win, "Review unique work");
+    win.simulate_keystrokes("enter");
+    let (key, checked, token) = query();
+    assert_eq!(target, checked);
+    assert_eq!(token.as_deref(), Some("first"));
+    hear(&view, win, reply(key, &target, Some("second"), true));
+    assert!(has(win, Role::Dialog, "Discard the unique work too?"));
+    assert!(has(win, Role::Button, "Keep"));
+    assert!(!has(win, Role::Button, "Review unique work"));
+    focus_button(win, "Discard and remove");
+    win.simulate_keystrokes("enter");
+    let (key, checked, token) = query();
+    assert_eq!(target, checked);
+    assert_eq!(token.as_deref(), Some("second"));
+    hear(
+        &view,
+        win,
+        AgentEvent::CopiesChecked {
+            key,
+            result: Ok(CopyResponse::Removed(vec!["c-one".into()])),
+        },
+    );
+    assert!(has(win, Role::Status, "Copy removed. You can still read its thread."));
+    win.simulate_keystrokes("escape");
+    assert!(!has(win, Role::Dialog, "Project copies"));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+}

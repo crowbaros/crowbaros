@@ -101,6 +101,12 @@ pub(crate) struct SendWorkspace {
     pub(crate) workspace: crowbar_protocol::lever::LaunchWorkspace,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CopyResponse {
+    Review(Box<crowbar_protocol::lever::CopyReview>),
+    Removed(Vec<String>),
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +124,10 @@ pub(crate) enum AgentEvent {
         thread: String,
         cwd: String,
         copy: Option<String>,
+    },
+    CopiesChecked {
+        key: String,
+        result: Result<CopyResponse, String>,
     },
     ProjectCopies {
         copies: Vec<crowbar_protocol::lever::ProjectCopyStatus>,
@@ -561,6 +571,11 @@ pub(crate) enum AgentCommand {
     },
     Fork(crowbar_protocol::lever::ForkThread),
     Launch(Box<crowbar_protocol::lever::LaunchThread>),
+    ManageCopies {
+        key: String,
+        target: crowbar_protocol::lever::ReviewCopies,
+        confirmation: Option<String>,
+    },
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
     FindCopy {
         project: String,

@@ -1,5 +1,8 @@
+mod removal;
+
 use super::Store;
 use crate::project::actions::CopySetup;
+use crate::project::copies::removal::REMOVING;
 use crate::project::copies::{BRANCH_TAKEN, CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError};
 use crowbar_protocol::lever::{
@@ -108,6 +111,7 @@ impl Store {
     }
 
     pub(crate) fn free_copy(&self, copy: &ProjectCopy) -> Result<BTreeSet<String>, ProjectError> {
+        self.copy_available(&copy.id)?;
         if matches!(
             self.copy_setup(copy)?,
             Some(CopySetup::Review(_) | CopySetup::Attempt { .. })
@@ -265,6 +269,7 @@ impl Store {
     }
 
     pub(in crate::store::threads) fn mark_copy_used(&self, copy: &ProjectCopy) -> Result<(), ProjectError> {
+        self.copy_available(&copy.id)?;
         self.conn.execute(
             "UPDATE project_copies SET setup=?1 WHERE project=?2 AND id=?3",
             params![encode(&CopySetup::Used)?, copy.project, copy.id],
@@ -446,7 +451,12 @@ impl Store {
     pub(in crate::store::threads) fn saved_copy(&self, id: &str) -> Result<Option<ProjectCopy>, ProjectError> {
         let details: Option<String> = self
             .conn
-            .query_row("SELECT details FROM project_copies WHERE id=?1", [id], |row| row.get(0))
+            .query_row(
+                "SELECT details FROM project_copies WHERE id=?1
+               AND json_extract(setup,'$') IS NOT 'removed' AND json_extract(setup,'$.removing') IS NULL",
+                [id],
+                |row| row.get(0),
+            )
             .optional()?;
         details.as_deref().map(read_copy).transpose()
     }
@@ -463,6 +473,7 @@ impl Store {
             .optional()?
             .ok_or_else(unavailable)?;
         let copy = read_copy(&details)?;
+        self.copy_available(id)?;
         if copy.id != id
             || copy.project != project
             || Path::new(id).file_name().and_then(|name| name.to_str()) != Some(id)
@@ -473,6 +484,42 @@ impl Store {
             return Err(unavailable());
         }
         Ok(Box::new(copy))
+    }
+
+    fn copy_available(&self, id: &str) -> Result<(), ProjectError> {
+        let status = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN json_extract(setup,'$')='removed' THEN 1
+             WHEN json_extract(setup,'$.removing') IS NOT NULL THEN 2 ELSE 0 END FROM project_copies WHERE id=?1",
+                [id],
+                |r| r.get::<_, u8>(0),
+            )
+            .optional()?;
+        match status {
+            Some(1) => Err(invalid(crowbar_protocol::lever::COPY_REMOVED)),
+            Some(2) => Err(invalid(REMOVING)),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn check_kept_copy(&self, thread: &str) -> Result<(), ProjectError> {
+        let row = self
+            .conn
+            .query_row("SELECT copy_id,cwd FROM threads WHERE id=?1", [thread], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
+        if let Some((id, cwd)) = row {
+            if let Some(id) = id {
+                self.copy_available(&id)?;
+            } else if cwd.contains("/copies/c-")
+                && let Some((id, _)) = self.copy_id_in_path(&cwd)?
+            {
+                self.copy_available(&id)?;
+            }
+        }
+        Ok(())
     }
 
     fn copy_reserved(&self, id: &str, caller: Option<&str>) -> Result<bool, ProjectError> {
@@ -488,6 +535,7 @@ impl Store {
         id: &str,
         caller: Option<&str>,
     ) -> Result<(), ProjectError> {
+        self.copy_available(id)?;
         if self.copy_reserved(id, caller)? {
             return Err(invalid(
                 "Another caller reserved this copy. Retry the original launch or choose another copy.",
@@ -511,6 +559,7 @@ impl Store {
                 "SELECT EXISTS(SELECT 1 FROM project_copies c WHERE c.id=?1
                     AND json_extract(c.details,'$.working.identity')=?2
                     AND json_extract(c.details,'$.working.path')=?3
+                    AND json_extract(c.setup,'$') IS NOT 'removed' AND json_extract(c.setup,'$.removing') IS NULL
                     AND json_extract(c.setup,'$.attempt') IS NULL AND json_extract(c.setup,'$.task') IS NULL
                     AND NOT EXISTS(SELECT 1 FROM threads WHERE copy_id=c.id)
                     AND NOT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=c.id))",
@@ -531,6 +580,7 @@ impl Store {
         copy: &ProjectCopy,
         caller: Option<&str>,
     ) -> Result<Option<BTreeSet<String>>, ProjectError> {
+        self.copy_available(&copy.id)?;
         let below = format!("{}/", copy.working.path);
         let (claimed, next_path) = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM threads WHERE copy_id=?1 OR cwd=?2),
@@ -600,7 +650,8 @@ impl Store {
         let details = self
             .conn
             .query_row(
-                "SELECT details FROM project_copies WHERE id=?1 AND json_array_length(details,'$.from')>0",
+                "SELECT details FROM project_copies WHERE id=?1 AND json_array_length(details,'$.from')>0
+               AND json_extract(setup,'$') IS NOT 'removed' AND json_extract(setup,'$.removing') IS NULL",
                 [id],
                 |row| row.get::<_, String>(0),
             )
@@ -862,6 +913,7 @@ impl Store {
             self.conn
                 .query_row(
                     "SELECT sequence FROM project_copies WHERE project=?1 AND id=?2
+                     AND json_extract(setup,'$') IS NOT 'removed' AND json_extract(setup,'$.removing') IS NULL
                      AND request_key NOT IN (SELECT value FROM json_each(?3))",
                     params![query.project, id, pending],
                     |row| row.get(0),
@@ -882,6 +934,7 @@ impl Store {
         };
         let mut statement = self.conn.prepare(
             "SELECT details FROM project_copies WHERE project=?1 AND sequence BETWEEN ?2 AND ?3
+             AND json_extract(setup,'$') IS NOT 'removed' AND json_extract(setup,'$.removing') IS NULL
              AND request_key NOT IN (SELECT value FROM json_each(?5))
              AND (?6 OR json_extract(setup,'$.task') IS NULL)
              AND (?7 OR NOT EXISTS(SELECT 1 FROM threads c JOIN tasks t ON t.child_thread=c.id

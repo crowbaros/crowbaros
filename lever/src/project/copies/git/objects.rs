@@ -65,11 +65,16 @@ fn pack_names(source: &Path) -> Result<BTreeSet<OsString>> {
     Ok(names)
 }
 
-fn link_packs(source: &Path, names: &BTreeSet<OsString>, view: &Path, progress: &Progress<'_>) -> Result<Vec<File>> {
+fn link_packs(
+    source: &Path,
+    names: &BTreeSet<OsString>,
+    view: &Path,
+    check: impl Fn() -> Result<()>,
+) -> Result<Vec<File>> {
     fs::create_dir(view)?;
     let mut files = Vec::new();
     for name in names {
-        progress.check()?;
+        check()?;
         let limit = pack_limit(name).unwrap_or_default();
         let file = object_at(&source.join("pack").join(name), limit)?.ok_or_else(changed)?;
         symlink(pinned(&file), view.join(name))?;
@@ -82,9 +87,13 @@ impl Objects {
     pub(super) fn open(git: &GitSource, dest: &File, name: &str, progress: &Progress<'_>) -> Result<Self> {
         let source = git.common.join("objects");
         let view = pinned(dest).join(".git").join(name);
+        Self::view(source, view, || progress.check())
+    }
+
+    pub(super) fn view(source: PathBuf, view: PathBuf, check: impl Fn() -> Result<()>) -> Result<Self> {
         fs::create_dir(&view)?;
         let packs = pack_names(&source)?;
-        let files = link_packs(&source, &packs, &view.join("pack"), progress)?;
+        let files = link_packs(&source, &packs, &view.join("pack"), check)?;
         let db = Odb::new()?;
         db.add_disk_alternate(view.to_str().ok_or_else(|| failure("Missing Git working folder."))?)?;
         Ok(Self {

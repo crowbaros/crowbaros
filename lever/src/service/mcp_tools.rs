@@ -11,6 +11,7 @@ mod launch;
 mod make_project;
 mod notes;
 mod project_actions;
+mod removal;
 mod secrets;
 mod tasks;
 mod thread_request;
@@ -42,6 +43,7 @@ const ELSEWHERE: &str = "elsewhere";
 const NOT_A_HELPERS_PROJECT: &str = "Only the main thread can be made into a project, not a subagent.";
 
 enum Confirmation {
+    Removal(Box<removal::Pending>),
     Secret(Box<secrets::PendingSecret>),
     Thread(thread_request::PendingThread),
     Note(notes::PendingNote),
@@ -57,7 +59,7 @@ impl Confirmation {
             Self::Secret(held) => Some(held.deadline),
             Self::Thread(held) => Some(held.deadline),
             Self::Note(held) => Some(held.deadline),
-            Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
+            Self::Removal(_) | Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
         }
     }
 }
@@ -108,6 +110,7 @@ pub(super) struct McpTools {
     project_actions: HashMap<u64, project_actions::PendingProjectAction>,
     project_runs: HashMap<u64, project_actions::ActiveRun>,
     confirmations: HashMap<u64, Confirmation>,
+    removals: removal::Removals,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
     /// spawning `mcp-bridge` still works if the binary is replaced on disk.
@@ -136,6 +139,7 @@ impl McpTools {
             project_actions: HashMap::new(),
             project_runs: HashMap::new(),
             confirmations: HashMap::new(),
+            removals: removal::Removals::default(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
             sessions: HashMap::new(),
@@ -143,6 +147,7 @@ impl McpTools {
     }
 
     pub(super) fn disconnect(&mut self, peer: u64) -> Option<crate::wayland::AllowanceCheck> {
+        self.removals.disconnect(peer);
         self.discussions.remove(&peer);
         self.waiting_lists.remove(&peer);
         self.image_checks.remove(&peer);
@@ -415,7 +420,9 @@ impl Service {
         let refused = match tool {
             _ if mcp::DISCUSSION_TOOLS.contains(&tool) => ordinary && !self.may_discuss(thread),
             mcp::TOOL_DELEGATE | mcp::TOOL_DELEGATE_TARGETS => !self.may_delegate(thread),
-            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK => !self.may_have_delegates(thread),
+            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_REMOVE_TASK_COPIES => {
+                !self.may_have_delegates(thread)
+            }
             _ => false,
         };
         refused.then(|| self.cannot_delegate(thread))
@@ -430,7 +437,11 @@ impl Service {
         if self.may_delegate(thread) {
             mcp::task_tool_definitions()
         } else if self.may_have_delegates(thread) && self.recorded().has_given_work(thread) != Ok(false) {
-            mcp::limited_tool_definitions(&[mcp::TOOL_TASK_RESULT, mcp::TOOL_CANCEL_TASK])
+            mcp::limited_tool_definitions(&[
+                mcp::TOOL_TASK_RESULT,
+                mcp::TOOL_CANCEL_TASK,
+                mcp::TOOL_REMOVE_TASK_COPIES,
+            ])
         } else {
             Vec::new()
         }
@@ -499,6 +510,14 @@ impl Service {
     /// Handles `op: "mcp-call"` from `crowbar-lever mcp-bridge` over Lever's
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
+        if matches!(self.mcp.confirmations.get(&peer_id), Some(Confirmation::Removal(_)))
+            || self.mcp.removals.active(peer_id)
+        {
+            return RequestOutcome {
+                reply: Some(mcp_result(false, "This request is already waiting.".into(), None)),
+                ..Default::default()
+            };
+        }
         self.dispatch_bridge_call(peer_id, call, None, log)
     }
 
@@ -515,6 +534,7 @@ impl Service {
         }
         let held = self.mcp.confirmations.remove(&peer)?;
         let mut result = match held {
+            Confirmation::Removal(pending) if answer == "once" => self.approve_removal(peer, *pending, log),
             Confirmation::Image(image) if accepted => self.approve_image(peer, request_id, *image, log),
             Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),
             Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
@@ -605,6 +625,9 @@ impl Service {
             });
         }
 
+        if tool == mcp::TOOL_REMOVE_TASK_COPIES {
+            return self.agent_remove_copies(peer_id, &owner_tid, &call);
+        }
         if tool == mcp::TOOL_REQUEST_SECRET {
             return self.request_secret(peer_id, owner_tid, &call, log);
         }

@@ -1241,6 +1241,7 @@ impl AgentState {
             }
             AgentEvent::LaunchFinished { .. }
             | AgentEvent::Forked { .. }
+            | AgentEvent::CopiesChecked { .. }
             | AgentEvent::ProjectCopies { .. }
             | AgentEvent::CopyFinished { .. }
             | AgentEvent::CopyFound(_)

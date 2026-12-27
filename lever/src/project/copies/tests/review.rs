@@ -12,10 +12,15 @@ struct Review {
 
 impl Review {
     fn new() -> Self {
+        Self::with_source(|_| {})
+    }
+
+    fn with_source(prepare: impl FnOnce(&Path)) -> Self {
         let fixture = Fixture::repository();
         let root = &fixture.source;
         put(root, ".gitignore", "/target/\n");
         let base = fixture.commit("base");
+        prepare(root);
         put(root, "page", "first");
         put(root, "old", "old");
         let first = fixture.commit("change");
@@ -236,4 +241,92 @@ fn unfinished_work_in_the_update_journal_blocks_launch_and_refresh() {
     );
     assert_eq!(fs::read(root.join(".git/lever-update/0")).unwrap(), b"unsaved");
     review.original();
+}
+
+#[test]
+fn only_reproducible_filtered_commits_are_exempt_across_refused_and_accepted_updates() {
+    use super::removal::work;
+    let mut review = Review::with_source(|root| symlink("page", root.join("alias")).unwrap());
+    let root = at(&review.initial).to_owned();
+    let first = git(&root, &["rev-parse", "HEAD"]);
+    assert_ne!(first, review.first);
+    assert_eq!(work(&review.initial), (vec![], vec![]));
+    review.update(|| Ok(()), false).unwrap();
+    let refused = work(&review.initial);
+    review.initial = review.update(|| Ok(()), true).unwrap();
+    let accepted = work(&review.initial);
+    let second = git(&root, &["rev-parse", "HEAD"]);
+    put(&review.fixture.source, "page", "fixed again");
+    review.fix.start = CopyStart::Revision(review.fixture.commit("second fix"));
+    review.initial = review.update(|| Ok(()), true).unwrap();
+    git(&root, &["repack", "-ad"]);
+    let again = work(&review.initial);
+    assert_eq!([refused, accepted, again], std::array::from_fn(|_| (vec![], vec![])));
+    let message = format!("Project copy of {} with exclusions", review.first);
+    put(&root, "page", "a reviewer's own idea");
+    git(&root, &["commit", "-qam", &message]);
+    let own = git(&root, &["rev-parse", "HEAD"]);
+    assert_eq!(work(&review.initial).1, std::slice::from_ref(&own));
+    let tip = review.initial.git.as_ref().unwrap().base_revision.clone().unwrap();
+    git(&review.fixture.source, &["reset", "--hard", &review.base]);
+    let mut expected = vec![first, second, tip, own];
+    expected.sort();
+    assert_eq!(work(&review.initial).1, expected);
+}
+
+#[test]
+fn neither_the_message_nor_the_tree_alone_proves_lever_made_a_filtered_commit() {
+    use super::removal::work;
+    let mut review = Review::with_source(|root| {
+        put(root, "kept/subfolder/file", "included");
+        put(root, "omitted/subfolder/file", "omitted");
+        fs::create_dir(root.join("only-links")).unwrap();
+        symlink("../page", root.join("only-links/page")).unwrap();
+    });
+    let mut initial = request();
+    initial.start = CopyStart::Revision(review.first.clone());
+    initial.exclude = vec!["omitted".into()];
+    review.fix.exclude.clone_from(&initial.exclude);
+    review.initial = review.fixture.made(&initial, delegate(&review.fixture.source)).unwrap();
+    let updated = review.update(|| Ok(()), true).unwrap();
+    let root = at(&updated);
+    assert_eq!(work(&updated), (vec![], vec![]));
+    let repo = git2::Repository::open(root).unwrap();
+    let prior = repo
+        .find_reference("refs/lever-previous")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap();
+    let author = prior.author();
+    let other = git2::Signature::new("Reviewer", "reviewer@example.org", &prior.time()).unwrap();
+    let message = prior.message_raw().unwrap();
+    let new = repo.head().unwrap().peel_to_tree().unwrap();
+    let wrong_tree = repo.commit(None, &author, &author, message, &new, &[]).unwrap();
+    let wrong_author = repo
+        .commit(None, &other, &author, message, &prior.tree().unwrap(), &[])
+        .unwrap();
+    let mut expected = vec![wrong_tree.to_string(), wrong_author.to_string()];
+    expected.sort();
+    assert_eq!(work(&updated), (vec![], expected));
+}
+
+#[test]
+fn removing_a_returning_reviewers_copy_counts_only_the_work_it_keeps_alone() {
+    use super::removal::{approved, work};
+    use crate::project::copies::removal::{Outcome, remove};
+
+    let review = Review::new();
+    let updated = review.update(|| Ok(()), true).unwrap();
+    let root = at(&updated);
+    assert_eq!(work(&updated), (vec![], vec![]));
+    let clean = approved(&[&updated]);
+    put(root, "page", "my alternative");
+    assert_eq!(work(&updated), (vec!["page".into()], vec![]));
+    git(root, &["commit", "-qam", "alternative"]);
+    let revision = git(root, &["rev-parse", "HEAD"]);
+    assert_eq!(work(&updated), (vec![], vec![revision]));
+    assert!(matches!(remove(&clean).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(fs::read(root.join("page")).unwrap(), b"my alternative");
+    assert_eq!(fs::read(root.join("target/output")).unwrap(), b"built");
+    assert_eq!(fs::read(review.fixture.source.join("page")).unwrap(), b"fixed");
 }

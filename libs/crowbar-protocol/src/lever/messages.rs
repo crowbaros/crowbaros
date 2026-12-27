@@ -485,6 +485,8 @@ pub enum ClientRequest {
     SetProjectStart(SetProjectStart),
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
+    ReviewCopies(super::ReviewCopies),
+    RemoveCopies(super::RemoveCopies),
     CheckWorkFolder(super::CheckWorkFolder),
     CancelProjectCopy(CancelProjectCopy),
     OpenProject {
@@ -934,6 +936,10 @@ pub enum Reply {
         copies: Vec<ProjectCopyStatus>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
+    },
+    CopyReview(Box<super::CopyReview>),
+    CopiesRemoved {
+        copies: Vec<String>,
     },
     WorkFolder(Box<super::WorkFolder>),
     ProjectSaved {

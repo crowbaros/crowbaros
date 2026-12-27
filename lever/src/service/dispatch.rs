@@ -344,6 +344,8 @@ impl Service {
                 | ClientRequest::ChooseForkCopy(_)
                 | ClientRequest::CreateProjectCopy(_)
                 | ClientRequest::ProjectCopies(_)
+                | ClientRequest::ReviewCopies(_)
+                | ClientRequest::RemoveCopies(_)
                 | ClientRequest::CheckWorkFolder(_)
                 | ClientRequest::PreviewRecoveryPoint(_)
                 | ClientRequest::RestoreRecoveryPoint(_)
@@ -399,6 +401,22 @@ impl Service {
         }
         if from_thread && let Some(refusal) = self.refuse_thread_history(&request) {
             return refusal;
+        }
+        if let ClientRequest::Resume { thread } = &request
+            && let Err(error) = self.recorded().check_kept_copy(thread)
+        {
+            if error.code() == ErrorCode::StorageError {
+                return error_outcome(error.code(), error.message());
+            }
+            return self.resume_from_store(thread);
+        }
+        if let ClientRequest::Send {
+            thread: Some(thread), ..
+        }
+        | ClientRequest::Recheck { thread, .. } = &request
+            && let Err(error) = self.recorded().check_kept_copy(thread)
+        {
+            return error_outcome(error.code(), error.message());
         }
         if matches!(request, ClientRequest::Waits { .. } | ClientRequest::EndWait { .. }) {
             self.load_later_waits(log);
@@ -605,6 +623,8 @@ impl Service {
             ClientRequest::ChooseForkCopy(request) => self.choose_fork_copy(peer_id, request),
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
+            ClientRequest::ReviewCopies(request) => self.review_copies(peer_id, request, None),
+            ClientRequest::RemoveCopies(request) => self.confirm_copy_removal(peer_id, &request.confirmation, log),
             ClientRequest::CheckWorkFolder(request) => self.check_work_folder(peer_id, &request),
             ClientRequest::PreviewRecoveryPoint(request) => self.preview_recovery_point(peer_id, request),
             ClientRequest::RestoreRecoveryPoint(request) => self.restore_recovery_point(peer_id, request),

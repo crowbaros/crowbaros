@@ -180,6 +180,9 @@ pub(crate) enum TaskPlace {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FolderAction {
+    Manage,
+    Review(crowbar_protocol::lever::ReviewCopies),
+    ConfirmRemoval { confirmation: String, discard: bool },
     Show,
     ShowFork,
     More,

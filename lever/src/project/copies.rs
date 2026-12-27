@@ -3,6 +3,7 @@ mod git;
 mod giver;
 mod guards;
 mod limits;
+pub(crate) mod removal;
 mod rules;
 mod seen;
 mod settings;

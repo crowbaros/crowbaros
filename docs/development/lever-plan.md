@@ -400,7 +400,7 @@ Keep these numbers stable when updating status.
 | **Q58** | Reverse only the work attributable to the selection. Preserve intervening edits by the person and other threads. | **Planned** · When contributions cannot be separated, show the conflict before making changes. [L36] |
 | **Q59** | Preview undo for an individual change, turn, task, group or thread. Show what goes, what stays and what cannot be reversed. | **Planned** · Recheck a preview against later edits. Let the person recover the undo itself where practical. [L36] [L37] |
 | **Q60** | Identify known irreversible effects before acting. Wait for the person’s yes where required. Keep those limits visible in history and recovery. | **Partial** · Confirmations, briefs and follow-ups explain that messages sent to a Model cannot be recalled. Other external effects and recovery remain. [L12] [L35] [L36] [L39] |
-| **Q61** | Reclaim disposable copies only after safe integration or explicit discard. Keep unique work. Show storage, retention and cleanup choices in Lever Settings. | **Planned** · Test dirty and unpushed work, ordinary folders and interrupted cleanup. [L38] |
+| **Q61** | Reclaim disposable copies only after safe integration or explicit discard. Keep unique work. Show storage, retention and cleanup choices in Lever Settings. | **Partial** · The person can [review and remove finished copies](../../lever/README.md#review-copies-remove-copies) in the drawer or terminal or ask the Agent. Lever asks separately before discarding unique work. Automatic cleanup and retention choices in Lever Settings remain. [L38] |
 
 ### Q62 to Q65. How to deliver the work
 

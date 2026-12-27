@@ -2,6 +2,7 @@ mod objects;
 pub(super) mod review;
 mod source;
 mod start;
+mod unique;
 
 use super::{
     Committed, CopyExclusion, CopySource, CopyStart, File, MAX_BLOB, Path, PathBuf, Progress, ProjectError, Result,
@@ -21,6 +22,7 @@ use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+pub(super) use unique::{CHECK_GIT, GitWork, OTHER_GIT_WORK, Version};
 
 const NO_SPACE_LEFT: &str = "No space left on device";
 pub(super) const MAX_METADATA: usize = 8 * 1024 * 1024;
@@ -140,6 +142,11 @@ struct Snapshot<'a> {
 struct Based {
     id: Oid,
     shallow: bool,
+}
+
+fn filtered_details(commit: &git2::Commit<'_>) -> Result<(Signature<'static>, String)> {
+    let author = Signature::new("Lever", "lever@example.org", &commit.time())?;
+    Ok((author, format!("Project copy of {} with exclusions", commit.id())))
 }
 
 impl<'a> Snapshot<'a> {
@@ -272,8 +279,7 @@ impl<'a> Snapshot<'a> {
                 shallow: commit.parent_count() > 0,
             })
         } else {
-            let author = Signature::new("Lever", "lever@example.org", &commit.time())?;
-            let message = format!("Project copy of {id} with exclusions");
+            let (author, message) = filtered_details(&commit)?;
             Ok(Based {
                 id: dest.commit(None, &author, &author, &message, &dest.find_tree(tree)?, &[])?,
                 shallow: false,
@@ -472,10 +478,13 @@ pub(super) fn prepare(
     }
     snapshot.index.write()?;
     let compared = compared(source, &objects, (dest, &repository), id, progress)?;
-    if progress.task.is_some() {
+    let start_revision = if progress.task.is_some() {
         let tip = base.as_ref().map(|base| base.id);
-        start::save(&repository, &snapshot.index, &snapshot.crlf, tip, progress)?;
-    }
+        let start = start::save(&repository, &snapshot.index, &snapshot.crlf, tip, progress)?;
+        (Some(start) != tip).then(|| start.to_string())
+    } else {
+        None
+    };
     write_shallow(&repository, &[base.as_ref(), compared.as_ref().map(|(_, based)| based)])?;
     drop(snapshot);
     objects.close()?;
@@ -487,6 +496,7 @@ pub(super) fn prepare(
         source_revision: git.revision.map(|oid| oid.to_string()),
         base_revision: base.map(|base| base.id.to_string()),
         previous_revision: None,
+        start_revision,
         compared: compared.map(|(commit, _)| commit),
     }))
 }
