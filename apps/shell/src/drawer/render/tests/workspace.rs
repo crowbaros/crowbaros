@@ -38,7 +38,8 @@ fn versions() -> Value {
     json!({"reply":"resumed","thread":"parent","mode":"full-access","turns":[
         {"turn":1,"state":"done","message":"Read the chapter","answer":"A line from the chapter.\n\n".repeat(45)},
         {"turn":2,"state":"done","message":"Compare versions","answer":"Both are ready.\n\nCompare the endings.\n\nChoose the clearer one.",
-         "tasks":[task("left","one",0), task("right","two",1)]}
+         "tasks":[task("left","one",0), task("right","two",1)]},
+        {"turn":3,"state":"done","message":"Which ending should I use?","answer":"The second ending is shorter."}
     ]})
 }
 
@@ -113,11 +114,14 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.simulate_input("Keep this draft");
     view.update(win, |v, cx| {
-        v.input.update(cx, |input, cx| input.restore_selection((0, 4), cx))
+        v.input.update(cx, |input, cx| input.restore_selection((0, 4), cx));
     });
     win.run_until_parked();
     let middle = view.read_with(win, |v, _| v.scroll.active.bounds().center());
-    wheel_at(win, middle, 26.);
+    wheel_at(win, middle, -4096.);
+    wheel_at(win, middle, 28.);
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
     let place = |win: &mut VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap());
     let before = place(win);
     assert!(!before.1.at_bottom);
@@ -130,6 +134,14 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     let bring = "task-bring:right:0x3";
     let ok = json!({"reply":"ok"});
     let mut live = desktop();
+    let area = view.read_with(win, |v, _| v.scroll.active.bounds());
+    for control in [visit, bring] {
+        let target = control_bounds(&view, win, control).unwrap();
+        assert!(
+            target.top() >= area.top() && target.bottom() <= area.bottom(),
+            "{control} {target:?} in {area:?}"
+        );
+    }
     click_drawer_control(&view, win, visit);
     expect(
         &mut peer,
