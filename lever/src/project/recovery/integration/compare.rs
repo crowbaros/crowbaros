@@ -460,7 +460,12 @@ impl Comparison {
                 conflict,
                 unchanged,
             });
-            stamps.push((path, entry(now.as_ref()), entry(then.as_ref())));
+            stamps.push((
+                path,
+                entry(now.as_ref()),
+                entry(then.as_ref()),
+                now.as_ref().and_then(|file| file.group),
+            ));
             if !unchanged {
                 wanted.push(Wanted {
                     path: path.clone(),
@@ -490,7 +495,7 @@ impl Comparison {
             &plan.parent,
             &sources,
         ));
-        let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, entry)| (*path, *entry)).collect();
+        let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, entry, _)| (*path, *entry)).collect();
         let destination_revision = fingerprint((&self.destination_head, result));
         let mut shown = preview(destination, files, digest, &places, &wanted);
         shown.other_acts = plan
@@ -503,7 +508,10 @@ impl Comparison {
             preview: shown,
             selected,
             wanted,
-            expected: stamps.into_iter().map(|(path, now, _)| (path.clone(), now)).collect(),
+            expected: stamps
+                .into_iter()
+                .map(|(path, now, _, _)| (path.clone(), now))
+                .collect(),
             reads,
             heads: self.heads,
             destination_head: self.destination_head,
@@ -527,6 +535,7 @@ impl File {
                 && let Some(added) = &mut result
             {
                 added.entry.mode &= 0o700;
+                added.group = None;
             }
             return Ok(result);
         }

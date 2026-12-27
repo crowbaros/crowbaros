@@ -315,9 +315,20 @@ impl Job {
         for change in changes {
             let path = change.path;
             let expected = kept(book, change.after)?;
-            let earlier = kept(book, change.before)?;
+            let mut earlier = kept(book, change.before)?;
+            if let Some(file) = &mut earlier {
+                file.group = change.group;
+            }
             let actual = places.look(&path);
             let result = contents(actual).and_then(|now| {
+                if let Some(file) = &now
+                    && change.group.is_some() && file.group != change.group
+                {
+                    return Err(lost("The file’s group changed. Check its access before recovering it."));
+                }
+                if now.is_none() && earlier.as_ref().is_some_and(|file| file.group.is_none() && file.entry.mode & 0o070 != 0) {
+                    return Err(lost("Lever didn’t record the deleted file’s group. Check the saved copy before restoring it by hand."));
+                }
                 if earlier.is_none() && now.is_some() && entry(now.as_ref()) != entry(expected.as_ref()) {
                     return Err(lost(CONFLICT));
                 }
@@ -335,7 +346,12 @@ impl Job {
                 Ok((now, then)) => {
                     file.unchanged = entry(now.as_ref()) == entry(then.as_ref());
                     file.detail = compare::detail(now.as_ref(), then.as_ref());
-                    stamps.push((path.clone(), entry(now.as_ref()), entry(then.as_ref())));
+                    stamps.push((
+                        path.clone(),
+                        entry(now.as_ref()),
+                        entry(then.as_ref()),
+                        now.as_ref().and_then(|file| file.group),
+                    ));
                     if !file.unchanged {
                         wanted.push(Wanted { path, now, then });
                     }
@@ -346,7 +362,7 @@ impl Job {
         }
         let head = compare::head(&receipt.destination)?;
         let digest = fingerprint((point, receipt.state, &head, &stamps));
-        let mut expected = stamps.into_iter().map(|(path, now, _)| (path, now)).collect();
+        let mut expected = stamps.into_iter().map(|(path, now, _, _)| (path, now)).collect();
         let mut recovery = preview(&receipt.destination, files, digest, &places, &wanted);
         if receipt.state.resolved() {
             recovery.digest = None;

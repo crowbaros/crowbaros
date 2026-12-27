@@ -20,6 +20,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_FILE: u64 = 16 << 20;
+pub(super) const GROUP: &str =
+    "Lever can’t keep this file’s group in this folder. Check the group and folder permissions before trying again.";
 const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -29,6 +31,7 @@ const FOLDER: OFlags = OFlags::RDONLY
 pub(super) struct Found {
     pub(super) bytes: Vec<u8>,
     pub(super) entry: Entry,
+    pub(super) group: Option<u32>,
 }
 
 pub(super) enum Now {
@@ -38,6 +41,13 @@ pub(super) enum Now {
 }
 
 impl Now {
+    fn matches_file(&self, expected: Option<&Found>) -> bool {
+        self.matches(expected.map(|file| file.entry))
+            && expected
+                .and_then(|file| file.group)
+                .is_none_or(|group| matches!(self, Self::File(found) if found.group == Some(group)))
+    }
+
     pub(super) fn matches(&self, expected: Option<Entry>) -> bool {
         match self {
             Self::Absent => expected.is_none(),
@@ -79,6 +89,17 @@ pub(super) struct Place {
 }
 
 impl Place {
+    fn inherits(&self, group: u32) -> bool {
+        self.folder.metadata().is_ok_and(|folder| {
+            let inherited = if folder.mode() & 0o2000 != 0 {
+                folder.gid()
+            } else {
+                rustix::process::getegid().as_raw()
+            };
+            inherited == group
+        })
+    }
+
     fn read(&self, name: &OsStr) -> Now {
         read(&self.folder, name, self.integration)
     }
@@ -159,7 +180,11 @@ fn read(folder: &File, name: &OsStr, integration: bool) -> Now {
             digest: Sha256::digest(&bytes).into(),
             mode: meta.mode() & 0o777,
         };
-        Ok(Now::File(Found { bytes, entry }))
+        Ok(Now::File(Found {
+            bytes,
+            entry,
+            group: Some(meta.gid()),
+        }))
     };
     look().unwrap_or(Now::Unusable)
 }
@@ -346,6 +371,15 @@ impl<'a> Places<'a> {
         })
     }
 
+    pub(super) fn keeps_group(&self, file: &Wanted) -> bool {
+        let Some(group) = file.group() else { return true };
+        match self.place(&file.path, None) {
+            Ok(Some(place)) => place.inherits(group),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
     pub(super) fn look(&self, path: &str) -> Now {
         if self.ignored(path, &[]).unwrap_or(true) {
             return Now::Unusable;
@@ -363,6 +397,15 @@ pub(super) struct Wanted {
     pub(super) path: String,
     pub(super) now: Option<Found>,
     pub(super) then: Option<Found>,
+}
+
+impl Wanted {
+    fn group(&self) -> Option<u32> {
+        self.now
+            .as_ref()
+            .and_then(|file| file.group)
+            .or_else(|| self.then.as_ref()?.group)
+    }
 }
 
 pub(super) struct Restore<'a> {
@@ -482,6 +525,11 @@ impl Restore<'_> {
                 .place(&file.path, file.then.is_some().then_some(&mut *made))?
                 .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
             place.progress.original = progress::at(&place, &place.name)?;
+            let expected_group = file.group();
+            if expected_group.is_some_and(|group| !place.inherits(group)) {
+                return Err(lost(GROUP).into());
+            }
+            let mut group = expected_group;
             if let Some(then) = &file.then {
                 let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
                 let mut output = File::from(openat(
@@ -495,6 +543,13 @@ impl Restore<'_> {
                 place.progress.created = Some(progress::opened(&output)?);
                 staged.push(place);
                 staged[index].progress.save(book, &self.id, &file.path)?;
+                let inherited = output.metadata()?.gid();
+                #[cfg(test)]
+                let inherited = super::tests::staging::inherited(inherited);
+                if expected_group.is_some_and(|expected| expected != inherited) {
+                    return Err(lost(GROUP).into());
+                }
+                group = Some(inherited);
                 #[cfg(test)]
                 super::tests::staging::before_write(&mut output, &then.bytes)?;
                 output.write_all(&then.bytes)?;
@@ -509,6 +564,11 @@ impl Restore<'_> {
             } else {
                 place.progress.save(book, &self.id, &file.path)?;
                 staged.push(place);
+            }
+            if let Some(group) = group {
+                book.conn
+                    .prepare_cached("INSERT INTO restore_groups(point,path,group_id) VALUES (?1,?2,?3)")?
+                    .execute(rusqlite::params![self.id, file.path, group])?;
             }
         }
         Ok(())
@@ -534,9 +594,7 @@ impl Restore<'_> {
             return Ok(Swapped::Beside);
         }
         if !places.still_holds(place, &file.path)
-            || !places
-                .look(&file.path)
-                .matches(file.now.as_ref().map(|found| found.entry))
+            || !places.look(&file.path).matches_file(file.now.as_ref())
             || progress::at(place, &place.name)? != place.progress.original
             || move_file(place, from, to, flags).is_err()
         {
@@ -544,7 +602,7 @@ impl Restore<'_> {
         }
         if let Some(now) = &file.now {
             let replaced = place.read(&temporary);
-            if replaced.entry() != Some(now.entry)
+            if !replaced.matches_file(Some(now))
                 || !places.still_holds(place, &file.path)
                 || progress::at(place, &temporary)? != place.progress.original
             {
@@ -665,6 +723,7 @@ fn finish(book: &mut Book, id: &str, left: &[String], ended: Ended) -> rusqlite:
     }
     for path in left {
         tx.execute("DELETE FROM files WHERE point=?1 AND path=?2", [id, path])?;
+        tx.execute("DELETE FROM restore_groups WHERE point=?1 AND path=?2", [id, path])?;
     }
     tx.execute(
         "UPDATE points SET ended=?2,interrupted=?3 WHERE id=?1",

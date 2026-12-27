@@ -134,7 +134,11 @@ fn kept(book: &Book, entry: Option<Entry>) -> Result<Option<Found>> {
     entry
         .map(|entry| {
             let bytes = book.contents(&entry.digest)?.ok_or_else(|| lost(NO_START))?;
-            Ok(Found { entry, bytes })
+            Ok(Found {
+                entry,
+                bytes,
+                group: None,
+            })
         })
         .transpose()
 }
@@ -157,6 +161,7 @@ fn text(found: &Found) -> Option<&str> {
 fn changed(bytes: Vec<u8>, mode: u32) -> Found {
     let digest = Sha256::digest(&bytes).into();
     Found {
+        group: None,
         bytes,
         entry: Entry { digest, mode },
     }
@@ -171,6 +176,7 @@ fn join(base: Option<&Found>, incoming: Option<&Found>, current: Option<&Found>)
         let mut result = incoming.cloned();
         if let (Some(file), Some(destination)) = (&mut result, current) {
             file.entry.mode = destination.entry.mode;
+            file.group = destination.group;
         }
         return Ok(result);
     }
@@ -178,7 +184,9 @@ fn join(base: Option<&Found>, incoming: Option<&Found>, current: Option<&Found>)
         && let (Some(base), Some(incoming), Some(original)) = (text(base), text(incoming), text(current))
         && let Some(merged) = merge::merge(base, incoming, original)
     {
-        return Ok(Some(changed(merged.into_bytes(), current.entry.mode)));
+        let mut merged = changed(merged.into_bytes(), current.entry.mode);
+        merged.group = current.group;
+        return Ok(Some(merged));
     }
     Err(lost(CONFLICT))
 }
@@ -191,6 +199,12 @@ fn preview(
     planned: &[Wanted],
 ) -> IntegrationPreview {
     for file in &mut files {
+        if let Some(item) = planned.iter().find(|item| item.path == file.path)
+            && file.conflict.is_none()
+            && !places.keeps_group(item)
+        {
+            file.conflict = Some(restore::GROUP.into());
+        }
         if file.conflict.is_none() && !places.stays_visible(&file.path, planned) {
             file.conflict = Some(
                 "The combined .gitignore rules would prevent recovery of this file. Review the rules and choose again."

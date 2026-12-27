@@ -368,9 +368,14 @@ impl RecoveryJob {
                             .contents(&entry.digest)
                             .map_err(|error| storage(&error))?
                             .ok_or_else(|| lost("The earlier contents could not be read. Nothing was changed."))?;
-                        Some(Found { bytes, entry })
+                        Some(Found {
+                            bytes,
+                            entry,
+                            group: None,
+                        })
                     }
                     Then::Joined(text, mode) => Some(Found {
+                        group: None,
                         entry: Entry {
                             digest: Sha256::digest(&text).into(),
                             mode,

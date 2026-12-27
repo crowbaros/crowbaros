@@ -835,6 +835,7 @@ fn points_go_with_their_turns_and_only_the_newest_are_kept_within_the_limits() {
 
 fn found(text: &str) -> Found {
     Found {
+        group: None,
         bytes: text.into(),
         entry: Entry {
             digest: Sha256::digest(text).into(),

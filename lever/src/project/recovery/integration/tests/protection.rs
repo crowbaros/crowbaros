@@ -215,3 +215,41 @@ fn a_late_unselected_ignore_rule_cannot_hide_a_selection_during_the_first_swap()
     assert_eq!(fs::read(kit.root.join("docs/.gitignore")).unwrap(), b"new rule\n");
     assert_eq!(fs::read(kit.root.join("docs/page")).unwrap(), b"earlier");
 }
+
+#[test]
+fn missing_or_changed_group_evidence_holds_the_recovery_for_review() {
+    for deleted in [false, true] {
+        let mut kit = Kit::new(&[("page", b"before")], 1);
+        let path = kit.root.join("page");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        if deleted {
+            fs::remove_file(kit.copy(0).join("page")).unwrap();
+        } else {
+            kit.edit(0, "page", "after");
+        }
+        let View::Receipt(saved) = kit.run(kit.all()) else {
+            panic!()
+        };
+        let earlier = kit.review(&saved.point).1.digest.unwrap();
+        let sql = if deleted {
+            "DELETE FROM restore_groups WHERE path='page'"
+        } else {
+            "UPDATE restore_groups SET group_id=group_id+1 WHERE path='page'"
+        };
+        assert_eq!(kit.keeper.open().unwrap().conn.execute(sql, []).unwrap(), 1);
+        kit.restart();
+        let (receipt, preview, _) = kit.review(&saved.point);
+        assert_eq!(receipt, saved);
+        assert!(preview.digest.is_none());
+        assert!(preview.files[0].conflict.as_ref().unwrap().contains("group"));
+        assert!(
+            kit.job(Act::Recover {
+                point: saved.point,
+                preview: earlier
+            })
+            .run(|| true)
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(path).ok().as_deref(), (!deleted).then_some("after"));
+    }
+}

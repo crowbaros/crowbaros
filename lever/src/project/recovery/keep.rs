@@ -52,6 +52,12 @@ CREATE TABLE IF NOT EXISTS restore_steps (
     written INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(point,path)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restore_groups (
+    point TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    group_id INTEGER NOT NULL,
+    PRIMARY KEY(point,path)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS integrations (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
     project TEXT NOT NULL,
@@ -75,6 +81,7 @@ pub(super) struct Change {
     pub(super) before: Option<Entry>,
     pub(super) after: Option<Entry>,
     pub(super) temporary: Option<String>,
+    pub(super) group: Option<u32>,
 }
 
 pub(super) struct Point {
@@ -447,8 +454,9 @@ impl Book {
     pub(super) fn changes(&self, point: &str) -> rusqlite::Result<Vec<Change>> {
         self.conn
             .prepare_cached(
-                "SELECT a.path,b.digest,b.mode,a.digest,a.mode,a.temporary FROM files a
+                "SELECT a.path,b.digest,b.mode,a.digest,a.mode,a.temporary,g.group_id FROM files a
                  LEFT JOIN files b ON b.point=a.point AND b.after=0 AND b.path=a.path
+                 LEFT JOIN restore_groups g ON g.point=a.point AND g.path=a.path
                  WHERE a.point=?1 AND a.after=1 ORDER BY a.path",
             )?
             .query_map([point], |row| {
@@ -463,6 +471,7 @@ impl Book {
                     before: entry(row.get(1)?, row.get(2)?),
                     after: entry(row.get(3)?, row.get(4)?),
                     temporary: row.get(5)?,
+                    group: row.get(6)?,
                 })
             })?
             .collect()
