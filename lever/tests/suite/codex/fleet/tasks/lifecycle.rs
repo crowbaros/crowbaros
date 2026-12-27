@@ -1,4 +1,5 @@
 use super::*;
+use crate::codex::{send_calls, tool_results};
 
 fn active(machine: &mut Machine) -> Value {
     let query = json!({"op":"delegate-targets","thread":machine.thread});
@@ -8,6 +9,22 @@ fn active(machine: &mut Machine) -> Value {
 fn close(machine: &mut Machine, task: &str) -> Value {
     let action = json!({"op":"fleet","action":"close-task","thread":machine.thread,"task":task});
     call(&mut machine.person, action)
+}
+
+fn read_result(origin: &mut Machine, task: &str, offset: u32) -> Value {
+    let request = json!({"name":"task_result","arguments":{"task":task,"offset":offset}});
+    let turn = send_calls(
+        &origin.directory.0,
+        &mut origin.person,
+        &origin.thread,
+        json!([request]),
+    );
+    let page = tool_results(&mut origin.person, &origin.thread, turn)["replies"][0].take();
+    assert_eq!(page["untrusted_evidence"], true, "{page}");
+    assert_eq!(page["id"], task, "{page}");
+    assert_eq!(page["fleet"]["direction"], "outgoing", "{page}");
+    assert!(page["child"].is_null() && page["files"].is_null(), "{page}");
+    page
 }
 
 fn delete(machine: &mut Machine, thread: &str) {
@@ -26,6 +43,26 @@ fn detach(owner: &mut Machine, child: &str) {
         json!({"op":"promote","thread":child,"task":task["id"]}),
     );
     assert_eq!(reply["reply"], "ok", "{reply}");
+}
+
+#[test]
+fn deleting_a_parent_with_an_unsent_assignment_offers_stop_without_contacting_the_owner() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (group, _) = origin.start_group("one", vec![member(&pair, &owner, "wait")]);
+    let parent = origin.thread.clone();
+    origin.restart();
+    let denied = call(&mut origin.person, json!({"op":"delete","thread":parent}));
+    assert_eq!(denied["code"], "working", "{denied}");
+    assert_eq!(
+        denied["message"],
+        "Stop the unsent assignment before deleting this thread."
+    );
+    let stop = json!({"op":"stop-group","thread":parent,"group":group});
+    assert_eq!(call(&mut origin.person, stop)["reply"], "ok");
+    delete(&mut origin, &parent);
+    assert!(owner.tasks().is_empty());
 }
 
 #[test]
@@ -48,6 +85,7 @@ fn deleting_the_parent_waits_for_the_outcome_or_a_deliberate_end_to_the_wait() {
         origin.restart();
         let denied = call(&mut origin.person, json!({"op":"delete","thread":parent}));
         assert_eq!(denied["code"], "working", "{denied}");
+        assert!(denied["message"].as_str().unwrap().contains("end the wait"), "{denied}");
         assert_eq!(origin.tasks()[0]["id"], tasks[0]);
         if stop {
             let (_back, address) = owner.route(&pair);
@@ -193,6 +231,53 @@ fn check_delivered_deletion(independent: bool) {
 }
 
 #[test]
+fn task_result_reads_the_saved_remote_pages_and_then_only_the_deletion_notice() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_route, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group("one", vec![member(&pair, &owner, "part 1")]);
+    let task = &tasks[0];
+    let mut watcher = handshake(&origin.lever.person);
+    resume(&mut watcher, &origin.thread);
+    let child = origin.status(task, address, false).child.unwrap();
+    owner.release(1);
+    owner.wait_for("done", 1);
+    let prefix = "a".repeat(4095);
+    let last = "📘 Notes from the owner";
+    let answer = format!("{prefix}{last}");
+    let changed = owner
+        .db()
+        .execute(
+            "UPDATE turns SET answer=?1 WHERE thread_id=?2 AND turn_number=?3",
+            rusqlite::params![answer, child.thread, child.turn as i64],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let done = origin.status(task, address, false);
+    assert_eq!(done.result.as_deref(), Some(answer.as_str()));
+    let report = groups::report(&mut watcher, &origin.thread, 1);
+    let next = json!({"task":task,"offset":4095});
+    assert_eq!(report[0]["next_task_result"], next);
+    origin.restart();
+    let page = read_result(&mut origin, task, 0);
+    assert_eq!(page["answer"], prefix);
+    assert_eq!(page["next_task_result"], next);
+    let page = read_result(&mut origin, task, 4095);
+    assert_eq!(page["answer"], last);
+    assert!(page.get("next_task_result").is_none());
+    delete(&mut owner, &child.thread);
+    let deleted = origin.status(task, address, false);
+    assert_eq!(
+        deleted.result.as_deref(),
+        Some("The answer was deleted on the assigned machine.")
+    );
+    let page = read_result(&mut origin, task, 0);
+    assert_eq!(page["answer"], deleted.result.unwrap());
+    assert!(page.get("next_task_result").is_none());
+}
+
+#[test]
 fn a_withheld_answer_stays_on_the_owner_even_if_the_filter_later_allows_text() {
     let mut origin = Machine::new();
     let mut owner = Machine::new();
@@ -226,6 +311,7 @@ fn a_withheld_answer_stays_on_the_owner_even_if_the_filter_later_allows_text() {
     owner.restart();
     let (_route, address) = owner.route(&pair);
     assert_eq!(origin.status(&tasks[0], address, false).result, done.result);
+    assert_eq!(read_result(&mut origin, &tasks[0], 0)["answer"], notice);
     assert!(
         !resume(&mut origin.person, &origin.thread)
             .to_string()
