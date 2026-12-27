@@ -1094,6 +1094,7 @@ fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_sour
     };
     use std::{io::Write, os::unix::net::UnixStream, sync::Arc, time::Duration};
 
+    cx.executor().allow_parking();
     bind(cx);
     for keyboard in [true, false] {
         let model = new_thread_before_inventory(cx);

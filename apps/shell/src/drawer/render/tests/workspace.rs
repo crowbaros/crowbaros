@@ -136,6 +136,7 @@ fn parent_surface(
     popped: bool,
     parent: Value,
 ) -> (Entity<Model>, Entity<AgentSurface>, &mut VisualTestContext, UnixStream) {
+    cx.executor().allow_parking();
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let model = child_drawer(cx);
@@ -382,6 +383,7 @@ fn task_workspace_regression_wide_drawer_returns_from_a_sibling_even_after_its_l
     cx: &mut TestAppContext,
 ) {
     use crate::agent::{AgentIntent, ThreadAction};
+    cx.executor().allow_parking();
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let model = child_drawer(cx);
