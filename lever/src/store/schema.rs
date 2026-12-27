@@ -860,9 +860,16 @@ CREATE TABLE draft_sends (
     thread_id TEXT,
     conversation TEXT,
     queued TEXT,
-    digest BLOB
+    digest BLOB,
+    withdrawn INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX draft_thread ON draft_sends(thread_id);
+CREATE INDEX draft_queue ON draft_sends(queued) WHERE queued IS NOT NULL;
+CREATE TRIGGER withdraw_conversation_message AFTER UPDATE OF state ON queued
+WHEN NEW.state='dropped'
+BEGIN
+    UPDATE draft_sends SET thread_id=NULL,queued=NULL,digest=NULL,withdrawn=1 WHERE queued=NEW.id;
+END;
 CREATE UNIQUE INDEX first_draft ON draft_sends(thread_id) WHERE conversation IS NULL;
 CREATE TRIGGER retire_conversation AFTER DELETE ON project_conversations
 BEGIN

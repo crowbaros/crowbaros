@@ -162,7 +162,7 @@ impl Store {
         self.conn
             .query_row(
                 "INSERT INTO draft_sends(key) VALUES(?1)
-                 ON CONFLICT(key) DO UPDATE SET key=excluded.key RETURNING thread_id,conversation IS NOT NULL",
+                 ON CONFLICT(key) DO UPDATE SET key=excluded.key RETURNING thread_id,conversation IS NOT NULL AND NOT withdrawn",
                 [key],
                 |row| {
                     Ok(match row.get(0)? {
@@ -621,7 +621,7 @@ impl Store {
                     params![queued_id, thread_id, seq as i64],
                 )
                 .map_err(|e| format!("could not save who sent the message: {e}"))?;
-            self.delete_queued(queued_id, None)?;
+            self.delete_queued(queued_id)?;
             Ok(seq)
         })
     }
@@ -1624,17 +1624,17 @@ impl Store {
     /// own turn or the person takes it back. Says whether one waited.
     pub fn remove_queued(&self, thread_id: &str, id: &str) -> Result<bool, String> {
         self.all_or_none("take the queued message back", || {
-            self.delete_queued(id, Some(thread_id))
+            if !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Dropped)? {
+                return Ok(false);
+            }
+            self.delete_queued(id)
         })
     }
 
-    fn delete_queued(&self, id: &str, waiting_in: Option<&str>) -> Result<bool, String> {
+    fn delete_queued(&self, id: &str) -> Result<bool, String> {
         let removed = self
             .conn
-            .execute(
-                "DELETE FROM queued WHERE id = ?1 AND (?2 IS NULL OR (thread_id = ?2 AND state = 'queued'))",
-                params![id, waiting_in],
-            )
+            .execute("DELETE FROM queued WHERE id = ?1", [id])
             .map_err(|e| format!("could not take the queued message out: {e}"))?;
         if removed > 0 {
             self.conn
@@ -1675,7 +1675,7 @@ impl Store {
 
     /// Takes a message that went as its own turn out of the record.
     pub fn forget_queued(&self, id: &str) -> Result<(), String> {
-        self.all_or_none("forget the queued message", || self.delete_queued(id, None).map(|_| ()))
+        self.all_or_none("forget the queued message", || self.delete_queued(id).map(|_| ()))
     }
 
     /// Drops what waits behind a thread's turn (or, with none, all it has

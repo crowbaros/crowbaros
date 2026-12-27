@@ -28,12 +28,12 @@ impl Store {
         receipt: Option<(&str, &[u8; 32])>,
     ) -> Result<ConversationTarget, ProjectError> {
         let (key, digest) = receipt.unzip();
-        let (thread, archived, settled, matches, waiting) = self
+        let (thread, archived, settled, matches, waiting, withdrawn) = self
             .conn
             .query_row(
                 "SELECT c.thread, t.archived, d.key IS NOT NULL,
                     d.thread_id=c.thread AND d.conversation=p.id AND d.digest=?3,
-                    q.turn_number, q.id
+                    q.turn_number, q.id, d.withdrawn AND d.conversation=p.id
              FROM projects p
              LEFT JOIN project_conversations c ON c.project=p.id
              LEFT JOIN threads t ON t.id=c.thread AND t.project_id=p.id
@@ -50,6 +50,7 @@ impl Store {
                         row.get::<_, Option<i64>>(4)?
                             .map(|n| n as u64)
                             .zip(row.get::<_, Option<String>>(5)?),
+                        row.get::<_, Option<bool>>(6)?.unwrap_or(false),
                     ))
                 },
             )
@@ -59,6 +60,11 @@ impl Store {
                     "This project is unavailable. Restore it or check its folder before sending.".into(),
                 )
             })?;
+        if withdrawn {
+            return Err(ProjectError::Invalid(
+                "This queued message was taken back or stopped. Use a new key to send it again.".into(),
+            ));
+        }
         if settled && matches != Some(true) {
             return Err(ProjectError::Invalid(
                 "That message key is already settled. Check the project conversation before sending again.".into(),
