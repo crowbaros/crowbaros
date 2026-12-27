@@ -303,18 +303,28 @@ impl CompositorClient {
     /// Asks for each of an Agent's workspace's requests in turn, in order,
     /// off the thread that draws the shell.
     pub(crate) fn agent_workspace_requests(&self, requests: Vec<Request>) {
-        let Some(adapter) = self.adapter.clone() else {
-            return;
-        };
         if requests.is_empty() {
             return;
         }
+        self.workspace_requests(move |_| Ok(requests));
+    }
+
+    pub(crate) fn checked_workspace_requests(
+        &self,
+        resolve: impl FnOnce(&Snapshot) -> Option<Vec<Request>> + Send + 'static,
+    ) {
+        self.workspace_requests(move |adapter| Ok(resolve(&adapter.snapshot()?).unwrap_or_default()));
+    }
+
+    fn workspace_requests(&self, resolve: impl FnOnce(&dyn Adapter) -> Result<Vec<Request>> + Send + 'static) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
         std::thread::spawn(move || {
-            for request in requests {
-                if let Err(e) = request.send(adapter.as_ref()) {
-                    log::warn!("Agent's workspace: {e}");
-                    return;
-                }
+            if let Err(e) = resolve(adapter.as_ref())
+                .and_then(|requests| requests.iter().try_for_each(|request| request.send(adapter.as_ref())))
+            {
+                log::warn!("Agent's workspace: {e}");
             }
         });
     }

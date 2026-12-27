@@ -25,6 +25,7 @@ pub(super) enum TaskTool {
     Targets { instance: Option<String> },
     Give(Box<Proposal>),
     Result { page: TaskResultPage, cwd: String },
+    Workspace(super::task_workspace::Selection),
     Stop(TaskStop),
     StopWaiting(String),
     StopGroup(GroupStop),
@@ -191,6 +192,11 @@ impl Service {
                     }
                 }
                 TaskTool::Give(Box::new(proposal))
+            }
+            mcp::TOOL_TASK_WORKSPACE => {
+                let selection = super::task_workspace::Selection::parse(args)
+                    .ok_or_else(|| bad_request("Give the task, action, window ID and current numbered workspace."))?;
+                TaskTool::Workspace(selection)
             }
             mcp::TOOL_TASK_RESULT => {
                 let page = serde_json::from_value::<TaskResultPage>(args)
@@ -390,6 +396,7 @@ impl Service {
                 } = *proposal;
                 self.check_assignment(peer, request, members, allowed, parent.cwd, Some(caller))
             }
+            TaskTool::Workspace(selection) => self.task_workspace(peer, thread, &caller, &selection, log),
             TaskTool::Stop(stop) => self.cancel_delegate(stop, log),
             TaskTool::StopWaiting(task) => self.stop_waiting_task(&task),
             TaskTool::StopGroup(stop) => self.stop_group(stop, log),

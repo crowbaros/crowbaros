@@ -27,6 +27,7 @@ mod thread_choice;
 mod thread_list;
 mod waits;
 mod window;
+mod workspace;
 
 #[cfg(feature = "gallery")]
 pub(crate) use effects::MarkOverlay;
@@ -391,6 +392,15 @@ struct PickerHarness {
 enum WorkspaceTarget {
     Agent,
     Personal(i32),
+}
+
+impl WorkspaceTarget {
+    fn request(self, thread: &str) -> compositor::Request {
+        match self {
+            Self::Agent => compositor::Request::Show { thread: thread.into() },
+            Self::Personal(id) => compositor::Request::FocusWorkspace(id),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1412,17 +1422,35 @@ impl AgentSurface {
         {
             return None;
         }
-        if snapshot.visiting.as_deref() == Some(thread) {
+        if snapshot.visiting.as_deref().is_some_and(|visited| {
+            visited == thread
+                || m.agent
+                    .state()
+                    .tasks()
+                    .any(|task| task.child.as_ref().is_some_and(|child| child.thread == visited))
+        }) {
             return (snapshot.workspace > 0).then_some(WorkspaceTarget::Personal(snapshot.workspace));
         }
         crate::agent_workspaces::thread_has_windows(snapshot, thread).then_some(WorkspaceTarget::Agent)
     }
 
     fn switch_workspace(&self, thread: &str, target: WorkspaceTarget, cx: &App) {
-        let compositor = &self.model.read(cx).compositor;
-        match target {
-            WorkspaceTarget::Agent => compositor.show_agent_workspace(thread.into()),
-            WorkspaceTarget::Personal(id) => compositor.focus_workspace(id),
+        self.model
+            .read(cx)
+            .compositor
+            .agent_workspace_requests(vec![target.request(thread)]);
+    }
+
+    fn desktop<'a>(&'a self, cx: &'a App) -> &'a compositor::Snapshot {
+        &self.model.read(cx).snapshot
+    }
+
+    fn use_task_workspace(&self, choice: &workspace::Choice, cx: &App) {
+        let m = self.model.read(cx);
+        if choice.requests(&m.snapshot).is_some() && choice.assignment.matches(&m.agent.render_snapshot()) {
+            let choice = choice.clone();
+            m.compositor
+                .checked_workspace_requests(move |snapshot| choice.requests(snapshot));
         }
     }
 

@@ -526,6 +526,19 @@ pub fn task_result_heading(message: &str) -> String {
 }
 
 impl TaskSummary {
+    /// Whether this assignment still connects its parent to the thread that owns the window.
+    pub fn matches_workspace_owner(&self, parent: &str, owner: &str, current: &TaskParent) -> bool {
+        !self.independent
+            && !current.independent
+            && !self.access.limited()
+            && !current.access.limited()
+            && current.thread == parent
+            && current.turn == self.turn
+            && current.group == self.group
+            && current.task == self.id
+            && self.child.as_ref().is_some_and(|child| child.thread == owner)
+    }
+
     /// Whether Lever waits to start this assignment again.
     pub fn waits_to_retry(&self) -> bool {
         self.retry.as_ref().is_some_and(|retry| retry.waits(&self.state))
@@ -2272,6 +2285,51 @@ mod proofs {
             after: Vec::new(),
             needs: None,
         }
+    }
+
+    /// For all access pairs, independent flags, child presence and combinations
+    /// of matching identifiers, only the current attached desktop assignment
+    /// matches. One-byte names represent equal and unequal IDs. Unwind 3
+    /// covers their comparisons.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn workspace_access_requires_the_current_assignment_and_its_owner() {
+        let mut task = member(2, 0, false);
+        let access = |index: u8| DelegateAccess::ALL[usize::from(index & 3)];
+        let (given, current): (u8, u8) = kani::any();
+        task.access = access(given);
+        task.independent = kani::any();
+        task.id = "t".into();
+        task.group = "g".into();
+        let (child, parent, owner, id, group, turn): (bool, bool, bool, bool, bool, bool) = kani::any();
+        task.child = child.then(|| TaskChild {
+            thread: "c".into(),
+            turn: 1,
+        });
+        let link = TaskParent {
+            access: access(current),
+            mode: String::new(),
+            independent: kani::any(),
+            activity: None,
+            thread: if parent { "p" } else { "x" }.into(),
+            turn: if turn { 1 } else { 2 },
+            group: if group { "g" } else { "y" }.into(),
+            task: if id { "t" } else { "z" }.into(),
+        };
+        let expected = task.access == DelegateAccess::Parent
+            && link.access == DelegateAccess::Parent
+            && !task.independent
+            && !link.independent
+            && child
+            && parent
+            && owner
+            && id
+            && group
+            && turn;
+        assert_eq!(
+            task.matches_workspace_owner("p", if owner { "c" } else { "w" }, &link),
+            expected
+        );
     }
 
     /// For every task state and one unknown state, a copy-only removal

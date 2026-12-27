@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: MIT
+use super::{
+    child_drawer, click_drawer_control, focus_button, press_and_hold, projects::control_bounds, visible_turns::wheel_at,
+};
+use crate::{
+    agent::wire::parse_agent_event,
+    compositor::{
+        Client, CompositorClient, Snapshot,
+        test_support::{PATIENCE, exchange_versions, framed, patient, read_frame},
+    },
+    drawer::AgentSurface,
+};
+use gpui::{Focusable, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+use std::{io::Write, os::unix::net::UnixStream, sync::Arc};
+
+fn children() -> Value {
+    let child = |thread: &str, task: &str| {
+        json!({
+            "thread":thread, "title":"Chapter", "mode":"full-access",
+            "parent":{"access":"parent","thread":"parent","turn":2,"group":"versions","task":task}
+        })
+    };
+    json!({"event":"threads","threads":[
+        {"thread":"parent","title":"Compare versions","mode":"full-access"},
+        child("one","left"),child("two","right")
+    ]})
+}
+
+fn versions() -> Value {
+    let task = |id: &str, thread: &str, position: usize| {
+        json!({
+            "id":id,"purpose":id,"group":"versions","turn":2,"position":position,"state":"done",
+            "access":"parent","mode":"full-access","child":{"thread":thread,"turn":1},
+            "instance":"work","model":"example","started":2,"ended":3
+        })
+    };
+    json!({"reply":"resumed","thread":"parent","mode":"full-access","turns":[
+        {"turn":1,"state":"done","message":"Read the chapter","answer":"A line from the chapter.\n\n".repeat(45)},
+        {"turn":2,"state":"done","message":"Compare versions","answer":"Both are ready.\n\nCompare the endings.\n\nChoose the clearer one.",
+         "tasks":[task("left","one",0), task("right","two",1)]}
+    ]})
+}
+
+fn desktop() -> Snapshot {
+    let editor = |id: &str, thread: &str| Client {
+        address: id.into(),
+        thread: Some(thread.into()),
+        class: "com.crowbaros.Editor".into(),
+        title: "chapter.txt".into(),
+        ..Default::default()
+    };
+    Snapshot {
+        connected: true,
+        workspace: 4,
+        clients: vec![editor("0x3", "two"), editor("0x1", "one"), editor("0x2", "two")],
+        ..Default::default()
+    }
+}
+
+fn expect(peer: &mut UnixStream, request: Value, reply: Value) {
+    loop {
+        let received: Value = serde_json::from_str(&read_frame(peer)).unwrap();
+        if received["op"] == "focus_agent" {
+            peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+            continue;
+        }
+        assert_eq!(received, request);
+        peer.write_all(&framed(&reply.to_string())).unwrap();
+        break;
+    }
+}
+
+fn recheck(peer: &mut UnixStream, desktop: &Snapshot) {
+    let windows: Vec<_> = desktop
+        .clients
+        .iter()
+        .map(|w| {
+            json!({
+                "id":w.address,"thread":w.thread,"title":w.title,"app_id":w.class,"workspace":w.workspace.id
+            })
+        })
+        .collect();
+    expect(
+        peer,
+        json!({"op":"snapshot"}),
+        json!({
+            "reply":"snapshot","workspace":desktop.workspace,"visiting":desktop.visiting,
+            "active":null,"locked":desktop.locked,"windows":windows
+        }),
+    );
+}
+
+#[gpui::test]
+fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = child_drawer(cx);
+    let (ours, mut peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let compositor = patient(ours, None);
+    exchange_versions(&mut peer);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+        m.snapshot = desktop();
+        for event in [children(), versions()] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Keep this draft");
+    view.update(win, |v, cx| {
+        v.input.update(cx, |input, cx| input.restore_selection((0, 4), cx))
+    });
+    win.run_until_parked();
+    let middle = view.read_with(win, |v, _| v.scroll.active.bounds().center());
+    wheel_at(win, middle, 26.);
+    let place = |win: &mut VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap());
+    let before = place(win);
+    assert!(!before.1.at_bottom);
+    let paint = |win: &mut VisualTestContext, snapshot: &Snapshot| {
+        model.update(win, |m, _| m.snapshot = snapshot.clone());
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+    };
+    let visit = "task-workspace:right";
+    let bring = "task-bring:right:0x3";
+    let ok = json!({"reply":"ok"});
+    let mut live = desktop();
+    click_drawer_control(&view, win, visit);
+    live.clients[2].thread = Some("one".into());
+    recheck(&mut peer, &live);
+    click_drawer_control(&view, win, bring);
+    live.clients.remove(0);
+    recheck(&mut peer, &live);
+    live = desktop();
+    click_drawer_control(&view, win, visit);
+    recheck(&mut peer, &live);
+    expect(
+        &mut peer,
+        json!({"op":"show_agent_workspace","thread":"two"}),
+        ok.clone(),
+    );
+    live.visiting = Some("two".into());
+    paint(win, &live);
+    click_drawer_control(&view, win, visit);
+    recheck(&mut peer, &live);
+    expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok.clone());
+    live.visiting = None;
+    paint(win, &live);
+    assert_eq!(place(win), before);
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Keep this draft");
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+    });
+    win.update(|w, cx| {
+        let input = view.read(cx).input.read(cx);
+        assert_eq!(input.selection(), (0, 4));
+        assert!(input.focus_handle(cx).is_focused(w));
+    });
+    focus_button(win, "Visit workspace for right");
+    press_and_hold(win, "space");
+    recheck(&mut peer, &live);
+    expect(
+        &mut peer,
+        json!({"op":"show_agent_workspace","thread":"two"}),
+        ok.clone(),
+    );
+    live.visiting = Some("two".into());
+    paint(win, &live);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some("Return to workspace 4 from right"))
+    );
+    click_drawer_control(&view, win, bring);
+    recheck(&mut peer, &live);
+    expect(
+        &mut peer,
+        json!({"op":"move_window","id":"0x3","workspace":4}),
+        ok.clone(),
+    );
+    expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok.clone());
+    live.clients.retain(|client| client.thread.as_deref() == Some("one"));
+    paint(win, &live);
+    assert!(control_bounds(&view, win, bring).is_none());
+    win.simulate_keystrokes("ctrl-shift-w");
+    expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok);
+    live.visiting = None;
+    paint(win, &live);
+    assert!(control_bounds(&view, win, visit).is_none());
+    assert!(control_bounds(&view, win, "task:right").is_some());
+    for locked in [true, false] {
+        live = desktop();
+        live.connected = locked;
+        live.locked = locked;
+        paint(win, &live);
+        assert!(control_bounds(&view, win, visit).is_none());
+        assert!(control_bounds(&view, win, bring).is_none());
+        assert!(control_bounds(&view, win, "task:right").is_some());
+    }
+    paint(win, &desktop());
+    let center = control_bounds(&view, win, visit).unwrap().center();
+    win.simulate_mouse_down(center, gpui::MouseButton::Left, Default::default());
+    let mut updated = children();
+    updated["threads"][2]["parent"]["task"] = json!("later");
+    model.update(win, |m, _| m.agent.handle_event(parse_agent_event(&updated).unwrap()));
+    paint(win, &desktop());
+    win.simulate_mouse_up(center, gpui::MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(control_bounds(&view, win, visit).is_none());
+    assert!(control_bounds(&view, win, "task:right").is_some());
+    assert_eq!(
+        model
+            .read_with(win, |m, _| m.agent.state().thread().map(str::to_owned))
+            .as_deref(),
+        Some("parent")
+    );
+}

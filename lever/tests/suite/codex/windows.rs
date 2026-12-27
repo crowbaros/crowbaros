@@ -57,7 +57,15 @@ if sys.argv[1] == "describe":
         "summary": "Start an app", "description": "Start an app",
         "input_schema": {"type": "object", "properties": {"id": {"type": "string"}}},
         "output_schema": {"type": "object"}
-    }]}))
+    }] + [{"thing": thing, "act": act, "mutates": True, "needs_root": False,
+           "input_schema": {"type": "object"}, "output_schema": {"type": "object"}}
+          for thing, act in [("windows", "focus"), ("windows", "move"), ("workspaces", "show")]]}))
+elif sys.argv[1] in ("windows", "workspaces"):
+    assert sys.argv[3:] == ["--json", "--input", "-"]
+    with (Path(__file__).parent / "arranged").open("a") as log:
+        print(json.dumps([os.environ["CROWBAR_THREAD_ID"], os.environ["WAYLAND_DISPLAY"],
+                          sys.argv[1:3], json.load(sys.stdin)]), file=log)
+    print(json.dumps({"arranged": True}))
 else:
     assert sys.argv[1:] == ["apps", "start", "--json", "--input", "-"]
     assert json.load(sys.stdin) == {"id": "sample.desktop"}
@@ -145,6 +153,70 @@ impl Desk {
 
 fn replies(record: &Value) -> Value {
     serde_json::from_str::<Value>(record["turns"][0]["answer"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn arranging_a_childs_window_runs_on_the_parents_socket_and_never_gives_a_share() {
+    let dir = TempDir::new();
+    let mut desk = start(&dir.0, &json!([]), &[], Vec::new());
+    let mut watcher = desk.watch();
+    let (receipt, child) = desk.give();
+    assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
+    let parent = &desk.parent;
+    desk.owns("0x1", parent);
+    desk.owns("0x2", &child);
+    desk.fulcrum.open_window("0x1", "sample", "Chapter", 0);
+    desk.fulcrum.open_window("0x2", "sample", "Chapter", 0);
+    desk.fulcrum.wait_manager_told();
+    let task = &receipt["tasks"][0]["task"];
+    let arrange = |task: &Value, window: &str| {
+        json!({
+            "name":"task_workspace","arguments":{"task":task,"action":"bring_here","window":window,"workspace":1}
+        })
+    };
+    let selected = arrange(task, "0x2");
+    let mut helper = selected.clone();
+    helper["caller"] = json!("worker");
+    fs::write(dir.0.join("bridge-apart"), "").unwrap();
+    let turn = send_calls(
+        &dir.0,
+        &mut desk.peer,
+        parent,
+        json!([
+            helper,
+            arrange(task, "0x1"),
+            arrange(task, "0x3"),
+            arrange(&json!("other"), "0x2"),
+            selected
+        ]),
+    );
+    wait_until("the bridge to start", || dir.0.join("bridge-up").exists());
+    real_client::place_in_group(&thread_groups(&dir.0), parent);
+    fs::write(dir.0.join("placed"), "").unwrap();
+    let result = tool_results(&mut desk.peer, parent, turn);
+    assert!(result["tools"].as_array().unwrap().contains(&json!("task_workspace")));
+    let replies = &result["replies"];
+    for i in 0..4 {
+        assert!(replies[i]["error"].is_string(), "{replies}");
+    }
+    assert_eq!(replies[4]["arranged"], true, "{replies}");
+    let socket = desk.fulcrum.thread_socket_path(parent);
+    let actions: Vec<Value> = fs::read_to_string(dir.0.join("arranged"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            json!([parent, socket, ["windows","move"], {"window":"0x2","workspace":1}]),
+            json!([parent, socket, ["workspaces","show"], {"workspace":1}])
+        ]
+    );
+    let state = desk.fulcrum.state.lock().unwrap();
+    assert_eq!(state.window_owners["0x2"], child);
+    assert!(state.input.is_empty());
+    assert!(state.shares.as_ref().is_none_or(HashSet::is_empty));
 }
 
 #[test]

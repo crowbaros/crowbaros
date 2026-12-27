@@ -783,6 +783,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let target = self.workspace_target(thread, cx)?;
+        let visiting = self.desktop(cx).visiting.clone();
         let thread = thread.to_owned();
         let label = match target {
             WorkspaceTarget::Agent => "Go to the Agent's workspace".to_owned(),
@@ -790,7 +791,7 @@ impl AgentSurface {
         };
         let tip = style::Tip::new(format!("{label} · Ctrl+Shift+W"), p).live("workspace-tip", window, cx);
         let button = style::icon_control(
-            ("agent-workspace", gpui::hash(&(&thread, target))),
+            ("agent-workspace", gpui::hash(&(&thread, target, &visiting))),
             label.into(),
             true,
             p,
@@ -815,7 +816,7 @@ impl AgentSurface {
         Some(activate_once(
             button,
             move |this, _, cx| {
-                if this.workspace_target(&thread, cx) == Some(target) {
+                if this.desktop(cx).visiting == visiting && this.workspace_target(&thread, cx) == Some(target) {
                     this.switch_workspace(&thread, target, cx);
                 }
             },

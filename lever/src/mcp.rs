@@ -40,8 +40,8 @@ pub use crowbar_protocol::lever::{
     TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REMOVE_TASK_COPIES,
     TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT,
     TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD,
-    TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT,
-    TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE, TOOL_UPDATE_PROJECT,
+    TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
@@ -243,6 +243,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_TASK_MESSAGES
             | TOOL_TASK_MESSAGE
             | TOOL_CANCEL_TASK
+            | TOOL_TASK_WORKSPACE
             | TOOL_REMOVE_TASK_COPIES
             | TOOL_SEND_THREAD
             | TOOL_STOP_THREAD
@@ -266,6 +267,7 @@ pub(crate) const MAIN_TOOLS: &[&str] = &[
     TOOL_TASK_MESSAGE,
     TOOL_TASK_MESSAGES,
     TOOL_CANCEL_TASK,
+    TOOL_TASK_WORKSPACE,
     TOOL_REMOVE_TASK_COPIES,
     TOOL_LAUNCH_THREAD,
     TOOL_SEND_THREAD,
@@ -503,7 +505,7 @@ pub(crate) const STOP_APPROVAL_TITLE: &str = "Stop another thread";
 pub(crate) fn is_task_tool(tool: &str) -> bool {
     matches!(
         tool,
-        TOOL_DELEGATE_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK
+        TOOL_DELEGATE_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK | TOOL_TASK_WORKSPACE
     )
 }
 
@@ -805,6 +807,17 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
             "inputSchema":{"type":"object","properties":{"task":name,"group":name},
                 "minProperties":1,"maxProperties":1,"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
+        }),
+        json!({
+            "name": TOOL_TASK_WORKSPACE,
+            "description":format!("When the person asks, visit an assigned child’s window, return to the person’s workspace or bring that window here. Give the current task ID from the receipt. In desktop_context match the child thread to a window on workspace 0 and pass its window ID and the person’s numbered workspace. A visit shows the window and gives it the keyboard. Bringing a window leaves it with the child. Neither grants a share or allows you to see or use the window. {TASK_TURNS}"),
+            "inputSchema":{"type":"object","properties":{
+                "task":name,
+                "action":{"type":"string","enum":["visit","return","bring_here"]},
+                "window":{"type":"string","pattern":"^0x[0-9a-f]{1,16}$"},
+                "workspace":{"type":"integer","minimum":1,"maximum":9}
+            },"required":["task","action","window","workspace"],"additionalProperties":false},
+            "annotations":change
         }),
         json!({
             "name": TOOL_CANCEL_TASK,

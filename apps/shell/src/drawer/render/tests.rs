@@ -39,6 +39,7 @@ mod videos;
 mod viewed_images;
 mod visible_turns;
 mod work_folders;
+mod workspace;
 
 #[test]
 fn a_scheduled_turn_has_its_own_heading() {
