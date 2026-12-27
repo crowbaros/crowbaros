@@ -283,6 +283,14 @@ class FocusedDrawer(unittest.TestCase):
                               previous=[row[853 * 3:] for row in old[24:]])
         self.assertEqual(result, [row[853 * 3:] for row in blink[24:]])
 
+    def test_a_dialog_can_cover_the_canvas_but_its_control_must_be_present_for_both_frames(self):
+        panel = [bytes((32, 45, 58)) * 1280] * 850 + [bytes((230, 237, 244)) * 1280] * 110
+        view = dict(drawer_up=True, drawer_output='Virtual-1', controls=[dict(id='preview-selection')])
+        self.session.snapshot.return_value = {'active': {'address': ''}}
+        self.session.agent_view.side_effect = [dict(view, controls=[dict(id='apply-selection')]), view, view, view]
+        shown = self.capture([panel, panel, panel], dialog_control='preview-selection')
+        self.assertEqual(shown, [row[853 * 3:] for row in panel[24:]])
+
     def test_a_partly_dismissed_drawer_must_finish_sliding_away(self):
         dark = bytes(CANVAS['dark']) * 1280
         wall = bytes((120, 140, 150)) * 1280

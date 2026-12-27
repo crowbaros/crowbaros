@@ -60,7 +60,7 @@ def run(stub, project, guide, repair, plan, files):
     def primary(name, frame):
         wait(name)
         session.key('shift', 'tab')
-        drawer.frame(session, frame, min_canvas=0.01)
+        drawer.frame(session, frame, dialog_control=name)
         session.key('ret')
 
     def close():
@@ -94,12 +94,12 @@ def run(stub, project, guide, repair, plan, files):
                 session.key('ret')
                 wait('preview-selection')
         if capture:
-            drawer.frame(session, 'copies-04a-0-choose', min_canvas=0.01)
+            drawer.frame(session, 'copies-04a-0-choose', dialog_control='preview-selection')
         click('preview-selection')
         wait('apply-selection')
 
     preview(capture=True)
-    drawer.frame(session, 'copies-04a-1-preview', min_canvas=0.01)
+    drawer.frame(session, 'copies-04a-1-preview', dialog_control='apply-selection')
     close()
     session.check('cancelling keeps both copies and the intervening edit with no recovery point',
                   has_chapter(MINE) and [files(stub, folder) for folder in folders] == saved_copies
@@ -115,7 +115,7 @@ def run(stub, project, guide, repair, plan, files):
     primary('integration:' + point, 'copies-04a-4-saved')
     wait('check-integration:chapter')
     session.key('tab')
-    drawer.frame(session, 'copies-04a-5-check', min_canvas=0.01)
+    drawer.frame(session, 'copies-04a-5-check', dialog_control='check-integration:chapter')
     session.key('ret')
     session.wait('the named check passes in the original',
                  lambda: ((action('history')['receipts'][0].get('check') or {}).get('status') == 'succeeded'))
@@ -123,7 +123,7 @@ def run(stub, project, guide, repair, plan, files):
     checked = action('review', point=point)
     session.check('the check matches the selected version and the saved command',
                   checked['current'] and checked['check_current'] and checked['receipt']['check']['script'] == CHECK['id'])
-    drawer.frame(session, 'copies-04a-6-passed', min_canvas=0.01)
+    drawer.frame(session, 'copies-04a-6-passed', dialog_control='recover-selection')
     terminal = stub.crowbar_agent(f'integration {project} {point}')
     session.check('the terminal can reopen the same saved check', point in terminal and 'project check passed' in terminal)
     close()
@@ -137,7 +137,7 @@ def run(stub, project, guide, repair, plan, files):
     primary('recover-selection', 'copies-04a-7-recover')
     session.wait('the recovery is on record', lambda: action('history')['receipts'][0]['state'] == 'recovered')
     wait('manage-copies')
-    drawer.frame(session, 'copies-04a-8-recovered', min_canvas=0.01)
+    drawer.frame(session, 'copies-04a-8-recovered', dialog_control='manage-copies')
     close()
     session.check('recovery removes only the selection and keeps both later edits, the index and the two copies',
                   has_chapter(MINE + LATER + '\n') and [files(stub, folder) for folder in folders] == saved_copies)
