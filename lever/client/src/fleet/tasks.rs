@@ -327,6 +327,9 @@ fn sync(
         return answer(lever, &destination, question.clone(), Some(&receipt));
     }
     if stop && !receipt.state.ended() {
+        if receipt.independent {
+            return Ok(Ended::Refused);
+        }
         eprintln!("Stop is unconfirmed. Check again with fleet sync.");
     }
     Ok(match receipt.state {
