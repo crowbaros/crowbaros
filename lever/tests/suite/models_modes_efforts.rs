@@ -925,6 +925,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
         "crowbar_delegate_targets",
         "crowbar_delegate",
         "crowbar_task_result",
+        "crowbar_remove_task_copies",
         "crowbar_task_message",
         "crowbar_task_messages",
     ] {

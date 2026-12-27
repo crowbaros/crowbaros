@@ -130,14 +130,22 @@ impl ReviewedCopy {
     }
 }
 
+const REMOVE_ONE: &str = "Remove this copy?";
+const REMOVE_GROUP: &str = "Remove these copies?";
+const DISCARD_WORK: &str = "Discard the unique work too?";
+
 impl CopyReview {
+    pub fn is_question(title: &str) -> bool {
+        matches!(title, REMOVE_ONE | REMOVE_GROUP | DISCARD_WORK)
+    }
+
     pub fn question(&self) -> &'static str {
         if self.discard {
-            "Discard the unique work too?"
+            DISCARD_WORK
         } else if self.copies.len() == 1 {
-            "Remove this copy?"
+            REMOVE_ONE
         } else {
-            "Remove these copies?"
+            REMOVE_GROUP
         }
     }
 

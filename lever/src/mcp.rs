@@ -83,6 +83,7 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_DELEGATE_TARGETS,
     TOOL_DELEGATE,
     TOOL_TASK_RESULT,
+    TOOL_REMOVE_TASK_COPIES,
     TOOL_TASK_MESSAGE,
     TOOL_TASK_MESSAGES,
 ];
@@ -514,6 +515,7 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
             | UPDATE_PROJECT_TITLE
             | RUN_PROJECT_SCRIPT_TITLE
     ) || crowbar_protocol::lever::gives_work(title)
+        || crowbar_protocol::lever::CopyReview::is_question(title)
     {
         return true;
     }
@@ -2291,6 +2293,7 @@ mod tests {
         assert_eq!(offset["maximum"], u32::MAX);
         assert!(offset["description"].as_str().unwrap().contains("next_task_result"));
         let stop = schema(TOOL_CANCEL_TASK);
+        assert_eq!(schema(TOOL_REMOVE_TASK_COPIES), stop);
         assert!(stop["properties"].get("offset").is_none());
         assert_eq!(stop["properties"]["group"]["type"], "string");
         assert_eq!(stop["properties"]["task"]["type"], "string");
@@ -2307,12 +2310,28 @@ mod tests {
             assert!(!shared.as_array().unwrap().iter().any(|t| t["name"] == tool));
             let automatic = matches!(
                 tool,
-                "delegate_targets" | "delegate" | "task_result" | "task_message" | "task_messages"
+                "delegate_targets"
+                    | "delegate"
+                    | "task_result"
+                    | "task_message"
+                    | "task_messages"
+                    | "remove_task_copies"
             );
             assert_eq!(AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool), automatic);
-            if !automatic || tool == TOOL_DELEGATE {
+            if !automatic || matches!(tool, TOOL_DELEGATE | TOOL_REMOVE_TASK_COPIES) {
                 assert_eq!(call_timeout(tool), BRIDGE_LONG_CALL_TIMEOUT);
             }
+        }
+    }
+
+    #[test]
+    fn another_threads_history_never_shows_the_files_in_a_removal_request() {
+        for title in [
+            "Remove this copy?",
+            "Remove these copies?",
+            "Discard the unique work too?",
+        ] {
+            assert_eq!(crate::thread_read::history_detail(title, Some("draft.txt")), None);
         }
     }
 
