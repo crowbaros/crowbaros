@@ -152,3 +152,109 @@ fn goal_harness_origin_a_whole_thread_stop_still_catches_a_scheduled_turn() {
     begin(&mut book, &thread, Start::Schedule);
     refused(&mut book, &thread);
 }
+
+fn separate_turns(start: Start, for_goal: bool) {
+    let (mut book, thread, [first, second]) = working();
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let origin_goal = matches!(start, Start::Report(2)).then_some(&first);
+    begin(&mut book, &thread, start);
+    origin(&book, &thread, 3, origin_goal);
+    let next = if for_goal {
+        book.goal_work(&thread, &second, "other", "Compare endings")
+    } else {
+        json!({"op":"send","thread":thread,"text":"Compare endings"})
+    };
+    let reply = book.call_as(TERMINAL, &next);
+    assert_eq!(reply["reply"], "queued", "{reply}");
+    let record = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(record["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(record["turns"][2]["state"], "working");
+    book.assert_no_work();
+    book.harness.push_event(HarnessEvent::OwnTurnFinished {
+        thread_id: thread.clone(),
+        outcome: TurnOutcome::Done,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
+    let page = book.call(book.goals(&thread));
+    assert!(page["goals"][0].get("scope").is_none(), "{page}");
+    assert_eq!(page["goals"][1]["scope"]["turn"].as_u64(), for_goal.then_some(4));
+    assert!(task_cancellations(&book.harness).is_empty());
+}
+
+#[test]
+fn goal_review_one_goal_cannot_take_over_another_goals_live_report() {
+    separate_turns(Start::Report(2), true);
+}
+
+#[test]
+fn goal_review_an_ordinary_prompt_cannot_take_over_a_goals_live_report() {
+    separate_turns(Start::Report(2), false);
+}
+
+#[test]
+fn goal_review_a_goal_cannot_take_over_an_unscoped_report() {
+    separate_turns(Start::Report(1), true);
+}
+
+#[test]
+fn goal_review_a_goal_cannot_take_over_a_scheduled_run() {
+    separate_turns(Start::Schedule, true);
+}
+
+#[test]
+fn goal_review_a_goal_page_distinguishes_session_jobs_from_stoppable_work() {
+    let (mut book, thread, [first, _]) = working();
+    job(&book, &thread);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    for peer in [DRAWER, TERMINAL] {
+        let page = book.call_as(peer, &book.goals(&thread));
+        assert_eq!(page["session_jobs"], true, "{page}");
+        assert!(page["goals"][0].get("scope").is_none(), "{page}");
+    }
+    stop(&mut book, &thread, &first);
+    let page = book.call(book.goals(&thread));
+    assert_eq!(page["session_jobs"], true, "{page}");
+    assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let page = book.call(book.goals(&thread));
+    assert_ne!(page["session_jobs"], true, "{page}");
+}
+
+#[test]
+fn goal_review_restart_drains_another_goals_queue_after_the_stopped_ending_commits() {
+    let (mut book, thread, [first, second]) = working();
+    let next = book.goal_work(&thread, &second, "pending", "Compare endings");
+    let queued = book.call_as(TERMINAL, &next);
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    stop(&mut book, &thread, &first);
+    book.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    drop(book.svc);
+    let saved: (String, String) = book.db.query_row(
+        "SELECT t.state,q.state FROM turns t JOIN queued q ON q.thread_id=t.thread_id AND q.turn_number=t.turn_number
+         WHERE q.id=?1", [queued["queued"].as_str().unwrap()], |row| Ok((row.get(0)?,row.get(1)?))
+    ).unwrap();
+    assert_eq!(saved, ("stopped".into(), "queued".into()));
+    let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+    book.svc = svc;
+    book.harness = harness;
+    book.log = log;
+    drive_init_and_session(
+        &mut book.svc,
+        &book.harness,
+        &mut book.log,
+        &thread,
+        "book",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let page = book.call(book.goals(&thread));
+    assert_eq!(page["goals"][1]["scope"]["turn"], 3, "{page}");
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    assert_eq!(book.call_as(TERMINAL, &next)["reply"], "draft-resolved");
+    assert_eq!(latest_author(&book.db, &thread), (3, true));
+}

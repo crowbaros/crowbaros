@@ -1,0 +1,186 @@
+use super::*;
+use serde_json::Value;
+
+fn person(scene: &mut Scene, request: Value) -> Value {
+    let reply = scene.svc.handle_request(1, true, false, &request, &mut scene.log).reply;
+    reply.unwrap_or_else(|| project_reply(&mut scene.svc, &mut scene.log, 1))
+}
+
+fn change(scene: &mut Scene, key: usize, change: Value) -> Value {
+    let request = json!({"op":"change-goal","version":1,"thread":"parent","project":"book",
+        "key":format!("{key:032x}"),"change":change});
+    let reply = person(scene, request);
+    assert_eq!(reply["reply"], "goal-changed", "{reply}");
+    reply["goal"].clone()
+}
+
+fn attached(scene: &mut Scene) -> Value {
+    scene
+        .db
+        .execute_batch(
+            "INSERT INTO projects(id,name) VALUES ('book','Book');
+         UPDATE threads SET project_id='book' WHERE id='parent';
+         INSERT INTO project_conversations(project,thread) VALUES ('book','parent');
+         UPDATE turns SET from_person=1 WHERE thread_id='parent' AND turn_number=1;
+         UPDATE tasks SET access='ask-first',limited_to='parent';",
+        )
+        .unwrap();
+    let goal = change(scene, 1, json!({"kind":"add","turn":1,"text":"Check chapter two"}));
+    scene
+        .db
+        .execute(
+            "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
+         SELECT parent_thread,parent_turn,?1,1,NULL FROM task_groups
+         UNION ALL SELECT child_thread,child_turn,?1,1,id FROM tasks",
+            [goal["goal"].as_str().unwrap()],
+        )
+        .unwrap();
+    goal
+}
+
+fn stop(scene: &mut Scene, goal: &Value) {
+    let receipt = change(
+        scene,
+        2,
+        json!({"kind":"stop","goal":goal["goal"],"expected_revision":1}),
+    );
+    assert_eq!(receipt["state"], "stopped");
+}
+
+#[test]
+fn goal_review_an_ordinary_turn_cannot_take_a_goal_notice_or_consume_its_return() {
+    let dir = TempDir::new();
+    let mut scene = Scene::working(&dir, "each", 1);
+    let goal = attached(&mut scene);
+    scene.finish(0);
+    assert!(scene.notices().is_empty(), "{:?}", scene.notices());
+    assert_eq!(scene.read(0)["answer"], "ok-1");
+    assert_eq!(scene.delivery(), "ready");
+    scene.end_turn();
+    scene.wait_for_report();
+    assert_eq!(scene.reports(), [(3, vec![TASKS[0].to_owned()])]);
+    let owner: String = scene
+        .db
+        .query_row(
+            "SELECT goal FROM goal_turns WHERE thread='parent' AND turn=3",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(goal["goal"], owner);
+}
+
+#[test]
+fn goal_review_a_working_coordinator_hears_its_own_results_across_an_edit() {
+    let dir = TempDir::new();
+    let mut scene = Scene::working(&dir, "each", 1);
+    let goal = attached(&mut scene);
+    let edited = change(
+        &mut scene,
+        2,
+        json!({"kind":"edit","goal":goal["goal"],"expected_revision":1,
+        "text":"Check the index too"}),
+    );
+    scene
+        .db
+        .execute(
+            "INSERT INTO goal_turns(thread,turn,goal,revision) VALUES ('parent',2,?1,2)",
+            [edited["goal"].as_str().unwrap()],
+        )
+        .unwrap();
+    scene.finish(0);
+    assert_eq!(scene.answer(Answer::Taken).unwrap(), [TASKS[0]]);
+    assert_eq!(scene.read(0)["answer"], "ok-1");
+    assert_eq!(scene.delivery(), "manual");
+    scene.end_turn();
+    assert!(scene.reports().is_empty());
+}
+
+fn correct(scene: &mut Scene) -> Value {
+    let send = json!({"op":"send","thread":scene.children[0],"text":"Only check chapter two"});
+    let reply = person(scene, send);
+    assert_eq!(reply["reply"], "queued", "{reply}");
+    reply
+}
+
+fn end_child(scene: &mut Scene, queued: &Value) {
+    let child = &scene.children[0];
+    scene.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: child.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Stopped,
+    });
+    scene.svc.on_harness_readable(&mut scene.log);
+    scene.wake();
+    let state: String = scene
+        .db
+        .query_row(
+            "SELECT state FROM queued WHERE id=?1",
+            [queued["queued"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "dropped");
+    assert_eq!(latest_author(&scene.db, &scene.children[0]).0, 1);
+}
+
+#[test]
+fn goal_review_a_correction_steers_the_assignment_and_a_late_refusal_cannot_revive_it() {
+    let dir = TempDir::new();
+    let mut scene = Scene::idle(&dir, "each", 1, true);
+    let goal = attached(&mut scene);
+    let correction = correct(&mut scene);
+    assert_eq!(correction["state"], "steering", "{correction}");
+    let steer = scene
+        .handle
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            RecordedCall::Steer { steer, thread_id, .. } if thread_id == scene.children[0] => Some(steer),
+            _ => None,
+        })
+        .unwrap();
+    stop(&mut scene, &goal);
+    scene.handle.push_event(HarnessEvent::SteerAnswered {
+        steer,
+        taken: Err("The turn ended.".into()),
+    });
+    scene.svc.on_harness_readable(&mut scene.log);
+    end_child(&mut scene, &correction);
+}
+
+#[test]
+fn goal_review_a_queued_correction_cannot_restart_a_stopped_child() {
+    let dir = TempDir::new();
+    let mut scene = Scene::idle(&dir, "each", 1, false);
+    let goal = attached(&mut scene);
+    let correction = correct(&mut scene);
+    assert_eq!(correction["state"], "queued", "{correction}");
+    stop(&mut scene, &goal);
+    end_child(&mut scene, &correction);
+}
+
+#[test]
+fn goal_review_a_promoted_child_keeps_its_queued_message() {
+    let dir = TempDir::new();
+    let mut scene = Scene::idle(&dir, "each", 1, false);
+    let goal = attached(&mut scene);
+    let correction = correct(&mut scene);
+    let promote = json!({"op":"promote","thread":scene.children[0],"task":TASKS[0]});
+    let promoted = person(&mut scene, promote);
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    stop(&mut scene, &goal);
+    assert!(task_cancellations(&scene.handle).is_empty());
+    let state: String = scene
+        .db
+        .query_row(
+            "SELECT state FROM queued WHERE id=?1",
+            [correction["queued"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "queued");
+    let child = scene.children[0].clone();
+    scene.finish(0);
+    wait_for_project_prompt(&mut scene.svc, &scene.handle, &mut scene.log, &child, 2);
+}
