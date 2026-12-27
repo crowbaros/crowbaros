@@ -540,7 +540,7 @@ impl Service {
             && let Some(mut delivery) = self.turns.take_delivery(id)
         {
             if let Ok(Some(meta)) = self.recorded().meta(&pending.thread_id)
-                && meta.latest_turn == Some(pending.turn)
+                && meta.current_turn == Some(pending.turn)
                 && delivery.permit.accepts_queue(self, &meta, &pending.queued)
             {
                 match delivery.check.poll(self, &mut delivery.permit) {

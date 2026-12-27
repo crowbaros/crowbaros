@@ -514,10 +514,21 @@ CREATE TABLE turns (
     sender TEXT,
     prompted INTEGER NOT NULL DEFAULT 0,
     continues INTEGER,
+    resume_after INTEGER CHECK(resume_after>turn_number),
     UNIQUE(thread_id, turn_number)
 );
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
-CREATE INDEX completed_replies ON turns(thread_id,turn_number) WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';
+CREATE UNIQUE INDEX resuming_turns ON turns(thread_id,resume_after) WHERE resume_after IS NOT NULL;
+CREATE INDEX completed_replies ON turns(thread_id,coalesce(resume_after,turn_number) DESC,turn_number)
+    WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';
+CREATE VIEW thread_activity AS
+    SELECT t.id AS thread_id, newest.turn_number AS latest_turn,
+           coalesce(prompt.turn_number,newest.turn_number) AS turn_number
+      FROM threads t
+      LEFT JOIN turns newest ON newest.thread_id=t.id AND newest.turn_number=(
+          SELECT max(turn_number) FROM turns WHERE thread_id=t.id)
+      LEFT JOIN turns prompt ON prompt.thread_id=t.id AND prompt.resume_after=newest.turn_number
+          AND newest.state<>'working';
 CREATE TABLE acts (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

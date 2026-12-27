@@ -3875,7 +3875,7 @@ impl Service {
                 self.request_kill_for_thread(thread_id, "could not verify the source of a report");
                 return None;
             }
-            OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (meta.latest_turn, None),
+            OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (meta.current_turn, None),
         };
         let thread_stopped = self.turns.stop_held(thread_id);
         let held = thread_stopped || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
@@ -4056,7 +4056,7 @@ impl Service {
             .meta(thread_id)
             .ok()
             .flatten()
-            .and_then(|m| m.latest_turn)
+            .and_then(|m| m.current_turn)
     }
 }
 

@@ -195,7 +195,7 @@ const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
 pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
     SELECT s.child FROM roots r JOIN thread_sides s ON s.parent=r.id
-     WHERE NOT s.independent AND (r.turn IS NULL OR r.turn=(SELECT MAX(turn_number) FROM turns WHERE thread_id=r.id))
+     WHERE NOT s.independent AND (r.turn IS NULL OR r.turn=(SELECT turn_number FROM thread_activity WHERE thread_id=r.id))
     UNION
     SELECT t.child_thread FROM roots r JOIN task_groups g ON g.parent_thread=r.id
       JOIN tasks t ON t.group_id=g.id
@@ -526,7 +526,7 @@ impl Store {
             .prepare_cached(
                 "SELECT substr(t.title,1,256), a.turn_number, a.state, substr(a.answer,1,512)
                FROM threads t LEFT JOIN turns a ON a.thread_id=t.id
-                AND a.turn_number=COALESCE(?2,(SELECT MAX(turn_number) FROM turns WHERE thread_id=t.id))
+                AND a.turn_number=COALESCE(?2,(SELECT turn_number FROM thread_activity WHERE thread_id=t.id))
               WHERE t.id=?1 AND (?2 IS NULL OR a.turn_number=?2)",
             )?
             .query_row(params![thread, turn.map(|n| n as i64)], |row| {
@@ -995,17 +995,19 @@ impl Store {
         let Some(row) = row else {
             return Ok(None);
         };
-        let latest_turn: Option<u64> = self
+        let (latest_turn, current_turn) = self
             .conn
             .query_row(
-                "SELECT MAX(turn_number) FROM turns WHERE thread_id = ?1",
+                "SELECT latest_turn,turn_number FROM thread_activity WHERE thread_id=?1",
                 params![thread_id],
-                |r| r.get::<_, Option<i64>>(0),
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?.map(|n| n as u64),
+                        r.get::<_, Option<i64>>(1)?.map(|n| n as u64),
+                    ))
+                },
             )
-            .optional()
-            .map_err(|e| format!("could not query latest turn: {e}"))?
-            .flatten()
-            .map(|n| n as u64);
+            .map_err(|e| format!("could not query latest turn: {e}"))?;
         let working_turn: Option<u64> = self
             .conn
             .query_row(
@@ -1030,6 +1032,7 @@ impl Store {
             switches: row.switches,
             mode: row.mode,
             latest_turn,
+            current_turn,
             working_turn,
             needs_history: row.needs_history,
             needs_handoff: row.needs_handoff,
@@ -3175,7 +3178,7 @@ impl Store {
             .prepare(&format!(
                 "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
                         (SELECT COUNT(*) FROM turns WHERE thread_id = t.id), \
-                        (SELECT state FROM turns WHERE thread_id = t.id ORDER BY turn_number DESC LIMIT 1), \
+                        (SELECT state FROM turns WHERE thread_id = t.id AND turn_number=activity.turn_number), \
                         EXISTS (SELECT 1 FROM requests WHERE thread_id = t.id AND state = 'waiting'), \
                         t.mode, t.archived, t.effort, \
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
@@ -3196,8 +3199,10 @@ impl Store {
                         s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
                         t.finished, {result_on_hold} AS result_on_hold,
                         EXISTS(SELECT 1 FROM project_conversations pc
-                            WHERE pc.project=t.project_id AND pc.thread=t.id) AS conversation
+                            WHERE pc.project=t.project_id AND pc.thread=t.id) AS conversation,
+                        activity.turn_number AS current_turn
                  FROM threads t
+                 JOIN thread_activity activity ON activity.thread_id=t.id
                  LEFT JOIN thread_sides s ON s.child=t.id
                  LEFT JOIN promotions p ON p.child_thread=t.id
                  LEFT JOIN tasks a ON p.child_thread IS NULL AND a.child_thread=t.id AND a.child_turn=(
@@ -3227,6 +3232,7 @@ impl Store {
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
                     conversation: r.get("conversation")?,
+                    current_turn: r.get::<_, Option<i64>>("current_turn")?.map(|n| n as u64),
                     copy: thread_copy_row(r)?,
                     order: r.get("list_order")?,
                     queued: r.get("has_queued")?,
@@ -3820,10 +3826,9 @@ impl Store {
             &header.harness_instance,
             header.snapshot,
         );
-        let working = turns.last().is_some_and(|t| t.state == TurnState::Working)
-            || turns
-                .iter()
-                .any(|t| t.subagents.iter().any(|s| s.state == SubagentState::Working));
+        let working = turns.iter().any(|turn| {
+            turn.state == TurnState::Working || turn.subagents.iter().any(|s| s.state == SubagentState::Working)
+        });
         Ok(Some(ThreadRecord {
             needs_history: header.needs_history,
             copy: header.copy,

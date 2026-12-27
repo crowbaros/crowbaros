@@ -284,7 +284,8 @@ impl Store {
     pub(crate) fn last_turn_mode(&self, thread: &str) -> Result<Option<String>, String> {
         self.conn
             .query_row(
-                "SELECT mode FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1",
+                "SELECT mode FROM turns WHERE thread_id=?1 AND turn_number=(
+                     SELECT turn_number FROM thread_activity WHERE thread_id=?1)",
                 [thread],
                 |r| r.get(0),
             )

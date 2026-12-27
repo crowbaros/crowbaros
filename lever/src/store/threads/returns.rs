@@ -192,7 +192,7 @@ impl Store {
     pub(super) fn stopped_by_parent(&self, group: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE task_groups SET heard_turn=(SELECT max(turn_number) FROM turns WHERE thread_id=parent_thread)
+                "UPDATE task_groups SET heard_turn=(SELECT turn_number FROM thread_activity WHERE thread_id=parent_thread)
                  WHERE id=?1",
                 [group],
             )

@@ -2553,6 +2553,8 @@ impl Service {
     fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
         let recorded = self.recorded();
         let (recent, first) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
+        let newest = recorded.latest_turn(thread_id)?.map(|(turn, ..)| turn);
+        let first = newest.map_or(first, |turn| first.min(turn));
         let Some(mut record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {
             return Ok(None);
         };
@@ -2566,11 +2568,14 @@ impl Service {
                 &record.mode,
             )
         });
-        let newest = record.turns.last().map(|turn| turn.turn);
+        let retry = newest.and_then(|turn| recorded.offered_retry(&record, turn));
         let keep_from = record
             .turns
             .iter()
-            .find(|turn| can_change(turn, Some(turn.turn) == newest))
+            .find(|turn| {
+                let current = Some(turn.turn) == newest;
+                can_change(turn, current) || current && retry.is_some()
+            })
             .map(|turn| turn.turn);
         let mut part = Part::new(PART_BYTES, keep_from, newest);
         let from = keep_from.map_or(recent, |live| live.min(recent));
@@ -2592,8 +2597,8 @@ impl Service {
             more,
         };
         let mut snapshot = resumed_thread(&record, name, pending_move, part);
-        if let Some(newest) = snapshot.turns.last_mut() {
-            newest.retry = self.recorded().offered_retry(&record);
+        if let Some(turn) = snapshot.turns.iter_mut().rev().find(|turn| Some(turn.turn) == newest) {
+            turn.retry = retry;
         }
         snapshot.suggestion = self.current_suggestion(thread_id);
         Ok(Some(snapshot))
@@ -2638,8 +2643,8 @@ impl Service {
             return outcome;
         }
         let seq = self.event_seq();
-        let newest = match self.recorded().turn_before(thread_id, u64::MAX) {
-            Ok(newest) => newest,
+        let newest = match self.recorded().latest_turn(thread_id) {
+            Ok(newest) => newest.map(|(turn, ..)| turn),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let mut part = Part::new(PART_BYTES, None, newest);
@@ -2777,12 +2782,10 @@ impl Service {
                 }
             }
         }
-        record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
-            || self.turns.has_work_beside_a_turn(thread_id)
-            || record
-                .turns
-                .iter()
-                .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
+        record.working = self.turns.has_work_beside_a_turn(thread_id)
+            || record.turns.iter().any(|turn| {
+                turn.state == TurnState::Working || turn.subagents.iter().any(|sub| sub.state == SubagentState::Working)
+            });
         if !self.request_from_thread() {
             for request in record.turns.iter_mut().flat_map(|turn| &mut turn.requests) {
                 if matches!(

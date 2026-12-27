@@ -272,7 +272,7 @@ pub(crate) fn read_thread(
     let meta = store.thread_meta(&req.thread_id)?.ok_or(CANNOT_READ)?;
     let record = store.get_thread(&req.thread_id)?.ok_or(CANNOT_READ)?;
 
-    let state = derive_thread_state(&record);
+    let state = derive_thread_state(&record, meta.current_turn);
     let total_turns = record.turns.len();
     let (status, note) = if meta.needs_history && total_turns == 0 {
         (
@@ -573,13 +573,15 @@ fn parse_opt_usize_range(
     }
 }
 
-fn derive_thread_state(record: &ThreadRecord) -> ThreadState {
+fn derive_thread_state(record: &ThreadRecord, current: Option<u64>) -> ThreadState {
     if record.working {
         return ThreadState::Working;
     }
     record
         .turns
-        .last()
+        .iter()
+        .rev()
+        .find(|turn| Some(turn.turn) == current)
         .map_or(ThreadState::Idle, |t| ThreadState::from(t.state.as_str()))
 }
 

@@ -31,9 +31,11 @@ impl Store {
                 SELECT id FROM attached WHERE child_thread IS NOT NULL
                 UNION
                 SELECT w.assignment FROM work w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
-                WHERE w.assignment IS NOT NULL AND t.state='working')
-             SELECT (SELECT max(w.turn) FROM work w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
-                       WHERE w.assignment IS NULL AND t.state='working'),
+                WHERE w.assignment IS NOT NULL AND t.state='working'),
+             direct AS (
+                SELECT w.turn FROM work w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
+                WHERE w.assignment IS NULL AND t.state='working')
+             SELECT max(turn),
                     (SELECT count(*) FROM waiting),
                     (SELECT count(*) FROM groups),
                     (SELECT count(*) FROM working),
@@ -49,11 +51,14 @@ impl Store {
                     (SELECT count(*) FROM work w JOIN subagents s ON s.thread_id=w.thread AND s.turn_number=w.turn
                        JOIN subagent_acts a ON a.subagent_id=s.id WHERE a.state='background') +
                     (SELECT count(*) FROM work w JOIN subagents s ON s.thread_id=w.thread AND s.turn_number=w.turn
-                       WHERE s.state='working')"
+                       WHERE s.state='working'),
+                    nullif(min(turn),max(turn))
+             FROM direct"
             ))?
             .query_row(params![goal, revision as i64], |row| {
                 Ok(GoalScope {
                     turn: row.get::<_, Option<i64>>(0)?.map(|turn| turn as u64),
+                    waiting_turn: row.get::<_, Option<i64>>(8)?.map(|turn| turn as u64),
                     queued: row.get::<_, i64>(1)? as u64,
                     groups: row.get::<_, i64>(2)? as u64,
                     working: row.get::<_, i64>(3)? as u64,

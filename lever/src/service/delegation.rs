@@ -522,7 +522,7 @@ impl Service {
         let source = &request.source;
         let parent = self.side_source(request)?;
         let parent_turn = parent
-            .latest_turn
+            .current_turn
             .ok_or_else(|| refused("Send the parent a message before asking in Side."))?;
         result
             .folder()

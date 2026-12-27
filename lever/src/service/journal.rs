@@ -365,21 +365,17 @@ impl WriteBehindJournal {
         works_beside_a_turn: bool,
         waits: bool,
     ) {
-        // Turns are 1-based, so `thread.turns` is the newest turn; overlay its unsaved ending.
-        if let Some(state) = self.turn_ending(&thread.id, thread.turns) {
+        if let Some(state) = thread.current_turn.and_then(|turn| self.turn_ending(&thread.id, turn)) {
             thread.state = ThreadState::from(state);
             thread.working = false;
         }
-        if works_beside_a_turn {
+        if has_working_turn || works_beside_a_turn {
             thread.working = true;
             thread.state = ThreadState::Working;
-        } else if thread.working && !has_working_turn {
-            // No working turn or subagent remains; DB shows working only because subagent endings are unsaved.
-            if self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread.id) {
-                thread.working = false;
-                if thread.state == ThreadState::Working {
-                    thread.state = ThreadState::Done;
-                }
+        } else if thread.working && self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread.id) {
+            thread.working = false;
+            if thread.state == ThreadState::Working {
+                thread.state = ThreadState::Done;
             }
         }
         thread.waiting = waits;

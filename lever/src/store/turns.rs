@@ -312,6 +312,14 @@ impl Store {
     ) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
             let turn = self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)?;
+            self.conn
+                .execute(
+                    "UPDATE turns SET resume_after=?2 WHERE thread_id=?1 AND turn_number=(
+                         SELECT max(turn_number) FROM turns WHERE thread_id=?1 AND state='working'
+                           AND turn_number<?2 AND origin IS NOT 'harness')",
+                    params![thread_id, turn as i64],
+                )
+                .map_err(|e| format!("could not record the waiting turn: {e}"))?;
             if let Some(source) = source {
                 self.inherit_goal(thread_id, turn, source)?;
             }
@@ -372,7 +380,7 @@ impl Store {
             .execute(
                 "UPDATE turns SET state = 'working', ended_at = NULL \
                  WHERE thread_id = ?1 AND turn_number = ?2 AND origin = 'harness' AND message = '' AND state = 'done' \
-                 AND turn_number = (SELECT MAX(turn_number) FROM turns WHERE thread_id = ?1)",
+                 AND turn_number = (SELECT turn_number FROM thread_activity WHERE thread_id = ?1)",
                 params![thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not reopen the turn: {e}"))?;
@@ -394,12 +402,12 @@ impl Store {
             .map_err(|e| format!("could not query turn state: {e}"))
     }
 
-    /// The number, state and origin of the thread's newest turn.
+    /// The current turn, including a prompt that continues after a report with a higher number.
     pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
         self.conn
             .query_row(
                 "SELECT turn_number, state, origin FROM turns WHERE thread_id = ?1 \
-                 ORDER BY turn_number DESC LIMIT 1",
+                 AND turn_number = (SELECT turn_number FROM thread_activity WHERE thread_id = ?1)",
                 params![thread_id],
                 |r| {
                     Ok((
@@ -612,7 +620,11 @@ impl Store {
         let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
         self.conn
             .execute(
-                "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3 \
+                "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3,
+                    resume_after=CASE WHEN resume_after IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM turns report WHERE report.thread_id=?4
+                          AND report.turn_number=turns.resume_after AND report.state='working')
+                      THEN resume_after END
                  WHERE thread_id = ?4 AND turn_number = ?5",
                 params![
                     state.as_str(),
@@ -913,7 +925,7 @@ impl Store {
                 .query_row(
                     "SELECT id, turn_number, kind, title, state, detail, at, seq FROM acts \
                      WHERE thread_id = ?1 AND harness_call_id = ?2 \
-                     ORDER BY turn_number DESC, seq DESC LIMIT 1",
+                     ORDER BY seq DESC LIMIT 1",
                     params![patch.thread_id, patch.harness_call_id],
                     |r| {
                         Ok((

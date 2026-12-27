@@ -134,8 +134,8 @@ impl Service {
             broadcasts.extend(self.withdraw_stopped_work(id, turn, false, log));
             broadcasts.extend(self.stop_turn_work(id, turn, false, false, log));
         }
-        for child in stop.turns.chunk_by(|a, b| a.thread == b.thread).filter_map(<[_]>::last) {
-            self.rearm_queue_after_goal_stop(&child.thread, Some(child.turn));
+        for stopped in stop.turns.chunk_by(|a, b| a.thread == b.thread) {
+            self.rearm_queue_after_goal_stop(&stopped[0].thread, Some(stopped));
         }
         self.forget_stopped_secrets();
         broadcasts
@@ -252,7 +252,7 @@ impl Service {
         if current.is_none() && (requested_turn.is_some() || (!self.has_work_to_stop(thread_id) && known.is_empty())) {
             match self.recorded().meta(thread_id) {
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
-                Ok(Some(meta)) => current = meta.latest_turn,
+                Ok(Some(meta)) => current = meta.current_turn,
                 Err(err) if requested_turn.is_none() => {
                     self.cancel_checks(Some(thread_id), None);
                     return RequestOutcome {

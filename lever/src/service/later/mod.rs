@@ -41,7 +41,7 @@ use super::wire::{
 use crate::log::Log;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
-use crowbar_protocol::lever::{ErrorCode, Reply as WireReply, TurnState, WaitWire};
+use crowbar_protocol::lever::{ErrorCode, Reply as WireReply, TaskChild, TurnState, WaitWire};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -151,9 +151,9 @@ impl Service {
         }
     }
 
-    pub(super) fn rearm_queue_after_goal_stop(&mut self, thread: &str, stopped: Option<u64>) {
+    pub(super) fn rearm_queue_after_goal_stop(&mut self, thread: &str, stopped: Option<&[TaskChild]>) {
         if let Ok(Some((turn, TurnState::Stopped | TurnState::Failed, _))) = self.recorded().latest_turn(thread)
-            && stopped.is_none_or(|stopped| turn == stopped)
+            && stopped.is_none_or(|turns| turns.iter().any(|child| child.turn == turn))
             && self.recorded().goal_closed(thread, turn)
             && self.is_thread_instance_runnable(thread)
             && self.queued_drainable(thread)

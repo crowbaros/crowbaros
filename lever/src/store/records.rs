@@ -666,6 +666,7 @@ pub(crate) struct WaitedTurn {
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
     pub conversation: bool,
+    pub(crate) current_turn: Option<u64>,
     pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
     pub order: i64,
     pub queued: bool,
@@ -978,6 +979,7 @@ pub struct ThreadMeta {
     pub switches: Switches,
     pub mode: String,
     pub latest_turn: Option<u64>,
+    pub(crate) current_turn: Option<u64>,
     pub working_turn: Option<u64>,
     /// True when this thread was discovered from a harness's own store and its
     /// history has not yet been read into Lever's record.

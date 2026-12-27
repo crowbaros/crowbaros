@@ -121,7 +121,7 @@ impl Store {
         match harness_subagent {
             None => self.conn.query_row(
                 "SELECT id, turn_number, NULL, kind, title, state FROM acts
-                 WHERE thread_id=?1 AND harness_call_id=?2 ORDER BY turn_number DESC, seq DESC LIMIT 1",
+                 WHERE thread_id=?1 AND harness_call_id=?2 ORDER BY seq DESC LIMIT 1",
                 params![thread, harness_call],
                 place,
             ),

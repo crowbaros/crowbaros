@@ -75,7 +75,7 @@ impl Store {
         let sql = format!(
             "SELECT {title},t.harness_instance,t.model,t.effort,t.mode,t.switches,r.turn_number,r.state
             FROM threads t LEFT JOIN turns r ON r.thread_id=t.id AND r.turn_number=(
-                SELECT max(turn_number) FROM turns WHERE thread_id=t.id)
+                SELECT turn_number FROM thread_activity WHERE thread_id=t.id)
             WHERE t.id=?3 AND {VISIBLE}",
             title = history::shared_title()
         );

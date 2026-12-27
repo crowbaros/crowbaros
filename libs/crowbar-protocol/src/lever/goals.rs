@@ -20,6 +20,8 @@ pub struct GoalWork {
 pub struct GoalScope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_turn: Option<u64>,
     pub queued: u64,
     pub groups: u64,
     pub working: u64,
@@ -34,6 +36,9 @@ impl GoalScope {
         let mut items = Vec::new();
         if let Some(turn) = self.turn {
             items.push(format!("Turn {turn}"));
+        }
+        if let Some(turn) = self.waiting_turn {
+            items.push(format!("Turn {turn} waiting"));
         }
         for (count, one, many) in [
             (self.queued, "queued message", "queued messages"),
