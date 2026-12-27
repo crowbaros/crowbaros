@@ -995,8 +995,7 @@ fn project_status_and_goal_changes_never_prompt_or_start_a_harness() {
     assert_eq!(lab.rpc_messages(), before);
 }
 
-#[test]
-fn stop_goal_names_the_live_turn_and_resume_only_accepts_new_work() {
+fn two_goals_with_one_working() -> (Lab, Value, Value, Running) {
     let mut lab = Lab::empty();
     let path = lab.directory.join("home/Notes");
     fs::create_dir_all(&path).unwrap();
@@ -1025,7 +1024,7 @@ fn stop_goal_names_the_live_turn_and_resume_only_accepts_new_work() {
     }
     let initial = query(read.clone());
     let goal = initial["goals"][0]["goal"].as_str().unwrap();
-    let mut active = Running::start(lab.agent(&[
+    let active = Running::start(lab.agent(&[
         "project",
         "Notes",
         "--for-goal",
@@ -1038,6 +1037,65 @@ fn stop_goal_names_the_live_turn_and_resume_only_accepts_new_work() {
     ]));
     active.wait_for_out("Reading the references");
     active.wait_for_err("Stop covers this whole turn");
+    drop(query);
+    (lab, read, initial, active)
+}
+
+#[test]
+fn goal_review_ctrl_c_discloses_that_it_also_drops_another_goals_queue() {
+    let (lab, read, initial, mut active) = two_goals_with_one_working();
+    let goal = initial["goals"][0]["goal"].as_str().unwrap();
+    let project = read["project"].as_str().unwrap();
+    let next = json!({"op":"send","thread":read["thread"],"conversation":project,
+        "workspace":{"type":"root","folder":lab.directory.join("home/Notes")},
+        "draft_key":"ending","text":"Read the ending","expected_mode":"ask-first",
+        "goal":{"goal":initial["goals"][1]["goal"],"expected_revision":1}});
+    let queued = person(&lab)(next);
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let before = person(&lab)(read.clone());
+    assert_eq!(before["goals"][1]["scope"]["queued"], 1, "{before}");
+    let warning = active.err.lock().unwrap().clone();
+    active.signal(libc::SIGINT);
+    assert_eq!(active.ended(), 130);
+    let after = person(&lab)(read.clone());
+    assert_eq!(after["goals"], initial["goals"], "{after}");
+    for part in ["Ctrl-C", "thread", "queued messages", "waits", "goal stays open"] {
+        assert!(warning.contains(part), "{part}: {warning}");
+    }
+    assert!(
+        warning.contains(&format!("project {project} --stop-goal {goal} --expect 1")),
+        "{warning}"
+    );
+}
+
+#[test]
+fn goal_review_terminal_identifies_scheduled_jobs_that_continue_after_goal_stop() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &["project", "Book", "--status"]);
+    project_list(
+        &mut connection,
+        json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+    );
+    assert_eq!(read_framed(&mut connection)["op"], "project-goals");
+    write_framed(
+        &mut connection,
+        &json!({
+            "reply":"project-goals","project":"book","thread":"t-1","version":1,"idle":false,"session_jobs":true,
+            "goals":[{"goal":"g-one","revision":1,"turn":1,"source":"Read","text":"Read the index",
+                "state":"open","actor":"terminal","change":"add","changed":1}]
+        }),
+    );
+    assert_eq!(client.ended(), 0);
+    let out = client.out.lock().unwrap();
+    assert!(out.contains("No work attached"), "{out}");
+    assert!(out.contains("Scheduled jobs continue. Stop thread ends them."), "{out}");
+}
+
+#[test]
+fn stop_goal_names_the_live_turn_and_resume_only_accepts_new_work() {
+    let (lab, read, initial, mut active) = two_goals_with_one_working();
+    let mut query = person(&lab);
+    let goal = initial["goals"][0]["goal"].as_str().unwrap();
     let status = lab.run(&["project", "Notes", "--status"], "");
     assert_eq!(status.status, 0, "{status:?}");
     assert!(status.out.contains("Stop scope  Turn 2"), "{status:?}");

@@ -194,6 +194,36 @@ fn goals_identify_the_thread_stop_separately_from_the_selected_goal(cx: &mut Tes
 }
 
 #[gpui::test]
+fn goal_review_drawer_names_the_session_jobs_that_keep_running(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let warning = "Scheduled jobs continue. Stop thread ends them.";
+    assert!(!has(d.win, Role::Status, warning));
+    for active in [true, false] {
+        deliver(
+            &d.view,
+            d.win,
+            json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1"}),
+        );
+        let query = d
+            .commands
+            .try_iter()
+            .find_map(|command| match command {
+                AgentCommand::ProjectGoals(query) => Some(query),
+                _ => None,
+            })
+            .unwrap();
+        let mut result = page(&query, 1);
+        if active {
+            result["session_jobs"] = json!(true);
+        }
+        deliver(&d.view, d.win, result);
+        assert_eq!(has(d.win, Role::Status, warning), active);
+        assert!(has(d.win, Role::Button, "Stop goal"));
+        d.no_save();
+    }
+}
+
+#[gpui::test]
 fn stop_and_resume_show_the_selected_work_while_busy_and_reject_stale_controls(cx: &mut TestAppContext) {
     let mut d = Drawer::open(cx);
     d.keys("down");
