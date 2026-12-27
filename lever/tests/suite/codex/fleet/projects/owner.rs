@@ -91,6 +91,89 @@ impl Machines {
         });
         (hold, visitor)
     }
+
+    fn change_during_launch(&mut self, before: Value, change: Value) {
+        std::fs::write(self.here.0.join("full"), "").unwrap();
+        std::fs::write(self.here.0.join("second-model"), "").unwrap();
+        let mut person = handshake(&self.owner.person);
+        let saved = call(&mut person, json!({"op":"set-new-thread","new_thread":before}));
+        assert_eq!(saved["reply"], "new-thread", "{saved}");
+        self.offer = inspect(&self.visitor, &self.link.destination).0;
+        assert_eq!(self.offer.start.instance.as_deref(), Some("fixture"));
+        if let Some(mode) = before["mode"].as_str() {
+            assert_eq!(self.offer.start.mode.as_deref(), Some(mode));
+        }
+        let (hold, mut visitor) = self.hold_launch();
+        let saved = call(&mut person, change.clone());
+        std::fs::remove_file(hold).unwrap();
+        assert!(
+            matches!(saved["reply"].as_str(), Some("new-thread" | "last-pick")),
+            "{saved}"
+        );
+        let frame = read_until(&mut visitor, |v| v.get("reply").is_some());
+        let ServerMessage::Reply(Reply::LinkedProject(answer)) = serde_json::from_value(frame.clone()).unwrap() else {
+            panic!("expected the visitor's report: {frame}")
+        };
+        assert!(
+            matches!(*answer, Answer::Visited { response, .. } if matches!(*response, ProjectReport::Unavailable { .. })),
+            "reviewed {:?}, change {change}, got {frame}",
+            self.offer.start
+        );
+        assert!(matches!(self.visit(resolve("held")), ProjectReport::Unknown { .. }));
+        assert!(threads(&self.owner).is_empty() && threads(&self.visitor).is_empty());
+    }
+}
+
+#[test]
+fn clearing_read_only_during_harness_selection_cannot_give_a_linked_launch_unrestricted_access() {
+    Machines::new(false).change_during_launch(
+        json!({"instance":"fixture","mode":"read-only"}),
+        json!({"op":"set-new-thread","new_thread":{}}),
+    );
+}
+
+#[test]
+fn changing_an_inherited_model_effort_or_switch_during_harness_selection_requires_a_fresh_launch() {
+    for after in [
+        json!({"instance":"fixture","model":"basic"}),
+        json!({"instance":"fixture","model":"fixture","effort":"high"}),
+        json!({"instance":"fixture","model":"fixture","switches":{"fast":true}}),
+    ] {
+        Machines::new(false).change_during_launch(
+            json!({"instance":"fixture","model":"fixture"}),
+            json!({"op":"set-new-thread","new_thread":after}),
+        );
+    }
+    Machines::new(false).change_during_launch(
+        json!({}),
+        json!({"op":"set-last-pick","last_pick":{"instance":"fixture","model":"basic"}}),
+    );
+}
+
+#[test]
+fn an_unconfirmed_exchange_warns_that_the_owner_may_still_accept_the_message_and_to_check_the_receipt() {
+    let mut machines = Machines::new(false);
+    machines.owner.kill_and_wait();
+    let start = &machines.offer.start;
+    for operation in [
+        launch(start, "first", "Check the chapter"),
+        ProjectVisit::Reply {
+            target: OwnedThread {
+                place: machines.link.place.clone(),
+                thread: "original".into(),
+            },
+            expected: start.clone(),
+            key: "second".into(),
+            text: "Read again".into(),
+        },
+        resolve("first"),
+    ] {
+        let ProjectReport::Unavailable { reason } = machines.visit(operation) else {
+            panic!("expected an unconfirmed exchange")
+        };
+        assert!(reason.contains("may still") && reason.contains("receipt"), "{reason}");
+    }
+    assert!(threads(&machines.visitor).is_empty());
 }
 
 #[test]

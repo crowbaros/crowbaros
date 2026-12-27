@@ -516,6 +516,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_linked_message_with_no_answer_keeps_the_receipt_check_as_the_next_step() {
+        use crowbar_protocol::lever::{
+            FleetDestination, FleetMachine, FleetPair, LinkedProject, LinkedProjectRequest, MachineId, ProjectPlace,
+            ProjectVisit,
+        };
+        let machine = |name: &str| FleetMachine {
+            name: name.into(),
+            id: MachineId(name.into()),
+        };
+        let link = LinkedProject {
+            local: "here".into(),
+            name: "Book".into(),
+            destination: FleetDestination {
+                address: "127.0.0.1:1234".parse().unwrap(),
+                pair: FleetPair {
+                    local: machine("Reader"),
+                    peer: machine("Writer"),
+                    pairing: "agreed".into(),
+                },
+            },
+            place: ProjectPlace {
+                owner: machine("Writer").id,
+                project: "there".into(),
+                folder: "/work/Book".into(),
+                identity: "checked".into(),
+            },
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let projects = ProjectActions::new(&path);
+        for operation in [
+            ProjectVisit::Launch {
+                key: "first".into(),
+                text: "Read the chapter".into(),
+                require_images: false,
+                expected: Default::default(),
+            },
+            ProjectVisit::Resolve { key: "first".into() },
+        ] {
+            let action = Box::new(LinkedProjectRequest::Visit {
+                link: link.clone(),
+                operation: Box::new(operation),
+            });
+            std::thread::scope(|scope| {
+                let peer = scope.spawn(|| request(&mut connect(&listener)));
+                let reason = projects.linked(action.clone()).unwrap_err();
+                assert!(matches!(peer.join().unwrap(), ClientRequest::LinkedProject(seen) if seen == action));
+                assert!(
+                    reason.contains("may still") && reason.contains("Check receipt"),
+                    "{reason}"
+                );
+            });
+        }
+    }
+
+    #[test]
     fn stopping_a_pending_apply_disconnects_that_request_and_leaves_the_outcome_for_review() {
         use crowbar_protocol::lever::{IntegrateCopies, IntegrationAction};
         let tmp = tempfile::tempdir().unwrap();

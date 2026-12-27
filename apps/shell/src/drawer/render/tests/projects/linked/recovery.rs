@@ -214,3 +214,66 @@ fn a_revoked_pairing_keeps_an_unconfirmed_reply_local_and_discard_needs_confirma
     });
     no_work(&sent);
 }
+
+#[gpui::test]
+fn a_retired_reply_on_a_current_link_can_be_recovered_without_unlinking_or_retargeting_it(cx: &mut TestAppContext) {
+    let key = "d".repeat(32);
+    let reply = LinkedDraft {
+        thread: Some("chapter".into()),
+        text: "Copy this reply".into(),
+        submitted: Some(LinkedSubmission {
+            key: key.clone(),
+            expected: ProjectStart::default(),
+        }),
+        ..draft()
+    };
+    let (view, win, sent) = recover(
+        cx,
+        vec![draft(), reply.clone()],
+        vec![link()],
+        vec![link().destination.pair],
+    );
+    click_drawer_control(&view, win, "linked-visit:Writer");
+    deliver_linked(&view, win, search_request(&sent, ""), results(Vec::new()));
+    click_drawer_control(&view, win, "linked-draft:chapter");
+    let gone = visited(ProjectReport::Unavailable {
+        reason: "This thread is no longer available.".into(),
+    });
+    let (serial, read) = request(&sent);
+    deliver_linked(&view, win, serial, gone.clone());
+    assert!(control_bounds(&view, win, "linked-discard-draft").is_none());
+    click_drawer_control(&view, win, "linked-resolve");
+    let (serial, resolve) = request(&sent);
+    assert_eq!(
+        resolve,
+        Request::Visit {
+            link: link(),
+            operation: Box::new(ProjectVisit::Resolve { key: key.clone() }),
+        }
+    );
+    deliver_linked(&view, win, serial, visited(ProjectReport::Retired { key }));
+    click_drawer_control(&view, win, "linked-revise");
+    let (serial, retry) = request(&sent);
+    assert_eq!(retry, read);
+    deliver_linked(&view, win, serial, gone);
+    assert!(control_bounds(&view, win, "linked-retry").is_none());
+    assert!(control_bounds(&view, win, "linked-send").is_none());
+    click_drawer_control(&view, win, "linked-copy-draft");
+    assert_eq!(win.read_from_clipboard().unwrap().text(), Some(reply.text.clone()));
+    click_drawer_control(&view, win, "linked-discard-draft");
+    win.simulate_keystrokes("escape");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.project().linked.drafts, [draft(), reply]);
+    });
+    click_drawer_control(&view, win, "linked-discard-draft");
+    click_drawer_control(&view, win, "linked-confirm-discard");
+    assert!(has(win, Role::Dialog, "Stories on Writer"));
+    assert!(control_bounds(&view, win, "linked-draft:chapter").is_none());
+    assert!(has(win, Role::Button, "Continue draft on Writer"));
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.project().linked.drafts, [draft()]);
+        assert_eq!(agent.current_draft(), "Private local edit");
+    });
+    no_work(&sent);
+}

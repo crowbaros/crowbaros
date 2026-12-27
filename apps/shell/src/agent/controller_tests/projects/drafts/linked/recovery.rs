@@ -232,3 +232,122 @@ fn editing_a_launch_as_new_checks_the_current_owner_choices_before_replacing_the
 fn editing_a_reply_as_new_checks_the_current_thread_choices_before_replacing_the_key() {
     revise(true);
 }
+
+#[test]
+fn a_missing_or_retired_reply_can_be_copied_and_discarded_locally_when_the_thread_is_gone() {
+    for retired in [true, false] {
+        let mut ctrl = restored();
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Private local work".into()));
+        visit(&mut ctrl);
+        open(&mut ctrl);
+        let (_, key) = submission(&mut ctrl);
+        let (serial, _) = request(&stored(&mut ctrl, &key, true));
+        quiet(&report(&mut ctrl, serial, unavailable()));
+        for action in [Pick::CopyDraft, Pick::ReviewDiscard, Pick::DiscardDraft] {
+            let effects = pick(&mut ctrl, action);
+            quiet(&effects);
+            assert!(!effects.iter().any(|e| matches!(e, AgentEffect::Copy(_))));
+        }
+        let (serial, _) = request(&pick(&mut ctrl, Pick::Resolve));
+        let receipt = if retired {
+            ProjectReport::Retired { key: key.clone() }
+        } else {
+            ProjectReport::Unknown { key: key.clone() }
+        };
+        quiet(&report(&mut ctrl, serial, receipt));
+        let (serial, _) = request(&pick(&mut ctrl, Pick::Revise));
+        quiet(&report(&mut ctrl, serial, unavailable()));
+        let original = ctrl.project().linked.drafts.clone();
+        assert_eq!(original[0].submitted.as_ref().unwrap().key, key);
+        let copied = pick(&mut ctrl, Pick::CopyDraft);
+        quiet(&copied);
+        assert!(
+            copied
+                .iter()
+                .any(|e| matches!(e, AgentEffect::Copy(text) if text == "Read the last page"))
+        );
+        quiet(&pick(&mut ctrl, Pick::DiscardDraft));
+        quiet(&pick(&mut ctrl, Pick::ReviewDiscard));
+        quiet(&pick(&mut ctrl, Pick::Send));
+        quiet(&pick(&mut ctrl, Pick::Back));
+        assert_eq!(ctrl.project().linked.drafts, original);
+        assert_eq!(view(&ctrl).composer().unwrap().target(), Some(&thread().target));
+        quiet(&pick(&mut ctrl, Pick::ReviewDiscard));
+        let discarded = pick(&mut ctrl, Pick::DiscardDraft);
+        quiet(&discarded);
+        assert!(archive(&discarded).linked.is_empty());
+        assert!(view(&ctrl).composer().is_none());
+        assert_eq!(ctrl.current_draft(), "Private local work");
+    }
+}
+
+#[test]
+fn an_empty_send_never_creates_a_launch_or_reply_draft() {
+    for reply in [false, true] {
+        let mut ctrl = restored();
+        visit(&mut ctrl);
+        if reply {
+            open(&mut ctrl);
+        }
+        quiet(&pick(&mut ctrl, Pick::Compose));
+        quiet(&pick(&mut ctrl, Pick::Send));
+        assert_eq!(view(&ctrl).error.as_deref(), Some("Write a message to send."));
+        quiet(&pick(&mut ctrl, Pick::Back));
+        assert!(ctrl.project().linked.drafts.is_empty());
+    }
+}
+
+#[test]
+fn toggling_the_last_image_requirement_off_removes_only_an_empty_draft() {
+    let mut ctrl = restored();
+    visit(&mut ctrl);
+    quiet(&pick(&mut ctrl, Pick::Compose));
+    for text in ["Keep this", ""] {
+        quiet(&pick(&mut ctrl, Pick::Edit(text.into())));
+        quiet(&pick(&mut ctrl, Pick::Images));
+        let drafts = &ctrl.project().linked.drafts;
+        assert_eq!(drafts.len(), 1);
+        assert!(drafts[0].require_images);
+        assert_eq!(drafts[0].text, text);
+        let effects = pick(&mut ctrl, Pick::Images);
+        quiet(&effects);
+        let saved = archive(&effects);
+        assert_eq!(saved.linked.len(), usize::from(!text.is_empty()));
+        assert!(saved.linked.iter().all(|d| !d.require_images && d.text == text));
+    }
+}
+
+#[test]
+fn a_failed_search_stays_incomplete_through_draft_navigation_until_a_successful_refresh() {
+    for query in ["", "chapter"] {
+        let mut ctrl = restored();
+        visit(&mut ctrl);
+        quiet(&pick(&mut ctrl, Pick::Compose));
+        quiet(&pick(&mut ctrl, Pick::Edit("Keep my draft".into())));
+        quiet(&pick(&mut ctrl, Pick::Back));
+        quiet(&pick(&mut ctrl, Pick::Input(query.into())));
+        let (serial, _) = request(&pick(&mut ctrl, Pick::Search));
+        quiet(&report(&mut ctrl, serial, list(choices(), vec![])));
+        let (serial, _) = request(&pick(&mut ctrl, Pick::Search));
+        quiet(&report(&mut ctrl, serial, unavailable()));
+        let warning = view(&ctrl).error.clone().unwrap();
+        assert!(warning.contains("incomplete"));
+        quiet(&pick(&mut ctrl, Pick::Compose));
+        quiet(&pick(&mut ctrl, Pick::Back));
+        let LinkedPage::Threads(peer) = &view(&ctrl).page else {
+            panic!()
+        };
+        assert_eq!(peer.query, query);
+        assert!(peer.searched.is_none() && peer.start.is_none() && peer.next.is_none());
+        assert_eq!(view(&ctrl).error.as_ref(), Some(&warning));
+        let (serial, _) = request(&pick(&mut ctrl, Pick::Search));
+        quiet(&report(&mut ctrl, serial, list(choices(), vec![])));
+        let LinkedPage::Threads(peer) = &view(&ctrl).page else {
+            panic!()
+        };
+        assert_eq!(peer.searched.as_deref(), Some(query));
+        assert!(view(&ctrl).error.is_none());
+        assert_eq!(ctrl.project().linked.drafts[0].text, "Keep my draft");
+    }
+}

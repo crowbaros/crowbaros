@@ -183,6 +183,11 @@ fn escape_returns_to_the_machines_after_clicking_search_with_the_owner_offline(c
     );
     assert!(has(win, Role::Alert, reason));
     assert!(has(win, Role::Dialog, "Stories on Writer"));
+    assert!(control_bounds(&view, win, "linked-open:chapter").is_none());
+    click_drawer_control(&view, win, "linked-new");
+    win.simulate_keystrokes("escape");
+    assert!(has(win, Role::Alert, reason));
+    assert!(control_bounds(&view, win, "linked-open:chapter").is_none());
     view.read_with(win, |v, cx| assert_eq!(v.project_search.read(cx).text(), "ending"));
     win.simulate_keystrokes("escape");
     assert!(has(win, Role::Dialog, "Paired machines"));

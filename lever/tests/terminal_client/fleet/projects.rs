@@ -70,15 +70,54 @@ fn route(owner: &Lab, peer: &str, there: &str) -> (Running, String) {
     (sharing, address.to_owned())
 }
 
+fn review_link(visitor: &Lab, args: &[&str], queued: &[u8], answer: &[u8]) -> String {
+    let (mut keys, screen) = terminal();
+    keys.write_all(queued).unwrap();
+    let mut child = visitor
+        .agent(args)
+        .stdin(screen.try_clone().unwrap())
+        .stdout(screen.try_clone().unwrap())
+        .stderr(screen)
+        .spawn()
+        .unwrap();
+    let mut shown = Vec::new();
+    screen_until(&mut keys, &mut shown, "Type yes to confirm: ");
+    let text = String::from_utf8(shown).unwrap();
+    keys.write_all(answer).unwrap();
+    assert_eq!(child.wait().unwrap().success(), answer == b"yes\n", "{text}");
+    text
+}
+
 fn connect(owner: &Lab, visitor: &Lab, here: &str, there: &str) -> (Running, String) {
     let (id, peer) = pair(owner, visitor);
     let (sharing, address) = route(owner, &peer, there);
     let inspected = works(visitor, &["fleet", "inspect", &id, &address]);
     assert!(inspected.contains(there));
-    let linked = visitor.run(&["fleet", "link", here, &id, &address, there], "yes\n");
-    assert_eq!(linked.status, 0, "{linked:?}");
-    assert!(linked.out.contains(here));
+    let args = ["fleet", "link", here, &id, &address, there];
+    let review = review_link(visitor, &args, b"", b"yes\n");
+    assert!(
+        review.contains(here) && review.contains(there) && review.contains("Folder ID"),
+        "{review}"
+    );
     (sharing, id)
+}
+
+#[test]
+fn a_piped_yes_cannot_link_an_unreviewed_folder() {
+    let mut owner = Lab::empty();
+    let mut visitor = Lab::empty();
+    owner.start_lever(uid(), None);
+    visitor.start_lever(uid(), None);
+    let there = project(&owner, "Book");
+    let here = project(&visitor, "Notes");
+    let (id, peer) = pair(&owner, &visitor);
+    let (mut sharing, address) = route(&owner, &peer, &there);
+    let result = visitor.run(&["fleet", "link", &here, &id, &address, &there], "yes\n");
+    assert_ne!(result.status, 0, "{result:?}");
+    assert!(result.err.contains("terminal"), "{result:?}");
+    assert!(works(&visitor, &["fleet", "links", &here]).contains("No linked projects"));
+    sharing.child.kill().unwrap();
+    sharing.ended();
 }
 
 #[test]
@@ -113,16 +152,11 @@ fn linking_after_recovery_requires_review_of_the_final_folder_even_with_the_same
     assert_eq!(recovered["project"], there);
     let (mut sharing, address) = route(&owner, &peer, &there);
     let args = ["fleet", "link", &here, &id, &address, &there];
-    for answer in ["", "no\n"] {
-        let declined = visitor.run(&args, answer);
-        assert_ne!(declined.status, 0, "{declined:?}");
+    for answer in [b"no\n".as_slice(), b"\x04"] {
+        let declined = review_link(&visitor, &args, b"yes\n", answer);
         assert!(
-            declined.err.contains("Type yes to confirm") && declined.err.contains(&id),
-            "{declined:?}"
-        );
-        assert!(
-            declined.out.contains(folder.to_str().unwrap()) && declined.out.contains(&there),
-            "{declined:?}"
+            declined.contains(&id) && declined.contains(folder.to_str().unwrap()) && declined.contains(&there),
+            "{declined}"
         );
         let identity = |out: &str| {
             out.lines()
@@ -130,11 +164,10 @@ fn linking_after_recovery_requires_review_of_the_final_folder_even_with_the_same
                 .unwrap()
                 .to_owned()
         };
-        assert_ne!(identity(&reviewed), identity(&declined.out));
+        assert_ne!(identity(&reviewed), identity(&declined));
         assert!(works(&visitor, &["fleet", "links", &here]).contains("No linked projects"));
     }
-    let confirmed = visitor.run(&args, "yes\n");
-    assert_eq!(confirmed.status, 0, "{confirmed:?}");
+    review_link(&visitor, &args, b"no\n", b"yes\n");
     assert!(works(&visitor, &["fleet", "links", &here]).contains(&there));
     sharing.child.kill().unwrap();
     sharing.ended();
@@ -186,6 +219,14 @@ fn the_terminal_returns_to_the_verified_owner_and_reports_an_incomplete_offline_
     assert!(results.err.contains("incomplete"), "{results:?}");
     let missing = visitor.run(&["fleet", "launch", &here, &id, "page-3", "No fallback"], "");
     assert_ne!(missing.status, 0);
+    let uncertain = visitor.run(&["fleet", "resolve", &here, &id, "page-2"], "");
+    assert_ne!(uncertain.status, 0);
+    assert!(
+        uncertain.err.contains("may still")
+            && uncertain.err.contains("fleet resolve")
+            && uncertain.err.contains("page-2"),
+        "{uncertain:?}"
+    );
     assert!(works(&visitor, &["fleet", "links", &here]).contains(&there));
     works(&visitor, &["fleet", "unlink", &here, &id]);
     assert_eq!(request(&visitor, &json!({"op":"list"}))["threads"], json!([]));
