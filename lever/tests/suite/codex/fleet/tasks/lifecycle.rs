@@ -1,0 +1,246 @@
+use super::*;
+
+fn active(machine: &mut Machine) -> Value {
+    let query = json!({"op":"delegate-targets","thread":machine.thread});
+    call(&mut machine.person, query)["capacity"]["active"].clone()
+}
+
+fn close(machine: &mut Machine, task: &str) -> Value {
+    let action = json!({"op":"fleet","action":"close-task","thread":machine.thread,"task":task});
+    call(&mut machine.person, action)
+}
+
+fn delete(machine: &mut Machine, thread: &str) {
+    let reply = call(&mut machine.person, json!({"op":"delete","thread":thread}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+}
+
+#[test]
+fn deleted_answers_still_settle_the_original_children_with_or_without_a_first_receipt() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_route, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group(
+        "both",
+        vec![member(&pair, &owner, "part 1"), member(&pair, &owner, "part 2")],
+    );
+    let mut watcher = handshake(&origin.lever.person);
+    resume(&mut watcher, &origin.thread);
+    let known = origin.status(&tasks[0], address, false);
+    assert_eq!(known.state, State::Working);
+    lose_receipt(&mut origin, &tasks[1], address, false);
+    owner.release(1);
+    owner.release(2);
+    owner.wait_for("done", 2);
+    let saved = owner.tasks();
+    for row in &saved {
+        delete(&mut owner, row["child"]["thread"].as_str().unwrap());
+    }
+    assert!(owner.tasks().iter().all(|row| row["child"].is_null()));
+    for task in &tasks {
+        let child = &saved.iter().find(|row| row["fleet"]["task"] == *task).unwrap()["child"];
+        let done = origin.status(task, address, false);
+        assert_eq!(done.state, State::Done);
+        assert_eq!(serde_json::to_value(&done.child).unwrap(), *child);
+        assert_eq!(
+            done.result.as_deref(),
+            Some("The answer was deleted on the assigned machine.")
+        );
+        assert_eq!(origin.status(task, address, true), done);
+    }
+    let results = groups::report(&mut watcher, &origin.thread, 1);
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|result| result["state"] == "done"));
+    assert!(!serde_json::to_string(&results).unwrap().contains("Finding"));
+    assert_eq!(owner.tasks().len(), 2);
+    assert_eq!(active(&mut origin), 0);
+}
+
+#[test]
+fn deleting_a_delivered_answer_replaces_the_excerpt_on_the_next_contact_only() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_route, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group("one", vec![member(&pair, &owner, "part 1")]);
+    let mut watcher = handshake(&origin.lever.person);
+    resume(&mut watcher, &origin.thread);
+    let first = origin.status(&tasks[0], address, false);
+    owner.release(1);
+    owner.wait_for("done", 1);
+    let done = origin.status(&tasks[0], address, false);
+    assert_eq!(
+        groups::report(&mut watcher, &origin.thread, 1)[0]["answer"],
+        "Finding 1"
+    );
+    delete(&mut owner, &first.child.unwrap().thread);
+    let deleted = origin.status(&tasks[0], address, false);
+    assert_eq!(deleted.child, done.child);
+    assert_eq!(deleted.state, done.state);
+    assert_eq!(
+        deleted.result.as_deref(),
+        Some("The answer was deleted on the assigned machine.")
+    );
+    assert_eq!(origin.tasks()[0]["excerpt"], deleted.result.unwrap());
+    assert_eq!(
+        resume(&mut origin.person, &origin.thread)["turns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_withheld_answer_stays_on_the_owner_even_if_the_filter_later_allows_text() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (route, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group("one", vec![member(&pair, &owner, "part 1")]);
+    let mut watcher = handshake(&origin.lever.person);
+    resume(&mut watcher, &origin.thread);
+    let child = origin.status(&tasks[0], address, false).child.unwrap();
+    owner.release(1);
+    owner.wait_for("done", 1);
+    let replace = |owner: &Machine, text: &str| {
+        let changed = owner
+            .db()
+            .execute(
+                "UPDATE turns SET answer=?1 WHERE thread_id=?2 AND turn_number=?3",
+                rusqlite::params![text, child.thread, child.turn as i64],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+    };
+    replace(&owner, "<shared-tree>synthetic marker</shared-tree>");
+    let done = origin.status(&tasks[0], address, false);
+    assert_eq!(done.state, State::Done);
+    let notice = "The answer is available only on the assigned machine.";
+    assert_eq!(done.result.as_deref(), Some(notice));
+    assert_eq!(origin.tasks()[0]["excerpt"], notice);
+    assert_eq!(groups::report(&mut watcher, &origin.thread, 1)[0]["answer"], notice);
+    drop(route);
+    replace(&owner, "synthetic marker");
+    owner.restart();
+    let (_route, address) = owner.route(&pair);
+    assert_eq!(origin.status(&tasks[0], address, false).result, done.result);
+    assert!(
+        !resume(&mut origin.person, &origin.thread)
+            .to_string()
+            .contains("synthetic marker")
+    );
+}
+
+#[test]
+fn stop_ends_only_never_sent_members_without_needing_a_route_or_pairing() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (group, _) = origin.start_group("one", vec![member(&pair, &owner, "part 1")]);
+    let (_, tasks) = origin.start_group(
+        "two",
+        vec![member(&pair, &owner, "part 2"), member(&pair, &owner, "wait")],
+    );
+    assert_eq!(active(&mut origin), 3);
+    revoke(&origin.lever, &pair);
+    let stop = json!({"op":"stop-group","thread":origin.thread,"group":group});
+    assert_eq!(call(&mut origin.person, stop)["reply"], "ok");
+    assert_eq!(active(&mut origin), 2);
+    let stopped = origin.status(&tasks[0], loopback(), true);
+    assert_eq!(stopped.state, State::Stopped);
+    assert!(stopped.child.is_none());
+    assert_eq!(active(&mut origin), 1);
+    let stop = json!({"op":"stop","thread":origin.thread});
+    assert_eq!(call(&mut origin.person, stop)["reply"], "ok");
+    origin.restart();
+    assert_eq!(active(&mut origin), 0);
+    let saved = origin.tasks();
+    assert_eq!(saved.len(), 3);
+    assert!(
+        saved
+            .iter()
+            .all(|row| row["fleet"]["state"] == "stopped" && row["ended"].is_number())
+    );
+    assert!(owner.tasks().is_empty());
+}
+
+#[test]
+fn closing_a_lost_member_releases_places_and_the_held_partial_report_but_sends_no_stop() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_route, address) = owner.route(&pair);
+    let (group, tasks) = origin.start_group(
+        "pair",
+        vec![member(&pair, &owner, "part 1"), member(&pair, &owner, "wait")],
+    );
+    origin.status(&tasks[0], address, false);
+    let live = origin.status(&tasks[1], address, false);
+    assert_eq!(live.state, State::Working);
+    assert_eq!(close(&mut origin, &tasks[1])["reply"], "error");
+    owner.release(1);
+    owner.wait_for("done", 1);
+    assert_eq!(
+        origin.status(&tasks[0], address, false).result.as_deref(),
+        Some("Finding 1")
+    );
+    revoke(&origin.lever, &pair);
+    origin.restart();
+    assert_eq!(active(&mut origin), 1);
+    let closed = close(&mut origin, &tasks[1]);
+    assert_eq!(closed["result"], "closed-task", "{closed}");
+    assert_eq!(closed["task"], tasks[1]);
+    assert_eq!(active(&mut origin), 0);
+    let rows = origin.tasks();
+    assert_eq!(rows[0]["excerpt"], "Finding 1");
+    assert_eq!(rows[1]["fleet"]["state"], "outcome-unknown");
+    assert!(rows[1]["ended"].is_number());
+    assert_eq!(rows[1]["fleet"]["child"], serde_json::to_value(&live.child).unwrap());
+    let mut watcher = handshake(&origin.lever.person);
+    resume(&mut watcher, &origin.thread);
+    let release = json!({"op":"recover-tasks","thread":origin.thread,"group":group,
+        "revision":rows[0]["recovery"]["revision"],"action":{"kind":"return-results"}});
+    let released = call(&mut origin.person, release);
+    assert_eq!(released["reply"], "ok", "{released}");
+    let results = groups::report(&mut watcher, &origin.thread, 1);
+    assert_eq!(results[0]["answer"], "Finding 1");
+    assert_eq!(results[1]["fleet"]["state"], "outcome-unknown");
+    assert_eq!(
+        resume(&mut owner.person, &live.child.unwrap().thread)["turns"][0]["state"],
+        "working"
+    );
+    assert_eq!(close(&mut origin, &tasks[1]), closed);
+    rejected(&mut origin.person, sync(&origin.thread, &tasks[1], address, false));
+    assert_eq!(
+        resume(&mut origin.person, &origin.thread)["turns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn an_unreachable_deleted_destination_can_be_closed_without_guessing_what_happened() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (route, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group("gone", vec![member(&pair, &owner, "part 1")]);
+    lose_receipt(&mut origin, &tasks[0], address, false);
+    owner.release(1);
+    owner.wait_for("done", 1);
+    drop(route);
+    let destination = owner.thread.clone();
+    delete(&mut owner, &destination);
+    rejected(&mut origin.person, sync(&origin.thread, &tasks[0], address, false));
+    let before = origin.tasks();
+    assert_eq!(before[0]["fleet"]["unconfirmed"], true);
+    assert!(before[0].get("ended").is_none());
+    let closed = close(&mut origin, &tasks[0]);
+    assert_eq!(closed["result"], "closed-task", "{closed}");
+    assert_eq!(origin.tasks()[0]["fleet"]["state"], "outcome-unknown");
+    assert_eq!(active(&mut origin), 0);
+}

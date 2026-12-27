@@ -1,3 +1,5 @@
+mod lifecycle;
+
 use super::super::{delegate_parent, groups};
 use super::*;
 use crowbar_protocol::lever::{
