@@ -273,3 +273,22 @@ pub(super) fn excluded_name(path: &Path) -> Option<CopyExclusion> {
         None
     }
 }
+
+#[cfg(test)]
+pub(super) mod group_fixture {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static CHANGED: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    }
+
+    pub(in crate::project) fn change(path: &Path) {
+        let meta = path.metadata().unwrap();
+        CHANGED.set(Some((meta.dev(), meta.ino())));
+    }
+
+    pub(in crate::project) fn group(meta: &Metadata) -> u32 {
+        meta.gid() ^ u32::from(CHANGED.get() == Some((meta.dev(), meta.ino())))
+    }
+}

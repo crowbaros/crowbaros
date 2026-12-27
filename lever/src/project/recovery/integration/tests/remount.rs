@@ -263,3 +263,41 @@ fn a_late_write_through_the_displaced_handle_has_its_exact_path_on_the_receipt()
         assert_eq!(kit.review(&point).0.left, [beside]);
     }
 }
+
+#[test]
+fn a_missing_swap_folder_keeps_the_step_open_until_the_folder_returns() {
+    for written in [false, true] {
+        let mut kit = Kit::new(&[("docs/page", b"original")], 1);
+        kit.edit(0, "docs/page", "proposal");
+        if written {
+            stop(&kit, kit.all(), Stop::Written);
+        } else {
+            stop_before_journal(&kit, kit.all());
+        }
+        let docs = kit.root.join("docs");
+        let aside = kit.state.join("aside");
+        let saved = interrupted_path(&kit);
+        fs::rename(&docs, &aside).unwrap();
+        kit.restart();
+        let point = history(&kit).point;
+        assert!(kit.job(Act::Review { point: point.clone() }).run(|| true).is_err());
+        assert_eq!(history(&kit).state, IntegrationState::Interrupted);
+        assert_eq!(interrupted_path(&kit), saved);
+        assert_eq!(fs::read(aside.join("page")).unwrap(), b"proposal");
+        assert_eq!(fs::read(aside.join(&saved)).unwrap(), b"original");
+        fs::create_dir(&docs).unwrap();
+        fs::write(docs.join("page"), "other folder").unwrap();
+        assert!(kit.job(Act::Review { point: point.clone() }).run(|| true).is_err());
+        assert_eq!(fs::read(docs.join("page")).unwrap(), b"other folder");
+        assert_eq!(interrupted_path(&kit), saved);
+        fs::rename(&docs, kit.state.join("other")).unwrap();
+        fs::rename(&aside, &docs).unwrap();
+        kit.restart();
+        let (receipt, recovery, _) = kit.review(&point);
+        assert_eq!(receipt.written, ["docs/page"]);
+        assert!(recovery.digest.is_some());
+        assert!(!docs.join(saved).exists());
+        assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
+        assert_eq!(fs::read(docs.join("page")).unwrap(), b"original");
+    }
+}

@@ -295,3 +295,56 @@ fn an_old_unidentified_temporary_file_is_reported_even_if_its_bytes_match() {
         assert!(preview.restores.is_empty());
     }
 }
+
+#[test]
+fn a_group_mismatch_in_one_file_does_not_prevent_the_rest_of_the_turn_from_going_back() {
+    let mut kit = Kit::new();
+    kit.write("page", "before");
+    kit.write("shared/note", "private");
+    kit.turn(&[("page", Some(b"after")), ("shared/note", Some(b"revised"))]);
+    let earlier = kit.preview();
+    crate::project::entries::group_fixture::change(&kit.root.join("shared/note"));
+    let seen = kit.preview();
+    assert_eq!(
+        outcomes(&seen),
+        [
+            ("page", RecoveryOutcome::Restores, None),
+            (
+                "shared/note",
+                RecoveryOutcome::Conflict,
+                Some(RecoveryConflict::Unavailable)
+            ),
+        ]
+    );
+    assert_ne!(seen.digest, earlier.digest);
+    assert!(kit.try_restore(&seen, &["shared/note"]).is_err());
+    assert_eq!(kit.restore(&seen, &[]).restored, ["page"]);
+    assert_eq!(kit.text("page"), "before");
+    assert_eq!(kit.text("shared/note"), "revised");
+    assert!(kit.holds_no_temporary_file_in("shared"));
+}
+
+#[test]
+fn an_older_turn_deletion_without_either_name_keeps_its_only_undo_record() {
+    let mut kit = Kit::new();
+    moved_original(&kit);
+    fs::remove_file(kit.root.join(".crowbar-restore-cut-0")).unwrap();
+    kit.book()
+        .conn
+        .execute_batch(
+            "DELETE FROM files WHERE point='point' AND path='page';
+         DELETE FROM restore_steps WHERE point='cut';
+         DELETE FROM restore_groups WHERE point='cut';",
+        )
+        .unwrap();
+    kit.restart();
+    let preview = kit.preview();
+    assert_eq!(preview.restores.len(), 1);
+    assert_eq!(preview.restores[0].id, "cut");
+    assert!(preview.restores[0].interrupted);
+    assert!(kit.read("page").is_none());
+    let undo = kit.preview_of(Some("cut"));
+    assert_eq!(outcomes(&undo), [("page", RecoveryOutcome::Restores, None)]);
+    assert_eq!(kit.restore(&undo, &[]).restored, ["page"]);
+    assert_eq!(kit.text("page"), "before");
+}
