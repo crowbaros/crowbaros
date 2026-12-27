@@ -405,7 +405,8 @@ fn a_thread_stop_includes_paired_work_after_a_completed_assignment() {
     assert_eq!(confirmed.state, before.state);
     assert!(confirmed.pending_stop_threads(&work.parent).next().is_none());
     assert!(confirmed.supersedes(&pending) && !pending.supersedes(&confirmed));
-    let (ok, page) = promotion::terminal(&work.origin.directory.0, &work.origin.lever)(&["tasks", &work.parent], "");
+    let runtime = TempDir::new();
+    let (ok, page) = promotion::terminal(&runtime.0, &work.origin.lever)(&["tasks", &work.parent], "");
     assert!(
         ok && !page.contains(&format!("crowbar-agent tasks {}", work.origin.thread)),
         "{page}"
