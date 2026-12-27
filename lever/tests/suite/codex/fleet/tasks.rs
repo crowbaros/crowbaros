@@ -70,11 +70,11 @@ impl Machine {
         reply["tasks"].as_array().unwrap().clone()
     }
 
-    fn wait_for(&self, state: &str, count: usize) {
+    fn wait_for(&self, state: &str, count: i64) {
         let db = self.db();
         wait_until(state, || {
             db.query_row("SELECT count(*) FROM tasks WHERE state=?1", [state], |row| {
-                row.get::<_, usize>(0)
+                row.get::<_, i64>(0)
             })
             .unwrap()
                 == count
@@ -256,7 +256,7 @@ fn a_lost_receipt_and_a_new_route_keep_one_child_question_and_attributed_result(
     let db = owner.db();
     wait_until("assigned question waiting at its destination", || {
         db.query_row("SELECT count(*) FROM requests WHERE state='waiting'", [], |row| {
-            row.get::<_, usize>(0)
+            row.get::<_, i64>(0)
         })
         .unwrap()
             == 1
