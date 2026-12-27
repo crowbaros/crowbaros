@@ -259,7 +259,7 @@ impl ProjectActions {
                 Some(Reply::ProjectScript(run))
                     if run.project == request.project && run.script_id == *script && run.status.finished() =>
                 {
-                    check = Some(run)
+                    check = Some(run);
                 }
                 Some(Reply::Error { message, .. }) => return Err(message),
                 _ => return Err(unknown.into()),
