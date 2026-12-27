@@ -66,50 +66,36 @@ impl State {
         }
     }
 
-    pub(crate) fn must_ask_its_program(&self, thread: &str, window: SurfaceId) -> bool {
-        self.controls.has_authority()
-            && !self.only_the_person_uses(window)
-            && self.window_owner(window).is_none_or(|owner| owner != thread)
-            && !self.controls.programs().is_just_told(thread, window)
+    pub(crate) fn is_program_told(&self, window: SurfaceId) -> bool {
+        !self.controls.has_authority() || self.xdg_surface(window).is_some_and(|xdg| xdg.program_told)
     }
 
-    pub(crate) fn ask_program_of_new_client(&mut self, client: ClientId) {
-        if self.controls.has_authority() {
-            self.controls.programs_mut().ask_last(client);
-            self.ask_next_program();
-        }
-    }
-
-    pub(crate) fn ask_program_first(&mut self, window: SurfaceId) {
-        if let Some(client) = self.surface(window).map(|surface| surface.client) {
-            self.controls.programs_mut().ask_first(client);
-            self.ask_next_program();
-        }
+    pub(crate) fn ask_program_of(&mut self, client: ClientId) {
+        self.controls.programs_mut().ask_about(client);
+        self.ask_next_program();
     }
 
     pub(crate) fn authority_tells_programs(&mut self, connection: u64) {
-        self.controls.programs_mut().take_teller(connection);
+        self.controls.programs_mut().has_teller(connection);
         self.ask_next_program();
     }
 
     pub(crate) fn program_told(&mut self, connection: u64, person_only: bool) -> Result<Option<ClientId>, String> {
         let programs = self.controls.programs_mut();
         let client = programs.take_asked(connection).ok_or("no program was asked about")?;
-        let asked_again = programs.is_waiting(client);
-        if person_only && self.client(client).is_some() {
+        let is_the_persons = person_only && self.client(client).is_some();
+        if is_the_persons {
             log::info!("client {client}: only the person may use its windows");
             self.controls.programs_mut().keep_for_the_person(client);
+        } else if !self.controls.programs().is_waiting(client) {
+            for window in self.toplevels_of(client) {
+                if let Some(xdg) = self.find_xdg_mut(window) {
+                    xdg.program_told = true;
+                }
+            }
         }
         self.ask_next_program();
-        Ok((person_only || !asked_again).then_some(client))
-    }
-
-    pub(crate) fn while_just_told(&mut self, thread: &str, window: SurfaceId, act: impl FnOnce(&mut Self)) {
-        self.controls
-            .programs_mut()
-            .set_just_told(Some((thread.to_string(), window)));
-        act(self);
-        self.controls.programs_mut().set_just_told(None);
+        Ok(is_the_persons.then_some(client))
     }
 
     pub(crate) fn forget_program(&mut self, client: ClientId) {
@@ -117,9 +103,13 @@ impl State {
     }
 
     fn ask_next_program(&mut self) {
-        if let Some((teller, client)) = self.controls.programs_mut().next_question() {
-            let pid = self.client(client).and_then(|client| client.pid).unwrap_or(0);
-            self.answer_authority(teller, &format!(r#"{{"reply":"process","pid":{pid}}}"#));
+        while let Some((teller, client)) = self.controls.programs_mut().next_question() {
+            if let Some(client) = self.client(client) {
+                let pid = client.pid.unwrap_or(0);
+                self.answer_authority(teller, &format!(r#"{{"reply":"process","pid":{pid}}}"#));
+                return;
+            }
+            self.controls.programs_mut().take_asked(teller);
         }
     }
 
@@ -127,6 +117,7 @@ impl State {
     /// kept it.
     pub(crate) fn close_control(&mut self, id: u64) {
         self.clipboard.owner_gone(&mut self.event_loop, id);
+        self.controls.programs_mut().teller_gone(id);
         self.controls.close(&mut self.event_loop, id);
     }
 }

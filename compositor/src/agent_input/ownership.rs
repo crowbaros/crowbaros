@@ -19,7 +19,7 @@ impl State {
         thread: &str,
         id_str: &str,
         points: &[(i32, i32)],
-        check_human_hold: bool,
+        is_input: bool,
     ) -> Result<AuthorizedWindow, (&'static str, String)> {
         if id_str.is_empty() {
             return Err(("invalid_request", "id must be a non-empty window ID string".into()));
@@ -40,29 +40,24 @@ impl State {
         else {
             return Err(("not_found", "no such window".into()));
         };
-        if self.only_the_person_uses(surface) {
-            return Err((PERSON_ONLY.0, PERSON_ONLY.1.into()));
-        }
-        if self.must_ask_its_program(thread, surface) {
-            if check_human_hold && self.person_stepped_in_to(thread, surface) {
-                return Err((STEPPED_IN.0, STEPPED_IN.1.into()));
-            }
-            return Err((PROGRAM_NOT_TOLD.0, PROGRAM_NOT_TOLD.1.into()));
-        }
         let rect = self.window_rect(&self.windows[window_idx]);
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area".into()));
         }
-        let auth = self.authorize_window_use(thread, surface);
+        let auth = self.authorize_op(thread, surface, is_input);
         if auth == UseAuthorization::Denied {
-            return Err(("not_shared", "window is not shared for use with this thread".into()));
+            let (code, message) = self.why_denied(surface, "window is not shared for use with this thread");
+            return Err((code, message.into()));
         }
         let Some(client_id) = self.surface(surface).map(|s| s.client) else {
             return Err(("not_found", "window client is gone".into()));
         };
         let pkey = self.process_key_for_client(client_id);
-        if check_human_hold && self.is_process_held_by_human(pkey) {
-            return Err((STEPPED_IN.0, STEPPED_IN.1.into()));
+        if is_input && self.is_process_held_by_human(pkey) {
+            return Err(("stepped_in", "the person stepped in to this window".into()));
+        }
+        if is_input && !self.is_program_told(surface) {
+            return Err((PROGRAM_NOT_TOLD.0, PROGRAM_NOT_TOLD.1.into()));
         }
         if let Some(owner) = self.agent_input.window_owner(surface).cloned()
             && owner != thread
@@ -84,24 +79,19 @@ impl State {
         })
     }
 
-    pub(crate) fn window_to_ask_about(&self, thread: &str, window: SurfaceId) -> Option<SurfaceId> {
-        let ask = self.windows.iter().any(|known| known.surface == window)
-            && !self.agent_input.is_stopped()
-            && !self.locked_for(thread, window)
-            && self.must_ask_its_program(thread, window);
-        ask.then_some(window)
-    }
-
-    pub(crate) fn person_stepped_in_to(&mut self, thread: &str, window: SurfaceId) -> bool {
-        self.authorize_window_use(thread, window) != UseAuthorization::Denied
-            && self
-                .app_surface_process_key(window)
-                .is_some_and(|pkey| self.is_process_held_by_human(pkey))
+    pub(super) fn authorize_op(&self, thread: &str, window: SurfaceId, is_input: bool) -> UseAuthorization {
+        if is_input {
+            self.authorize_window_use(thread, window)
+        } else {
+            self.window_use_shared(thread, window)
+        }
     }
 
     pub(super) fn why_denied<'a>(&self, window: SurfaceId, otherwise: &'a str) -> (&'static str, &'a str) {
         if self.only_the_person_uses(window) {
             PERSON_ONLY
+        } else if !self.is_program_told(window) {
+            PROGRAM_NOT_TOLD
         } else {
             ("not_shared", otherwise)
         }

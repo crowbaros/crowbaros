@@ -204,6 +204,7 @@ impl State {
                         sent_mode: None,
                         sent_size: None,
                         mapped: false,
+                        program_told: false,
                     },
                 );
                 Ok(())
@@ -304,6 +305,7 @@ impl State {
                 )?;
                 self.surface_mut(surface).role = Role::Toplevel;
                 self.xdg_mut(surface).role = XdgRole::Toplevel { object: id.0 };
+                self.ask_program_of(client_id);
                 Ok(())
             }
             xdg_surface::Request::GetPopup { id, parent, positioner } => {

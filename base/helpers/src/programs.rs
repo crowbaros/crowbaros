@@ -3,6 +3,7 @@ use crowbar_ipc::identity_check::Action;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use std::time::Duration;
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(5);
 const AGAIN_AFTER: Duration = Duration::from_millis(500);
 const MAX_COMPOSITOR_MESSAGE: usize = 4096;
+const REPLACED: &[u8] = b" (deleted)";
 
 #[derive(Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -26,20 +28,27 @@ enum FromCompositor {
     Error { message: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Runs {
-    File { device: u64, inode: u64 },
+#[derive(Debug)]
+enum File {
+    Is(u64, u64),
     OneRootMayNotLookAt,
     Unknown,
 }
 
+#[derive(Debug)]
+struct Runs {
+    file: File,
+    link: Option<PathBuf>,
+}
+
 impl Runs {
     fn told_by(file: io::Result<(u64, u64)>, link: io::Result<PathBuf>) -> Self {
-        match (file, link) {
-            (Ok((device, inode)), _) => Self::File { device, inode },
-            (Err(error), Ok(_)) if error.kind() == ErrorKind::PermissionDenied => Self::OneRootMayNotLookAt,
-            _ => Self::Unknown,
-        }
+        let file = match file {
+            Ok((device, inode)) => File::Is(device, inode),
+            Err(error) if error.kind() == ErrorKind::PermissionDenied && link.is_ok() => File::OneRootMayNotLookAt,
+            Err(_) => File::Unknown,
+        };
+        Self { file, link: link.ok() }
     }
 
     fn of(pid: u32) -> Self {
@@ -47,16 +56,21 @@ impl Runs {
         Self::told_by(file_at(&exe), std::fs::read_link(&exe))
     }
 
-    fn may_be_one_of<'a>(self, programs: impl IntoIterator<Item = &'a Path>) -> bool {
-        match self {
-            Self::File { device, inode } => programs
-                .into_iter()
-                .filter_map(|program| file_at(program).ok())
-                .any(|program| program == (device, inode)),
-            Self::OneRootMayNotLookAt => false,
-            Self::Unknown => true,
+    fn may_be_one_of<'a>(&self, mut programs: impl Iterator<Item = &'a Path>) -> bool {
+        let is_named = |program| self.link.as_deref().is_some_and(|link| names(link, program));
+        match self.file {
+            File::Is(device, inode) => {
+                programs.any(|program| is_named(program) || file_at(program).is_ok_and(|file| file == (device, inode)))
+            }
+            File::OneRootMayNotLookAt => programs.any(is_named),
+            File::Unknown => true,
         }
     }
+}
+
+fn names(link: &Path, program: &Path) -> bool {
+    let link = link.as_os_str().as_bytes();
+    link.strip_suffix(REPLACED).unwrap_or(link) == program.as_os_str().as_bytes()
 }
 
 fn file_at(path: &Path) -> io::Result<(u64, u64)> {
@@ -64,7 +78,7 @@ fn file_at(path: &Path) -> io::Result<(u64, u64)> {
 }
 
 fn is_person_only(pid: u32) -> bool {
-    Runs::of(pid).may_be_one_of(Action::ALL.map(Action::program))
+    Runs::of(pid).may_be_one_of(Action::ALL.into_iter().map(Action::program))
 }
 
 fn tell(compositor: &Path, is_person_only: impl Fn(u32) -> bool) -> Result<Infallible, String> {
@@ -244,9 +258,9 @@ mod tests {
             let running = Running::start(started);
             let listed: Vec<&Path> = listed.into_iter().map(std::path::PathBuf::as_path).collect();
             assert_eq!(
-                Runs::of(running.0.id()).may_be_one_of(listed.iter().copied()),
+                Runs::of(running.0.id()).may_be_one_of(listed.into_iter()),
                 expected,
-                "{started:?} {listed:?}"
+                "{started:?}"
             );
         }
     }
@@ -260,6 +274,24 @@ mod tests {
         assert!(is_person_only(0));
         assert!(!is_person_only(std::process::id()));
     }
+
+    #[test]
+    fn a_program_that_was_replaced_or_removed_while_it_runs_is_still_that_program() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let [keeper, newer, other] = ["keeper", "newer", "other"].map(|name| dir.path().join(name));
+        for program in [&keeper, &newer, &other] {
+            std::fs::copy("/bin/cat", program).unwrap();
+        }
+        let old = Running::start(&keeper);
+        let is_keeper = |running: &Running| Runs::of(running.0.id()).may_be_one_of([keeper.as_path()].into_iter());
+        std::fs::rename(&newer, &keeper).unwrap();
+        assert!(is_keeper(&old));
+        assert!(is_keeper(&Running::start(&keeper)));
+        assert!(!is_keeper(&Running::start(&other)));
+        std::fs::remove_file(&keeper).unwrap();
+        assert!(is_keeper(&old));
+    }
+
     #[test]
     fn a_program_root_may_not_look_at_is_another_and_one_that_is_gone_counts_as_one() {
         let refused = || Err(io::Error::from(ErrorKind::PermissionDenied));
@@ -268,13 +300,18 @@ mod tests {
         let no_link = |kind: ErrorKind| Err(io::Error::from(kind));
         for (file, link, expected) in [
             (refused(), link(), false),
+            (refused(), Ok(PathBuf::from("/bin/cat (deleted)")), true),
             (refused(), no_link(ErrorKind::PermissionDenied), true),
             (refused(), no_link(ErrorKind::NotFound), true),
             (gone(), link(), true),
             (gone(), no_link(ErrorKind::NotFound), true),
         ] {
             let runs = Runs::told_by(file, link);
-            assert_eq!(runs.may_be_one_of([Path::new("/bin/cat")]), expected, "{runs:?}");
+            assert_eq!(
+                runs.may_be_one_of([Path::new("/bin/cat")].into_iter()),
+                expected,
+                "{runs:?}"
+            );
         }
     }
 }

@@ -2,27 +2,29 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
-use crowbar_compositor::InputSource;
-use crowbar_probe::Client;
+use crowbar_compositor::{InputSource, State};
+use crowbar_probe::{Client, Toplevel};
 use fulcrum_wire::{
     Arg, ObjectId,
     protocol::{
         crowbar_agent_v1::{crowbar_agent_op_v1::reason, crowbar_agent_ops_v1},
-        wayland::{wl_data_device, wl_data_device_manager},
+        wayland::wl_surface,
         wlr_foreign_toplevel_management_unstable_v1::{
             zwlr_foreign_toplevel_handle_v1, zwlr_foreign_toplevel_manager_v1,
         },
+        xdg_shell::{xdg_surface, xdg_toplevel, xdg_wm_base},
     },
 };
 
 use super::{
-    agent_workspaces::{open_threads_window, reply},
+    agent_workspaces::{open_threads_window_and_toplevel, reply},
+    data_device, minimize, primary_selection,
     virtual_input::{Hands, drained, open_drawer},
 };
 use crate::common::{
@@ -61,8 +63,8 @@ const AUTHORITIES: [Authority; 6] = [
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Told {
-    WhenItConnects,
-    WhenUsed,
+    AtItsFirstWindow,
+    AtALaterWindow,
     Never,
     AnotherProgram,
 }
@@ -70,6 +72,7 @@ enum Told {
 struct Teller {
     says: Arc<Mutex<Option<bool>>>,
     asked: Arc<Mutex<Vec<String>>>,
+    told: Arc<AtomicUsize>,
     gone: Arc<AtomicBool>,
 }
 
@@ -79,9 +82,11 @@ impl Teller {
         let teller = Self {
             says: Arc::new(Mutex::new(Some(says))),
             asked: Arc::default(),
+            told: Arc::default(),
             gone: Arc::default(),
         };
-        let (says, asked, gone) = (teller.says.clone(), teller.asked.clone(), teller.gone.clone());
+        let (says, asked) = (teller.says.clone(), teller.asked.clone());
+        let (told, gone) = (teller.told.clone(), teller.gone.clone());
         thread::spawn(move || {
             control.send(r#"{"op":"tell_programs"}"#);
             while !gone.load(Ordering::Relaxed) {
@@ -92,14 +97,20 @@ impl Teller {
                 asked.lock().unwrap().push(question);
                 let answer = *says.lock().unwrap();
                 if let Some(person_only) = answer {
-                    let told = format!(r#"{{"op":"program","person_only":{person_only}}}"#);
-                    if control.try_send(&told).is_err() {
+                    let answer = format!(r#"{{"op":"program","person_only":{person_only}}}"#);
+                    if control.try_send(&answer).is_err() {
                         return;
                     }
+                    told.fetch_add(1, Ordering::Relaxed);
                 }
             }
         });
         teller
+    }
+
+    fn leaves(&self) {
+        self.gone.store(true, Ordering::Relaxed);
+        thread::sleep(SOON);
     }
 
     fn now_says(&self, says: Option<bool>) {
@@ -110,16 +121,25 @@ impl Teller {
         self.asked.lock().unwrap().len()
     }
 
+    fn times_told(&self) -> usize {
+        self.told.load(Ordering::Relaxed)
+    }
+
     fn was_asked(&self, times: usize) {
-        let deadline = Instant::now() + WAIT;
-        while self.times_asked() < times {
-            assert!(
-                Instant::now() < deadline,
-                "asked {} of {times} times",
-                self.times_asked()
-            );
-            thread::sleep(Duration::from_millis(2));
-        }
+        until(|| self.times_asked() >= times);
+    }
+
+    fn has_told(&self, compositor: &Compositor, times: usize) {
+        until(|| self.times_told() >= times);
+        compositor.with(|_| ());
+    }
+}
+
+fn until(mut is_so: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !is_so() {
+        assert!(Instant::now() < deadline, "it did not come to be");
+        thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -129,10 +149,18 @@ impl Drop for Teller {
     }
 }
 
+struct Copies {
+    data: (u32, u32),
+    primary: (u32, u32),
+}
+
 struct Desk {
     keeper: Client,
+    keeper_window: Toplevel,
+    keeper_copies: Copies,
     keeper_id: String,
     other: Client,
+    other_copies: Copies,
     other_id: String,
     hands: Hands,
     output: u32,
@@ -145,22 +173,15 @@ struct Desk {
     compositor: Compositor,
 }
 
-fn listens(client: &mut Client) {
+fn listens(client: &mut Client) -> Copies {
     client.listen_to_keyboard().unwrap();
     client.listen_to_pointer().unwrap();
-    let seat = client.bind("wl_seat", 5).unwrap();
-    let manager = client.bind(wl_data_device_manager::NAME, 3).unwrap();
-    let device = client.new_id(wl_data_device::NAME);
-    client
-        .request(
-            manager,
-            wl_data_device_manager::Request::GetDataDevice {
-                id: device,
-                seat: ObjectId(seat),
-            },
-        )
-        .unwrap();
+    let copies = Copies {
+        data: data_device::data_device(client),
+        primary: primary_selection::device(client),
+    };
     client.roundtrip().unwrap();
+    copies
 }
 
 fn heard(client: &mut Client) -> Vec<String> {
@@ -169,7 +190,12 @@ fn heard(client: &mut Client) -> Vec<String> {
     client.events.retain(|event| {
         let input = matches!(
             event.interface,
-            "wl_keyboard" | "wl_pointer" | "wl_data_device" | "wl_data_offer"
+            "wl_keyboard"
+                | "wl_pointer"
+                | "wl_data_device"
+                | "wl_data_offer"
+                | "zwp_primary_selection_device_v1"
+                | "zwp_primary_selection_offer_v1"
         );
         if input {
             heard.push(format!("{}.{}", event.interface, event.name));
@@ -180,11 +206,7 @@ fn heard(client: &mut Client) -> Vec<String> {
 }
 
 fn until_heard(client: &mut Client, event: &str) {
-    let deadline = Instant::now() + WAIT;
-    while !heard(client).iter().any(|came| came == event) {
-        assert!(Instant::now() < deadline, "{event} did not come");
-        thread::sleep(Duration::from_millis(5));
-    }
+    until(|| heard(client).iter().any(|came| came == event));
 }
 
 impl Desk {
@@ -202,22 +224,25 @@ impl Desk {
         hands.client.roundtrip().unwrap();
 
         let mut other = compositor.app();
-        listens(&mut other);
+        let other_copies = listens(&mut other);
         other.open_toplevel(OTHER, "editor", (260, 180), 0xff40_2080).unwrap();
-        teller.was_asked(3);
+        teller.has_told(&compositor, 1);
 
-        teller.now_says(Some(told == Told::WhenItConnects));
-        let mut keeper = if authority == Authority::Opened {
-            open_threads_window(&mut harness, THREAD, KEEPER)
+        teller.now_says((told != Told::Never).then_some(told == Told::AtItsFirstWindow));
+        let (mut keeper, opened) = if authority == Authority::Opened {
+            let (keeper, window) = open_threads_window_and_toplevel(&mut harness, THREAD, KEEPER);
+            (keeper, Some(window))
         } else {
-            compositor.app()
+            (compositor.app(), None)
         };
-        teller.was_asked(4);
-        listens(&mut keeper);
-        if authority != Authority::Opened {
-            keeper.open_toplevel(KEEPER, "foot", (300, 200), 0xff20_4080).unwrap();
+        let keeper_copies = listens(&mut keeper);
+        let keeper_window =
+            opened.unwrap_or_else(|| keeper.open_toplevel(KEEPER, "foot", (300, 200), 0xff20_4080).unwrap());
+        if told == Told::Never {
+            teller.was_asked(2);
+        } else {
+            teller.has_told(&compositor, 2);
         }
-        teller.now_says(Some(false));
 
         let shell = open_drawer(&compositor, &mut control);
         let context = harness.lever.desktop_context().unwrap().clone();
@@ -226,12 +251,15 @@ impl Desk {
             keeper_id: id(KEEPER),
             other_id: id(OTHER),
             keeper,
+            keeper_window,
+            keeper_copies,
             other,
+            other_copies,
             hands,
             output,
             is_listed: match authority {
                 Authority::None => false,
-                Authority::UseOnce | Authority::UseAlways => told != Told::WhenItConnects,
+                Authority::UseOnce | Authority::UseAlways => told == Told::AnotherProgram,
                 Authority::UseDisplay | Authority::Yolo | Authority::Opened => true,
             },
             harness,
@@ -241,12 +269,13 @@ impl Desk {
             authority: path,
             compositor,
         };
+        if told != Told::Never {
+            desk.teller.now_says(Some(false));
+        }
         desk.give(authority, told);
-        desk.teller.now_says(match told {
-            Told::WhenItConnects | Told::AnotherProgram => Some(false),
-            Told::WhenUsed => Some(true),
-            Told::Never => None,
-        });
+        if told == Told::AtALaterWindow {
+            desk.becomes_person_only();
+        }
         heard(&mut desk.keeper);
         heard(&mut desk.other);
         desk
@@ -264,14 +293,14 @@ impl Desk {
             Authority::UseDisplay => ("use_display", "allowance", "TEST-1".to_string()),
         };
         let answer = self.grant(kind, scope, &target);
-        if kind == "use_window" && told == Told::WhenItConnects {
-            assert_eq!(
-                answer,
-                r#"{"reply":"error","message":"only you can use that app's windows"}"#
-            );
-        } else {
-            assert_eq!(answer, OK);
-        }
+        let refusal = match told {
+            _ if kind != "use_window" => None,
+            Told::AtItsFirstWindow => Some("only you can use that app's windows"),
+            Told::Never => Some("which app that window belongs to is not known yet, try again in a moment"),
+            Told::AtALaterWindow | Told::AnotherProgram => None,
+        };
+        let expected = refusal.map(|message| format!(r#"{{"reply":"error","message":"{message}"}}"#));
+        assert_eq!(answer, expected.as_deref().unwrap_or(OK));
     }
 
     fn grant(&mut self, kind: &str, scope: &str, target: &str) -> String {
@@ -395,6 +424,74 @@ impl Desk {
         self.harness.lever.desktop_context().unwrap();
     }
 
+    fn becomes_person_only(&mut self) {
+        let told = self.teller.times_told();
+        self.teller.now_says(Some(true));
+        let wm_base = self.keeper.bind(xdg_wm_base::NAME, 1).unwrap();
+        let surface = self.keeper.create_surface().unwrap();
+        let xdg = self.keeper.new_id(xdg_surface::NAME);
+        let made = xdg_wm_base::Request::GetXdgSurface {
+            id: xdg,
+            surface: ObjectId(surface),
+        };
+        self.keeper.request(wm_base, made).unwrap();
+        let toplevel = self.keeper.new_id(xdg_toplevel::NAME);
+        self.keeper
+            .request(xdg.0, xdg_surface::Request::GetToplevel { id: toplevel })
+            .unwrap();
+        self.keeper.roundtrip().unwrap();
+        self.teller.has_told(&self.compositor, told + 1);
+        self.teller.now_says(Some(false));
+    }
+
+    fn keeper_opens(&mut self, title: &str) -> String {
+        let told = self.teller.times_told();
+        self.keeper
+            .open_toplevel(title, "foot", (300, 200), 0xff80_4020)
+            .unwrap();
+        self.teller.has_told(&self.compositor, told + 1);
+        let context = self.harness.lever.desktop_context().unwrap();
+        context.window_by_title(title).unwrap().id.clone()
+    }
+
+    fn draws_again(&mut self) {
+        self.keeper
+            .redraw(&self.keeper_window, (300, 200), 0xff20_8040)
+            .unwrap();
+    }
+
+    fn other_copies(&mut self) {
+        let Copies { data, primary } = self.other_copies;
+        let copied = data_device::source(&mut self.other, data.0, &["text/plain"]);
+        data_device::set_selection(&mut self.other, data.1, Some(copied));
+        primary_selection::select(&mut self.other, primary.0, primary.1, "text/plain");
+    }
+
+    fn keeper_is_offered(&mut self) -> [bool; 2] {
+        self.keeper.roundtrip().unwrap();
+        let Copies { data, primary } = self.keeper_copies;
+        [data.1, primary.1].map(|device| {
+            let last = self.keeper.events.iter().rev();
+            let mut last = last.filter(|event| event.object == device && event.name == "selection");
+            last.next()
+                .is_some_and(|event| matches!(event.args.first(), Some(Arg::Object(Some(_)))))
+        })
+    }
+
+    fn the_used_window_closes(&mut self) {
+        let window = self.keeper_window;
+        self.keeper
+            .request(window.toplevel, xdg_toplevel::Request::Destroy)
+            .unwrap();
+        self.keeper
+            .request(window.xdg_surface, xdg_surface::Request::Destroy)
+            .unwrap();
+        self.keeper
+            .request(window.surface, wl_surface::Request::Destroy)
+            .unwrap();
+        self.keeper.roundtrip().unwrap();
+    }
+
     fn the_person_uses(&self, window: &str) {
         let window = window.to_string();
         let mut control = Control::connect(&self.compositor);
@@ -455,7 +552,7 @@ fn no_route_reaches(authority: Authority, told: Told) {
 fn no_input_of_a_threads_reaches_an_app_only_the_person_may_use_whatever_the_thread_was_given() {
     thread::scope(|scope| {
         for authority in AUTHORITIES {
-            for told in [Told::WhenItConnects, Told::WhenUsed] {
+            for told in [Told::AtItsFirstWindow, Told::AtALaterWindow] {
                 scope.spawn(move || no_route_reaches(authority, told));
             }
         }
@@ -504,46 +601,10 @@ fn the_same_input_reaches_the_window_of_any_other_program() {
 }
 
 #[test]
-fn while_nobody_tells_the_program_input_waits_and_is_then_refused_with_nothing_let_through() {
-    thread::scope(|scope| {
-        for authority in AUTHORITIES {
-            scope.spawn(move || {
-                let mut desk = Desk::new(authority, Told::Never);
-                let keeper = desk.keeper_id.clone();
-                let begun = Instant::now();
-                let ops = OPS.map(|op| desk.start(op, &keeper));
-                let keyboard = desk.hands.keyboard();
-                let given = desk.hands.give_keyboard_later(&keeper);
-                desk.hands.tap(keyboard, KEY_ALPHA);
-                thread::sleep(SOON);
-                assert_eq!(heard(&mut desk.keeper), [""; 0], "{authority:?}");
-                for id in ops {
-                    let outcome = desk.outcome(id);
-                    assert_eq!(outcome.reason_str(), Some("unavailable"), "{authority:?}: {outcome:?}");
-                }
-                assert!(begun.elapsed() > Duration::from_secs(2), "{authority:?}");
-                desk.hands
-                    .client
-                    .wait_until(|client| {
-                        client
-                            .events
-                            .iter()
-                            .any(|event| event.object == given && event.name == "refused")
-                    })
-                    .unwrap();
-                drained(&desk.compositor);
-                assert_eq!(heard(&mut desk.keeper), [""; 0], "{authority:?}");
-            });
-        }
-    });
-}
-
-#[test]
 fn keys_after_a_window_that_was_refused_the_keyboard_go_to_no_window() {
-    let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
+    let mut desk = Desk::new(Authority::Yolo, Told::Never);
     let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
     assert_eq!(desk.hands.give_keyboard(&other), None);
-    desk.teller.now_says(None);
     let given = desk.typed_later(&keeper);
     assert_eq!(desk.answer(given), ("refused", Some(reason::UNAVAILABLE)));
     drained(&desk.compositor);
@@ -553,134 +614,13 @@ fn keys_after_a_window_that_was_refused_the_keyboard_go_to_no_window() {
 }
 
 #[test]
-fn a_window_whose_program_nobody_told_holds_back_no_input_for_the_next_window() {
-    for closes in [true, false] {
-        let mut desk = Desk::new(Authority::Yolo, Told::Never);
-        let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
-        let begun = Instant::now();
-        let given = desk.typed_later(&keeper);
-        let next = desk.typed_later(&other);
-        desk.teller.was_asked(5);
-        if closes {
-            drop(std::mem::replace(&mut desk.keeper, desk.compositor.app()));
-            assert_eq!(desk.answer(given), ("refused", Some(reason::NOT_FOUND)));
-        } else {
-            assert_eq!(desk.answer(given), ("refused", Some(reason::UNAVAILABLE)));
-        }
-        let _again = Teller::start(&desk.authority, false);
-        assert_eq!(desk.answer(next), ("done", None), "closes: {closes}");
-        until_heard(&mut desk.other, "wl_keyboard.key");
-        assert_eq!(
-            begun.elapsed() < Duration::from_secs(3),
-            closes,
-            "{:?}",
-            begun.elapsed()
-        );
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Ends {
-    Stop,
-    StepIn,
-    Lock,
-}
-
-fn waiting_input_ends(ends: Ends) {
-    let mut desk = Desk::new(Authority::Yolo, Told::Never);
-    desk.compositor
-        .with(|state| state.set_human_hold_duration(Duration::from_millis(300)));
-    let keeper = desk.keeper_id.clone();
-    desk.the_person_uses(&keeper);
-    let op = desk.start(Op::Key, &keeper);
-    let given = desk.typed_later(&keeper);
-    desk.teller.was_asked(5);
-    assert_eq!(desk.events_waiting(), 3, "{ends:?}");
-    let begun = Instant::now();
-    let why = match ends {
-        Ends::Stop => {
-            assert_eq!(reply(&mut desk.control, r#"{"op":"stop_agent"}"#), OK);
-            assert_eq!(desk.events_waiting(), 0);
-            assert_eq!(reply(&mut desk.control, r#"{"op":"resume_agent"}"#), OK);
-            reason::STOPPED
-        }
-        Ends::StepIn => {
-            desk.compositor.key(KEY_ENTER, true);
-            desk.compositor.key(KEY_ENTER, false);
-            reason::STEPPED_IN
-        }
-        Ends::Lock => {
-            desk.compositor.with(|state| state.lock("test"));
-            reason::LOCKED
-        }
-    };
-    let OpOutcome::Refused { reason: of_the_op, .. } = desk.outcome(op) else {
-        panic!("{ends:?}: the op was done");
-    };
-    assert_eq!(of_the_op, why, "{ends:?}");
-    assert_eq!(desk.answer(given), ("refused", Some(why)), "{ends:?}");
-    drained(&desk.compositor);
-    heard(&mut desk.keeper);
-    thread::sleep(Duration::from_millis(400));
-    assert!(
-        begun.elapsed() < Duration::from_secs(3),
-        "{ends:?}: the wait ended by itself"
-    );
-    let _again = Teller::start(&desk.authority, false);
-    thread::sleep(SOON);
-    drained(&desk.compositor);
-    assert_eq!(heard(&mut desk.keeper), [""; 0], "{ends:?}");
-}
-
-#[test]
-fn a_stop_the_person_stepping_in_or_the_lock_ends_virtual_input_that_waits_for_its_program() {
-    thread::scope(|scope| {
-        for ends in [Ends::Stop, Ends::StepIn, Ends::Lock] {
-            scope.spawn(move || waiting_input_ends(ends));
-        }
-    });
-}
-
-#[test]
-fn a_helper_that_starts_again_lets_the_input_that_waited_for_it_go_on_in_order() {
-    let mut desk = Desk::new(Authority::UseAlways, Told::AnotherProgram);
-    let keeper = desk.keeper_id.clone();
-    let first = desk.start(Op::Move, &keeper);
-    assert!(desk.outcome(first).is_done());
-    desk.teller.now_says(None);
-    desk.end_turn();
-    heard(&mut desk.keeper);
-    let asked = desk.teller.times_asked();
-    let waiting = desk.start(Op::Key, &keeper);
-    desk.teller.was_asked(asked + 1);
-    let mut again = Teller::start(&desk.authority, false);
-    assert!(desk.outcome(waiting).is_done());
-    assert!(heard(&mut desk.keeper).contains(&"wl_keyboard.key".to_string()));
-    let going_on = desk.start(Op::Key, &keeper);
-    again.now_says(None);
-    assert!(
-        desk.outcome(going_on).is_done(),
-        "a use that goes on was asked about again"
-    );
-
-    desk.end_turn();
-    again.now_says(Some(true));
-    std::mem::swap(&mut desk.teller, &mut again);
-    let refused = desk.start(Op::Key, &keeper);
-    assert_eq!(desk.outcome(refused).reason_str(), Some("person_only"));
-}
-
-#[test]
 fn a_press_held_when_the_program_becomes_one_only_the_person_may_use_is_never_let_go_into_a_click() {
     let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
     let keeper = desk.keeper_id.clone();
     let held = desk.start(Op::Press, &keeper);
     assert!(desk.outcome(held).is_done());
     assert!(heard(&mut desk.keeper).contains(&"wl_pointer.button".to_string()));
-    desk.teller.now_says(Some(true));
-    let another = desk.harness.thread("t-another").click(&keeper, 40, 40, LEFT, 1, 0);
-    assert_eq!(another.unwrap().reason_str(), Some("person_only"));
-    desk.harness.lever.desktop_context().unwrap();
+    desk.becomes_person_only();
     let after = heard(&mut desk.keeper);
     assert!(after.contains(&"wl_pointer.leave".to_string()), "{after:?}");
     assert!(!after.contains(&"wl_pointer.button".to_string()), "{after:?}");
@@ -707,11 +647,11 @@ fn input_that_began_before_the_window_came_stays_where_it_began() {
     until_heard(&mut desk.other, "wl_keyboard.key");
 
     desk.teller.now_says(Some(true));
-    let asked = desk.teller.times_asked();
+    let told = desk.teller.times_told();
     let mut prompt = desk.compositor.app();
     listens(&mut prompt);
-    desk.teller.was_asked(asked + 1);
     prompt.open_toplevel("Allow", "foot", (900, 700), 0xffaa_2020).unwrap();
+    desk.teller.has_told(&desk.compositor, told + 1);
     let prompt_id = desk
         .harness
         .lever
@@ -743,9 +683,298 @@ fn input_that_began_before_the_window_came_stays_where_it_began() {
     assert_eq!(heard(&mut prompt), [""; 0], "{prompt_id}");
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    NothingElse,
+    TheTurnEnds,
+    ItsSharesEnd,
+    ThePersonStepsIn,
+    TheDesktopLocks,
+    ThePersonStopsIt,
+    TheWindowCloses,
+}
+
+fn pressed(client: &mut Client) -> Vec<String> {
+    let mut heard = heard(client);
+    heard.retain(|event| event == "wl_keyboard.key" || event == "wl_pointer.button");
+    heard
+}
+
+fn input_before_the_answer_is_refused_once_and_never_arrives(then: Then) {
+    let mut desk = Desk::new(Authority::Yolo, Told::Never);
+    desk.compositor
+        .with(|state| state.set_human_hold_duration(Duration::from_millis(100)));
+    let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
+    desk.the_person_uses(&keeper);
+    let context = desk.harness.lever.desktop_context().unwrap().clone();
+    let (above, below) = (&context.windows[&keeper], &context.windows[&other]);
+    let at = (above.x.max(below.x) + 20, above.y.max(below.y) + 20);
+    for place in [above, below] {
+        assert!(
+            at.0 < place.x + place.width && at.1 < place.y + place.height,
+            "{context:?}"
+        );
+    }
+    let display = context.displays.values().next().unwrap().clone();
+
+    let ops = OPS.map(|op| desk.start(op, &keeper));
+    let given = desk.typed_later(&keeper);
+    let pointer = desk.hands.pointer(Some(desk.output));
+    desk.hands.move_to(
+        pointer,
+        (at.0 as u32, at.1 as u32),
+        (display.width as u32, display.height as u32),
+    );
+    desk.hands.click(pointer);
+    assert_eq!(desk.events_waiting(), 0, "{then:?}: input waits");
+    match then {
+        Then::NothingElse => {}
+        Then::TheTurnEnds => desk.end_turn(),
+        Then::ItsSharesEnd => {
+            desk.harness.lever.revoke_thread_shares(THREAD).unwrap();
+            desk.harness.lever.desktop_context().unwrap();
+        }
+        Then::ThePersonStepsIn => {
+            desk.compositor.key(KEY_ENTER, true);
+            desk.compositor.key(KEY_ENTER, false);
+            assert_eq!(pressed(&mut desk.keeper).len(), 2);
+            thread::sleep(SOON);
+        }
+        Then::TheDesktopLocks => {
+            desk.compositor.with(|state| state.lock("test"));
+            assert_eq!(Control::at(&desk.authority).ask(r#"{"op":"unlock"}"#), OK);
+        }
+        Then::ThePersonStopsIt => {
+            assert_eq!(reply(&mut desk.control, r#"{"op":"stop_agent"}"#), OK);
+            assert_eq!(reply(&mut desk.control, r#"{"op":"resume_agent"}"#), OK);
+        }
+        Then::TheWindowCloses => {
+            drop(std::mem::replace(&mut desk.keeper, desk.compositor.app()));
+            desk.harness.lever.desktop_context().unwrap();
+        }
+    }
+    let _again = Teller::start(&desk.authority, false);
+    for op in ops {
+        let outcome = desk.outcome(op);
+        assert!(!outcome.is_done(), "{then:?}: {outcome:?}");
+    }
+    assert_eq!(desk.answer(given).0, "refused", "{then:?}");
+    drained(&desk.compositor);
+    thread::sleep(SOON);
+    desk.hands.client.roundtrip().unwrap();
+    let answers = desk.hands.client.events.iter().filter(|event| event.object == given);
+    assert_eq!(answers.count(), 1, "{then:?}");
+    assert_eq!(pressed(&mut desk.keeper), [""; 0], "{then:?}");
+    assert_eq!(pressed(&mut desk.other), [""; 0], "{then:?}");
+}
+
+#[test]
+fn input_sent_before_the_program_is_told_is_refused_once_and_never_arrives_whatever_comes_next() {
+    thread::scope(|scope| {
+        for then in [
+            Then::NothingElse,
+            Then::TheTurnEnds,
+            Then::ItsSharesEnd,
+            Then::ThePersonStepsIn,
+            Then::TheDesktopLocks,
+            Then::ThePersonStopsIt,
+            Then::TheWindowCloses,
+        ] {
+            scope.spawn(move || input_before_the_answer_is_refused_once_and_never_arrives(then));
+        }
+    });
+}
+
+#[test]
+fn input_while_the_person_holds_the_window_is_refused_as_stepped_in_and_never_comes_after() {
+    let mut desk = Desk::new(Authority::Yolo, Told::Never);
+    desk.compositor.with(|state| state.set_human_hold_duration(WAIT));
+    let keeper = desk.keeper_id.clone();
+    desk.the_person_uses(&keeper);
+    desk.compositor.key(KEY_ENTER, true);
+    desk.compositor.key(KEY_ENTER, false);
+    assert_eq!(pressed(&mut desk.keeper).len(), 2);
+    for op in OPS {
+        let id = desk.start(op, &keeper);
+        assert_eq!(desk.outcome(id).reason_str(), Some("stepped_in"), "{op:?}");
+    }
+    let given = desk.typed_later(&keeper);
+    assert_eq!(desk.answer(given), ("refused", Some(reason::STEPPED_IN)));
+    assert_eq!(desk.events_waiting(), 0);
+    desk.compositor
+        .with(|state| state.set_human_hold_duration(Duration::ZERO));
+    let _again = Teller::start(&desk.authority, false);
+    thread::sleep(SOON);
+    assert_eq!(pressed(&mut desk.keeper), [""; 0]);
+}
+
+#[test]
+fn later_input_of_a_thread_never_overtakes_what_it_sent_before() {
+    let mut desk = Desk::new(Authority::Yolo, Told::Never);
+    let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
+    let first = desk.start(Op::Key, &keeper);
+    let second = desk.start(Op::Key, &other);
+    let given = desk.typed_later(&keeper);
+    let next = desk.typed_later(&other);
+    assert!(desk.outcome(second).is_done());
+    assert_eq!(desk.answer(next), ("done", None));
+    until_heard(&mut desk.other, "wl_keyboard.key");
+    assert_eq!(desk.outcome(first).reason_str(), Some("unavailable"));
+    assert_eq!(desk.answer(given), ("refused", Some(reason::UNAVAILABLE)));
+    drained(&desk.compositor);
+    let _again = Teller::start(&desk.authority, false);
+    thread::sleep(SOON);
+    assert_eq!(pressed(&mut desk.keeper), [""; 0], "it came after the later input");
+}
+
+#[test]
+fn a_window_is_shared_for_use_only_once_its_program_is_told_and_the_share_ends_when_only_the_person_may_use_it() {
+    let mut desk = Desk::new(Authority::None, Told::Never);
+    let keeper = desk.keeper_id.clone();
+    for scope in ["once", "allowance"] {
+        let answer = desk.grant("use_window", scope, &keeper);
+        assert!(answer.contains("not known yet"), "{answer}");
+    }
+    let shares = reply(&mut desk.control, r#"{"op":"list_shares"}"#);
+    assert_eq!(shares, r#"{"reply":"shares","allowances":[]}"#);
+
+    let mut desk = Desk::new(Authority::UseAlways, Told::AnotherProgram);
+    let keeper = desk.keeper_id.clone();
+    assert_eq!(desk.grant("use_window", "once", &keeper), OK);
+    assert!(reply(&mut desk.control, r#"{"op":"list_shares"}"#).contains(&keeper));
+    desk.becomes_person_only();
+    let shares = reply(&mut desk.control, r#"{"op":"list_shares"}"#);
+    assert_eq!(shares, r#"{"reply":"shares","allowances":[]}"#);
+}
+
+#[test]
+fn a_wait_only_looks_so_it_asks_nothing_and_goes_on_in_any_window_the_thread_may_look_at() {
+    for authority in AUTHORITIES {
+        for told in [Told::Never, Told::AtItsFirstWindow, Told::AnotherProgram] {
+            let mut desk = Desk::new(authority, told);
+            let keeper = desk.keeper_id.clone();
+            desk.compositor
+                .with(|state| state.set_human_hold_duration(Duration::from_secs(5)));
+            desk.the_person_uses(&keeper);
+            let wait = desk.harness.thread(THREAD).start_wait(&keeper, 5000).unwrap();
+            desk.harness.thread(THREAD).roundtrip().unwrap();
+            desk.compositor.key(KEY_ENTER, true);
+            desk.compositor.key(KEY_ENTER, false);
+            desk.draws_again();
+            let outcome = desk.outcome(wait);
+            let shared = authority != Authority::None
+                && (told == Told::AnotherProgram || !matches!(authority, Authority::UseOnce | Authority::UseAlways));
+            if shared {
+                assert!(outcome.drawn(), "{authority:?} {told:?}: {outcome:?}");
+            } else {
+                let why = match told {
+                    Told::Never => "unavailable",
+                    Told::AtItsFirstWindow => "person_only",
+                    _ => "not_shared",
+                };
+                assert_eq!(outcome.reason_str(), Some(why), "{authority:?} {told:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_threads_clipboard_never_reaches_an_app_that_turns_out_to_be_only_the_persons() {
+    for used_window_closes in [true, false] {
+        let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
+        let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
+        desk.keeper_opens("Second");
+        desk.the_person_uses(&other);
+        for window in [&other, &keeper] {
+            let key = desk.start(Op::Key, window);
+            assert!(desk.outcome(key).is_done());
+        }
+        desk.other_copies();
+        assert_eq!(desk.keeper_is_offered(), [true, true]);
+        if used_window_closes {
+            desk.the_used_window_closes();
+        }
+        desk.becomes_person_only();
+        assert_eq!(desk.keeper_is_offered(), [false, false], "closes: {used_window_closes}");
+        heard(&mut desk.keeper);
+        let key = desk.start(Op::Key, &other);
+        assert!(desk.outcome(key).is_done());
+        desk.other_copies();
+        assert_eq!(heard(&mut desk.keeper), [""; 0], "closes: {used_window_closes}");
+    }
+}
+
+#[test]
+fn an_op_on_the_agents_own_window_is_refused_as_no_window_while_nobody_tells_programs() {
+    let mut desk = Desk::new(Authority::Yolo, Told::Never);
+    let mut shell = desk.compositor.shell();
+    shell
+        .open_toplevel(
+            "Agent",
+            crowbar_compositor::agent::AGENT_APP_ID,
+            (300, 200),
+            0xff10_2030,
+        )
+        .unwrap();
+    let agents = minimize::snap_id(&mut desk.control, "Agent");
+    for op in OPS {
+        let id = desk.start(op, &agents);
+        assert_eq!(desk.outcome(id).reason_str(), Some("not_found"), "{op:?}");
+    }
+}
+
+#[test]
+fn a_drag_that_ends_as_the_app_turns_out_to_be_only_the_persons_leaves_their_pointer_where_it_is() {
+    let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
+    let keeper = desk.keeper_id.clone();
+    let second = desk.keeper_opens("Second");
+    desk.compositor.with(|state| state.hold_agent_pace_for_tests(true));
+    let drag = desk.start(Op::Drag, &keeper);
+    until(|| {
+        desk.compositor.with(State::step_agent_pace_for_tests);
+        heard(&mut desk.keeper).contains(&"wl_pointer.button".to_string())
+    });
+    desk.the_person_uses(&second);
+    let place = desk.harness.lever.desktop_context().unwrap().windows[&second].clone();
+    desk.compositor.pointer(place.x + 20, place.y + 20);
+    let entered = heard(&mut desk.keeper);
+    assert!(entered.contains(&"wl_pointer.enter".to_string()), "{entered:?}");
+    desk.becomes_person_only();
+    assert_eq!(desk.outcome(drag).reason_str(), Some("person_only"));
+    let after = heard(&mut desk.keeper);
+    assert!(!after.iter().any(|event| event.starts_with("wl_pointer")), "{after:?}");
+}
+
+#[test]
+fn a_program_that_left_while_nobody_told_is_never_asked_about() {
+    let desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
+    desk.teller.now_says(None);
+    let comes_and_goes = || {
+        let mut brief = desk.compositor.app();
+        brief.open_toplevel("Brief", "foot", (200, 100), 0xff20_4080).unwrap();
+        let clients = desk.compositor.client_count();
+        drop(brief);
+        until(|| desk.compositor.client_count() < clients);
+    };
+    let asked = desk.teller.times_asked();
+    comes_and_goes();
+    desk.teller.was_asked(asked + 1);
+    comes_and_goes();
+    desk.teller.leaves();
+    comes_and_goes();
+    let mut stays = desk.compositor.app();
+    stays.open_toplevel("Stays", "foot", (200, 100), 0xff20_4080).unwrap();
+    desk.compositor
+        .with(|state| state.set_peer_pid_of_window("Stays", 424_242));
+    let again = Teller::start(&desk.authority, false);
+    again.was_asked(1);
+    thread::sleep(SOON);
+    assert_eq!(*again.asked.lock().unwrap(), [format!("{PROCESS}424242}}")]);
+}
+
 #[test]
 fn the_person_uses_the_window_as_before_and_a_thread_still_sees_it() {
-    let mut desk = Desk::new(Authority::Yolo, Told::WhenItConnects);
+    let mut desk = Desk::new(Authority::Yolo, Told::AtItsFirstWindow);
     let keeper = desk.keeper_id.clone();
     desk.the_person_uses(&keeper);
     heard(&mut desk.keeper);
@@ -774,30 +1003,79 @@ fn the_person_uses_the_window_as_before_and_a_thread_still_sees_it() {
 }
 
 #[test]
-fn many_programs_that_connect_are_asked_about_one_at_a_time_and_a_use_is_asked_about_first() {
-    let mut desk = Desk::new(Authority::UseAlways, Told::AnotherProgram);
-    let keeper = desk.keeper_id.clone();
-    desk.compositor
-        .with(|state| state.set_peer_pid_of_window(KEEPER, 424_242));
+fn many_programs_with_windows_are_asked_about_one_at_a_time_however_many_windows_each_has() {
+    let desk = Desk::new(Authority::None, Told::AnotherProgram);
     desk.teller.now_says(None);
     let asked = desk.teller.times_asked();
-    let crowd: Vec<Client> = (0..40).map(|_| desk.compositor.app()).collect();
-    desk.teller.was_asked(asked + 1);
-    let key = desk.start(Op::Key, &keeper);
-    desk.harness.thread(THREAD).roundtrip().unwrap();
+    let mut crowd: Vec<Client> = (0..20).map(|_| desk.compositor.app()).collect();
+    for client in &mut crowd {
+        for _ in 0..3 {
+            client.open_toplevel("Crowd", "foot", (200, 100), 0xff20_4080).unwrap();
+        }
+    }
     thread::sleep(SOON);
-    assert_eq!(
-        desk.teller.times_asked(),
-        asked + 1,
-        "more than one question waited for an answer"
-    );
-    drop(crowd);
-    desk.compositor.client_count();
+    assert_eq!(desk.teller.times_asked(), asked + 1, "more than one question was out");
     let again = Teller::start(&desk.authority, false);
+    again.has_told(&desk.compositor, crowd.len());
+    thread::sleep(SOON);
+    assert!(again.times_asked() <= crowd.len() + 1, "{}", again.times_asked());
+}
+
+#[test]
+fn a_use_goes_on_while_the_helper_is_away_and_a_new_window_is_used_once_it_is_back() {
+    let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
+    let keeper = desk.keeper_id.clone();
+    desk.teller.leaves();
+    let key = desk.start(Op::Key, &keeper);
     assert!(desk.outcome(key).is_done());
-    let questions = again.asked.lock().unwrap().clone();
-    let of_the_use = questions.iter().position(|asked| asked.contains("424242")).unwrap();
-    assert!(of_the_use <= 1, "{questions:?}");
+    desk.end_turn();
+    let mut newer = desk.compositor.app();
+    listens(&mut newer);
+    newer.open_toplevel("Newer", "foot", (200, 100), 0xff20_4080).unwrap();
+    let context = desk.harness.lever.desktop_context().unwrap();
+    let newer_id = context.window_by_title("Newer").unwrap().id.clone();
+    let key = desk.start(Op::Key, &newer_id);
+    assert_eq!(desk.outcome(key).reason_str(), Some("unavailable"));
+    let key = desk.start(Op::Key, &keeper);
+    assert!(desk.outcome(key).is_done());
+    let again = Teller::start(&desk.authority, false);
+    again.has_told(&desk.compositor, 1);
+    let key = desk.start(Op::Key, &newer_id);
+    assert!(desk.outcome(key).is_done());
+    assert_eq!(keys_heard(&mut newer).len(), 2);
+}
+
+#[test]
+fn an_answer_says_nothing_of_a_window_the_program_opened_after_the_question() {
+    for person_only in [false, true] {
+        let mut desk = Desk::new(Authority::Yolo, Told::Never);
+        let keeper = desk.keeper_id.clone();
+        let mut again = Control::at(&desk.authority);
+        again.send(r#"{"op":"tell_programs"}"#);
+        assert!(again.message().starts_with(PROCESS));
+        desk.keeper
+            .open_toplevel("Second", "foot", (300, 200), 0xff80_4020)
+            .unwrap();
+        let context = desk.harness.lever.desktop_context().unwrap();
+        let second = context.window_by_title("Second").unwrap().id.clone();
+        assert!(
+            again
+                .ask(r#"{"op":"program","person_only":false}"#)
+                .starts_with(PROCESS)
+        );
+        for window in [&keeper, &second] {
+            let key = desk.start(Op::Key, window);
+            assert_eq!(desk.outcome(key).reason_str(), Some("unavailable"));
+        }
+        assert_eq!(pressed(&mut desk.keeper), [""; 0]);
+        again.send(&format!(r#"{{"op":"program","person_only":{person_only}}}"#));
+        desk.compositor.with(|_| ());
+        for window in [&keeper, &second] {
+            let key = desk.start(Op::Key, window);
+            let expected = person_only.then_some("person_only");
+            assert_eq!(desk.outcome(key).reason_str(), expected);
+        }
+    }
 }
 
 #[test]
@@ -811,7 +1089,8 @@ fn only_the_connection_that_was_asked_tells_a_program() {
     assert_eq!(stranger.ask(r#"{"op":"program","person_only":false}"#), nothing_asked);
     let mut teller = Control::at(&path);
     teller.send(r#"{"op":"tell_programs"}"#);
-    let _app = compositor.app();
+    let mut app = compositor.app();
+    app.open_toplevel("App", "foot", (200, 100), 0xff20_4080).unwrap();
     assert!(teller.message().starts_with(PROCESS));
     assert_eq!(stranger.ask(r#"{"op":"program","person_only":false}"#), nothing_asked);
     for wrong in [

@@ -1000,22 +1000,25 @@ arrange is unchanged. Today 1Password is the one such app.
 - The authority keeps one connection open for it and sends `tell_programs`. The reply waits
   until Fulcrum has a client to ask about, and gives its process: the one that connected, as
   the kernel reports it. `program` answers with `person_only`, and its reply is the next
-  process. One question is out at a time, so a program that opens many connections fills
-  neither end.
-- Fulcrum asks when a client connects to the apps' socket or a thread's, and again, ahead of
-  the others, each time a thread begins to use a window. So a process that became the program
-  since then is caught. A client once told of as `person_only` stays so until it goes.
-- Until the answer comes, the thread's input waits and nothing reaches the window. After 3
-  seconds an op is refused `unavailable`, and so are the virtual events for that window. Those
-  behind them for another window have an answer of their own. A stop, the person stepping in,
-  the lock and the window's closing end the wait at once. A use that has begun goes on, so a
-  restart of the authority holds up only what begins during it.
+  process. One question is out at a time, and a client waits for one at most, so a program
+  that opens many connections or windows fills neither end.
+- Fulcrum asks each time a client makes a window, before the client can show it. So a
+  process that connected and then became the program is caught at the program's first
+  window. An answer counts for the windows its client had when it was asked. A client once
+  told of as `person_only` stays so until it goes, in all its windows.
+- **Input never waits for an answer.** Until a window's program is told, a thread's op there
+  is refused `unavailable` at once, a virtual event is dropped, and `grant_share` refuses
+  `use_window`. The answer mostly comes before the window shows. While the authority is
+  away, windows already told of go on as before, and new ones can be used once it is back.
 - `person_only` comes before `not_shared`, so that no thread is led to ask for a share.
   `grant_share` and `grant_shares` refuse `use_window` for such a window. A `use_display`
   share leaves the window out.
-- When a client turns out to be one while a thread uses its window, the use ends there. The app
-  hears the pointer and the keyboard leave, and not the release of a button or key, which could
-  finish a click.
+- `wait` sends the app nothing, so none of this holds for it. It needs the use share it
+  needs in any window.
+- When a client turns out to be one while a thread uses its window, the use ends there, and
+  so do the use shares of its windows. The app hears the Agent's pointer and keyboard leave,
+  and not the release of a button or key, which could finish a click. The thread's clipboard
+  and primary selection are withdrawn from it.
 
 Where no unlock authority listens, as in a nested Fulcrum, nothing tells the programs and no
 window is held back. This is no wall against a program of the person's that is made to get

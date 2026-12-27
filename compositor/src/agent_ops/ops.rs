@@ -5,7 +5,6 @@ use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_clipboard_read_v1, 
 use super::MAX_PENDING_WAYLAND_OPS_PER_CLIENT;
 use crate::{
     State,
-    agent_input::BUSY,
     client::{ObjectKind, ProtocolError},
     model::{agent_ops::AgentOpReplyTarget, ids::ClientId},
 };
@@ -49,7 +48,10 @@ impl State {
             return false;
         }
         if !is_wait && self.agent_input.has_pending_paced_for_thread(thread) {
-            self.finish_agent_op(target, Err(BUSY));
+            self.finish_agent_op(
+                target,
+                Err(("busy", "another paced input op is already in flight for this thread")),
+            );
             return false;
         }
         true

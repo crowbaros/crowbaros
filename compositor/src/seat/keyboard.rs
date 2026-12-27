@@ -248,6 +248,7 @@ mod tests {
                 sent_mode: None,
                 sent_size: None,
                 mapped: true,
+                program_told: true,
             },
         );
         state.windows.push(Window {

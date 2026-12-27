@@ -319,6 +319,9 @@ impl State {
                     if kind == "use_window" && self.only_the_person_uses(surface) {
                         return Err("only you can use that app's windows".into());
                     }
+                    if kind == "use_window" && !self.is_program_told(surface) {
+                        return Err("which app that window belongs to is not known yet, try again in a moment".into());
+                    }
                 }
                 if kind == "use_window" {
                     Ok(ShareTarget::UseWindow(surface))

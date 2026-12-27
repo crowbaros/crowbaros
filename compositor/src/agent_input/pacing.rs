@@ -24,10 +24,10 @@ impl State {
         thread: &str,
         surface: SurfaceId,
         wait_ms: u64,
-        abort_on_step_in: bool,
+        is_input: bool,
     ) -> Option<Result<bool, (&'static str, String)>> {
         if wait_ms == 0 {
-            return Some(self.build_input_done_result(thread, surface, false, abort_on_step_in));
+            return Some(self.build_input_done_result(thread, surface, false, is_input));
         }
         let wait_id = self.agent_input.allocate_wait_id();
         let timer = self.set_timer(
@@ -40,7 +40,7 @@ impl State {
                 reply,
                 thread: thread.to_string(),
                 surface,
-                abort_on_step_in,
+                is_input,
                 timer,
             },
         );
@@ -55,7 +55,7 @@ impl State {
         thread: &str,
         surface: SurfaceId,
         drawn: bool,
-        check_human_hold: bool,
+        is_input: bool,
     ) -> Result<bool, (&'static str, String)> {
         if self.locked_for(thread, surface) {
             return Err(("locked", "the desktop is locked".into()));
@@ -63,7 +63,7 @@ impl State {
         if self.agent_input.is_stopped() {
             return Err(("stopped", "the person stopped the Agent's hands".into()));
         }
-        if check_human_hold
+        if is_input
             && let Some(pkey) = self.app_surface_process_key(surface)
             && self.is_process_held_by_human(pkey)
         {
@@ -80,7 +80,7 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area".into()));
         }
-        if matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied) {
+        if self.authorize_op(thread, surface, is_input) == UseAuthorization::Denied {
             let (code, message) = self.why_denied(surface, NO_LONGER_SHARED);
             return Err((code, message.into()));
         }
@@ -96,8 +96,7 @@ impl State {
         for id in ready {
             if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
-                let result =
-                    self.build_input_done_result(&pending.thread, pending.surface, true, pending.abort_on_step_in);
+                let result = self.build_input_done_result(&pending.thread, pending.surface, true, pending.is_input);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
                 self.finish_agent_op(
                     pending.reply,
@@ -112,7 +111,7 @@ impl State {
         let Some(pending) = self.agent_input.take_wait(wait_id) else {
             return;
         };
-        let result = self.build_input_done_result(&pending.thread, pending.surface, false, pending.abort_on_step_in);
+        let result = self.build_input_done_result(&pending.thread, pending.surface, false, pending.is_input);
         self.deactivate_offscreen_window_if_inactive(pending.surface);
         self.finish_agent_op(
             pending.reply,
@@ -196,7 +195,8 @@ impl State {
                 .is_some_and(|st| st.active_drag.is_some());
             if had_dnd {
                 self.cancel_agent_drag(&pending.target.thread);
-            } else if let Some(client_id) = self.surface(pending.target.surface).map(|s| s.client)
+            } else if !self.only_the_person_uses(pending.target.surface)
+                && let Some(client_id) = self.surface(pending.target.surface).map(|s| s.client)
                 && self.client(client_id).is_some()
             {
                 let local = self
@@ -478,10 +478,6 @@ impl State {
         let Some(mut pending) = self.agent_input.take_paced(pace_id) else {
             return;
         };
-        if pending.awaits_program() {
-            self.finish_agent_op(pending.target.reply, Err(PROGRAM_NOT_TOLD));
-            return;
-        }
         let (target, auth) = match self.revalidate_paced_target(&pending.target) {
             Ok(ok) => ok,
             Err((code, msg)) => {
@@ -501,7 +497,6 @@ impl State {
             )
         };
         match &mut pending.action {
-            PacedAction::AwaitProgram(_) => self.finish_agent_op(pending.target.reply, Err(PROGRAM_NOT_TOLD)),
             PacedAction::PointerGlide { points, index, .. } => {
                 if !still_paced {
                     // Finish immediately if the window was covered or hidden mid-glide.

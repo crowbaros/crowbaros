@@ -3,13 +3,13 @@ use std::{collections::VecDeque, time::Instant};
 use super::{BUTTONS, MAX_QUEUED_VIRTUAL_EVENTS, Ran, VIRTUAL_KEY_PACE, VirtualDeviceId};
 use crate::{
     State,
-    agent_input::{AgentWindowOp, BUSY, PROGRAM_WAIT},
+    agent_input::AgentWindowOp,
     event_loop::TimerKey,
     log,
     model::{
         agent_input::VirtualKey,
         agent_ops::AgentOpReplyTarget,
-        ids::{ClientId, SurfaceId, parse_window_id, window_id},
+        ids::{SurfaceId, parse_window_id, window_id},
         virtual_input::{PointerAt, Queue, VirtualEvent},
     },
 };
@@ -45,7 +45,11 @@ impl State {
     }
 
     fn keyboard_not_given(&mut self, thread: &str, event: &VirtualEvent) {
-        if self.is_keyboard_elsewhere(thread, event) {
+        let VirtualEvent::GiveKeyboard { window, .. } = event else {
+            return;
+        };
+        let has_it = self.agent_input.thread(thread).and_then(|st| st.keyboard_window);
+        if has_it != parse_window_id(window) {
             self.agent_keyboard_in_no_window(thread);
         }
     }
@@ -62,7 +66,6 @@ impl State {
             gliding: false,
             pointer_lost: false,
             timer: None,
-            asks_about: None,
         });
         // A motion that has not run yet is passed by the next.
         let event = match (queue.events.back(), event) {
@@ -100,15 +103,13 @@ impl State {
             queue.pointer_lost = false;
         }
         queue.events.push_back(event);
-        self.run_virtual_queue(id, None);
+        self.run_virtual_queue(id);
         true
     }
 
-    /// Runs a thread's queue until it is empty, an op is in flight, the pace
-    /// holds the next key, or the program of the next event's window has to be
-    /// asked about first. `not_told` is a window whose program nobody told in
-    /// time: its events run now, and are refused.
-    fn run_virtual_queue(&mut self, id: u64, not_told: Option<SurfaceId>) {
+    /// Runs a thread's queue until it is empty, an op is in flight, or the
+    /// pace holds the next key.
+    fn run_virtual_queue(&mut self, id: u64) {
         loop {
             let Some(queue) = self.virtual_input.queue_mut(id) else {
                 return;
@@ -116,15 +117,6 @@ impl State {
             if queue.waiting {
                 return;
             }
-            if let Some(window) = self.window_to_ask_about_first(id)
-                && not_told != Some(window)
-            {
-                self.wait_for_program(id, window);
-                return;
-            }
-            let Some(queue) = self.virtual_input.queue_mut(id) else {
-                return;
-            };
             let Some(event) = queue.events.pop_front() else {
                 // Keep empty queues while `pointer_lost` is set until an absolute move or socket close.
                 if !queue.pointer_lost {
@@ -158,61 +150,11 @@ impl State {
     }
 
     pub(crate) fn virtual_input_timer(&mut self, id: u64) {
-        let mut not_told = None;
         if let Some(queue) = self.virtual_input.queue_mut(id) {
             queue.timer = None;
             queue.waiting = false;
-            not_told = queue.asks_about.take();
         }
-        self.run_virtual_queue(id, not_told);
-    }
-
-    fn window_to_ask_about_first(&mut self, id: u64) -> Option<SurfaceId> {
-        let queue = self.virtual_input.queue(id)?;
-        let event = queue.events.front().filter(|event| !event.is_release())?;
-        let st = self.agent_input.thread(&queue.thread);
-        let window = match event {
-            VirtualEvent::GiveKeyboard { window, .. } => parse_window_id(window),
-            VirtualEvent::Key(_) => st?.keyboard_window,
-            VirtualEvent::Button { .. } | VirtualEvent::Scroll { .. } => st?.pointer_window,
-            VirtualEvent::Motion(at) => st
-                .and_then(|st| st.held_buttons.first().map(|&(window, _)| window))
-                .or_else(|| match *at {
-                    PointerAt::Desktop(x, y) => self.virtual_window_at((x, y)),
-                    PointerAt::WindowBy(..) | PointerAt::WindowAt(..) => st?.keyboard_window,
-                }),
-        }?;
-        let thread = queue.thread.clone();
-        let window = self.window_to_ask_about(&thread, window)?;
-        (!self.person_stepped_in_to(&thread, window)).then_some(window)
-    }
-
-    fn wait_for_program(&mut self, id: u64, window: SurfaceId) {
-        let timer = self
-            .event_loop
-            .set_timer(Instant::now() + PROGRAM_WAIT, TimerKey::VirtualInput(id));
-        if let Some(queue) = self.virtual_input.queue_mut(id) {
-            queue.waiting = true;
-            queue.timer = Some(timer);
-            queue.asks_about = Some(window);
-        }
-        self.ask_program_first(window);
-    }
-
-    pub(crate) fn virtual_input_program_told(&mut self, client: ClientId) {
-        for (id, thread, window) in self.virtual_input.queues_asking() {
-            if self.surface(window).is_none_or(|surface| surface.client != client) {
-                continue;
-            }
-            if let Some(queue) = self.virtual_input.queue_mut(id) {
-                queue.waiting = false;
-                queue.asks_about = None;
-                if let Some(timer) = queue.timer.take() {
-                    self.event_loop.cancel_timer(timer);
-                }
-            }
-            self.while_just_told(&thread, window, |state| state.run_virtual_queue(id, None));
-        }
+        self.run_virtual_queue(id);
     }
 
     /// Runs one event through the Agent's pointer. A refusal drops it.
@@ -226,7 +168,11 @@ impl State {
                 // Mark pointer position lost when a motion is dropped so subsequent presses/scrolls wait for an absolute move.
                 queue.pointer_lost = true;
             }
-            self.refuse_give_keyboard(&event, BUSY.0, BUSY.1);
+            self.refuse_give_keyboard(
+                &event,
+                "busy",
+                "another paced input op is already in flight for this thread",
+            );
             self.keyboard_not_given(thread, &event);
             return self.virtual_dropped("busy", "another paced op is in flight for this thread");
         }

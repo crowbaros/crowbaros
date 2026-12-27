@@ -80,17 +80,13 @@ const TEXT_PACE_MAX_TOTAL_MS: u64 = 10_000;
 /// Minimum per-character pacing interval when scaling down very long bursts.
 const TEXT_PACE_MIN_CHAR_MS: u64 = 5;
 
-pub(crate) const PROGRAM_WAIT: Duration = Duration::from_secs(3);
 const PERSON_ONLY: (&str, &str) = (
     "person_only",
     "only the person can use this app's windows, and no share changes that",
 );
-pub(crate) const BUSY: (&str, &str) = ("busy", "another paced input op is already in flight for this thread");
-const STEPPED_IN: (&str, &str) = ("stepped_in", "the person stepped in to this window");
-const STOPPED: (&str, &str) = ("stopped", "the person stopped the Agent's hands");
 const PROGRAM_NOT_TOLD: (&str, &str) = (
     "unavailable",
-    "which app this window belongs to could not be told, try again in a moment",
+    "which app this window belongs to is not known yet, try again in a moment",
 );
 
 /// Common target and wait parameters for a pointer op against one window.

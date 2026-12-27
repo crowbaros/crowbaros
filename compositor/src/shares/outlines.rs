@@ -96,6 +96,10 @@ impl State {
         if self.only_the_person_uses(surface) {
             return UseAuthorization::Denied;
         }
+        self.window_use_shared(thread, surface)
+    }
+
+    pub(crate) fn window_use_shared(&self, thread: &str, surface: SurfaceId) -> UseAuthorization {
         if self.thread_owns_window(thread, surface) {
             return UseAuthorization::Owned;
         }

@@ -1312,8 +1312,8 @@ one click is a yes. 1Password does, before its command line gets in.
 - **The program that runs decides.** Fulcrum cannot read which one it is, since it runs as
   another account, so it asks the unlock helper. The programs are those of
   `crowbar_ipc::identity_check`, and the list is written nowhere else.
-- **Not knowing never lets input through.** It waits for the helper's word, and is refused when
-  none comes in 3 seconds.
+- **Not knowing never lets input through.** Fulcrum asks as an app makes a window. Until the
+  helper's word comes, input to that window is refused at once and never held for later.
 - **It is no wall against a program made to get around it**
   ([what is not separated](#what-is-not-separated)).
 
@@ -1430,8 +1430,11 @@ they take for the person's:
 thread's input through Fulcrum, not from the person's programs. The kernel
 names the process that connected to Fulcrum, so a program that hands its open
 connection to another process is judged by the first, and a copy of the app in
-another folder is another program. The accessibility bus lets any program of
-the person's act on an app's controls, and those acts do not pass Fulcrum.
+another folder is another program. An app opened inside another compositor's
+window, as in a nested Fulcrum, reaches Fulcrum as that compositor, so a click
+in the outer window goes on to the app. The accessibility bus lets any program of
+the person's act on an app's controls, and those acts do not pass Fulcrum. An
+app may offer no controls there until whatever starts it asks for them.
 
 The group of the person's buses has a cost for the person. An app of theirs
 that the session bus starts, as it does for a launcher entry with

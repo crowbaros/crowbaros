@@ -10,7 +10,7 @@ use crate::{
     model::{
         agent_input::{SealedKeymap, VirtualKey},
         agent_ops::AgentOpReplyTarget,
-        ids::{SurfaceId, VirtualDeviceId},
+        ids::VirtualDeviceId,
     },
 };
 
@@ -105,7 +105,6 @@ pub(crate) struct Queue {
     /// are dropped till then.
     pub(crate) pointer_lost: bool,
     pub(crate) timer: Option<TimerId>,
-    pub(crate) asks_about: Option<SurfaceId>,
 }
 
 #[derive(Default)]
@@ -177,17 +176,6 @@ impl VirtualInput {
     /// The queue numbered `id`, made by `new` if there is none.
     pub(crate) fn queue_or_insert_with(&mut self, id: u64, new: impl FnOnce() -> Queue) -> &mut Queue {
         self.queues.entry(id).or_insert_with(new)
-    }
-
-    pub(crate) fn queue(&self, id: u64) -> Option<&Queue> {
-        self.queues.get(&id)
-    }
-
-    pub(crate) fn queues_asking(&self) -> Vec<(u64, String, SurfaceId)> {
-        self.queues
-            .iter()
-            .filter_map(|(id, queue)| Some((*id, queue.thread.clone(), queue.asks_about?)))
-            .collect()
     }
 
     pub(crate) fn queue_mut(&mut self, id: u64) -> Option<&mut Queue> {

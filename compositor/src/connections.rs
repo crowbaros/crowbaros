@@ -264,9 +264,6 @@ impl State {
         }
         log::debug!("client {id} connected as {:?}", client.identity);
         self.clients.insert(id, client);
-        if matches!(identity, Identity::App | Identity::Thread(_)) {
-            self.ask_program_of_new_client(id);
-        }
     }
 
     pub(crate) fn disconnect(&mut self, id: ClientId) {

@@ -11,7 +11,7 @@ use crate::{
     lock::LOCK_SHOWN_WITHIN,
     model::{
         identity_check::CheckWords,
-        ids::{ClientId, SurfaceId, parse_window_id, window_id},
+        ids::{SurfaceId, parse_window_id, window_id},
         layer::ScreenshotOutput,
         window_placement::{AppRule, Placement, WindowPlacementConfig},
         workspaces::WORKSPACES,
@@ -59,9 +59,11 @@ impl State {
         let result = match op.as_str() {
             "check" => check_words(request).and_then(|words| self.open_identity_check(id, words)),
             "program" => match (request.remove("person_only"), request.is_empty()) {
-                (Some(Value::Bool(person_only)), true) => self
-                    .program_told(id, person_only)
-                    .map(|told| self.act_on_told_program(told)),
+                (Some(Value::Bool(person_only)), true) => self.program_told(id, person_only).map(|the_persons| {
+                    if let Some(client) = the_persons {
+                        self.agent_input_client_is_the_persons(client);
+                    }
+                }),
                 _ => Err("program says person_only, true or false, and nothing else".into()),
             },
             _ if !request.is_empty() => Err(format!("{op} is a request's op, and nothing else")),
@@ -85,13 +87,6 @@ impl State {
             )),
         };
         result.err().map(|message| error_reply(&message))
-    }
-
-    fn act_on_told_program(&mut self, told: Option<ClientId>) {
-        if let Some(client) = told {
-            self.agent_input_program_told(client);
-            self.virtual_input_program_told(client);
-        }
     }
 
     pub(super) fn control_request(&mut self, id: u64, message: &str) -> String {

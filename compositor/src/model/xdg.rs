@@ -104,6 +104,7 @@ pub(crate) struct XdgSurface {
     /// The size sent in the last toplevel configure.
     pub(crate) sent_size: Option<(i32, i32)>,
     pub mapped: bool,
+    pub(crate) program_told: bool,
 }
 
 impl XdgSurface {

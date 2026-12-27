@@ -25,17 +25,20 @@ impl State {
             .paced_ids_where(|p| self.app_surface_process_key(p.target.surface) == Some(pkey));
         for id in paced_ids {
             if let Some(pending) = self.agent_input.take_paced(id) {
-                self.abort_paced_op(pending, Some(STEPPED_IN));
+                self.abort_paced_op(pending, Some(("stepped_in", "the person stepped in to this window")));
             }
         }
         let wait_ids = self
             .agent_input
-            .wait_ids_where(|p| p.abort_on_step_in && self.app_surface_process_key(p.surface) == Some(pkey));
+            .wait_ids_where(|p| p.is_input && self.app_surface_process_key(p.surface) == Some(pkey));
         for id in wait_ids {
             if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
-                self.finish_agent_op(pending.reply, Err(STEPPED_IN));
+                self.finish_agent_op(
+                    pending.reply,
+                    Err(("stepped_in", "the person stepped in to this window")),
+                );
             }
         }
         let owned = self
@@ -44,7 +47,6 @@ impl State {
         for win in owned {
             self.release_window_ownership(win);
         }
-        self.virtual_queues_look_again(|state, _, window| state.app_surface_process_key(window) == Some(pkey));
         self.reconcile_agent_hold_events();
         self.schedule_human_hold_timer();
     }
@@ -55,7 +57,7 @@ impl State {
         let was_stopped = self.agent_input.set_stopped(true);
         self.refuse_thread_asks("stopped");
         self.shares.recordings_mut().end_where(RecordingEnd::Stopped, |_| true);
-        self.cancel_pending_paced_ops(|_| true, STOPPED.0, STOPPED.1);
+        self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");
         let drag_threads = self.agent_input.threads_where(|_, st| st.active_drag.is_some());
         for thread in drag_threads {
             self.cancel_agent_drag(&thread);
@@ -72,10 +74,7 @@ impl State {
         for surface in self.agent_input.owned_windows() {
             self.release_window_ownership(surface);
         }
-        self.cancel_pending_input_waits(|_| true, STOPPED.0, STOPPED.1);
-        for thread in self.drop_virtual_events(STOPPED) {
-            self.agent_keyboard_in_no_window(&thread);
-        }
+        self.cancel_pending_input_waits(|_| true, "stopped", "the person stopped the Agent's hands");
         self.clear_all_offscreen_redraws();
         self.queue_redraw_all();
         if !was_stopped {
@@ -89,6 +88,20 @@ impl State {
     pub(crate) fn trigger_global_stop_from_key(&mut self) {
         self.stop_all_agent_input();
         self.control_event("stop_agent");
+    }
+
+    pub(crate) fn agent_input_client_is_the_persons(&mut self, client: ClientId) {
+        let windows: Vec<SurfaceId> = self
+            .windows
+            .iter()
+            .map(|window| window.surface)
+            .filter(|&window| self.surface(window).is_some_and(|surface| surface.client == client))
+            .collect();
+        for window in windows {
+            self.shares.end_use_of(window);
+        }
+        self.withdraw_agent_selection(client);
+        self.agent_input_reconcile_owners();
     }
 
     /// Clears the global stop latch on a shell-trusted request (e.g. when the
@@ -128,7 +141,6 @@ impl State {
             self.queue_redraw_all();
         }
         self.cancel_pending_input_waits(|p| p.surface == surface, "not_found", "window closed");
-        self.virtual_queues_look_again(|_, _, window| window == surface);
     }
 
     fn cancel_unauthorized_paced(&mut self, thread_filter: Option<&str>, message: &str) {
@@ -138,11 +150,10 @@ impl State {
             {
                 return false;
             }
-            !p.awaits_program()
-                && matches!(
-                    self.authorize_window_use(&p.target.thread, p.target.surface),
-                    UseAuthorization::Denied
-                )
+            matches!(
+                self.authorize_window_use(&p.target.thread, p.target.surface),
+                UseAuthorization::Denied
+            )
         });
         for id in unauthorized_paced {
             if let Some(pending) = self.agent_input.take_paced(id) {
@@ -159,10 +170,7 @@ impl State {
             {
                 return false;
             }
-            matches!(
-                self.authorize_window_use(&p.thread, p.surface),
-                UseAuthorization::Denied
-            )
+            self.authorize_op(&p.thread, p.surface, p.is_input) == UseAuthorization::Denied
         });
         for id in unauthorized_waits {
             if let Some(pending) = self.agent_input.take_wait(id) {
@@ -359,7 +367,6 @@ impl State {
         self.agent_input
             .clear_drag_presses_where(|thread, window| !is_owned(thread, window));
         self.cancel_pending_input_waits(|p| !is_owned(&p.thread, p.surface), "locked", "the desktop is locked");
-        self.virtual_queues_look_again(|_, thread, window| !is_owned(thread, window));
         for surface in affected_hidden {
             if self.is_minimized(surface) && !self.is_window_offscreen_active(surface) {
                 self.configure(surface);
