@@ -37,6 +37,14 @@ pub enum Message {
     Error(SharedString),
 }
 
+impl Message {
+    pub fn text(&self) -> &SharedString {
+        match self {
+            Self::Hint(text) | Self::Busy(text) | Self::Error(text) => text,
+        }
+    }
+}
+
 /// Everything needed to draw the lock screen of one display.
 #[derive(Clone)]
 pub struct Face {
@@ -255,7 +263,7 @@ impl Face {
                 .w(px((2. * self.scale).max(1.)))
                 .h(px(field * 0.4))
                 .flex_none()
-                .bg(rgb(self.palette.focus))
+                .bg(rgb(self.palette.accent))
         };
         let row = div()
             .flex_1()

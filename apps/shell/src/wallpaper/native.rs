@@ -34,6 +34,22 @@ pub(crate) fn selected<'a>(
     .then_some(art)
 }
 
+/// The original artwork of the lock screen's own picture, unless the desktop draws the same.
+pub(crate) fn selected_for_lock<'a>(
+    own: Option<&'a RenderedWallpaper>,
+    desktop: Option<&OriginalArtwork>,
+    catalog: Option<&ThemeCatalog>,
+) -> Option<&'a OriginalArtwork> {
+    let wallpaper = catalog?.active.lock_screen.wallpaper.as_ref()?;
+    let own = own?;
+    let art = own.original.as_ref()?;
+    (wallpaper.setup.adjustments.fit == Fit::Fill
+        && wallpaper.artwork(&own.info) == Some((art.theme_id.as_str(), art.file.as_str()))
+        && desktop != Some(art)
+        && procedural::supports(&art.family, &art.file))
+    .then_some(art)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Target {
     family: String,
@@ -140,6 +156,10 @@ impl Native {
             .extract_if(.., |(target, _)| !self.targets.contains(target))
             .filter_map(|(_, image)| image)
             .collect()
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.running.is_some()
     }
 
     pub(crate) fn start(&mut self) -> Option<Job> {

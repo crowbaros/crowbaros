@@ -37,7 +37,15 @@ fn open_switcher(
         lock_wallpaper: None,
     };
     cx.update(|cx| {
-        crate::apply_appearance(&model, theme_catalog::Update { saved, image: None }, cx);
+        crate::apply_appearance(
+            &model,
+            theme_catalog::Update {
+                saved,
+                image: None,
+                lock_image: None,
+            },
+            cx,
+        );
         toggle(model.clone(), cx);
     });
     cx.run_until_parked();

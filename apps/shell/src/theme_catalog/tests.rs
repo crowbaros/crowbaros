@@ -420,6 +420,79 @@ fn an_unavailable_picture_does_not_block_the_palette_or_trigger_an_idle_snapshot
     assert!(watcher.initial().is_none());
 }
 
+#[test]
+fn the_lock_screens_picture_is_read_once_and_shared_with_a_desktop_that_shows_the_same() {
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, _frames) = service.start();
+    let made = |mark: u8| {
+        let bytes = wallpaper::encode(1, 1, [mark; 16], &[mark, 60, 90, 255]).unwrap();
+        (wallpaper::decode(&bytes).unwrap().0, bytes)
+    };
+    let serve = |(info, bytes): &(wallpaper::Info, Vec<u8>)| {
+        let mut download = service.request(Request::WallpaperPixels {
+            revision: info.revision.clone(),
+        });
+        picture(&mut download, bytes);
+    };
+    let (desktop, own) = (made(1), made(2));
+    let mut selection = choice(1, nullkeel_light());
+    selection.wallpaper = Some(desktop.0.clone());
+    selection.lock_wallpaper = Some(own.0.clone());
+    event(&mut stream, 1, 1);
+    service.reply(&selection);
+    serve(&desktop);
+    serve(&own);
+    let first = take(&watcher);
+    let (shown, kept) = (first.image.unwrap(), first.lock_image.unwrap());
+    assert_eq!((&shown.info, &kept.info), (&desktop.0, &own.0));
+
+    selection.revision = 2;
+    selection.wallpaper = Some(own.0.clone());
+    event(&mut stream, 2, 2);
+    service.reply(&selection);
+    let second = take(&watcher);
+    for image in [second.image, second.lock_image] {
+        assert!(std::sync::Arc::ptr_eq(&image.unwrap().image, &kept.image));
+    }
+
+    selection.revision = 3;
+    selection.lock_wallpaper = None;
+    event(&mut stream, 3, 3);
+    service.reply(&selection);
+    assert!(take(&watcher).lock_image.is_none());
+    assert!(!service.ready(Duration::from_millis(100)));
+}
+
+#[test]
+fn a_damaged_lock_screen_picture_leaves_the_desktops_on_show_and_is_asked_for_once_more() {
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, _frames) = service.start();
+    let desktop = wallpaper::encode(1, 1, [1; 16], &[30, 60, 90, 255]).unwrap();
+    let own = wallpaper::encode(1, 1, [2; 16], &[90, 60, 30, 255]).unwrap();
+    let info = |bytes: &[u8]| wallpaper::decode(bytes).unwrap().0;
+    let ask = |bytes: &[u8]| {
+        service.request(Request::WallpaperPixels {
+            revision: info(bytes).revision,
+        })
+    };
+    let mut selection = choice(1, nullkeel_light());
+    selection.wallpaper = Some(info(&desktop));
+    selection.lock_wallpaper = Some(info(&own));
+    event(&mut stream, 1, 1);
+    service.reply(&selection);
+    picture(&mut ask(&desktop), &desktop);
+    write_json_line(&mut ask(&own), &json!({"ok":false, "error":"Damaged wallpaper"})).unwrap();
+    let update = take(&watcher);
+    assert_eq!(update.saved, selection);
+    assert!(update.image.is_some() && update.lock_image.is_none());
+    picture(&mut ask(&own), &own);
+    let update = take(&watcher);
+    assert!(update.image.is_some() && update.lock_image.is_some());
+    assert!(!service.ready(Duration::from_millis(1100)));
+}
+
 #[gpui::test]
 fn the_shell_draws_changed_appearances_and_leaves_the_wallpaper_asleep_while_idle(cx: &mut gpui::TestAppContext) {
     use crate::{chrome, follow_appearance, tests::test_model};

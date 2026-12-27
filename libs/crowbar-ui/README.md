@@ -68,6 +68,21 @@ the whole display and `piece` the middle of one, for a sample of another shape.
 small picture, whose edges would otherwise mix with whatever lies next to it
 in the texture atlas.
 
+## Lock screen
+
+[`lock_screen`](src/lock_screen/mod.rs) draws the
+[lock screen](../../DESIGN.md#lock-screen) at any size. `Geometry::new` places
+the clock, the date and the sign-in card for one of the four layouts on a
+display, with room for the widest time and date. `Face::new` then reads the
+wallpaper behind the clock and the date, after its fit, tint and dimming, and
+chooses their ink and the least shade that lets them be read. It reads every
+pixel there, so make it on a background thread and keep it until the
+wallpaper, the theme, the layout or the display changes. When you replace one,
+drop its `backing.image()` from the window to free the texture.
+
+The shell adds typing and unlocking to the parts with `Face::around`. For a
+preview, set `scale` and draw `Face::still`, which takes no input.
+
 ## Window tree checks
 
 In a GPUI test, call `assert_window_tree` on the app's window. It fails if

@@ -2520,13 +2520,29 @@ exercise the choices and verify which prompts reach the harness.
   compositor to unlock; a wrong one shows "Wrong password" after a pause.
   Without a helper, as in the nested experiment, its Unlock button or Enter
   asks the compositor to unlock.
-  The time, name and sign-in controls stay together as the display changes
-  size or scale. The date, logo and avatar appear when space allows.
-  Progress and errors have a place below the field. The password field
-  shows up to 22 dots and keeps its value out of the accessibility tree.
-  Backspace removes the last character and Escape clears the field.
+  The password field shows up to 22 dots and keeps its value out of the
+  accessibility tree. Backspace removes the last character and Escape
+  clears the field. While Caps Lock is on, the field has a sign for it and
+  the line below says so. Progress and errors use that same line, and
+  nothing moves.
+- The lock screen has [four layouts](../../DESIGN.md#lock-screen) and draws
+  the desktop's wallpaper with its Fit, Dim and Tint, or
+  [its own](../../docs/appearance/architecture.md#the-lock-screens-wallpaper).
+  It follows the applied theme and style, and keeps Manrope and its own
+  sizes. The [shared face](../../libs/crowbar-ui/README.md#lock-screen)
+  chooses the ink of the clock and the date from the pixels behind them. The
+  shell [makes it ready](src/lock/look.rs) for each display on a background
+  thread when the appearance, a display or the time format changes, so the
+  lock screen opens finished. Theme previews never reach it. Until the
+  launcher sends the first appearance it shows the plain canvas color. If
+  its own picture cannot be read, it shows the desktop's.
 
-  ![The sign-in field and arrow beside the Nightwatch wing at 300% scale](docs/assets/sign-in-compact.webp)
+  ![The Centered layout over Signal Feather in Nullkeel Dark](docs/assets/lock-centered.webp)
+
+  [Split over a bright picture](docs/assets/lock-split.webp) ·
+  [Left in Nullkeel Light](docs/assets/lock-left.webp) ·
+  [Minimal with Caps Lock on](docs/assets/lock-minimal.webp) ·
+  [An error on a small display](docs/assets/lock-compact.webp)
 - The shell asks Base's launcher service to start an app, and the launcher
   starts it as the person's account. The shell follows the person's
   [saved appearance](#following-the-saved-appearance) through that service.

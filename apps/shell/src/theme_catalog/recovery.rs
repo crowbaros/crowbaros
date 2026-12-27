@@ -280,6 +280,7 @@ pub(crate) fn reset(current: &Preferences, catalog: Option<&ThemeCatalog>) -> Up
             lock_wallpaper: None,
         },
         image: None,
+        lock_image: None,
     }
 }
 

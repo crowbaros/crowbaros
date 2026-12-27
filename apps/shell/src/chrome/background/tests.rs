@@ -265,6 +265,7 @@ fn ember(file: &str, revision: &str) -> crate::theme_catalog::Update {
             lock_wallpaper: None,
         },
         image: picture.into_render_image(),
+        lock_image: None,
     }
 }
 
@@ -691,39 +692,26 @@ fn native_artwork_releases_the_previous_frame_before_resuming_at_output_size(cx:
 }
 
 #[gpui::test]
-fn nightwatch_fades_the_exposed_ground_only_to_the_left_of_its_artwork(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Wallpaper, theme_catalog};
+fn nightwatch_covers_an_ultrawide_display_like_any_other_picture(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Wallpaper};
     let model = connected_model(cx);
-    let id = DisplayId::new(1);
-    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(320.), px(90.)));
-    cx.simulate_display_geometry_change(id, bounds, Some(pixels(320, 90)));
-    let mut night = theme_catalog::fallback(false, None);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(2400.), px(1000.)));
+    cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(pixels(2400, 1000)));
+    let mut night = crate::theme_catalog::fallback(true, None);
     night.saved.revision = 1;
     night.saved.catalog.active.builtin_wallpaper = Wallpaper::Nightwatch;
     cx.update(|cx| {
         apply_appearance(&model, night, cx);
         open_backgrounds(&model, cx);
     });
-    let layer = backgrounds(cx)[&id];
-    cx.simulate_window_resize(layer.into(), bounds.size);
-    cx.run_until_parked();
-    assert_eq!(draw(layer, cx), 0);
-    let ready = cx.update(|cx| super::builtin(Wallpaper::Nightwatch, cx)).unwrap();
-    assert!(displayed(layer, &ready, cx));
-    cx.executor().advance_clock(Duration::from_secs(1));
-    cx.update(|cx| apply_appearance(&model, picture(2, Appearance::Light), cx));
-    cx.executor().advance_clock(Duration::from_millis(120));
-    assert_eq!(draw(layer, cx), 1);
-    layer
-        .update(cx, |_, w, _| {
-            let ground = gpui::Hsla::from(gpui::rgb(lock::LOCK_GROUND)).opacity(0.5);
-            let quads = w.painted_quads();
-            let edge = quads.iter().find(|q| q.background.as_solid() == Some(ground)).unwrap();
-            assert_eq!(edge.bounds.origin.x.0, 0.);
-            assert_eq!(edge.bounds.size.height.0, 90.);
-            assert_eq!(edge.bounds.size.width.0, 160.);
-        })
-        .unwrap();
+    let layer = *backgrounds(cx).values().next().unwrap();
+    let mut window = gpui::VisualTestContext::from_window(layer.into(), cx);
+    window.simulate_resize(size(px(1200.), px(500.)));
+    window.run_until_parked();
+    let placed = window.debug_bounds("Placed picture").unwrap();
+    assert_eq!(placed.left(), px(0.));
+    assert!((placed.size.width - px(1200.)).abs() < px(1.), "{placed:?}");
+    assert!((placed.center().y - px(250.)).abs() < px(1.), "{placed:?}");
 }
 
 #[gpui::test]
@@ -834,10 +822,13 @@ fn decoding_an_earlier_builtin_after_replacement_never_paints_it_over_the_new_pi
     let mut first = theme_catalog::fallback(false, None);
     first.saved.revision = 1;
     let resource = asset(first.saved.catalog.active.builtin_wallpaper.asset_name()).into();
+    let display = DisplayId::new(1);
+    cx.simulate_display_removed(display);
     cx.update(|cx| apply_appearance(&model, first, cx));
     cx.executor().advance_clock(Duration::from_secs(1));
+    cx.simulate_display_added(display, None);
     cx.update(|cx| open_backgrounds(&model, cx));
-    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    let layer = backgrounds(cx)[&display];
     cx.simulate_window_resize(layer.into(), size(px(80.), px(60.)));
     draw(layer, cx);
     assert!(

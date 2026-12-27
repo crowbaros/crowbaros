@@ -124,7 +124,7 @@ pub fn placed_picture(
 }
 
 /// The wallpaper of a sample desktop.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SampleWallpaper {
     /// The picture as it is drawn, with its real size in pixels. None until it is ready.
     pub image: Option<(Arc<RenderImage>, (u32, u32))>,

@@ -649,11 +649,11 @@ The lock screen shows the time, the date and the sign-in controls over a wallpap
 
 **Wallpaper.** The lock screen follows the desktop: the same picture or plain color with the same Fit, Dim and Tint. The person can give it one of its own from the same gallery, with its own Fit, Dim and Tint. That one stays when the theme or the desktop's wallpaper changes, and a plain color keeps the colors it was chosen in. Every picture is placed the same way as on the desktop, Nightwatch included. If a picture cannot be read, show the desktop's wallpaper, then the canvas color, and never hold back the sign-in controls.
 
-**Color and contrast.** Use the applied theme's palette and style. Put the sign-in controls on a themed surface, with the accent for the caret and the enabled submit button. Behind the clock and the date, add only as much soft backing as the picture needs: 3:1 for the clock and 4.5:1 for the date, or 7:1 for both in a high contrast theme. A calm picture that passes gets none.
+**Color and contrast.** Use the applied theme's palette and style. Put the sign-in controls on a themed surface, with the accent for the caret and the enabled submit button. The field's border is the focus color, and danger after an error. Behind the clock and the date, add only as much soft backing as the picture needs: 3:1 for the clock and 4.5:1 for the date, or 7:1 for both in a high contrast theme. A calm picture that passes gets none. Their ink is the theme's text color, or its canvas color where that needs clearly less backing.
 
 **Type.** Keep Manrope and the lock screen's own sizes, whatever the person's fonts and text size.
 
-**Controls.** Give the name, the masked field and its submit button one place each. An account without a password gets **Unlock** in place of the field. Below them, keep room for one status line, so an error or the quiet **Caps Lock is on** moves nothing. On a small display, keep the time on one line and let the date and then the avatar drop away before the controls crowd.
+**Controls.** Give the name, the masked field and its submit button one place each. An account without a password gets **Unlock** in place of the field. Below them, keep room for a message of two lines, so an error or the quiet **Caps Lock is on** moves nothing. Caps Lock also has its sign in the field, which stays beside an error. On a small display, keep the time on one line, make the card smaller, and let the date and the avatar drop away before the controls crowd.
 
 **Displays.** Draw the wallpaper on every display. The clock and the controls are on the primary one and move to another when the person clicks it.
 
