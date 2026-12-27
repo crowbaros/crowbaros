@@ -1057,6 +1057,42 @@ impl Service {
         self.discovery.is_loading_history(thread_id)
     }
 
+    /// Whether a thread is busy: a turn works on it, or the harness has yet
+    /// to answer a change Lever asked of its session. A subagent that works
+    /// on does not make it busy: the person may send a message, or change
+    /// the Model, mode, or effort, as the harness takes each in the session
+    /// its subagents came from. A turn the harness began itself is taken over
+    /// by the next message.
+    fn thread_busy(&self, thread_id: &str) -> bool {
+        self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
+    }
+
+    /// Whether the harness has yet to answer a change Lever asked of a
+    /// thread's session, or the thread is being deleted or waiting on
+    /// outliving subagents/requests/steers before detaching a pre-move session.
+    fn session_change_pending(&self, thread_id: &str) -> bool {
+        self.recorded().task_pending(thread_id) || self.session_changes(thread_id)
+    }
+
+    fn giver_changes(&self, thread_id: &str) -> bool {
+        self.recorded().stop_pending(Some(thread_id)) || self.session_changes(thread_id)
+    }
+
+    fn session_changes(&self, thread_id: &str) -> bool {
+        self.turns.deleting(thread_id)
+            || self.catalog.has_pending_set_model(thread_id)
+            || self.catalog.has_mode_in_flight(thread_id)
+            || self.discovery.is_loading_history(thread_id)
+            || (!self.turns.has_working_turn(thread_id)
+                && self.turns.session_reset_pending(thread_id)
+                && self.turns.has_live_session_work(thread_id))
+    }
+
+    fn rearm_queued_for_thread(&mut self, thread_id: &str) {
+        self.turns.clear_drain_stuck(thread_id);
+        self.turns.want_drain(thread_id.to_string());
+    }
+
     fn has_harness_image_work_for_thread(&self, thread_id: &str) -> bool {
         self.titles.has_image_work_for_thread(thread_id)
             || self.mcp.checking_images().any(|(_, tid, _)| tid == thread_id)

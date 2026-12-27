@@ -2001,16 +2001,6 @@ impl Service {
         }
     }
 
-    /// Whether a thread is busy: a turn works on it, or the harness has yet
-    /// to answer a change Lever asked of its session. A subagent that works
-    /// on does not make it busy: the person may send a message, or change
-    /// the Model, mode, or effort, as the harness takes each in the session
-    /// its subagents came from. A turn the harness began itself is taken over
-    /// by the next message.
-    pub(super) fn thread_busy(&self, thread_id: &str) -> bool {
-        self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
-    }
-
     pub(super) fn links_to_keep(&self) -> Vec<crate::store::SideLink> {
         let live = |child: &str| {
             self.thread_harness(child).is_some()
@@ -2050,27 +2040,6 @@ impl Service {
             .into_iter()
             .chain(live.map(str::to_owned))
             .collect()
-    }
-
-    /// Whether the harness has yet to answer a change Lever asked of a
-    /// thread's session, or the thread is being deleted or waiting on
-    /// outliving subagents/requests/steers before detaching a pre-move session.
-    pub(super) fn session_change_pending(&self, thread_id: &str) -> bool {
-        self.recorded().task_pending(thread_id) || self.session_changes(thread_id)
-    }
-
-    pub(super) fn giver_changes(&self, thread_id: &str) -> bool {
-        self.recorded().stop_pending(Some(thread_id)) || self.session_changes(thread_id)
-    }
-
-    fn session_changes(&self, thread_id: &str) -> bool {
-        self.turns.deleting(thread_id)
-            || self.catalog.has_pending_set_model(thread_id)
-            || self.catalog.has_mode_in_flight(thread_id)
-            || self.discovery.is_loading_history(thread_id)
-            || (!self.turns.has_working_turn(thread_id)
-                && self.turns.session_reset_pending(thread_id)
-                && self.turns.has_live_session_work(thread_id))
     }
 
     /// Ends a turn the harness began as done: it went quiet, or the person's
@@ -2343,6 +2312,10 @@ impl Service {
     pub(super) fn hold_assignment_continuation(&mut self, thread_id: &str, assigned: u64) -> Option<u64> {
         self.turns.hold_assignment_stop(thread_id);
         self.turns.harness_turn(thread_id).filter(|&turn| turn > assigned)
+    }
+
+    pub(super) fn stop_steers_for_turn(&mut self, thread_id: &str, turn: u64) {
+        self.turns.stop_pending_steers(thread_id, Some(turn));
     }
 
     /// The last part of a Stop of a thread, or of one of its turns, once
@@ -3876,11 +3849,6 @@ impl Service {
             self.turns.take_session_reset(thread_id);
             self.detach_session_for_move(thread_id, retired_turn);
         }
-    }
-
-    pub(super) fn rearm_queued_for_thread(&mut self, thread_id: &str) {
-        self.turns.clear_drain_stuck(thread_id);
-        self.turns.want_drain(thread_id.to_string());
     }
 
     pub(super) fn turn_for_update(&self, thread_id: &str) -> Option<u64> {
