@@ -158,6 +158,22 @@ fn the_whole_group_is_kept_if_one_member_changed_or_was_replaced() {
 }
 
 #[test]
+fn an_erased_group_member_stays_removed_if_another_changed_before_restart() {
+    let fixture = Fixture::new();
+    let first = made(&fixture);
+    let second = made(&fixture);
+    let entries = approved(&[&first, &second]);
+    assert!(matches!(remove(&entries[..1]).as_slice(), [Outcome::Removed]));
+    put(at(&second), "page", "late work");
+    assert!(matches!(
+        remove(&entries).as_slice(),
+        [Outcome::Removed, Outcome::Kept(_)]
+    ));
+    assert!(!at(&first).exists());
+    assert_eq!(fs::read(at(&second).join("page")).unwrap(), b"late work");
+}
+
+#[test]
 fn a_missing_folder_clears_only_while_gone_and_interrupted_steps_resume_by_exact_identity() {
     for phase in ["missing", "review"] {
         let fixture = Fixture::new();
@@ -236,6 +252,23 @@ fn detached_packed_and_abandoned_commits_are_unique_until_reachable_in_the_proje
 }
 
 #[test]
+fn a_pending_project_reference_cannot_make_a_copys_only_commit_safe_to_discard() {
+    let fixture = Fixture::repository();
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let root = at(&copy);
+    put(root, "page", "unique");
+    let id = save(root, "only here");
+    git(&fixture.source, &["fetch", "-q", root.to_str().unwrap(), "HEAD"]);
+    assert_eq!(work(&copy).1, [id.clone()]);
+    put(&fixture.source, ".git/refs/heads/topic.lock", &format!("{id}\n"));
+    let check = inspect(plan(&[&copy]).review);
+    assert!(check.review.copies[0].blocked.is_some(), "{check:?}");
+    fs::remove_file(fixture.source.join(".git/refs/heads/topic.lock")).unwrap();
+    assert_eq!(work(&copy).1, [id]);
+}
+
+#[test]
 fn a_snapshot_of_uncommitted_work_is_only_unique_if_the_project_loses_it() {
     let fixture = Fixture::repository();
     fixture.commit("start");
@@ -290,6 +323,27 @@ fn a_copy_made_before_start_revisions_were_recorded_keeps_its_unidentified_snaps
     assert_eq!(checked(&copy).work, CopyWork::Clean);
     fs::remove_file(fixture.source.join("notes")).unwrap();
     assert_eq!(work(&old).0, ["notes"]);
+}
+
+#[test]
+fn a_linked_worktree_created_in_a_plain_copy_keeps_its_repository() {
+    let fixture = Fixture::new();
+    let copy = made(&fixture);
+    let root = at(&copy);
+    git(root, &["init", "-q"]);
+    save(root, "start");
+    let approved = approved(&[&copy]);
+    let linked = fixture.root.join("another");
+    git(root, &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]);
+    let check = inspect(plan(&[&copy]).review);
+    assert!(
+        check.review.copies[0]
+            .blocked
+            .as_ref()
+            .is_some_and(|reason| reason.contains("worktree"))
+    );
+    assert!(matches!(remove(&approved).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(git(&linked, &["show", "HEAD:page"]), "original");
 }
 
 #[test]

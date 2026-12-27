@@ -911,6 +911,36 @@ mod removal {
     }
 
     #[test]
+    fn a_restart_releases_a_finished_copy_after_interrupted_activity_or_uncertain_delivery() {
+        for pending in [
+            "INSERT INTO acts(id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
+             VALUES ('act','b',1,'tool','command','Build','working',1)",
+            "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
+             VALUES ('message','b',1,'Check','confirming',10)",
+        ] {
+            let mut copies = Copies::new("copies-after-restart");
+            let task = attached(&copies, "c-shared", "a");
+            copies.tree.end("a", &TurnState::Done);
+            let target = ReviewCopies::Group { group: task.group };
+            let store = &copies.tree.store;
+            let original = store.removal_plan(target.clone(), None).unwrap();
+            let cwd = &original.review.copies[0].copy.working.path;
+            begin_thread(store, "b", "Other");
+            store
+                .conn
+                .execute("UPDATE threads SET cwd=?1 WHERE id='b'", [cwd])
+                .unwrap();
+            store.conn.execute(pending, []).unwrap();
+            let active = store.removal_plan(target.clone(), None).unwrap();
+            assert!(active.review.copies[0].blocked.is_some());
+            copies.tree.reopen();
+            let idle = copies.tree.store.removal_plan(target, None).unwrap();
+            assert_eq!(idle.review.copies[0].blocked, None, "{pending}");
+            copies.tree.close();
+        }
+    }
+
+    #[test]
     fn shared_subfolders_commands_waiting_tasks_and_new_turns_invalidate_a_review() {
         let copies = Copies::new("copies-reservations");
         let task = attached(&copies, "c-shared", "a");
