@@ -58,6 +58,13 @@ pub(super) fn main_only(value: &Value) -> bool {
     unowned(value) && value.get("subagent_type").is_none()
 }
 
+pub(super) fn main_event(value: &Value) -> bool {
+    main_only(value)
+        && value["parent_tool_use_id"].is_null()
+        && value.get("origin").is_none()
+        && value.get("wakeup_source").is_none()
+}
+
 fn unowned(value: &Value) -> bool {
     [
         "agent_id",
@@ -132,9 +139,9 @@ impl ParentCalls {
                 && matches!(self.prompt, Prompt::Active(_) | Prompt::Reporting(_))
                 && self.session.as_deref() == value["session_id"].as_str()
                 && value.get("parent_tool_use_id") == Some(&Value::Null)
-                && reports::main_event(value)
-                && main_only(message)
-                && main_only(block)
+                && main_event(value)
+                && main_event(message)
+                && main_event(block)
                 && message["role"] == "assistant"
                 && block["input"].is_object()
             {
@@ -188,10 +195,10 @@ impl ParentCalls {
     pub(super) fn callback(&mut self, req: &Value) -> (Value, Option<String>) {
         let input = &req["input"];
         let main = self.ready()
-            && reports::main_event(req)
+            && main_event(req)
             && req.get("parent_tool_use_id").is_none()
             && self.session.as_deref() == input["session_id"].as_str()
-            && reports::main_event(input)
+            && main_event(input)
             && input.get("parent_tool_use_id").is_none();
         if req["callback_id"] == PROMPT {
             if main
@@ -258,7 +265,7 @@ impl ParentCalls {
         }
         if let (Some(id), Some(tool)) = (id, tool)
             && req.get("toolUseID").is_none()
-            && main_only(req)
+            && main_event(req)
             && req.get("parent_tool_use_id").is_none()
             && matches!(self.calls.get(id), Some(Call::Verified(name, input)) if name == tool && *input == req["input"])
         {

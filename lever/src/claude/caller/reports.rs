@@ -1,4 +1,4 @@
-use super::{ParentCalls, Prompt, main_only};
+use super::{ParentCalls, Prompt, main_event, main_only};
 use crate::claude::format::from_claude_mode;
 use crate::harness::BackgroundRequest;
 use serde_json::Value;
@@ -9,11 +9,29 @@ enum Work {
     Agent,
 }
 
+impl Work {
+    fn task_type(&self) -> &'static str {
+        match self {
+            Self::Command => "local_bash",
+            Self::Agent => "local_agent",
+        }
+    }
+}
+
 struct Task {
     work: Work,
     call: String,
     run: String,
     background: bool,
+}
+
+impl Task {
+    fn matches_run(&self, value: &Value) -> bool {
+        main_event(value)
+            && value["run_id"] == self.run
+            && value.get("task_type").is_none_or(|kind| kind == self.work.task_type())
+            && value.get("tool_use_id").is_none_or(|call| call == &self.call)
+    }
 }
 
 struct Notification {
@@ -39,13 +57,6 @@ pub(super) struct Reports {
     reporting: Option<String>,
 }
 
-pub(super) fn main_event(value: &Value) -> bool {
-    main_only(value)
-        && value["parent_tool_use_id"].is_null()
-        && value.get("origin").is_none()
-        && value.get("wakeup_source").is_none()
-}
-
 fn identifier(field: &Value) -> Option<&str> {
     field
         .as_str()
@@ -53,6 +64,11 @@ fn identifier(field: &Value) -> Option<&str> {
 }
 
 impl Reports {
+    fn one_command(&self, ids: &Value) -> bool {
+        ids.as_array()
+            .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == &self.command))
+    }
+
     pub(super) fn mode_matches(&self, mode: &Value) -> bool {
         mode.as_str().and_then(from_claude_mode) == Some(self.request.mode.as_str())
     }
@@ -74,32 +90,28 @@ impl Reports {
     }
 
     fn started(&mut self, value: &Value) {
-        let Some(call) = identifier(&value["tool_use_id"]) else {
-            return;
-        };
-        let Some(work) = self.launches.remove(call) else { return };
-        let (Some(task), Some(run), Some(background)) = (
-            identifier(&value["task_id"]),
-            identifier(&value["run_id"]),
-            value["is_backgrounded"].as_bool(),
-        ) else {
+        let Some(task) = identifier(&value["task_id"]) else {
             return;
         };
         if self.tasks.remove(task).is_some() {
             return;
         }
+        let Some(call) = identifier(&value["tool_use_id"]) else {
+            return;
+        };
+        let Some(work) = self.launches.remove(call) else { return };
+        let (Some(run), Some(background)) = (identifier(&value["run_id"]), value["is_backgrounded"].as_bool()) else {
+            return;
+        };
         if self.phase != Phase::Working
             || !super::unowned(value)
             || !value["parent_tool_use_id"].is_null()
             || value.get("origin").is_some()
             || value.get("wakeup_source").is_some()
+            || value["task_type"] != work.task_type()
             || match work {
-                Work::Command => {
-                    value["task_type"] != "local_bash"
-                        || value.get("subagent_type").is_some()
-                        || value.get("spawn_depth").is_some()
-                }
-                Work::Agent => value["task_type"] != "local_agent" || value["spawn_depth"] != 1,
+                Work::Command => value.get("subagent_type").is_some() || value.get("spawn_depth").is_some(),
+                Work::Agent => value["spawn_depth"] != 1,
             }
         {
             return;
@@ -147,9 +159,8 @@ impl Reports {
             return;
         };
         if self.phase != Phase::Waiting
-            || !main_event(value)
-            || value["run_id"] != task.run
-            || value["tool_use_id"] != task.call
+            || !task.matches_run(value)
+            || value.get("tool_use_id").is_none()
             || !matches!(status, "completed" | "failed")
             || file.is_empty()
             || file.contains(['\n', '\r', '<', '>'])
@@ -192,6 +203,35 @@ impl Reports {
         }
         self.reporting.get_or_insert(notification.run);
         true
+    }
+
+    fn can_wait_for_more(&mut self, value: &Value, prompt: &Prompt) -> bool {
+        if self.tasks.is_empty() && self.notifications.is_empty()
+            || value["is_error"] != false
+            || value["subtype"] != "success"
+        {
+            return false;
+        }
+        match self.phase {
+            Phase::Finishing
+                if matches!(prompt, Prompt::Active(_))
+                    && main_event(value)
+                    && value["user_message_uuid"] == self.command
+                    && value.get("user_message_uuids").is_none_or(|ids| self.one_command(ids)) =>
+            {
+                self.phase = Phase::Waiting;
+                true
+            }
+            Phase::Waiting if matches!(prompt, Prompt::Reporting(_)) => {
+                main_only(value)
+                    && value["parent_tool_use_id"].is_null()
+                    && value.get("wakeup_source").is_none()
+                    && value["origin"]["kind"] == "task-notification"
+                    && value["origin"]["producer"] == "session-task"
+                    && self.reporting.take().is_some_and(|run| value["origin"]["runId"] == run)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -236,9 +276,8 @@ impl ParentCalls {
                 Prompt::Active(_)
                     if prompted
                         && reports.phase == Phase::Sent
-                        && value["user_message_uuids"]
-                            .as_array()
-                            .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == &reports.command)) =>
+                        && reports.one_command(&value["user_message_uuids"])
+                        && value.get("user_message_uuid").is_none_or(|id| id == &reports.command) =>
                 {
                     reports.phase = Phase::Working;
                     return;
@@ -292,8 +331,7 @@ impl ParentCalls {
         } else if let Some(background) = patch.get("is_backgrounded") {
             task.background = background == true
                 && self.session.as_deref() == value["session_id"].as_str()
-                && main_event(value)
-                && value["run_id"] == task.run
+                && task.matches_run(value)
                 && reports.phase == Phase::Working;
         }
     }
@@ -314,36 +352,11 @@ impl ParentCalls {
     }
 
     pub(in crate::claude) fn result(&mut self, value: &Value) {
-        if let Some(reports) = &mut self.reports {
-            let same = self.session.as_deref() == value["session_id"].as_str()
-                && value["is_error"] == false
-                && value["subtype"] == "success";
-            if reports.tasks.is_empty() && reports.notifications.is_empty() {
-                self.reports = None;
-            } else if same
-                && reports.phase == Phase::Finishing
-                && main_event(value)
-                && value["user_message_uuid"] == reports.command
-                && value.get("user_message_uuids").is_none_or(|ids| {
-                    ids.as_array()
-                        .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == &reports.command))
-                })
-            {
-                reports.phase = Phase::Waiting;
-            } else if !same
-                || reports.phase != Phase::Waiting
-                || !matches!(self.prompt, Prompt::Reporting(_))
-                || !main_only(value)
-                || !value["parent_tool_use_id"].is_null()
-                || value["origin"]["kind"] != "task-notification"
-                || value["origin"]["producer"] != "session-task"
-                || !reports
-                    .reporting
-                    .take()
-                    .is_some_and(|run| value["origin"]["runId"] == run)
-            {
-                self.reports = None;
-            }
+        if let Some(reports) = &mut self.reports
+            && (self.session.as_deref() != value["session_id"].as_str()
+                || !reports.can_wait_for_more(value, &self.prompt))
+        {
+            self.reports = None;
         }
         self.end_prompt();
         self.request_calls.clear();

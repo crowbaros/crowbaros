@@ -38,7 +38,7 @@ fn claim(h: &mut ClaudeHarness, id: &str) -> bool {
     h.claim_task_call(id, "delegate_targets", &json!({}), true) && h.task_call_current("s", id)
 }
 
-fn person() -> (ClaudeHarness, String) {
+fn sending() -> (ClaudeHarness, String) {
     let mut h = idle_claude();
     h.session_initialized = true;
     h.caller.restore(Some(Vec::new()));
@@ -49,6 +49,11 @@ fn person() -> (ClaudeHarness, String) {
         mode: "ask-first".into(),
         cwd: "/project".into(),
     });
+    (h, command)
+}
+
+fn person() -> (ClaudeHarness, String) {
+    let (mut h, command) = sending();
     heard(&mut h, lifecycle(&command, "started"));
     heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "first"));
     let mut begin = init();
@@ -124,7 +129,7 @@ proptest! {
         call in "toolu_[a-zA-Z0-9]{3,25}",
         prompt in "prompt-[a-z0-9]{1,25}",
         change in prop_oneof![3 => Just("none"), 8 => prop::sample::select(vec![
-            "launch","task","run","call","header","file","prompt","status","mode","session","id","input"
+            "launch","task","run","call","type","header","file","prompt","status","mode","session","id","input"
         ])],
     ) {
         let (mut h, command) = person();
@@ -138,6 +143,7 @@ proptest! {
             "task" => notification["task_id"] = json!(format!("{task}2")),
             "run" => notification["run_id"] = json!(format!("{run}2")),
             "call" => notification["tool_use_id"] = json!(format!("{call}2")),
+            "type" => notification["task_type"] = json!("local_workflow"),
             "header" => submit["request"]["input"]["prompt"] = report(&task,&run,"unrelated",&prompt)[1]["request"]["input"]["prompt"].clone(),
             "file" => notification["output_file"] = json!("/tmp/other.output"),
             "prompt" => callback["request"]["input"]["prompt_id"] = json!("first"),
@@ -153,6 +159,48 @@ proptest! {
         }
         prop_assert_eq!(claim(&mut h,"read"),change=="none");
         prop_assert!(!claim(&mut h,"read"));
+    }
+}
+
+#[test]
+fn only_a_successful_single_person_prompt_can_leave_work_for_a_report() {
+    for change in [
+        "no-request",
+        "job",
+        "replay",
+        "wrong-mode",
+        "missing-id",
+        "second-id",
+        "error",
+        "other-result",
+        "stale-stop",
+    ] {
+        let (mut h, command) = sending();
+        let mut started = lifecycle(&command, "started");
+        let mut prompt = hook("lever-prompt", "UserPromptSubmit", "first");
+        let mut begin = init();
+        begin["user_message_uuids"] = json!([command]);
+        let [mut stop, mut result] = finish(&command, json!([{"id":"draft","type":"shell","status":"running"}]));
+        match change {
+            "no-request" => h.revoke_background_request(None),
+            "job" => started["wakeup_source"] = json!("schedule_wakeup"),
+            "replay" => prompt["request"]["input"]["isReplay"] = json!(true),
+            "wrong-mode" => prompt["request"]["input"]["permission_mode"] = json!("bypassPermissions"),
+            "missing-id" => begin = init(),
+            "second-id" => begin["user_message_uuids"] = json!([command, "next"]),
+            "error" => result["is_error"] = json!(true),
+            "other-result" => result["user_message_uuid"] = json!("other"),
+            "stale-stop" => stop["request"]["input"]["prompt_id"] = json!("earlier"),
+            _ => unreachable!(),
+        }
+        for event in [started, prompt, begin]
+            .into_iter()
+            .chain(launch(false, "draft", "run", "bash"))
+            .chain([stop, result])
+        {
+            heard(&mut h, event);
+        }
+        assert!(!try_report(&mut h), "{change}");
     }
 }
 
@@ -243,6 +291,7 @@ fn a_notification_cannot_give_a_scheduled_job_or_a_newer_request_the_old_turn() 
         "new",
         "queued",
         "other-mode",
+        "unknown-mode",
         "reopen",
     ] {
         let mut h = waiting();
@@ -265,10 +314,15 @@ fn a_notification_cannot_give_a_scheduled_job_or_a_newer_request_the_old_turn() 
                 heard(&mut h, finish(&command, json!([]))[1].clone());
             }
             "queued" => h.revoke_background_request(None),
-            "other-mode" => {
+            "other-mode" | "unknown-mode" => {
+                let mode = if cause == "other-mode" {
+                    "bypassPermissions"
+                } else {
+                    "unknown"
+                };
                 heard(
                     &mut h,
-                    json!({"type":"system","subtype":"status","session_id":"s","permissionMode":"bypassPermissions"}),
+                    json!({"type":"system","subtype":"status","session_id":"s","permissionMode":mode}),
                 );
             }
             _ => h.caller.initialize("s", true, Some("2.1.358")),
@@ -331,6 +385,42 @@ fn reports_are_separate_one_use_prompts_even_when_a_second_task_finishes_during_
         heard(&mut h, event);
     }
     assert!(!claim(&mut h, "replayed"));
+}
+
+#[test]
+fn neither_a_replayed_report_prompt_nor_a_conflicting_result_can_release_the_next_report() {
+    for change in ["prompt", "run", "producer", "job", "replay"] {
+        let (mut h, command) = person();
+        let tasks =
+            json!([{"id":"draft","type":"shell","status":"running"},{"id":"two","type":"subagent","status":"running"}]);
+        for event in launch(false, "draft", "run", "bash")
+            .into_iter()
+            .chain(launch(true, "two", "run2", "agent"))
+            .chain(finish(&command, tasks))
+        {
+            heard(&mut h, event);
+        }
+        assert!(try_report(&mut h));
+        let mut result = json!({"type":"result","session_id":"s","subtype":"success","is_error":false,
+            "origin":{"kind":"task-notification","producer":"session-task","runId":"run"}});
+        let mut prompt = "last";
+        match change {
+            "prompt" => prompt = "next",
+            "run" => result["origin"]["runId"] = json!("run2"),
+            "producer" => result["origin"]["producer"] = json!("other"),
+            "job" => result["wakeup_source"] = json!("loop_wakeup"),
+            "replay" => result["isReplay"] = json!(true),
+            _ => unreachable!(),
+        }
+        heard(&mut h, result);
+        for event in report("two", "run2", "agent", prompt)
+            .into_iter()
+            .chain(calling("last", prompt))
+        {
+            heard(&mut h, event);
+        }
+        assert!(!claim(&mut h, "last"), "{change}");
+    }
 }
 
 #[test]

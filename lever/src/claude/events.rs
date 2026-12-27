@@ -827,7 +827,7 @@ impl ClaudeHarness {
             if req["callback_id"] == caller::SCHEDULE || req["callback_id"] == caller::SCHEDULE_STOP {
                 let input = &req["input"];
                 let response = if req["callback_id"] == caller::SCHEDULE_STOP {
-                    if self.main_schedule_hook(value) {
+                    if self.main_schedule_hook(value) && caller::main_event(value) && caller::main_event(req) {
                         self.caller.stop_hook(input);
                     }
                     json!({})
@@ -857,10 +857,7 @@ impl ClaudeHarness {
                 return;
             }
             if self.stop_requested
-                || !caller::main_only(value)
-                || !value["parent_tool_use_id"].is_null()
-                || value.get("origin").is_some()
-                || value.get("wakeup_source").is_some()
+                || !caller::main_event(value)
                 || value
                     .get("session_id")
                     .is_some_and(|id| id != &req["input"]["session_id"])
@@ -1601,9 +1598,11 @@ impl ClaudeHarness {
                         id: None,
                     });
                 }
-                if let Some(raw_mode) = value.get("permissionMode").and_then(Value::as_str)
-                    && let Some(mode) = from_claude_mode(raw_mode)
-                {
+                if let Some(raw_mode) = value.get("permissionMode") {
+                    let Some(mode) = raw_mode.as_str().and_then(from_claude_mode) else {
+                        self.caller.revoke_background_request(None);
+                        return;
+                    };
                     let changed = self.session_modes.get(&session_id).map(String::as_str) != Some(mode);
                     if changed {
                         self.caller.revoke_background_request(None);
@@ -1798,11 +1797,7 @@ impl ClaudeHarness {
     }
 
     fn handle_command_lifecycle(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        if value.get("wakeup_source").is_some()
-            || value.get("origin").is_some()
-            || !caller::main_only(value)
-            || !value["parent_tool_use_id"].is_null()
-        {
+        if !caller::main_event(value) {
             self.caller.end();
         }
         let Some(cmd_uuid) = value.get("command_uuid").and_then(Value::as_str) else {

@@ -721,7 +721,7 @@ pub(crate) fn discussion_tool_definitions() -> Vec<Value> {
     ]
 }
 
-const TASK_TURNS: &str = "Only the main session can call this. It can continue on a verified Claude Code background report or when Lever returns delegate results. Native helpers and scheduled jobs can’t.";
+const TASK_TURNS: &str = "Only the main session can call this, including when Lever returns delegate results or verifies a Claude Code background report for the current request. Native helpers, Side and scheduled jobs can’t. If Lever can’t verify a report, ask the person to continue only if blocked.";
 const UNREAD_TARGET: &str = "A target with status catalog-unknown can take work once list_harnesses has read its Models: call it with that instance, then ask again.";
 const UNREAD_TARGET_OF_A_READER: &str = "A target with status catalog-unknown can’t take work, because Lever hasn’t read its Models and this session can’t ask it to. Choose another target or report what remains.";
 
@@ -2267,6 +2267,26 @@ mod tests {
             let told = json!(limited_tool_definitions(offered)).to_string();
             for tool in known.iter().filter(|tool| tool.contains('_')) {
                 assert!(!told.contains(*tool) || offered.contains(tool), "{tool}");
+            }
+        }
+    }
+
+    #[test]
+    fn task_tools_explain_which_reports_can_continue_the_request() {
+        for tool in task_tool_definitions() {
+            let description = tool["description"].as_str().unwrap();
+            for phrase in [
+                "main session",
+                "background report",
+                "delegate results",
+                "scheduled jobs",
+                "ask the person to continue",
+            ] {
+                assert!(description.contains(phrase), "{tool}");
+            }
+            if tool["name"] == TOOL_DELEGATE {
+                assert!(description.contains("without a new message"));
+                assert!(description.contains("keep native work in this turn"));
             }
         }
     }

@@ -138,25 +138,60 @@ def wait_for_file(name):
 
 def review_on_report(messages):
     said = list(results(messages))
-    if said and not any("<task-notification>" in text(m["content"]) for m in messages if m["role"] == "user"):
+    if not said:
+        return {"id": "start", **CALLS[0]}, None
+    count = 2 if "parallel" in CALLS[0] else 1
+    reports = sum(text(m["content"]).count("<task-notification>") for m in messages if m["role"] == "user")
+    if not reports:
         return None, "Waiting for the draft."
-    if len(said) < len(CALLS):
-        return {"id": f"review_{len(said)}", **CALLS[len(said)]}, None
+    if reports < count:
+        return None, "Waiting for the other draft."
+    said = said[count:]
+    if len(said) + 1 < len(CALLS):
+        return {"id": f"review_{len(said)}", **CALLS[len(said) + 1]}, None
     try:
-        tasks = json.loads(said[3])["tasks"]
+        tasks = json.loads(said[2])["tasks"]
     except (ValueError, KeyError, TypeError):
-        return None, json.dumps(said[2:])
-    index = len(said) - len(CALLS)
+        return None, json.dumps(said[1:])
+    index = len(said) + 1 - len(CALLS)
     if index < len(tasks) and wait_for_file("reviews-ready"):
         return {"id": f"read_{index}", "name": "mcp__crowbar__task_result",
                 "arguments": {"task": tasks[index]["task"]}}, None
-    return None, json.dumps(said[2:])
+    return None, json.dumps(said[1:])
+
+
+def check_targets(messages):
+    said = list(results(messages))
+    if not said:
+        return {"id": "search", "name": "ToolSearch",
+                "arguments": {"query": "select:mcp__crowbar__delegate_targets"}}, None
+    if len(said) == 1:
+        return {"id": "targets", "name": "mcp__crowbar__delegate_targets", "arguments": {}}, None
+    return None, said[-1]
+
+
+def opencode_report(messages):
+    said = list(results(messages))
+    if not said:
+        return {"id": "launch", **CALLS[0]}, None
+    if "sessionID" not in said[0]:
+        return None, said[0]
+    if not Path(sys.argv[3], "work", "draft-ready").exists():
+        return None, "Waiting for the draft."
+    if len(said) == 1:
+        return {"id": "targets", "name": "crowbar_delegate_targets", "arguments": {}}, None
+    return None, said[-1]
 
 
 def step(request):
     """The next call to make, or the text to answer with."""
     tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
     body = json.dumps(request["messages"])
+    if STYLE == "opencode" and tools:
+        if any(asked(m, "Find reviewers after the helper reports.") for m in request["messages"]):
+            return opencode_report(request["messages"])
+        if "Inspect the draft as a helper." in body:
+            return None, "The draft is ready." if wait_for_file("draft-ready") else "No draft."
     if tools and "Can the assistant schedule a review?" in body:
         if check := check_native_child(request["messages"]):
             return check
@@ -183,8 +218,18 @@ def step(request):
         return inspect_jobs(request["messages"], tools)
     if STYLE == "claude" and tools:
         user = next((message for message in reversed(request["messages"]) if message["role"] == "user"), None)
-        if user and asked(user, "Check the draft in the background."):
-            return None, "The draft is ready." if wait_for_file("draft-ready") else "No draft."
+        for index, message in enumerate(request["messages"]):
+            if asked(message, "Check who can review the draft."):
+                return check_targets(request["messages"][index:])
+            if asked(message, "Check the draft in the background."):
+                if not wait_for_file("draft-ready"):
+                    return None, "No draft."
+                if "parallel" not in CALLS[0]:
+                    call, answer = check_targets(request["messages"][index:])
+                    if call:
+                        return call, None
+                    Path(sys.argv[3], "helper-answer").write_text(answer, encoding="utf-8")
+                return None, "The draft is ready."
         for part in ("heading", "ending"):
             if user and asked(user, f"Review the {part}."):
                 return None, f"The {part} is clear."
