@@ -14,6 +14,32 @@ fn continued(goal: Option<usize>, stopped: bool) -> (Book, String, [Value; 2]) {
 }
 
 #[test]
+fn goal_ordering_idle_resume_names_the_continuation_only_when_it_is_out_of_order() {
+    let (mut book, thread, _) = overlap(Start::Report(2), false, Some(1));
+    let resume = json!({"op":"resume","thread":thread});
+    assert!(book.call(resume.clone()).get("current_turn").is_none());
+    book.harness.push_event(HarnessEvent::OwnTurnFinished {
+        thread_id: thread.clone(),
+        outcome: TurnOutcome::Failed(Failure::new("The report failed.", None)),
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let running = book.call(resume.clone());
+    assert_eq!(running["current_turn"], 3, "{running}");
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    for peer in [TERMINAL, DRAWER] {
+        let history = book.call_as(peer, &resume);
+        assert_eq!(history["current_turn"], 3, "{history}");
+        assert_eq!(history["turns"][2]["state"], "done");
+        assert_eq!(history["turns"][3]["state"], "failed");
+        assert_eq!(history["working"], false);
+    }
+    begin(&mut book, &thread, Start::Report(2));
+    finish(&mut book, &thread, "done");
+    assert!(book.call(resume).get("current_turn").is_none());
+}
+
+#[test]
 fn goal_ordering_both_clients_see_every_turn_a_single_goal_will_stop() {
     let (mut book, thread, [first, _]) = overlap(Start::Report(2), false, Some(0));
     for peer in [TERMINAL, DRAWER] {

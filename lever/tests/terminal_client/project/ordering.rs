@@ -38,6 +38,25 @@ fn prompt() -> Value {
 }
 
 #[test]
+fn goal_ordering_idle_terminal_uses_the_continuing_messages_outcome_in_both_orders() {
+    for (current, expected) in [(Some(3), 0), (None, 1)] {
+        let lab = Lab::empty();
+        let (mut client, mut peer) = project_connection(&lab, &["--resume", "t-book"]);
+        assert_eq!(read_framed(&mut peer)["op"], "resume");
+        let mut history = json!({"reply":"resumed","thread":"t-book","working":false,"turns":[
+            {"turn":3,"state":"done","message":"Compare endings","answer":"Both endings."},
+            {"turn":4,"state":"failed","origin":"harness","message":"","error":"The report failed."}]});
+        if let Some(turn) = current {
+            history["current_turn"] = json!(turn);
+        }
+        write_framed(&mut peer, &history);
+        client.wait_for_out("Both endings.");
+        drop(client.child.stdin.take());
+        assert_eq!(client.ended(), expected, "{history}");
+    }
+}
+
+#[test]
 fn goal_ordering_terminal_resume_catches_up_on_the_report_and_follows_the_continuing_message() {
     let lab = Lab::empty();
     let turn = json!({"turn":4,"message":"","origin":"harness","state":"done","answer":"Draft reviewed."});

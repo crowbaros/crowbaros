@@ -78,6 +78,42 @@ fn failed() -> Value {
 }
 
 #[test]
+fn goal_ordering_idle_drawer_keeps_the_continuing_messages_suggestion_until_another_turn() {
+    for live in [true, false] {
+        let mut state = overlap();
+        let hint = json!({"event":"prompt-suggestion","thread":"t-1","turn":3,"text":"Check the ending"});
+        if live {
+            state.apply(
+                lever_event(json!({"event":"failed","thread":"t-1","turn":4,"message":"Report failed."})),
+                true,
+            );
+            state.apply(lever_event(json!({"event":"done","thread":"t-1","turn":3})), true);
+            state.apply(lever_event(hint.clone()), true);
+        } else {
+            state.apply(
+                lever_event(
+                    json!({"reply":"resumed","thread":"t-1","working":false,"current_turn":3,
+                        "suggestion":{"turn":3,"text":"Check the ending"},"turns":[
+                        {"turn":3,"state":"done","message":"Compare endings","answer":"Both endings."},
+                        {"turn":4,"state":"failed","origin":"harness","message":"","error":"Report failed."}
+                    ]}),
+                ),
+                true,
+            );
+        }
+        assert!(state.can_send());
+        assert_eq!(state.suggestion().map(|suggestion| suggestion.turn), Some(3));
+        state.apply(
+            lever_event(json!({"event":"message","thread":"t-1","turn":5,"text":"","origin":"harness"})),
+            true,
+        );
+        state.apply(lever_event(json!({"event":"done","thread":"t-1","turn":5})), true);
+        state.apply(lever_event(hint), true);
+        assert!(state.suggestion().is_none());
+    }
+}
+
+#[test]
 fn goal_ordering_drawer_retry_and_queue_hold_follow_the_offered_turn_and_expire_together() {
     for live in [false, true] {
         let mut state = overlap();
