@@ -415,6 +415,7 @@ fn lose_place_after_publication(checking: bool) {
     assert_eq!(plan.row(1)["copy"]["preparing"], true);
     let pair = &mut plan.working.pair;
     pair.harness.set_session_mode("chapter", &mode);
+    pair.service.on_harness_readable(&mut pair.log);
     pair.service.advance_waiting_tasks_after(Duration::ZERO, &mut pair.log);
     assert_eq!(plan.row(1)["copy"], json!({}));
     assert!(plan.child(1).is_none());
