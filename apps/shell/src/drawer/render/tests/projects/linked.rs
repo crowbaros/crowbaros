@@ -1,8 +1,10 @@
 use super::*;
 use crowbar_protocol::lever::{
     FleetDestination, FleetMachine, FleetPair, LinkedProject, LinkedProjectReply as Answer,
-    LinkedProjectRequest as Request, MachineId, ProjectPlace, ProjectReport, ProjectStart,
+    LinkedProjectRequest as Request, LinkedThread, MachineId, OwnedThread, ProjectPlace, ProjectReport, ProjectStart,
+    ProjectVisit, ThreadState,
 };
+use gpui::EntityInputHandler;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -49,6 +51,209 @@ fn deliver_linked(view: &Entity<AgentSurface>, win: &mut VisualTestContext, seri
             outcome: Ok(Box::new(answer)),
         },
     );
+}
+
+fn visited(response: ProjectReport) -> Answer {
+    Answer::Visited {
+        link: link(),
+        response: Box::new(response),
+    }
+}
+
+fn results(threads: Vec<LinkedThread>) -> Answer {
+    visited(ProjectReport::Threads {
+        start: ProjectStart {
+            instance: Some("writer".into()),
+            mode: Some("read-only".into()),
+            ..Default::default()
+        },
+        threads,
+        next: None,
+    })
+}
+
+fn search_request(sent: &Receiver<AgentCommand>, query: &str) -> u64 {
+    let (serial, action) = request(sent);
+    assert_eq!(
+        action,
+        Request::Visit {
+            link: link(),
+            operation: Box::new(ProjectVisit::Threads {
+                query: query.into(),
+                offset: 0
+            }),
+        }
+    );
+    serial
+}
+
+fn owner_search(
+    cx: &mut TestAppContext,
+    width: f32,
+) -> (Entity<AgentSurface>, &mut VisualTestContext, Receiver<AgentCommand>) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (tx, sent) = CommandSender::capture_commands();
+    model.update(cx, |m, _| m.agent_tx = Some(tx));
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., width, false, cx));
+    win.simulate_resize(size(px(width), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    win.simulate_input("Private local edit");
+    win.simulate_keystrokes("ctrl-p down down down enter");
+    assert!(has(win, Role::Button, "Paired machines"));
+    win.simulate_keystrokes("alt-m");
+    let (serial, list) = request(&sent);
+    assert_eq!(
+        list,
+        Request::Links {
+            local: Some("one".into())
+        }
+    );
+    deliver_linked(
+        &view,
+        win,
+        serial,
+        Answer::Links {
+            links: vec![link()],
+            pairs: vec![link().destination.pair],
+        },
+    );
+    click_drawer_control(&view, win, "linked-visit:Writer");
+    deliver_linked(&view, win, search_request(&sent, ""), results(Vec::new()));
+    (view, win, sent)
+}
+
+#[gpui::test]
+fn escape_returns_to_the_machines_after_clicking_search_with_the_owner_offline(cx: &mut TestAppContext) {
+    let (view, win, sent) = owner_search(cx, 360.);
+    click_drawer_control(&view, win, "linked-new");
+    win.simulate_input("Draft for Writer");
+    win.simulate_keystrokes("escape");
+    win.simulate_input("ending");
+    win.simulate_keystrokes("enter");
+    let row = LinkedThread {
+        target: OwnedThread {
+            place: link().place,
+            thread: "chapter".into(),
+        },
+        title: "Check the ending".into(),
+        state: ThreadState::Done,
+        start: ProjectStart::default(),
+        turn: Some(2),
+        waiting: false,
+    };
+    deliver_linked(&view, win, search_request(&sent, "ending"), results(vec![row.clone()]));
+    click_drawer_control(&view, win, "linked-open:chapter");
+    let (serial, open) = request(&sent);
+    assert_eq!(
+        open,
+        Request::Visit {
+            link: link(),
+            operation: Box::new(ProjectVisit::Open {
+                target: row.target.clone(),
+                before: None
+            }),
+        }
+    );
+    deliver_linked(
+        &view,
+        win,
+        serial,
+        visited(ProjectReport::Opened {
+            thread: Box::new(row),
+            turns: Vec::new(),
+            before: None,
+        }),
+    );
+    win.simulate_keystrokes("escape");
+    click_drawer_control(&view, win, "linked-search");
+    let serial = search_request(&sent, "ending");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(control_bounds(&view, win, "linked-busy").is_some());
+    let reason = "Results are incomplete. The machine is unavailable or the connection closed. Check the address and the other machine.";
+    deliver_linked(
+        &view,
+        win,
+        serial,
+        visited(ProjectReport::Unavailable { reason: reason.into() }),
+    );
+    assert!(has(win, Role::Alert, reason));
+    assert!(has(win, Role::Dialog, "Stories on Writer"));
+    view.read_with(win, |v, cx| assert_eq!(v.project_search.read(cx).text(), "ending"));
+    win.simulate_keystrokes("escape");
+    assert!(has(win, Role::Dialog, "Paired machines"));
+    assert!(control_bounds(&view, win, "linked-unlink:Writer").is_some());
+    assert!(control_bounds(&view, win, "linked-query").is_none());
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.current_draft(), "Private local edit");
+        let drafts = &agent.project().linked.drafts;
+        assert_eq!(drafts.len(), 1);
+        assert!(drafts[0].belongs_to(&link()));
+        assert_eq!(drafts[0].text, "Draft for Writer");
+    });
+    assert!(
+        sent.try_iter()
+            .all(|command| !matches!(command, AgentCommand::LinkedProject { .. }))
+    );
+}
+
+#[gpui::test]
+fn a_linked_search_preserves_new_input_and_composition_and_ignores_a_late_failure_after_back(cx: &mut TestAppContext) {
+    let (view, win, sent) = owner_search(cx, 760.);
+    let field = view.read_with(win, |v, _| v.project_search.clone());
+    win.simulate_input("ending");
+    click_drawer_control(&view, win, "linked-search");
+    let serial = search_request(&sent, "ending");
+    win.update(|w, cx| assert!(field.focus_handle(cx).is_focused(w)));
+    win.simulate_input(" next");
+    win.update(|w, cx| field.update(cx, |f, cx| f.replace_and_mark_text_in_range(None, "かん", None, w, cx)));
+    win.run_until_parked();
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::LinkedProject {
+            serial,
+            outcome: Err("The connection closed.".into()),
+        },
+    );
+    assert!(control_bounds(&view, win, "linked-error").is_some());
+    win.update(|w, cx| {
+        assert!(field.focus_handle(cx).is_focused(w));
+        assert!(field.read(cx).is_composing());
+        assert_eq!(field.read(cx).text(), "ending nextかん");
+    });
+    win.simulate_keystrokes("enter escape");
+    assert!(has(win, Role::Dialog, "Stories on Writer"));
+    assert!(
+        sent.try_iter()
+            .all(|command| !matches!(command, AgentCommand::LinkedProject { .. }))
+    );
+    win.update(|w, cx| field.update(cx, |f, cx| f.unmark_text(w, cx)));
+    click_drawer_control(&view, win, "linked-search");
+    let serial = search_request(&sent, "ending nextかん");
+    win.simulate_keystrokes("escape");
+    assert!(has(win, Role::Dialog, "Paired machines"));
+    click_drawer_control(&view, win, "linked-visit:Writer");
+    let current = search_request(&sent, "");
+    win.simulate_input("new search");
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::LinkedProject {
+            serial,
+            outcome: Err("Old connection closed".into()),
+        },
+    );
+    assert!(control_bounds(&view, win, "linked-error").is_none());
+    assert!(control_bounds(&view, win, "linked-busy").is_some());
+    deliver_linked(&view, win, current, results(Vec::new()));
+    win.update(|w, cx| {
+        assert!(field.focus_handle(cx).is_focused(w));
+        assert_eq!(field.read(cx).text(), "new search");
+    });
 }
 
 #[gpui::test]
