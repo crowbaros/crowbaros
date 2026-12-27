@@ -9,6 +9,7 @@ mod commands;
 mod connection;
 mod ended;
 mod files_before;
+mod fleet;
 mod home;
 mod links;
 mod notes;
@@ -41,6 +42,10 @@ pub fn run() -> ExitCode {
             println!("{}", home::USAGE);
             return ExitCode::SUCCESS;
         }
+        Ok(Command::FleetHelp) => {
+            println!("{}", fleet::USAGE);
+            return ExitCode::SUCCESS;
+        }
         Ok(Command::Home { mut request, json }) => {
             if let Err(why) = home::input(&mut request) {
                 eprintln!("crowbar-agent: {why}");
@@ -55,10 +60,10 @@ pub fn run() -> ExitCode {
         Ok(Command::Login { instance }) => return onboarding::login(instance.as_deref()),
         Ok(asked) => asked,
         Err(why) => {
-            let usage = if args.first().is_some_and(|arg| arg == "home") {
-                home::USAGE
-            } else {
-                USAGE
+            let usage = match args.first().map(String::as_str) {
+                Some("home") => home::USAGE,
+                Some("fleet") => fleet::USAGE,
+                _ => USAGE,
             };
             eprintln!("crowbar-agent: {why}\n{usage}");
             return ExitCode::from(2);
@@ -123,6 +128,7 @@ pub fn run() -> ExitCode {
         Command::DefaultMode { mode } => commands::default_mode(&mut lever, mode.as_deref()),
         Command::DefaultStart { update } => commands::default_start(&mut lever, update.clone()),
         Command::Home { request, json } => home::execute(&mut lever, request, *json),
+        Command::Fleet(action) => fleet::execute(&mut lever, action),
         Command::HomeProjects => home::projects(&mut lever),
         Command::Harnesses => commands::harnesses(&mut lever),
         Command::HarnessesCheck { instance } => commands::harnesses_check(&mut lever, instance.as_deref()),
@@ -164,7 +170,9 @@ pub fn run() -> ExitCode {
         Command::CapabilityStatus { json } => commands::capability_status(&mut lever, *json),
         Command::GenerateImage(args) => commands::generate_image(&mut lever, args),
         Command::Status => commands::status(&mut lever),
-        Command::Login { .. } | Command::Help | Command::HomeHelp | Command::Version => Ok(Ended::Done),
+        Command::Login { .. } | Command::Help | Command::HomeHelp | Command::FleetHelp | Command::Version => {
+            Ok(Ended::Done)
+        }
     };
     const {
         assert!(128 + libc::SIGINT == 130);

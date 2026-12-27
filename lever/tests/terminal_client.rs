@@ -9,6 +9,9 @@
     reason = "tests read the uid, open and poll a pseudo-terminal, and signal the client they start through libc"
 )]
 
+#[path = "terminal_client/fleet.rs"]
+mod fleet;
+
 #[path = "terminal_client/project.rs"]
 mod project;
 

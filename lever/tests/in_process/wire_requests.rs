@@ -127,6 +127,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::AgentHome(_)
+        | ClientRequest::Fleet(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -669,6 +670,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             titles: TitleModel::default(),
         },
         ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
+        ClientRequest::Fleet(Box::new(crowbar_protocol::lever::FleetRequest::List {})),
         ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread("t1".into())),
         ClientRequest::CapabilityStatus,
         ClientRequest::ThreadImageStatus { thread: "t1".into() },
@@ -813,9 +815,11 @@ fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
 }
 
 #[test]
-fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_open_the_agents_home() {
+fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents_home_or_fleet() {
     let (_dir, mut service, mut log) = fixture();
     for request in [
+        json!({"op":"fleet","action":"list"}),
+        json!({"op":"fleet","action":"offer","name":"Other","listen":"127.0.0.1:0"}),
         json!({"op":"agent-home","action":"list"}),
         json!({"op":"agent-home","action":"edit","path":"global/instructions/rules.md","text":"Keep this."}),
         json!({"op":"guidance","project":"p-a"}),

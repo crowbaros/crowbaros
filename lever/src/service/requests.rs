@@ -403,7 +403,7 @@ impl Service {
     }
 }
 
-fn resolve_question_display_value(q: &RequestQuestion, raw: &str) -> String {
+pub(super) fn resolve_question_display_value(q: &RequestQuestion, raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(opt) = q.options.iter().find(|o| o.id == trimmed) {
         return opt.label.clone();
