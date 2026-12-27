@@ -316,6 +316,8 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
         let message =
             format!("{note}\n\n[A wait you set came: 6:00 PM every day.]\n{event}\nThe wait w-1 waits again.");
         assert_eq!(wait_came_line(&message, None, twelve).0, expected);
+        let retried = at(8, 10);
+        assert_eq!(wait_came_line(&message, Some(retried), twelve).0, expected);
     }
     let unavailable = serde_json::json!({"event":"time","at":at(4,18),"time":null,"now":null,"late_by_seconds":77});
     assert_eq!(

@@ -36,8 +36,9 @@ pub(super) fn wait_came_line(message: &str, started: Option<i64>, format: TimeFo
             .and_then(|at| chrono::Local.timestamp_opt(at, 0).single())
     {
         let late = event["late_by_seconds"].as_i64().unwrap_or(0).max(0);
+        let delivered = at.timestamp().saturating_add(late);
         let arrived = chrono::Local
-            .timestamp_opt(started.unwrap_or_else(|| at.timestamp().saturating_add(late)), 0)
+            .timestamp_opt(started.map_or(delivered, |start| start.min(delivered)), 0)
             .single()
             .unwrap_or(at);
         let title = if event.get("now").is_some_and(serde_json::Value::is_null) {
