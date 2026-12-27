@@ -229,11 +229,11 @@ fn draw_next(model: &Entity<Model>, cx: &mut App) {
         return;
     }
     let Some((own, job)) = model.update(cx, |m, _| {
-        let desktop = m.native.start().map(|job| (false, job));
-        if desktop.is_some() || m.native.busy() {
-            return desktop;
+        if m.native.busy() || m.lock_native.busy() {
+            return None;
         }
-        m.lock_native.start().map(|job| (true, job))
+        let desktop = m.native.start().map(|job| (false, job));
+        desktop.or_else(|| m.lock_native.start().map(|job| (true, job)))
     }) else {
         return;
     };

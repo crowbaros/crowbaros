@@ -2533,10 +2533,13 @@ exercise the choices and verify which prompts reach the harness.
   chooses the ink of the clock and the date from the pixels behind them. The
   shell [makes it ready](src/lock/look.rs) for each display, at the size
   and scale its wallpaper layer has, on a background thread. It does so when
-  the appearance, a display, its scale or the time format changes, so the
-  lock screen opens finished. Theme previews never reach it. Until the
-  launcher sends the first appearance it shows the plain canvas color. If
-  its own picture cannot be read, it shows the desktop's.
+  the appearance, a display, its scale, the time format or the number of
+  digits in the hour changes, so the lock screen opens finished. Theme
+  previews never reach it. A picture that was replaced never shows again:
+  until the next one is ready, and until the launcher sends the first
+  appearance, the controls stand on the plain canvas color. A new color,
+  dimming or layout for the same picture keeps the last look until the new
+  one is ready. If its own picture cannot be read, it shows the desktop's.
 
   ![The Centered layout over Signal Feather in Nullkeel Dark](docs/assets/lock-centered.webp)
 
@@ -2828,7 +2831,9 @@ schedules no more frames. Run `cargo test --locked --all-features
 Choose an original in the theme switcher. The launcher supplies the ordinary bounded picture and, for a verified
 system original, its theme ID, family and filename. The shell waits for
 the same revision in the active selection, and for the same theme and
-filename where the picture belongs to the applied theme. A
+filename where the picture belongs to the applied theme. The catalog has
+to name the same family for the desktop's picture or the lock screen's own,
+so an override of the theme brings the ordinary picture back. A
 [built-in painter](../../libs/crowbar-theme/README.md#procedural-wallpaper)
 then draws the centered crop at the display's physical dimensions.
 Personal pictures, local overrides, unmarked pixels, artwork with no
@@ -2836,8 +2841,9 @@ painter and any picture shown with **Fit** or **Center** keep their ordinary
 rendering.
 
 - The [worker](src/wallpaper/native.rs) runs one job at a time, including
-  cache I/O and conversion for GPUI. It keeps at most four distinct
-  targets and 256 MiB of native RGBA frames for the current artwork.
+  cache I/O and conversion for GPUI, over the desktop's artwork and the lock
+  screen's own. For each of the two it keeps at most four distinct
+  targets and 256 MiB of native RGBA frames.
   Equal sizes share one result. An extra display outside either budget
   continues showing the fallback.
 - Each render allows up to 16,384 pixels per edge, 33,554,432 pixels in

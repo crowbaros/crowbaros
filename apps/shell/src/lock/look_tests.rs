@@ -16,7 +16,7 @@ use crowbar_theme::{
     lock_screen::{LockScreenLayout, LockWallpaper},
     wallpaper::{Adjustments, Dim, Fit, Info, Origin, Plain, PlainWallpaper, Setup, Source},
 };
-use crowbar_ui::lock_screen::Face;
+use crowbar_ui::lock_screen::{Face, Geometry};
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, DevicePixels, DisplayId, Entity, ImgResourceLoader, RenderImage,
     TestAppContext, point, px, size,
@@ -105,6 +105,7 @@ fn own_artwork() -> (RenderedWallpaper, Update) {
     own.info.origin = Origin::Bundled;
     own.original = Some(art.clone());
     let mut choice = update(Some(picture(1, [12, 16, 24])), Some(own.clone()));
+    choice.saved.catalog.lock_original_family = Some(art.family.clone());
     let mut setup = adjusted(Fit::Fill, 0, false);
     setup.source = Some(Source::Theme {
         id: art.theme_id,
@@ -426,4 +427,256 @@ fn its_own_original_artwork_is_drawn_at_the_displays_size(cx: &mut TestAppContex
         .fit = Fit::Center;
     show(&model, &choice, cx);
     assert_eq!(shown(&ready_at(&model, display, cx)), Some(own.image.id));
+}
+
+fn apply(model: &Entity<Model>, update: &Update, cx: &mut TestAppContext) {
+    cx.update(|cx| apply_appearance(model, update.clone(), cx));
+}
+
+fn ground(window: AnyWindowHandle, cx: &mut TestAppContext) -> Option<gpui::Hsla> {
+    let quads = cx.update_window(window, |_, window, _| window.painted_quads()).unwrap();
+    quads[0].background.as_solid()
+}
+
+#[gpui::test]
+fn a_picture_that_was_replaced_never_shows_again(cx: &mut TestAppContext) {
+    let private = picture(2, [250, 250, 245]);
+    let next = picture(1, [12, 16, 24]);
+    let mut gradient = update(None, None);
+    active(&mut gradient).wallpaper.plain = Some(PlainWallpaper {
+        kind: Plain::Gradient,
+        kept: None,
+    });
+    for (replaced, shown_next) in [
+        (update(Some(next.clone()), None), Some(&next)),
+        (gradient, None),
+        (update(None, None), None),
+    ] {
+        for locked_before in [false, true] {
+            let model = start(cx);
+            show(&model, &update(Some(private.clone()), None), cx);
+            let before = locked_before.then(|| lock(&model, cx));
+            assert!(before.is_none_or(|window| draws(window, &private.image, cx)));
+            let mut replaced = replaced.clone();
+            active(&mut replaced);
+            apply(&model, &replaced, cx);
+            cx.update(|cx| set_lock_screen(&model, true, cx));
+            let window = model.read_with(cx, |m, _| m.lock.unwrap());
+            cx.simulate_window_resize(window, size(px(DISPLAY.0), px(DISPLAY.1)));
+            assert!(!draws(window, &private.image, cx), "locked before: {locked_before}");
+            let canvas = replaced.saved.catalog.active.colors.canvas;
+            assert_eq!(ground(window, cx), Some(gpui::rgb(canvas).into()));
+            cx.run_until_parked();
+            assert!(!draws(window, &private.image, cx));
+            assert!(shown_next.is_none_or(|next| draws(window, &next.image, cx)));
+            cx.update(|cx| set_lock_screen(&model, false, cx));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_picture_still_being_made_ready_is_dropped_when_a_built_in_one_replaces_it(cx: &mut TestAppContext) {
+    let model = start(cx);
+    let private = picture(2, [250, 250, 245]);
+    apply(&model, &update(Some(private.clone()), None), cx);
+    let mut builtin = update(None, None);
+    active(&mut builtin);
+    apply(&model, &builtin, cx);
+    assert!(model.read_with(cx, |m, _| m.lock_faces.waiting().is_some()));
+    cx.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.lock_faces.waiting().is_some());
+        assert!(m.lock_faces.face(DISPLAY, 2560.).is_none());
+    });
+    let window = lock(&model, cx);
+    let builtin = shown(&ready(&model, cx));
+    assert!(builtin.is_some() && builtin != Some(private.image.id));
+    assert!(!draws(window, &private.image, cx));
+}
+
+#[gpui::test]
+fn another_look_for_the_same_picture_keeps_it_in_view(cx: &mut TestAppContext) {
+    let model = start(cx);
+    let night = picture(1, [12, 16, 24]);
+    let mut choice = update(Some(night.clone()), None);
+    show(&model, &choice, cx);
+    let window = lock(&model, cx);
+    active(&mut choice).wallpaper = adjusted(Fit::Fill, 35, true);
+    apply(&model, &choice, cx);
+    assert!(draws(window, &night.image, cx));
+    active(&mut choice).colors = builtin_theme("warm-paper").unwrap().colors;
+    active(&mut choice).lock_screen.layout = LockScreenLayout::Split;
+    apply(&model, &choice, cx);
+    assert!(draws(window, &night.image, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        ready(&model, cx).palette.canvas,
+        choice.saved.catalog.active.colors.canvas
+    );
+}
+
+#[gpui::test]
+fn an_override_of_its_own_artworks_theme_brings_back_the_saved_picture(cx: &mut TestAppContext) {
+    let model = start(cx);
+    let (small, display) = (size(DevicePixels(112), DevicePixels(48)), (56., 24.));
+    screen(1, display, (112, 48), cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
+    let (own, mut choice) = own_artwork();
+    show(&model, &choice, cx);
+    assert!(model.read_with(cx, |m, _| m.lock_native.image(small).is_some()));
+    choice.saved.catalog.lock_original_family = None;
+    show(&model, &choice, cx);
+    assert!(model.read_with(cx, |m, _| m.lock_native.image(small).is_none()));
+    assert_eq!(shown(&ready_at(&model, display, cx)), Some(own.image.id));
+}
+
+#[gpui::test]
+fn only_one_original_is_drawn_at_a_time(cx: &mut TestAppContext) {
+    let model = start(cx);
+    let small = size(DevicePixels(112), DevicePixels(48));
+    screen(1, (56., 24.), (112, 48), cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
+    let (_, mut choice) = own_artwork();
+    apply(&model, &choice, cx);
+    let busy = |cx: &TestAppContext| model.read_with(cx, |m, _| (m.native.busy(), m.lock_native.busy()));
+    assert_eq!(busy(cx), (false, true));
+    let mut desktop = picture(6, [40, 20, 20]);
+    desktop.info.origin = Origin::Bundled;
+    desktop.original = Some(OriginalArtwork {
+        family: "ember".into(),
+        theme_id: "ember".into(),
+        file: "open-vein.webp".into(),
+    });
+    choice.saved.catalog.original_family = Some("ember".into());
+    choice.saved.wallpaper = Some(desktop.info.clone());
+    let theme = active(&mut choice);
+    theme.theme_id = "ember".into();
+    theme.background = Some("open-vein.webp".into());
+    theme.background_revision = Some(desktop.info.revision.clone());
+    choice.image = Some(desktop);
+    apply(&model, &choice, cx);
+    assert_eq!(busy(cx), (false, true));
+    cx.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.native.image(small).is_some() && m.lock_native.image(small).is_some());
+    });
+}
+
+#[gpui::test]
+fn a_display_that_changes_while_locked_leaves_no_old_picture_or_shade_behind(cx: &mut TestAppContext) {
+    let model = start(cx);
+    let (small, large) = ((112., 48.), (224., 96.));
+    screen(1, small, (112, 48), cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
+    let background = cx.windows()[0];
+    at_scale(background, small, 1., cx);
+    show(&model, &own_artwork().1, cx);
+    let window = lock(&model, cx);
+    at_scale(window, small, 1., cx);
+    cx.run_until_parked();
+    let face = |display: (f32, f32), cx: &TestAppContext| {
+        model
+            .read_with(cx, |m, _| m.lock_faces.face(display, display.0).cloned())
+            .unwrap()
+    };
+    let old = face(small, cx);
+    let (picture, shade) = (old.wallpaper.image.unwrap().0, old.backing.image().unwrap().clone());
+    assert!(draws(window, &picture, cx) && draws(window, &shade, cx));
+    screen(1, large, (224, 96), cx);
+    at_scale(background, large, 1., cx);
+    at_scale(window, large, 1., cx);
+    cx.run_until_parked();
+    let new = face(large, cx).wallpaper.image.unwrap().0;
+    assert!(draws(window, &new, cx));
+    assert!(!draws(window, &picture, cx) && !draws(window, &shade, cx));
+}
+
+#[gpui::test]
+fn the_wallpaper_reaches_every_edge_at_fractional_scales(cx: &mut TestAppContext) {
+    let model = start(cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
+    let background = cx.windows()[0];
+    let mut choice = update(Some(picture(1, [12, 16, 24])), None);
+    active(&mut choice).wallpaper = adjusted(Fit::Fill, 40, false);
+    show(&model, &choice, cx);
+    for physical in [(1366, 768), (1920, 1080), (2256, 1503), (1081, 1921)] {
+        for scale in [1.25, 1.5, 1.75] {
+            let exact = (physical.0 as f32 / scale, physical.1 as f32 / scale);
+            screen(1, exact, physical, cx);
+            at_scale(background, exact, scale, cx);
+            cx.run_until_parked();
+            for logical in [
+                exact,
+                (exact.0.ceil(), exact.1.ceil()),
+                (exact.0.round(), exact.1.round()),
+            ] {
+                cx.update(|cx| set_lock_screen(&model, true, cx));
+                let window = model.read_with(cx, |m, _| m.lock.unwrap());
+                at_scale(window, logical, scale, cx);
+                cx.run_until_parked();
+                let mut view = gpui::VisualTestContext::from_window(window, cx);
+                let picture = view.debug_bounds("Placed picture").unwrap();
+                let quads = view.update(|window, _| window.painted_quads());
+                let veil = quads
+                    .iter()
+                    .find(|quad| quad.background.as_solid().unwrap().a < 1.)
+                    .unwrap();
+                let whole = size(px(logical.0), px(logical.1)).to_device_pixels(scale);
+                let reach = picture.bottom_right();
+                let picture = size(reach.x, reach.y).to_device_pixels(scale);
+                assert!(
+                    picture.width >= whole.width && picture.height >= whole.height,
+                    "{picture:?} of {whole:?} at {scale}"
+                );
+                let veil = veil.bounds.intersect(&veil.content_mask.bounds).bottom_right();
+                assert_eq!(
+                    (veil.x.0 as i32, veil.y.0 as i32),
+                    (whole.width.0, whole.height.0),
+                    "at {scale}"
+                );
+                cx.update(|cx| set_lock_screen(&model, false, cx));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn its_own_picture_that_was_replaced_during_a_preview_never_shows_again(cx: &mut TestAppContext) {
+    let model = start(cx);
+    cx.update(|cx| cx.set_global(Recovery::default()));
+    let (desktop, private) = (picture(1, [12, 16, 24]), picture(2, [250, 250, 245]));
+    let mut choice = update(Some(desktop.clone()), Some(private.clone()));
+    active(&mut choice).lock_screen.wallpaper = Some(LockWallpaper::default());
+    show(&model, &choice, cx);
+    choice.saved.trial_sequence = Some(7);
+    choice.image = Some(picture(3, [90, 20, 20]));
+    choice.saved.wallpaper = choice.image.as_ref().map(|picture| picture.info.clone());
+    show(&model, &choice, cx);
+    assert_eq!(shown(&ready(&model, cx)), Some(private.image.id));
+    let window = lock(&model, cx);
+    assert!(draws(window, &private.image, cx));
+    let next = picture(4, [20, 30, 60]);
+    active(&mut choice);
+    choice.saved.lock_wallpaper = Some(next.info.clone());
+    choice.lock_image = Some(next);
+    show(&model, &choice, cx);
+    assert!(!draws(window, &private.image, cx));
+}
+
+#[gpui::test]
+fn the_room_for_the_clock_follows_the_digits_of_its_hour(cx: &mut TestAppContext) {
+    let model = start(cx);
+    let mut choice = update(Some(picture(1, [12, 16, 24])), None);
+    active(&mut choice).lock_screen.layout = LockScreenLayout::Left;
+    show(&model, &choice, cx);
+    for before in ["1:00 AM", "11:00 AM"] {
+        model.update(cx, |m, _| m.lock_time = before.into());
+        cx.update(|cx| super::prepare(&model, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| crate::read_clock(&model, cx)));
+        cx.run_until_parked();
+        let (format, time) = model.read_with(cx, |m, _| (m.time_format, m.lock_time.clone()));
+        let expected = Geometry::new(LockScreenLayout::Left, DISPLAY, format).saying(&time);
+        assert_eq!(ready(&model, cx).geometry, expected);
+    }
 }

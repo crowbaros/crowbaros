@@ -640,7 +640,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
 fn read_clock(model: &Entity<Model>, cx: &mut App) -> bool {
     let format = crowbar_ui::time_format::current(cx);
     let now = ClockDisplay::now(format);
-    model.update(cx, |m, _| {
+    let changed = model.update(cx, |m, _| {
         let changed = m.time_format != format
             || m.clock != now.bar
             || m.lock_time != now.lock_time
@@ -652,16 +652,18 @@ fn read_clock(model: &Entity<Model>, cx: &mut App) -> bool {
             m.lock_date = now.lock_date;
         }
         changed
-    })
+    });
+    if changed {
+        lock::prepare(model, cx);
+    }
+    changed
 }
 
 fn follow_time_format(model: &Entity<Model>, cx: &mut App) {
     read_clock(model, cx);
-    lock::prepare(model, cx);
     let model = model.clone();
     crowbar_ui::time_format::observe(cx, move |cx| {
         read_clock(&model, cx);
-        lock::prepare(&model, cx);
         launcher::refresh_entries(&model, cx);
     })
     .detach();
@@ -1165,9 +1167,9 @@ mod tests {
                     themes: Vec::new(),
                     shipped_backgrounds: Vec::new(),
                     original_family: None,
+                    lock_original_family: None,
                 },
                 wallpaper: None,
-                    lock_original_family: None,
                 lock_wallpaper: None,
             },
             image: None,

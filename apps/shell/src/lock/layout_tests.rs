@@ -207,6 +207,16 @@ fn every_layout_fits_every_display_with_a_long_name() {
 }
 
 #[test]
+fn every_layout_fits_every_display_in_high_contrast() {
+    let mut cx = desktop();
+    let mut screen = screen(true, &mut cx);
+    screen.model.update(&mut screen.view, |m, _| {
+        m.themes = Some(showing(&crowbar_theme::builtin::high_contrast_dark()));
+    });
+    every_place(&mut screen, true);
+}
+
+#[test]
 fn a_long_error_and_caps_lock_leave_every_control_whole() {
     let mut cx = desktop();
     let mut screen = screen(true, &mut cx);
@@ -373,10 +383,11 @@ fn the_card_and_everything_on_it_read_in_every_theme() {
             (p.focus, p.canvas, edge),
             (p.focus, p.surface, edge),
             (p.danger, p.surface, edge),
+            (p.danger, p.canvas, edge),
             (p.line, p.surface, edge),
             (p.line, p.canvas, edge),
             (p.accent, p.canvas, 3.),
-            (p.on_accent, p.accent, 4.5),
+            (p.on_accent, p.accent, text),
         ] {
             let ratio = crowbar_theme::contrast_ratio(ink, ground);
             assert!(ratio >= least, "{}: {ink:06x} on {ground:06x} is {ratio}", theme.id);

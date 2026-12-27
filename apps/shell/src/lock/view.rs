@@ -43,11 +43,14 @@ impl LockScreen {
     fn face(&self, window: &mut Window, cx: &mut Context<Self>) -> Face {
         let on = window.display(cx).map(|display| display.id());
         follow_window(&self.model, on, window, cx);
-        let viewport = window.viewport_size();
+        let scale = window.scale_factor();
+        let viewport = window.viewport_size().to_device_pixels(scale).to_pixels(scale);
         let display = (f32::from(viewport.width), f32::from(viewport.height));
         let model = self.model.read(cx);
-        let ready = model.lock_faces.face(display, display.0 * window.scale_factor());
-        ready.cloned().unwrap_or_else(|| plain(model, display, cx))
+        let ready = model.lock_faces.face(display, display.0 * scale);
+        let mut face = ready.cloned().unwrap_or_else(|| plain(model, display, cx));
+        face.geometry.display = display;
+        face
     }
 
     fn password(&self, face: &Face, entry: Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -135,7 +138,8 @@ impl Render for LockScreen {
         };
         div()
             .relative()
-            .size_full()
+            .w(px(face.geometry.display.0))
+            .h(px(face.geometry.display.1))
             .overflow_hidden()
             .track_focus(&self.focus)
             .key_context("Lock")

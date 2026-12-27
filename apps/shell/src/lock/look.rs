@@ -7,7 +7,7 @@ use crate::{
     ui::asset,
     wallpaper::{
         RenderedWallpaper,
-        faces::{Screen, Wanted},
+        faces::{Picture, Screen, Wanted},
     },
 };
 use crowbar_theme::{
@@ -23,18 +23,23 @@ use gpui::{App, DevicePixels, DisplayId, Entity, ImgResourceLoader, PlatformDisp
 use std::{rc::Rc, sync::Arc};
 
 struct Choice {
+    picture: Picture,
     wallpaper: SampleWallpaper,
-    artwork: Option<Wallpaper>,
 }
 
 fn choice(
-    picture: Option<&RenderedWallpaper>,
+    supplied: Option<&RenderedWallpaper>,
     native: Option<Arc<RenderImage>>,
     (ground, artwork): (Option<Ground>, Wallpaper),
     (setup, veil): (&Setup, Option<Veil>),
     physical: Size<DevicePixels>,
 ) -> Choice {
-    let image = picture.map(|picture| {
+    let picture = match (supplied, ground) {
+        (Some(supplied), _) => Picture::Supplied(supplied.info.clone()),
+        (None, Some(_)) => Picture::Plain,
+        (None, None) => Picture::Builtin(artwork),
+    };
+    let image = supplied.map(|picture| {
         native.map_or_else(
             || (picture.image.clone(), picture.info.own_size()),
             |image| (image, (physical.width.0 as u32, physical.height.0 as u32)),
@@ -42,7 +47,7 @@ fn choice(
     });
     let ground = ground.filter(|_| image.is_none());
     Choice {
-        artwork: (image.is_none() && ground.is_none()).then_some(artwork),
+        picture,
         wallpaper: SampleWallpaper {
             image,
             ground,
@@ -87,19 +92,22 @@ fn choices(m: &Model, physical: Size<DevicePixels>) -> Vec<Choice> {
     own.into_iter().chain([desktop]).collect()
 }
 
-fn load(choices: Vec<Choice>, cx: &mut App) -> Result<SampleWallpaper, Wallpaper> {
+fn load(choices: Vec<Choice>, cx: &mut App) -> Result<Choice, Wallpaper> {
     for mut choice in choices {
-        let Some(artwork) = choice.artwork else {
-            return Ok(choice.wallpaper);
+        let Picture::Builtin(artwork) = choice.picture else {
+            return Ok(choice);
         };
         let loaded = cx.fetch_asset::<ImgResourceLoader>(&asset(artwork.asset_name()).into());
         if let Ok(image) = loaded.ok_or(artwork)? {
             let size = image.size(0);
             choice.wallpaper.image = Some((image, (size.width.0 as u32, size.height.0 as u32)));
-            return Ok(choice.wallpaper);
+            return Ok(choice);
         }
     }
-    Ok(SampleWallpaper::default())
+    Ok(Choice {
+        picture: Picture::Plain,
+        wallpaper: SampleWallpaper::default(),
+    })
 }
 
 fn physical(display: &dyn PlatformDisplay) -> Size<DevicePixels> {
@@ -121,7 +129,7 @@ fn screens(m: &Model, cx: &App) -> Vec<Screen> {
 }
 
 fn geometry(active: &ActiveTheme, m: &Model, display: (f32, f32)) -> Geometry {
-    Geometry::new(active.lock_screen.layout, display, m.time_format)
+    Geometry::new(active.lock_screen.layout, display, m.time_format).saying(&m.lock_time)
 }
 
 fn style(active: &ActiveTheme) -> SurfaceStyle {
@@ -143,13 +151,25 @@ pub(crate) fn plain(m: &Model, display: (f32, f32), cx: &App) -> Face {
 }
 
 pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
-    if model.read(cx).trial_sequence.is_some() || model.read(cx).themes.is_none() {
+    let m = model.read(cx);
+    if m.trial_sequence.is_some() {
+        if cx.has_global::<Recovery>() {
+            let saved = [
+                m.committed_appearance(cx).saved.wallpaper,
+                m.lock_wallpaper_info.clone(),
+            ];
+            let gone = model.update(cx, |m, _| m.lock_faces.keep(&saved));
+            redraw(model, gone, cx);
+        }
+        return;
+    }
+    if m.themes.is_none() {
         return;
     }
     let (mut wanted, mut waiting) = (Vec::new(), None);
     for screen in screens(model.read(cx), cx) {
-        let mut wallpaper = match load(choices(model.read(cx), screen.physical), cx) {
-            Ok(wallpaper) => wallpaper,
+        let Choice { picture, mut wallpaper } = match load(choices(model.read(cx), screen.physical), cx) {
+            Ok(choice) => choice,
             Err(artwork) => {
                 waiting = Some(artwork);
                 break;
@@ -161,37 +181,43 @@ pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
             return;
         };
         wanted.push(Wanted {
+            picture,
             geometry: geometry(active, m, screen.logical),
             palette: UiPalette::from_active(active),
             style: style(active),
             wallpaper,
         });
     }
-    model.update(cx, |m, _| match waiting {
+    let gone = model.update(cx, |m, _| match waiting {
         Some(artwork) => m.lock_faces.wait_for(artwork),
         None => m.lock_faces.want(wanted),
     });
+    redraw(model, gone, cx);
     make_next(model, cx);
+}
+
+fn redraw(model: &Entity<Model>, gone: Vec<Arc<RenderImage>>, cx: &mut App) {
+    if let Some(window) = model.read(cx).lock {
+        let _ = window.update(cx, |_, window, _| {
+            for image in gone {
+                let _ = window.drop_image(image);
+            }
+            window.refresh();
+        });
+    }
 }
 
 fn make_next(model: &Entity<Model>, cx: &mut App) {
     let Some(wanted) = model.update(cx, |m, _| m.lock_faces.start()) else {
         return;
     };
-    let made = cx.background_executor().spawn(async move { wanted.face() });
+    let made = cx.background_executor().spawn(async move { wanted.finished() });
     let model = model.clone();
     cx.spawn(async move |cx| {
         let face = made.await;
         cx.update(|cx| {
             let gone = model.update(cx, |m, _| m.lock_faces.finish(face));
-            if let Some(window) = model.read(cx).lock {
-                let _ = window.update(cx, |_, window, _| {
-                    for image in gone {
-                        let _ = window.drop_image(image);
-                    }
-                    window.refresh();
-                });
-            }
+            redraw(&model, gone, cx);
             make_next(&model, cx);
         });
     })
