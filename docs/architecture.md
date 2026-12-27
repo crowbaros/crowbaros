@@ -2874,6 +2874,20 @@ from what [Lever supports today](../lever/README.md#delegate).
   changed within its copy, and overlaps by full path, so two copies never
   collide. Evidence compares the folder the work was given in, seen right before
   the copy was read, since that is what moves on.
+- **Project places are shared by parents.** Count attached assignments under
+  the originating thread's project, including work in copies. A delegate
+  waiting only for its own delegates yields its project place. Keep parent
+  and branch places for the whole assignment. A fresh task can
+  [wait for a project place](../lever/README.md#waiting-for-a-project-place)
+  only after the ordinary checks and approval. Bind the group to its
+  project and save the limit that held the task back alongside the
+  assignment. The request and its retry key keep their meaning. No queued
+  message can turn into an assignment. Consider eligible tasks in saved
+  group and member order within each project. Recheck the project, policy
+  and approved access at launch, including for orders saved without a
+  project binding. [The store](../lever/src/store/threads/project_queue.rs)
+  checks room again in the transaction that creates the child. Withdrawing
+  a pending start ends the task, so no late check can create its child.
 - **An order is part of the assignment.** A task can come after others of the
   same request, which are listed before it, so [no order](../lever/README.md#starting-after-other-tasks)
   runs in a circle. The person approves the order with the work. Lever saves the
