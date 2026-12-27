@@ -3,19 +3,21 @@
 //! what anyone did since.
 
 mod keep;
+mod keeper;
 mod merge;
 mod restore;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use keep::{Ending, Keeper, Start};
+pub(crate) use keep::{Ending, Start};
+pub(crate) use keeper::Keeper;
 
 use super::ProjectError;
 use super::history::{self, Scope, TimeLimits};
 use crowbar_protocol::lever::{
     ChangeKind, RecoveredFiles, RecoveryConflict, RecoveryFile, RecoveryOutcome, RecoveryPreview, RecoveryRecord,
 };
-use keep::{Book, Entry, Point, lost, storage};
+use keep::{Book, Digest, Entry, Point, lost, storage};
 use restore::{Found, Now, Places, Restore, Wanted};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -186,7 +188,12 @@ impl RecoveryJob {
         } else {
             None
         };
-        let mut then = Then::Kept(file.before);
+        let left = file.after.flatten().map(|after| after.mode);
+        let mode = now.entry().map(|now| now.mode).filter(|mode| Some(*mode) != left);
+        let mut then = Then::Kept(file.before.map(|before| Entry {
+            mode: mode.unwrap_or(before.mode),
+            ..before
+        }));
         let (outcome, conflict) = if matches!(now, Now::Unusable) {
             (RecoveryOutcome::Conflict, Some(RecoveryConflict::Unavailable))
         } else if now.holds(file.before) {
@@ -210,6 +217,13 @@ impl RecoveryJob {
                     _ => None,
                 };
                 match text {
+                    Some(text)
+                        if now
+                            .entry()
+                            .is_some_and(|now| now.digest == Digest::from(Sha256::digest(&text))) =>
+                    {
+                        (RecoveryOutcome::Unchanged, None)
+                    }
                     Some(text) => {
                         then = Then::Joined(text);
                         settled(RecoveryOutcome::KeepsLaterEdits)

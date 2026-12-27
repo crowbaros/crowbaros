@@ -1,6 +1,6 @@
 use super::super::ProjectError;
 use super::super::copies;
-use super::super::entries::{READ_FILE, excluded_name, open_entry, unchanged};
+use super::super::entries::{READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
 use super::super::history::Scope;
 use super::keep::{Book, Change, Digest, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
@@ -53,12 +53,12 @@ impl Now {
 /// The project folders as they are now, which bound what recovery can touch.
 pub(super) struct Places<'a> {
     base: &'a Path,
-    roots: Vec<(PathBuf, File)>,
+    roots: Vec<(PathBuf, CopyFolder, File)>,
     scope: &'a Scope,
     others: BTreeSet<&'a str>,
 }
 
-struct Place {
+pub(super) struct Place {
     folder: File,
     name: OsString,
 }
@@ -105,13 +105,14 @@ impl<'a> Places<'a> {
                     folder.path
                 )));
             }
-            let dir = copies::verify(&CopyFolder {
+            let source = CopyFolder {
                 path: folder.path.clone(),
                 identity: folder.identity.clone(),
-            })?;
-            roots.push((PathBuf::from(&folder.path), dir));
+            };
+            let dir = copies::verify(&source)?;
+            roots.push((PathBuf::from(&folder.path), source, dir));
         }
-        roots.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+        roots.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
         let own = |identity: &str| scope.folders.iter().any(|folder| folder.identity == identity);
         Ok(Self {
             base,
@@ -127,19 +128,35 @@ impl<'a> Places<'a> {
         })
     }
 
+    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File)> {
+        self.roots.iter().find(|(root, ..)| full.starts_with(root))
+    }
+
+    /// Whether the path still leads to the folder found for it before.
+    fn still_holds(&self, place: &Place, path: &str) -> bool {
+        let same = || {
+            let (_, source, _) = self.root(&self.base.join(path))?;
+            copies::verify(source).ok()?;
+            let now = self.place(path, None).ok()??.folder.metadata().ok()?;
+            let then = place.folder.metadata().ok()?;
+            Some((now.dev(), now.ino()) == (then.dev(), then.ino()))
+        };
+        same().unwrap_or(false)
+    }
+
     /// The folder a file is in, or none when that folder is gone. With
     /// `made`, folders that are missing are made and listed there.
-    fn place(&self, path: &str, mut made: Option<&mut Vec<(File, OsString)>>) -> Result<Option<Place>, Trouble> {
+    pub(super) fn place(
+        &self,
+        path: &str,
+        mut made: Option<&mut Vec<(File, OsString)>>,
+    ) -> Result<Option<Place>, Trouble> {
         let unsafe_place = || Trouble(lost("A file is no longer in a folder that Lever can change."));
         let full = self.base.join(path);
         if self.scope.excluded.iter().any(|other| full.starts_with(other)) {
             return Err(unsafe_place());
         }
-        let (root, folder) = self
-            .roots
-            .iter()
-            .find(|(root, _)| full.starts_with(root))
-            .ok_or_else(unsafe_place)?;
+        let (root, _, folder) = self.root(&full).ok_or_else(unsafe_place)?;
         let device = folder.metadata()?.dev();
         let mut folder = folder.try_clone()?;
         let relative = full.strip_prefix(root).map_err(|_| unsafe_place())?;
@@ -167,6 +184,7 @@ impl<'a> Places<'a> {
             if folder.metadata()?.dev() != device
                 || self.others.contains(DirectoryIdentity::of(&folder)?.0.as_str())
                 || statat(&folder, ".git", AtFlags::SYMLINK_NOFOLLOW).is_ok()
+                || git_metadata(&folder)?
             {
                 return Err(unsafe_place());
             }
@@ -213,6 +231,35 @@ fn remove(place: &Place, name: &OsStr) {
     let _ = unlinkat(&place.folder, name, AtFlags::empty());
 }
 
+/// How a file's swap ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Swapped {
+    Done,
+    /// The file is as it was.
+    Left,
+    /// It changed twice at that moment. The newest version is in its place
+    /// and the other is kept beside it.
+    Beside,
+}
+
+/// Returns a file that was moved to `temporary` to its place. Only what Lever
+/// wrote there itself is removed.
+pub(super) fn put_back(place: &Place, temporary: &OsStr, written: Option<Entry>) -> Swapped {
+    if written.is_none() {
+        let back = move_file(place, temporary, &place.name, RenameFlags::NOREPLACE);
+        return if back.is_ok() { Swapped::Left } else { Swapped::Beside };
+    }
+    if move_file(place, temporary, &place.name, RenameFlags::EXCHANGE).is_err() {
+        return Swapped::Beside;
+    }
+    if read(&place.folder, temporary).holds(written) {
+        remove(place, temporary);
+        return Swapped::Left;
+    }
+    let _ = move_file(place, temporary, &place.name, RenameFlags::EXCHANGE);
+    Swapped::Beside
+}
+
 impl Restore<'_> {
     fn temporary(&self, index: usize) -> String {
         format!(".crowbar-restore-{}-{index}", self.id)
@@ -228,7 +275,7 @@ impl Restore<'_> {
             parent: Some(self.parent),
             at: self.at,
             scope: self.scope,
-            missing: &BTreeSet::new(),
+            missing: BTreeSet::new(),
             partial: false,
             stopped: false,
         }
@@ -248,7 +295,7 @@ impl Restore<'_> {
         tx.commit()
     }
 
-    fn stage(
+    pub(super) fn stage(
         &self,
         places: &Places<'_>,
         made: &mut Vec<(File, OsString)>,
@@ -276,38 +323,31 @@ impl Restore<'_> {
         Ok(())
     }
 
-    fn swap(&self, index: usize, place: &Place) -> bool {
+    pub(super) fn swap(&self, places: &Places<'_>, index: usize, place: &Place) -> Swapped {
         let file = &self.wanted[index];
         let temporary = OsString::from(self.temporary(index));
-        let is_expected = |now: &Now| now.holds(file.now.as_ref().map(|found| found.entry));
+        let then = file.then.as_ref().map(|found| found.entry);
         let (from, to, flags) = match (&file.now, &file.then) {
             (Some(_), Some(_)) => (&temporary, &place.name, RenameFlags::EXCHANGE),
             (None, Some(_)) => (&temporary, &place.name, RenameFlags::NOREPLACE),
             (Some(_), None) => (&place.name, &temporary, RenameFlags::NOREPLACE),
-            (None, None) => return false,
+            (None, None) => return Swapped::Left,
         };
-        if move_file(place, from, to, flags).is_err() {
-            if file.then.is_some() {
+        if !places.still_holds(place, &file.path) || move_file(place, from, to, flags).is_err() {
+            if then.is_some() {
                 remove(place, &temporary);
             }
-            return false;
+            return Swapped::Left;
         }
-        if file.now.is_some() {
-            if !is_expected(&read(&place.folder, &temporary)) {
-                let back = if file.then.is_some() {
-                    move_file(place, &temporary, &place.name, RenameFlags::EXCHANGE)
-                } else {
-                    move_file(place, &temporary, &place.name, RenameFlags::NOREPLACE)
-                };
-                if back.is_ok() && file.then.is_some() {
-                    remove(place, &temporary);
-                }
-                return false;
+        if let Some(now) = &file.now {
+            let replaced = read(&place.folder, &temporary);
+            if replaced.entry() != Some(now.entry) || !places.still_holds(place, &file.path) {
+                return put_back(place, &temporary, then);
             }
             remove(place, &temporary);
         }
         let _ = place.folder.sync_all();
-        true
+        Swapped::Done
     }
 
     /// Writes every file beside its place first, so that running out of space
@@ -327,19 +367,24 @@ impl Restore<'_> {
             let _ = book.conn.execute("DELETE FROM points WHERE id=?1", [&self.id]);
             return Err(trouble.0);
         }
-        let mut done = Done::default();
+        let (mut done, mut beside_kept) = (Done::default(), Vec::new());
         for (index, place) in staged.iter().enumerate() {
             let path = self.wanted[index].path.clone();
-            if self.swap(index, place) {
-                done.restored.push(path);
-            } else {
-                done.left.push(path);
+            match self.swap(places, index, place) {
+                Swapped::Done => done.restored.push(path),
+                Swapped::Left => done.left.push(path),
+                Swapped::Beside => {
+                    let beside = Path::new(&path).with_file_name(self.temporary(index));
+                    beside_kept.push(beside.to_string_lossy().into_owned());
+                    done.left.push(path);
+                }
             }
         }
         for (folder, name) in made.iter().rev() {
             let _ = unlinkat(folder, name, AtFlags::REMOVEDIR);
         }
         finish(book, &self.id, &done.left, false).map_err(|error| storage(&error))?;
+        done.left.extend(beside_kept);
         Ok(done)
     }
 }
@@ -379,15 +424,7 @@ fn settle_file(places: &Places<'_>, change: &Change) -> Result<bool, Trouble> {
             remove(&place, temporary);
         }
         _ if now.holds(change.after) => {
-            let flags = if change.after.is_some() {
-                RenameFlags::EXCHANGE
-            } else {
-                RenameFlags::NOREPLACE
-            };
-            move_file(&place, temporary, &place.name, flags)?;
-            if change.after.is_some() {
-                remove(&place, temporary);
-            }
+            put_back(&place, temporary, change.after);
             return Ok(false);
         }
         _ if now.holds(change.before) => remove(&place, temporary),

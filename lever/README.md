@@ -8109,7 +8109,9 @@ If anything in the preview has changed, Lever changes nothing and answers with
 a new `recovery-preview` that has `"stale":true`. It writes every file beside
 its place first, so a full disk changes nothing either, then swaps them in one
 at a time. A file that someone changes at that very moment is put straight back
-and named in `left`. The person can take a restore back: give its ID as
+and named in `left`. If it changes twice, the newest version is in its place
+and `left` also names the hidden file beside it that has the other. Permissions
+that someone changed since the turn stay. The person can take a restore back: give its ID as
 `restore` in both requests. A preview lists earlier ones as `restores`. After a
 restore that stopped partway, Lever removes its temporary files, keeps
 what was already put back and marks it `interrupted`. Another preview shows

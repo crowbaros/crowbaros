@@ -1,4 +1,5 @@
 use super::keep::{Book, Change, insert_file, keep};
+use super::restore::{Swapped, put_back};
 use super::*;
 use crate::project::Folder;
 use crate::project::history::Snapshot;
@@ -390,7 +391,7 @@ fn a_restore_that_stopped_partway_is_cleaned_up_without_losing_an_edit() {
         parent: Some("point"),
         at: 2,
         scope: &kit.scope,
-        missing: &BTreeSet::new(),
+        missing: BTreeSet::new(),
         partial: false,
         stopped: false,
     }
@@ -483,7 +484,7 @@ fn a_folder_that_is_away_replaced_or_no_longer_the_projects_is_refused() {
 #[test]
 fn recovery_does_not_follow_links_or_enter_another_project_or_repository() {
     let mut kit = Kit::new();
-    for path in ["link/a", "other/a", "excluded/a", "repository/a"] {
+    for path in ["link/a", "other/a", "excluded/a", "repository/a", "bare/a"] {
         kit.write(path, "before\n");
     }
     let after: Option<&[u8]> = Some(b"after\n");
@@ -492,15 +493,17 @@ fn recovery_does_not_follow_links_or_enter_another_project_or_repository() {
         ("other/a", after),
         ("excluded/a", after),
         ("repository/a", after),
+        ("bare/a", after),
     ]);
     let outside = kit.outer.join("outside");
     fs::rename(kit.root.join("link"), &outside).unwrap();
     symlink(&outside, kit.root.join("link")).unwrap();
     git2::Repository::init(kit.root.join("repository")).unwrap();
+    git2::Repository::init_bare(kit.root.join("bare")).unwrap();
     kit.registered.push(folder(&kit.root.join("other")).identity);
     kit.scope.excluded.insert(kit.root.join("excluded"));
     let seen = kit.preview();
-    assert_eq!(seen.files.len(), 4);
+    assert_eq!(seen.files.len(), 5);
     assert!(
         seen.files
             .iter()
@@ -562,6 +565,118 @@ fn points_go_with_their_turns_and_only_the_newest_are_kept_within_the_limits() {
     assert_eq!((points(), contents()), (vec![false; 5], 0));
 }
 
+fn found(text: &str) -> Found {
+    Found {
+        bytes: text.into(),
+        entry: Entry {
+            digest: Sha256::digest(text).into(),
+            mode: 0o600,
+        },
+    }
+}
+
+#[test]
+fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
+    let mut kit = Kit::new();
+    kit.write("part/a", "before\n");
+    kit.turn(&[("part/a", Some(b"after\n"))]);
+    assert!(kit.keeper.settled());
+    let point = kit.book().point("point").unwrap().unwrap();
+    let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
+    fs::set_permissions(kit.root.join("part/a"), fs::Permissions::from_mode(0o600)).unwrap();
+    let restore = Restore {
+        id: "moved".into(),
+        project: "p",
+        parent: "point",
+        at: 2,
+        scope: &point.scope,
+        wanted: vec![Wanted {
+            path: "part/a".into(),
+            now: Some(found("after\n")),
+            then: Some(found("before\n")),
+        }],
+    };
+    let mut staged = Vec::new();
+    assert!(restore.stage(&places, &mut Vec::new(), &mut staged).is_ok());
+    let outside = kit.outer.join("outside");
+    fs::rename(kit.root.join("part"), &outside).unwrap();
+    kit.write("part/a", "after\n");
+    assert_eq!(restore.swap(&places, 0, &staged[0]), Swapped::Left);
+    assert_eq!(fs::read(outside.join("a")).unwrap(), b"after\n");
+    assert_eq!(kit.text("part/a"), "after\n");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+#[test]
+fn a_second_edit_at_the_moment_of_a_swap_is_never_removed() {
+    let kit = Kit::new();
+    let point = Point {
+        id: "point".into(),
+        at: 1,
+        parent: None,
+        scope: kit.scope.clone(),
+        missing: BTreeSet::new(),
+        partial: false,
+        stopped: false,
+        ended: true,
+    };
+    let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
+    let written = Some(found("before\n").entry);
+    for (now, expected) in [
+        ("before\n", (Swapped::Left, "first save\n", None)),
+        (
+            "second save\n",
+            (Swapped::Beside, "second save\n", Some("first save\n")),
+        ),
+    ] {
+        kit.write("a", now);
+        kit.write("beside", "first save\n");
+        let place = places.place("a", None).ok().flatten().unwrap();
+        let (swapped, text, beside) = expected;
+        assert_eq!(put_back(&place, "beside".as_ref(), written), swapped);
+        assert_eq!(kit.text("a"), text);
+        assert_eq!(kit.read("beside").as_deref(), beside.map(str::as_bytes));
+    }
+}
+
+#[test]
+fn permissions_changed_since_stay_and_a_file_already_back_is_left_alone() {
+    let mut kit = Kit::new();
+    kit.write("private", "before\n");
+    kit.write("lines", "one\ntwo\nthree\nfour\n");
+    kit.turn(&[
+        ("private", Some(b"after\n")),
+        ("lines", Some(b"turn\ntwo\nthree\nfour\n")),
+    ]);
+    let private = kit.root.join("private");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    kit.write("lines", "one\ntwo\nthree\nlater\n");
+    let seen = kit.preview();
+    assert_eq!(
+        outcomes(&seen),
+        [
+            ("private", RecoveryOutcome::Restores, None),
+            ("lines", RecoveryOutcome::Unchanged, None)
+        ]
+    );
+    assert_eq!(kit.restore(&seen, &[]).restored, ["private"]);
+    assert_eq!(kit.text("private"), "before\n");
+    assert_eq!(fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_name_that_is_not_text_is_left_out_and_the_rest_is_kept() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut kit = Kit::new();
+    fs::write(kit.root.join(std::ffi::OsStr::from_bytes(b"caf\xe9")), "x").unwrap();
+    kit.write("a", "before\n");
+    kit.turn(&[("a", Some(b"after\n"))]);
+    let seen = kit.preview();
+    assert!(seen.incomplete);
+    assert_eq!(seen.not_covered, ["caf\u{fffd}"]);
+    assert_eq!(kit.restore(&seen, &[]).restored, ["a"]);
+}
+
 #[test]
 fn an_edit_made_while_a_file_is_swapped_in_is_put_straight_back() {
     let mut kit = Kit::new();
@@ -572,13 +687,6 @@ fn an_edit_made_while_a_file_is_swapped_in_is_put_straight_back() {
     let mut book = kit.book();
     let point = book.point("point").unwrap().unwrap();
     let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
-    let found = |text: &str| Found {
-        bytes: text.into(),
-        entry: Entry {
-            digest: Sha256::digest(text).into(),
-            mode: 0o600,
-        },
-    };
     kit.write("a", "typed just now\n");
     kit.write("b", "typed just now\n");
     let done = Restore {

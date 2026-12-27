@@ -186,9 +186,11 @@ impl Store {
         };
         let mut query = self.conn.prepare_cached(
             "SELECT e.path,w.thread_id,e.turn_id=?1,e.first_edited_at,e.edited_at FROM turn_edits e
-             JOIN turns w ON w.id=e.turn_id WHERE e.turn_id=?1 OR e.edited_at>=?2",
+             JOIN turns w ON w.id=e.turn_id WHERE (e.turn_id=?1 OR e.edited_at>=?2)
+             AND EXISTS (SELECT 1 FROM json_each(?3) WHERE e.path>=value||'/' AND e.path<value||'0')",
         )?;
-        let mut rows = query.query(params![target.id, began])?;
+        let folders: Vec<_> = target.scope.folders.iter().map(|folder| &folder.path).collect();
+        let mut rows = query.query(params![target.id, began, serde_json::json!(folders).to_string()])?;
         while let Some(row) = rows.next()? {
             let (path, thread): (String, String) = (row.get(0)?, row.get(1)?);
             if row.get(2)? {

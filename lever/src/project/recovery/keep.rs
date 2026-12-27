@@ -2,18 +2,17 @@ use super::super::ProjectError;
 use super::super::history::{Contents, Large, Scope, Snapshot, changed_paths, common_base};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-const MAX_WAITING: usize = 16;
 const MAX_POINTS: i64 = 32;
 const MAX_KEPT: i64 = 1 << 30;
 const MIN_FREE: u64 = 512 << 20;
-const SETTLE_TIME: Duration = Duration::from_secs(4);
+const BUSY_TIME: Duration = Duration::from_secs(4);
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS points (
@@ -136,22 +135,6 @@ pub(crate) struct Start {
     pub(crate) large: Large,
 }
 
-enum Task {
-    Start(Box<Start>),
-    End(String, Box<Ending>),
-    Prune(BTreeSet<String>),
-    Settled(SyncSender<()>),
-}
-
-/// Saves recovery points in their own database, in the order they came, away
-/// from the thread that serves requests.
-#[derive(Clone)]
-pub(crate) struct Keeper {
-    tasks: SyncSender<Task>,
-    path: Arc<PathBuf>,
-    pub(super) restoring: Arc<Mutex<()>>,
-}
-
 pub(super) fn lost(message: &str) -> ProjectError {
     ProjectError::Filesystem(message.into())
 }
@@ -201,90 +184,6 @@ impl From<rustix::io::Errno> for Trouble {
     }
 }
 
-impl Keeper {
-    pub(crate) fn file(state: &Path) -> PathBuf {
-        state.join("recovery.db")
-    }
-
-    pub(crate) fn start(state: &Path) -> Option<(Self, Receiver<String>)> {
-        let path = Arc::new(Self::file(state));
-        let (tasks, work) = mpsc::sync_channel(MAX_WAITING);
-        let (failed, failures) = mpsc::channel();
-        let restoring = Arc::new(Mutex::new(()));
-        let (at, lock) = (path.clone(), restoring.clone());
-        std::thread::Builder::new()
-            .name("recovery-points".into())
-            .spawn(move || {
-                let mut book = None;
-                let mut run = |task: Option<Task>| -> Result<(), ProjectError> {
-                    let book = match &mut book {
-                        Some(book) => book,
-                        none => none.insert(Book::open(&at)?),
-                    };
-                    match task {
-                        None => {
-                            let _restoring = lock.lock();
-                            super::restore::settle(book)
-                        }
-                        Some(Task::Start(start)) => book.save_start(&start),
-                        Some(Task::End(point, ending)) => book.save_end(&point, &ending),
-                        Some(Task::Prune(live)) => book.prune(&live),
-                        Some(Task::Settled(_)) => Ok(()),
-                    }
-                };
-                let report = |result: Result<(), ProjectError>| {
-                    if let Err(error) = result {
-                        let _ = failed.send(error.message().to_owned());
-                    }
-                };
-                report(run(None));
-                while let Ok(task) = work.recv() {
-                    match task {
-                        Task::Settled(done) => drop(done),
-                        task => report(run(Some(task))),
-                    }
-                }
-            })
-            .ok()?;
-        let keeper = Self { tasks, path, restoring };
-        Some((keeper, failures))
-    }
-
-    fn send(&self, task: Task) -> bool {
-        !matches!(
-            self.tasks.try_send(task),
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
-        )
-    }
-
-    pub(crate) fn save_start(&self, start: Start) -> bool {
-        self.send(Task::Start(Box::new(start)))
-    }
-
-    pub(crate) fn save_end(&self, point: String, ending: Ending) -> bool {
-        self.send(Task::End(point, Box::new(ending)))
-    }
-
-    /// Forgets every point whose turn is gone.
-    pub(crate) fn prune(&self, live: BTreeSet<String>) -> bool {
-        self.send(Task::Prune(live))
-    }
-
-    /// Waits until everything sent so far is saved.
-    pub(crate) fn settled(&self) -> bool {
-        let (done, wait) = mpsc::sync_channel(1);
-        self.send(Task::Settled(done))
-            && matches!(
-                wait.recv_timeout(SETTLE_TIME),
-                Err(mpsc::RecvTimeoutError::Disconnected)
-            )
-    }
-
-    pub(super) fn open(&self) -> Result<Book, ProjectError> {
-        Book::open(&self.path)
-    }
-}
-
 /// The database of recovery points.
 pub(super) struct Book {
     pub(super) conn: Connection,
@@ -308,7 +207,7 @@ impl Book {
             .map_err(|error| ProjectError::Storage(format!("Could not open the saved recovery points: {error}")))?;
         let open = || {
             let conn = Connection::open(path)?;
-            conn.busy_timeout(SETTLE_TIME)?;
+            conn.busy_timeout(BUSY_TIME)?;
             conn.execute_batch(
                 "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
                  PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
@@ -360,7 +259,7 @@ impl Book {
                 parent: None,
                 at: start.at,
                 scope: &start.scope,
-                missing: &snapshot.skipped,
+                missing: named(&snapshot.skipped),
                 partial: snapshot.is_partial(),
                 stopped: snapshot.is_stopped(),
             }
@@ -377,10 +276,10 @@ impl Book {
         self.retain()
     }
 
-    fn save_end(&mut self, point: &str, ending: &Ending) -> Result<(), ProjectError> {
+    pub(super) fn save_end(&mut self, point: &str, ending: &Ending) -> Result<(), ProjectError> {
         let save = |conn: &mut Connection| -> rusqlite::Result<()> {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let missing = serde_json::json!(&ending.missing).to_string();
+            let missing = serde_json::json!(named(&ending.missing)).to_string();
             let known = tx.execute(
                 "UPDATE points SET ended=1,partial=?2,missing=?3 WHERE id=?1 AND ended=0",
                 params![point, ending.partial, missing],
@@ -403,7 +302,7 @@ impl Book {
         save(&mut self.conn).map_err(|error| storage(&error))
     }
 
-    fn prune(&self, live: &BTreeSet<String>) -> Result<(), ProjectError> {
+    pub(super) fn prune(&self, live: &BTreeSet<String>) -> Result<(), ProjectError> {
         self.conn
             .execute(
                 "DELETE FROM points WHERE parent IS NULL AND id NOT IN (SELECT value FROM json_each(?1))",
@@ -546,19 +445,25 @@ impl Book {
     }
 }
 
+fn named(paths: &BTreeSet<PathBuf>) -> BTreeSet<Cow<'_, str>> {
+    paths.iter().map(|path| path.to_string_lossy()).collect()
+}
+
 pub(super) struct NewPoint<'a> {
     pub(super) id: &'a str,
     pub(super) project: &'a str,
     pub(super) parent: Option<&'a str>,
     pub(super) at: i64,
     pub(super) scope: &'a Scope,
-    pub(super) missing: &'a BTreeSet<PathBuf>,
+    pub(super) missing: BTreeSet<Cow<'a, str>>,
     pub(super) partial: bool,
     pub(super) stopped: bool,
 }
 
 impl NewPoint<'_> {
     pub(super) fn insert(&self, conn: &Connection) -> rusqlite::Result<()> {
+        let scope =
+            serde_json::to_string(self.scope).map_err(|error| rusqlite::Error::ToSqlConversionFailure(error.into()))?;
         conn.execute(
             "INSERT INTO points(id,project,parent,at,scope,missing,partial,stopped) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
@@ -566,8 +471,8 @@ impl NewPoint<'_> {
                 self.project,
                 self.parent,
                 self.at,
-                serde_json::json!(self.scope).to_string(),
-                serde_json::json!(self.missing).to_string(),
+                scope,
+                serde_json::json!(&self.missing).to_string(),
                 self.partial,
                 self.stopped
             ],
