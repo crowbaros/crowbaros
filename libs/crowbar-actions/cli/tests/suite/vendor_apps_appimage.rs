@@ -506,6 +506,21 @@ fn an_app_that_links_no_program_says_nothing_of_path() {
 }
 
 #[test]
+fn a_launcher_cache_that_cannot_be_written_warns_once_and_the_install_stands() {
+    let person = Person::new();
+    person.stand_in.publish(appimage("0.1.13"), None);
+    std::fs::create_dir_all(person.at(CACHE)).unwrap();
+    let out = person.ok(&["vendor-apps", "install", "t3-code"]);
+    assert_eq!(out.matches("could not refresh app links").count(), 1, "{out}");
+    assert!(
+        out.contains("run update-desktop-database ~/.local/share/applications"),
+        "{out}"
+    );
+    assert!(person.at(ENTRY).is_file());
+    assert!(person.at(KEPT).is_file());
+}
+
+#[test]
 fn an_icon_that_cannot_be_written_puts_back_the_entry_and_the_appimage_before() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);
@@ -519,9 +534,12 @@ fn an_icon_that_cannot_be_written_puts_back_the_entry_and_the_appimage_before() 
             .join("in-the-way"),
     )
     .unwrap();
+    std::fs::remove_file(person.at(CACHE)).unwrap();
     person.stand_in.publish(appimage("0.1.14"), None);
     let out = person.fails(&["vendor-apps", "install", "t3-code"]);
     assert!(out.contains("cannot write"), "{out}");
+    let cache = std::fs::read_to_string(person.at(CACHE)).unwrap();
+    assert!(cache.contains("x-scheme-handler/t3code=t3-code.desktop;"), "{cache}");
     assert_eq!(std::fs::read_to_string(person.at(ENTRY)).unwrap(), entry_before);
     assert!(entry_before.contains("X-AppImage-Version=0.1.13"));
     assert_eq!(std::fs::read(person.at(ICON_64)).unwrap(), png(64));

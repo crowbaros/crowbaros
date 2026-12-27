@@ -131,7 +131,10 @@ pub(crate) struct Links(Option<beneath::Dir>);
 
 impl Links {
     pub(crate) fn changed(&mut self, relative: &Path, dir: beneath::Dir) {
-        if is_entry(relative) {
+        if is_entry(relative)
+            && let Some(name) = relative.file_name()
+            && matches!(dir.kind(name), None | Some(beneath::Kind::File))
+        {
             self.0 = Some(dir);
         }
     }

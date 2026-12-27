@@ -457,13 +457,13 @@ fn clean_up(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<
         let (folder, name) = split(&entry.path);
         if let Err(e) = beneath::dir(home.root(), folder, false).and_then(|dir| match dir {
             Some(dir) => {
-                if entry.had {
-                    remove(kind, &dir, &backup_name(name))?;
-                }
-                if matches!(dir.kind(name), None | Some(beneath::Kind::File)) {
-                    links.changed(Path::new(&entry.path), dir);
-                }
-                Ok(())
+                let removed = if entry.had {
+                    remove(kind, &dir, &backup_name(name)).map(|_| ())
+                } else {
+                    Ok(())
+                };
+                links.changed(Path::new(&entry.path), dir);
+                removed
             }
             None => Ok(()),
         }) {
