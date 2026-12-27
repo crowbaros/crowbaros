@@ -769,7 +769,7 @@ order.
 | Press Tab twice and Enter. Send **Mention the tide**. | 05 | The first child answers in its own thread. Escape returns to the parent and its draft. |
 | Compare again. Press Tab and Space. | 06 | The first version has a second turn. **Deselect** and **Save choice** are available. The choice is still local to the drawer. |
 | Choose **Save choice**. | 07 | Check the saved turn number and the message that the files are unchanged. |
-| Close, restart Lever and read `crowbar-agent versions`. Compare again. Tab six times and press Enter to review the second copy, then review unique work. | 08 | The terminal and drawer agree. The warning names the second copy’s unique work. **Keep** and **Discard and remove** are separate. |
+| Visit the chosen ending and return. Restart Lever and read `crowbar-agent versions`. Compare again. Tab six times and press Enter to review the second copy, then review unique work. | 08 | The terminal and drawer agree. The warning names the second copy’s unique work. **Keep** and **Discard and remove** are separate. |
 | Press Escape. Repeat that review and confirm discard. Switch to light colors and 20 px text, compare again and press Tab. | 09 | The second copy is gone. Its assignment stays readable. The first choice remains. Check that focus, wrapping and controls fit. |
 
 The route checks the window IDs, workspace owners, starting points, draft,

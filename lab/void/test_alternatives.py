@@ -23,7 +23,7 @@ def example():
                          state='done', access='parent'))
         review['versions'].append(dict(task=purpose, child=dict(thread=child), copy=copy,
                                        alternative=alternative, revision=f'edit-{i}'))
-    state = dict(thread='parent', list_view=False, loading=False, turns=[dict(tasks=rows)])
+    state = dict(thread='parent', connected=True, list_view=False, loading=False, turns=[dict(tasks=rows)])
     return receipt, review, dict(drawer_up=True, draft=route.NOTE, state=state, controls=[])
 
 
@@ -57,7 +57,7 @@ class Alternatives(unittest.TestCase):
             self.assertFalse(accepted(current))
 
     def test_the_record_must_match_the_receipt_and_the_choice_must_match_the_reviewed_turn(self):
-        receipt, review, _ = example()
+        receipt, review, view = example()
         self.assertTrue(route.agreement(review, receipt))
         for field in ('working_identity', 'basis', 'start_revision', 'source_identity'):
             changed = deepcopy(review)
@@ -68,6 +68,16 @@ class Alternatives(unittest.TestCase):
             self.assertFalse(route.agreement({**review, **change}, receipt))
         choice = dict(revision='edit-0', turn=2, outcome='done')
         first = review['versions'][0]['alternative']
+        rows = view['state']['turns'][0]['tasks']
+        self.assertFalse(route.saved_in(view, receipt, 'edit-0'))
+        rows[0]['copy']['alternative']['chosen'] = choice
+        self.assertTrue(route.saved_in(view, receipt, 'edit-0'))
+        self.assertFalse(route.saved_in(view, receipt, 'edit-1'))
+        view['state']['connected'] = False
+        self.assertFalse(route.saved_in(view, receipt, 'edit-0'))
+        view['state']['connected'] = True
+        rows[2]['copy']['alternative']['chosen'] = choice
+        self.assertFalse(route.saved_in(view, receipt, 'edit-0'))
         self.assertFalse(route.chosen(review, 'edit-0'))
         for change in [dict(revision='edit-1'), dict(turn=1), dict(outcome='failed')]:
             first['chosen'] = {**choice, **change}

@@ -53,6 +53,15 @@ def chosen(review, revision):
             and choice['revision'] == saved[0]['revision'] == revision)
 
 
+def saved_in(view, receipt, revision):
+    if not (view['state']['connected'] and matches(view, receipt, NOTE)):
+        return False
+    rows = copies.tasks_of(view)
+    first, *others = [row['copy']['alternative'].get('chosen') for row in rows]
+    return (first and first.get('turn') == 2 and first.get('outcome') == 'done'
+            and first.get('revision') == revision and not any(others))
+
+
 def reveal(stub, control):
     session = stub.session
     for direction in ('up', 'down'):
@@ -172,13 +181,29 @@ def exercise(stub, parent, guide):
                   chosen(saved, revision) and [page(task) for task in tasks] == pages and copies.files(stub, guide) == original)
     drawer.frame(session, 'alternatives-07-saved', min_canvas=0.02)
     close()
-    session.run('sv restart crowbar-lever')
-    session.wait('Lever reconnects with the draft intact', lambda: session.agent_view()['state']['connected'] and parent_here())
+
+    def kept():
+        return saved_in(session.agent_view(), receipt, revision)
+
+    session.wait('The parent has the same choice', kept)
+    reveal(stub, visit(tasks[0]))
+    press(visit(tasks[0]))
+    session.wait('Revisiting the chosen ending keeps its owner and decision',
+                 lambda: kept() and task_workspace.at(session.snapshot(), home, child, windows))
+    press(visit(tasks[0]))
+    session.wait('Back keeps the decision and the unsent message',
+                 lambda: kept() and task_workspace.at(session.snapshot(), home, None, windows))
+    session.check('The observed start and the reviewed work survive the visit', inspect() == saved)
+    session.run('sv stop crowbar-lever')
+    try:
+        session.wait('The drawer sees Lever disconnect', lambda: not session.agent_view()['state']['connected'])
+    finally:
+        session.run('sv start crowbar-lever')
+    session.wait('Lever reconnects with the choice and draft intact', kept)
     listed = stub.crowbar_agent(shlex.join(['versions', parent, group]))
     session.check('The terminal and drawer retain the same choice after restart',
                   inspect() == saved and 'Chosen · turn 2' in listed and revision in listed
-                  and all(task['task'] in listed for task in tasks)
-                  and copies.tasks_of(session.agent_view())[0]['copy']['alternative']['chosen']['revision'] == revision)
+                  and all(task['task'] in listed for task in tasks) and kept())
     compare()
     tab(6)
     session.key('ret')
