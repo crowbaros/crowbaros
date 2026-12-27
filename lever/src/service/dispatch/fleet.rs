@@ -44,10 +44,12 @@ fn decision(route: &Route, waiting: &Waiting) -> Option<FleetDecision> {
         return None;
     }
     let mut ids = HashSet::new();
+    let mut prompts = HashSet::new();
     let mut questions = Vec::new();
     for q in &record.questions {
         if q.id.is_empty()
             || !ids.insert(&q.id)
+            || !prompts.insert(q.prompt.trim())
             || q.answer.is_some()
             || q.options.iter().any(|option| {
                 option.preview.is_some() || resolve_question_display_value(q, &option.label) != option.label

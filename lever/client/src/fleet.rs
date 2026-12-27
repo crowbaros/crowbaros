@@ -403,10 +403,14 @@ fn answer(lever: &mut Connection, destination: &FleetDestination, decision: Flee
             decision.questions.len(),
             prompt_text(&q.prompt)
         );
+        if !q.choices.is_empty() {
+            eprintln!("  Choices");
+        }
         for (i, option) in q.choices.iter().enumerate() {
-            eprint!("    {}. {}", i + 1, prompt_text(&option.label));
+            let choice_text = |text: &str| plain(text).replace('\n', "\n       ");
+            eprint!("    {}. {}", i + 1, choice_text(&option.label));
             if let Some(description) = &option.description {
-                eprint!(" ({})", prompt_text(description));
+                eprint!(" ({})", choice_text(description));
             }
             eprintln!();
         }
@@ -421,7 +425,10 @@ fn answer(lever: &mut Connection, destination: &FleetDestination, decision: Flee
             match lever.next(Typing::Wanted)? {
                 Happening::Server(_) => continue,
                 Happening::Interrupt => return Ok(Ended::Stopped),
-                Happening::EndOfInput => return Ok(Ended::Refused),
+                Happening::EndOfInput => {
+                    eprintln!("\nCancelled. No answer sent.");
+                    return Ok(Ended::Refused);
+                }
                 Happening::Line(line) if line.trim() == "/cancel" => {
                     eprintln!("Cancelled. No answer sent.");
                     return Ok(Ended::Refused);

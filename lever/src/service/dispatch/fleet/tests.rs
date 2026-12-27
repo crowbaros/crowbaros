@@ -55,6 +55,21 @@ fn fixture() -> (Route, Waiting) {
 }
 
 #[test]
+fn repeated_prompts_with_distinct_headers_and_ids_stay_on_the_owner() {
+    let (route, mut waiting) = fixture();
+    let first = &mut waiting.record.questions[0];
+    first.id = "q-1".into();
+    first.header = Some("Introduction".into());
+    let mut second = first.clone();
+    second.id = "q-2".into();
+    second.header = Some("Conclusion".into());
+    waiting.record.questions.push(second);
+    assert!(decision(&route, &waiting).is_none());
+    waiting.record.questions[1].prompt = "Which ending?".into();
+    assert!(decision(&route, &waiting).is_some());
+}
+
+#[test]
 fn only_a_complete_live_harness_question_has_a_public_view() {
     let (route, waiting) = fixture();
     let visible = decision(&route, &waiting).unwrap();

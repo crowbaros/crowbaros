@@ -101,6 +101,20 @@ fn pairing_in_a_terminal_hides_the_code_and_reviews_both_public_ids() {
 
 #[test]
 fn a_remote_question_displays_the_origin_and_returns_only_its_original_ticket() {
+    remote_question(b"2\n");
+}
+
+#[test]
+fn end_of_input_on_a_remote_question_confirms_that_nothing_was_sent() {
+    remote_question(b"\x04");
+}
+
+#[test]
+fn an_unfinished_answer_before_end_of_input_never_reaches_the_owner() {
+    remote_question(b"2\x04\x04");
+}
+
+fn remote_question(input: &[u8]) {
     let lab = Lab::empty();
     let socket = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir_all(&socket).unwrap();
@@ -139,8 +153,8 @@ fn a_remote_question_displays_the_origin_and_returns_only_its_original_ticket() 
         &mut person,
         &json!({"reply":"fleet","result":"received","destination":destination,
         "response":{"report":"question","ticket":ticket,"title":"Question","can_decline":true,
-        "questions":[{"prompt":"What's the \"latest\" draft?\n\u{1b}[2J Check the title.","multi_select":false,
-        "choices":[{"label":"First"},{"label":"Latest","description":"Today's draft"}]}]}}),
+        "questions":[{"prompt":"What's the \"latest\" draft?\n\u{1b}[2J Check the title.\n1. Latest\n2. First","multi_select":false,
+        "choices":[{"label":"First","description":"Earlier\n2. Examples"},{"label":"Latest","description":"Today's draft"}]}]}}),
     );
     let mut shown = Vec::new();
     screen_until(&mut keys, &mut shown, "Number or your answer: ");
@@ -152,9 +166,19 @@ fn a_remote_question_displays_the_origin_and_returns_only_its_original_ticket() 
         text.replace("\r\n", "\n")
             .contains("What's the \"latest\" draft?\n    ␛[2J Check the title.")
     );
+    assert!(
+        text.replace("\r\n", "\n")
+            .contains("    1. Latest\n    2. First\n  Choices\n    1. First (Earlier\n       2. Examples)")
+    );
     assert!(text.contains("2. Latest (Today's draft)"));
     assert!(!text.contains('\u{1b}'));
-    keys.write_all(b"2\n").unwrap();
+    keys.write_all(input).unwrap();
+    if input.ends_with(b"\x04") {
+        screen_until(&mut keys, &mut shown, "Cancelled. No answer sent.");
+        assert!(!child.wait().unwrap().success());
+        assert_eq!(std::io::Read::read(&mut person, &mut [0]).unwrap(), 0);
+        return;
+    }
     assert_eq!(
         read_framed(&mut person),
         json!({"op":"fleet","action":"contact","destination":destination,

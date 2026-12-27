@@ -440,7 +440,7 @@ fn verifying_an_empty_destination_gives_the_peer_no_thread_or_work() {
 }
 
 #[test]
-fn a_second_route_a_local_answer_and_a_stop_each_invalidate_an_offered_question() {
+fn a_ticket_stays_on_its_own_route_until_closure_an_answer_or_stop() {
     let a = TempDir::new();
     let b = TempDir::new();
     let owner = start(&a.0);
@@ -451,15 +451,17 @@ fn a_second_route_a_local_answer_and_a_stop_each_invalidate_an_offered_question(
     let asked = waiting(&mut local);
     let (control, first) = route(&owner, &pair, &thread);
     let earlier = pending(&reader, &first);
+    let (_control, second) = route(&owner, &pair, &thread);
+    let current = pending(&reader, &second);
+    assert_ne!(earlier.ticket.route, current.ticket.route);
+    assert_eq!(report(&reader, &second, answer(&earlier.ticket)), FleetReport::Stale {});
+    assert_eq!(pending(&reader, &first).ticket, earlier.ticket);
     drop(control);
     wait_until("the first route closes with its terminal", || {
         let mut person = handshake(&reader.person);
         write(&mut person, contact(&first, FleetCall::Verify {}));
         read(&mut person).is_err()
     });
-    let (_control, second) = route(&owner, &pair, &thread);
-    let current = pending(&reader, &second);
-    assert_ne!(earlier.ticket.route, current.ticket.route);
     assert_eq!(report(&reader, &second, answer(&earlier.ticket)), FleetReport::Stale {});
     let decline = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"no"});
     assert_eq!(call(&mut local, decline)["reply"], "ok");

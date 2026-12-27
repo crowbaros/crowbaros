@@ -14,7 +14,7 @@ use crowbar_protocol::lever::{
 };
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::io::{Error, ErrorKind, IsTerminal, Read, Result, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 
@@ -425,6 +425,7 @@ impl Connection {
                 }
                 let mut bytes = [0u8; 4096];
                 match sys::read(self.input, &mut bytes)? {
+                    0 if std::io::stdin().is_terminal() => self.end_piped_input(),
                     0 => self.typing_ended = true,
                     count => self.typed.extend_from_slice(&bytes[..count]),
                 }

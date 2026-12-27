@@ -57,8 +57,9 @@ fails the check. No contact falls back to a local thread or another peer.
    multiple choice, or type an ordinary answer. The owner records it in
    the originating thread. Keep credentials out of answers. Use
    `/decline` when offered to decline the whole request. Use `/cancel`
-   or Ctrl+D to leave it waiting without sending any answers. Wait for
-   each prompt before typing. The terminal discards earlier input.
+   or Ctrl+D on an empty line to leave it waiting without sending any
+   answers. If you have started typing, use Ctrl+C to cancel. Wait for
+   each prompt before typing. Only Enter submits an answer.
 
 A receipt confirms that the owner accepted that request. If an answer
 might have gone out and its receipt is missing, check the original
@@ -124,11 +125,15 @@ turn, request and optional subagent. Preserve every field. On the
 answering machine `ticket.comes_from(&destination.pair)` checks the two
 IDs and pairing. The owner checks the issued ticket and compares it with
 the current live request. Only it maps `FleetAnswer::Reply` strings, in
-question order, to the harness's private question IDs. A choice whose
-label would resolve to different text stays local. The owner also
-refuses a reply that would change meaning when interpreted as a private
-option ID. `Decline` works only when offered. A Stop, withdrawal, local
-answer, another route or another pairing invalidates the old choice.
+question order, to the harness's private question IDs. Repeated prompts
+stay local because a harness can use the prompt itself as the answer
+key. Choices whose labels would resolve to different text stay local.
+The owner refuses a reply that would change meaning when interpreted as a private
+option ID. `Decline` works only when offered. Each open route issues
+its own ticket. Opening another route leaves the first one active.
+A ticket works only on the issuing route and pairing. Closing that route,
+revoking the pairing, stopping the turn, withdrawing the question or
+answering it anywhere invalidates the ticket.
 
 For [project links](https://github.com/crowbaros/crowbaros/issues/1339)
 and [assignments](https://github.com/crowbaros/crowbaros/issues/1087),
