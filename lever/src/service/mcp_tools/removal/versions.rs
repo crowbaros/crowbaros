@@ -2,7 +2,7 @@ use crate::project::copies::{removal::Plan, version};
 use crate::service::record::Recorded;
 use crate::service::wire::unix_now;
 use crowbar_protocol::lever::{
-    ChosenVersion, MAX_ACTIVE_DELEGATES, ProjectCopy, ProjectVersion, ReviewCopies, TaskSummary, TurnState,
+    ChosenVersion, MAX_ACTIVE_DELEGATES, ProjectCopy, ProjectVersion, ReviewCopies, TaskState, TaskSummary,
     VersionReview, VersionsRequest,
 };
 use sha2::{Digest, Sha256};
@@ -83,12 +83,18 @@ fn owned_copy(
     if latest.turn < child.turn {
         return Err(CHECK_FAILED);
     }
-    let done = latest.outcome == TurnState::Done;
+    let unsuccessful_revision = latest.turn > child.turn
+        && record
+            .task_for_child(&child.thread)
+            .map_err(|_| CHECK_FAILED)?
+            .is_some_and(|(_, task)| {
+                task.child.is_some_and(|assigned| assigned.turn == latest.turn) && task.state != TaskState::Done
+            });
     row.latest = Some(latest);
     if owner.blocked.is_some() || row.assigned.is_active() {
         return Err("This copy is in use. Finish or stop the work before choosing it.");
     }
-    if !done {
+    if !row.successful() || unsuccessful_revision {
         return Err("Only a finished, successful version can be chosen.");
     }
     Ok(copy)

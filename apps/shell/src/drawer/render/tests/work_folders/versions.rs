@@ -174,7 +174,7 @@ fn comparing_in_a_narrow_drawer_saves_only_the_chosen_versions_and_keeps_the_dra
 #[gpui::test]
 fn version_review_never_confirms_an_incomplete_or_stale_choice_in_the_drawer(cx: &mut TestAppContext) {
     let (view, win, commands) = surface(cx, false);
-    for case in ["extra", "missing", "stale", "partial"] {
+    for case in ["extra", "missing", "stale", "partial", "replaced", "earlier"] {
         let key = compare(win, &commands);
         hear(&view, win, result(key, false));
         focus_button(win, "Select · Short");
@@ -198,6 +198,8 @@ fn version_review_never_confirms_an_incomplete_or_stale_choice_in_the_drawer(cx:
             "missing" => review.versions[0].alternative.chosen = None,
             "stale" => review.versions[0].revision = Some("later".into()),
             "partial" => review.versions.truncate(2),
+            "replaced" => review.versions[1].task = "different".into(),
+            "earlier" => review.versions.iter_mut().for_each(|row| row.alternative.decision = 3),
             _ => {}
         }
         hear(&view, win, reply);

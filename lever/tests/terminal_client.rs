@@ -1605,7 +1605,15 @@ fn version_review_never_confirms_a_missing_extra_or_outdated_choice_in_the_termi
     let socket = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir_all(&socket).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
-    for case in ["missing", "empty", "different", "duplicate", "stale", "clear"] {
+    for case in [
+        "missing",
+        "empty",
+        "different",
+        "duplicate",
+        "stale",
+        "stopped",
+        "clear",
+    ] {
         let mut reply = endings_reply(true);
         let rows = &mut reply["versions"];
         match case {
@@ -1614,6 +1622,7 @@ fn version_review_never_confirms_a_missing_extra_or_outdated_choice_in_the_termi
             "different" => rows[1]["task"] = json!("other"),
             "duplicate" => rows[1]["task"] = json!("task-quiet"),
             "stale" => rows[1]["revision"] = json!("d".repeat(64)),
+            "stopped" => rows[1]["assigned"] = json!("stopped"),
             _ => {}
         }
         let digest = "a".repeat(64);

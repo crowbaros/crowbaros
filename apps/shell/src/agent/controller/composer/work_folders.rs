@@ -212,6 +212,10 @@ impl FolderPicker {
     }
 
     fn failed(&mut self, message: String) {
+        if let Some(versions) = &mut self.versions {
+            versions.review = None;
+            versions.saved = false;
+        }
         self.pending = None;
         self.error = Some(message);
     }
@@ -224,11 +228,16 @@ impl FolderPicker {
             (AgentEvent::CopiesChecked { key, result }, Some(AgentCommand::Versions { key: pending, request }))
                 if key == pending =>
             {
+                let Some(picker) = &mut self.versions else { return false };
                 match result {
                     Ok(CopyResponse::Versions(review))
-                        if review.thread == request.thread && review.group == request.group =>
+                        if review.answers(request)
+                            && (request.selected.is_none()
+                                || picker
+                                    .review
+                                    .as_ref()
+                                    .is_some_and(|before| review.updates_choice(before))) =>
                     {
-                        let Some(picker) = &mut self.versions else { return false };
                         picker.selected = review
                             .versions
                             .iter()
@@ -743,7 +752,6 @@ impl Composer {
                 {
                     return false;
                 }
-                versions.review = None;
                 VersionsRequest {
                     thread: parent.thread.clone(),
                     group: versions.group.clone(),

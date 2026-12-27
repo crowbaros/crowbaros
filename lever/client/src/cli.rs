@@ -820,6 +820,9 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
         compare_with: values.remove("--compare-with"),
         existing: None,
     };
+    if alternatives && place.branch.is_some() {
+        return Err("Leave out --branch. Each alternative gets its own branch.".into());
+    }
     let mut workspace = place.workspace()?;
     if alternatives {
         if values.contains_key("--child")

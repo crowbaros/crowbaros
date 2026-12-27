@@ -2532,6 +2532,25 @@ fn a_chosen_version_is_current_only_for_the_same_finished_turn_and_working_files
     let current = version(&row);
     assert_eq!(serde_json::to_value(&current).unwrap(), row);
     assert!(current.can_choose() && current.chosen_and_current());
+    for (assignment, same, later) in [
+        ("done", true, true),
+        ("failed", false, true),
+        ("stopped", false, true),
+        ("interrupted", false, true),
+        ("starting", false, false),
+        ("working", false, false),
+        ("refused", false, false),
+        ("unknown", false, false),
+    ] {
+        for (assigned_turn, eligible) in [(1, later), (2, same), (3, false)] {
+            let mut other = row.clone();
+            other["assigned"] = json!(assignment);
+            other["child"]["turn"] = json!(assigned_turn);
+            let version = version(&other);
+            assert_eq!(version.can_choose(), eligible, "{other}");
+            assert_eq!(version.chosen_and_current(), eligible, "{other}");
+        }
+    }
     for (key, value) in [
         ("revision", json!("later")),
         ("turn", json!(3)),

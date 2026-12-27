@@ -123,9 +123,9 @@ impl Store {
                AND parent.cwd=t.cwd AND NOT parent.archived AND child.copy_id=?6 AND child.cwd=?7
                AND child.project_id=?8 AND l.folder_identity=?9 AND t.copy->>'$.copy_id'=?6
                AND t.copy->>'$.copy_path'=?7 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=child.id)
-               AND EXISTS(SELECT 1 FROM tasks first JOIN task_groups original ON original.id=first.group_id
-                 WHERE first.child_thread=child.id AND first.child_turn=1 AND first.copy->>'$.copy_id'=?6
-                   AND original.parent_thread=parent.id))",
+               AND (SELECT first.copy->>'$.copy_id'=?6 AND original.parent_thread=parent.id
+                    FROM tasks first JOIN task_groups original ON original.id=first.group_id
+                    WHERE first.child_thread=child.id ORDER BY original.seq,first.position LIMIT 1))",
             params![
                 task,
                 group,

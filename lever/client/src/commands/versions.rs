@@ -94,8 +94,8 @@ pub(crate) fn versions(lever: &mut Connection, request: &VersionsRequest) -> Res
         refused(&reply);
         return Ok(Ended::Failed);
     };
-    if review.thread != request.thread || review.group != request.group {
-        eprintln!("This comparison belongs to different work. Compare the versions again.");
+    if !review.answers(request) {
+        eprintln!("Lever didn’t confirm the result. Compare the versions again.");
         return Ok(Ended::Failed);
     }
     if let Some(chosen) = &request.selected {

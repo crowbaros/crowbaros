@@ -1,4 +1,5 @@
 use super::copies::{Alternative, ThreadCopy};
+use super::messages::MAX_ACTIVE_DELEGATES;
 use super::thread::{TaskChanges, TaskChild};
 use super::words::{TaskState, TurnState};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,71 @@ pub struct VersionReview {
     pub group: String,
     pub review: String,
     pub versions: Vec<ProjectVersion>,
+}
+
+impl VersionReview {
+    pub fn answers(&self, request: &VersionsRequest) -> bool {
+        if self.thread != request.thread
+            || self.group != request.group
+            || self.review.is_empty()
+            || !(2..=MAX_ACTIVE_DELEGATES).contains(&self.versions.len())
+        {
+            return false;
+        }
+        let first = &self.versions[0].alternative;
+        for (i, row) in self.versions.iter().enumerate() {
+            let version = &row.alternative;
+            if row.task.is_empty()
+                || version.basis != first.basis
+                || version.decision != first.decision
+                || version.project != first.project
+                || version.source_identity != first.source_identity
+                || self.versions[..i].iter().any(|other| {
+                    other.task == row.task
+                        || other.copy.copy_id == row.copy.copy_id
+                        || other.alternative.working_identity == version.working_identity
+                })
+            {
+                return false;
+            }
+        }
+        match (&request.review, &request.selected) {
+            (None, None) => true,
+            (Some(previous), Some(tasks)) => {
+                self.review != *previous
+                    && first.decision > 0
+                    && tasks.len()
+                        == self
+                            .versions
+                            .iter()
+                            .filter(|row| row.alternative.chosen.is_some())
+                            .count()
+                    && self.versions.iter().all(|row| {
+                        if tasks.contains(&row.task) {
+                            row.chosen_and_current()
+                        } else {
+                            row.alternative.chosen.is_none()
+                        }
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    pub fn updates_choice(&self, previous: &Self) -> bool {
+        self.thread == previous.thread
+            && self.group == previous.group
+            && self.versions.len() == previous.versions.len()
+            && self.versions.iter().zip(&previous.versions).all(|(row, before)| {
+                let mut expected = before.clone();
+                let Some(next) = before.alternative.decision.checked_add(1) else {
+                    return false;
+                };
+                expected.alternative.decision = next;
+                expected.alternative.chosen.clone_from(&row.alternative.chosen);
+                row == &expected
+            })
+    }
 }
 
 /// The original assignment and the latest work done in its copy.
@@ -86,11 +152,25 @@ impl ProjectVersion {
         })
     }
 
+    pub fn successful(&self) -> bool {
+        self.child
+            .as_ref()
+            .zip(self.latest.as_ref())
+            .is_some_and(|(child, latest)| {
+                latest.outcome == TurnState::Done
+                    && match self.assigned {
+                        TaskState::Done => latest.turn >= child.turn,
+                        TaskState::Failed | TaskState::Stopped | TaskState::Interrupted => latest.turn > child.turn,
+                        _ => false,
+                    }
+            })
+    }
+
     pub fn can_choose(&self) -> bool {
         self.blocked.is_none()
             && !self.copy.copy_removed
-            && self.revision.is_some()
-            && self.latest.as_ref().is_some_and(|turn| turn.outcome == TurnState::Done)
+            && self.revision.as_ref().is_some_and(|revision| !revision.is_empty())
+            && self.successful()
     }
 
     pub fn chosen_and_current(&self) -> bool {
