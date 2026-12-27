@@ -174,6 +174,26 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn goals_identify_the_thread_stop_separately_from_the_selected_goal(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"message","thread":"t-1","turn":3,"text":"Check the map"}),
+    );
+    d.receive(1);
+    assert!(has(d.win, Role::Button, "Stop goal"));
+    assert!(has(d.win, Role::Button, "Stop thread"));
+    for id in ["stop", "goal-stop"] {
+        let bounds = control_bounds(&d.view, d.win, id).unwrap();
+        assert!(bounds.left() >= px(0.) && bounds.right() <= px(360.) && bounds.bottom() <= px(720.));
+    }
+    d.click("stop");
+    let sent: Vec<_> = d.commands.try_iter().collect();
+    assert!(matches!(sent.as_slice(), [AgentCommand::Stop { thread, turn: Some(3) }] if thread == "t-1"));
+}
+
+#[gpui::test]
 fn stop_and_resume_show_the_selected_work_while_busy_and_reject_stale_controls(cx: &mut TestAppContext) {
     let mut d = Drawer::open(cx);
     d.keys("down");
