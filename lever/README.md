@@ -4652,8 +4652,9 @@ then new work and messages to idle children are refused.
   a thread you started. In the drawer, use the **on hold** count to reach the
   thread that gave the work. Reading an interrupted task lets the child
   answer its parent, but the decision to resume that task or return what it
-  saved is still yours. The mark clears when nothing else waits for your
-  decision.
+  saved is still yours. If another task must finish before either choice
+  is available, the mark waits for it. The mark clears when nothing else
+  waits for your decision.
 - **Questions.** A request waits in the thread that asked. Each row above it says
   **Waiting for you**. The [card](#the-agents-task-tools) for giving work shows in
   the thread that gives it, at every level where the setting asks for one.

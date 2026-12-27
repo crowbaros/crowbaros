@@ -285,7 +285,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;
-         CREATE TEMP TRIGGER held_group_change AFTER UPDATE OF delivery,on_hold,needs_decision ON main.task_groups
+         CREATE TEMP TRIGGER held_group_change AFTER UPDATE OF delivery,on_hold,needs_decision,recovery_version ON main.task_groups
          WHEN OLD.delivery='held' OR NEW.delivery='held'
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.parent_thread);

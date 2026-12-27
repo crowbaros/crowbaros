@@ -14,12 +14,12 @@ pub(super) const STILL_REPORTS: &str = "EXISTS (SELECT 1 FROM tasks r JOIN task_
 pub(super) const RESULT_ON_HOLD: &str = "EXISTS (
     SELECT 1 FROM task_groups h CROSS JOIN tasks m ON m.group_id=h.id
     CROSS JOIN task_arrivals a ON a.task=m.id
-    WHERE h.parent_thread=t.id AND h.delivery='held'
+    WHERE h.parent_thread=t.id AND h.delivery='held' AND NOT h.stopped AND h.recovery_version>0
       AND NOT EXISTS (SELECT 1 FROM tasks owner WHERE owner.id=h.within_task AND owner.ended_at IS NULL)
       AND m.ended_at IS NOT NULL AND m.state<>'refused' AND a.arrival='on-hold'
-      AND (m.state='interrupted' OR NOT EXISTS (
-          SELECT 1 FROM tasks o JOIN releasing_tasks d ON d.task=o.id
-          WHERE o.group_id=h.id AND o.ended_at IS NULL)))";
+      AND (EXISTS (SELECT 1 FROM resumable_tasks r WHERE r.task=m.id)
+           OR NOT EXISTS (SELECT 1 FROM tasks o WHERE o.group_id=h.id AND o.ended_at IS NULL
+                          AND NOT EXISTS (SELECT 1 FROM waiting_tasks w WHERE w.task=o.id))))";
 
 pub(super) const CHOICE_CAN_STAND: &str = "t.person_chose AND t.state<>'done'
     AND (t.ended_at IS NOT NULL OR t.stop_scope IS NOT NULL OR EXISTS (

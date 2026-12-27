@@ -377,6 +377,7 @@ pub(crate) fn thread_row(
         });
     let queued = (thread.queued && stand != Stand::Queued).then(|| Stand::Queued.label().to_owned());
     let held = (thread.result_on_hold && stand != Stand::Held).then(|| Stand::Held.label().to_owned());
+    let finished = (thread.finished && stand == Stand::Held).then(|| Stand::Finished.label().to_owned());
     let outcome = matches!(stand, Stand::Finished | Stand::Held)
         .then(|| match thread.state {
             ThreadState::Stopped => Some("Last turn stopped".to_owned()),
@@ -385,7 +386,7 @@ pub(crate) fn thread_row(
             _ => None,
         })
         .flatten();
-    let notes: Vec<String> = [held, outcome, independent, subagents, waits, queued]
+    let notes: Vec<String> = [held, finished, outcome, independent, subagents, waits, queued]
         .into_iter()
         .flatten()
         .collect();
@@ -521,6 +522,7 @@ impl ThreadRow {
             self.stand = Stand::Stopping;
         } else if a.held > 0 && !self.stand.active() {
             match self.stand {
+                Stand::Finished => self.prepend_note("Finished"),
                 Stand::Failed => self.prepend_note("Last turn failed"),
                 Stand::Interrupted => self.prepend_note("Last turn interrupted"),
                 Stand::Stopped => self.prepend_note("Last turn stopped"),
@@ -1064,6 +1066,9 @@ mod tests {
             assert_eq!(view.stand == Stand::Held, !active);
             assert_eq!(view.stand == Stand::Waiting, owner.waiting);
             assert!(view.name().to_lowercase().contains("result on hold"), "{view:?}");
+            if !active {
+                assert_eq!(view.name().contains("Finished"), owner.finished);
+            }
             let targets = Activity::all([&owner], &HashSet::new());
             assert_eq!(targets.held, [ActivityTarget::Holder(owner.thread.clone())]);
             assert_eq!(targets.has_live_work(), active);
@@ -1175,6 +1180,11 @@ mod tests {
         );
         entries[0].result_on_hold = true;
         let held = child_activity(&entries, &drafts, &Default::default());
+        parent.finished = true;
+        let finished = row(&parent).with_child_activity(held.as_ref(), parent.updated, NOW);
+        assert_eq!(finished.stand, Stand::Held);
+        assert!(finished.name().contains("Finished"));
+        parent.finished = false;
         for outcome in ["failed", "interrupted", "stopped"] {
             parent.state = outcome.into();
             let view = row(&parent).with_child_activity(held.as_ref(), parent.updated, NOW);

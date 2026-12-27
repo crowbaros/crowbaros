@@ -1140,6 +1140,7 @@ fn deleting_an_interrupted_child_publishes_only_the_current_choices_for_the_rema
     wait_until("both remaining prompts", || {
         dir.0.join("ready-2").exists() && dir.0.join("ready-3").exists()
     });
+    assert!(!terminal(&dir.0, &lever, &["--list"], "", true).contains("(result on hold)"));
     assert!(!dir.0.join("ready-1").exists());
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
 }

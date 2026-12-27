@@ -66,7 +66,7 @@ impl Working {
         waiting
     }
 
-    fn holding_results(&mut self) -> Vec<String> {
+    pub(super) fn holding_results(&mut self) -> Vec<String> {
         let list = by_person(&mut self.pair, &json!({"op":"list"}));
         list["threads"]
             .as_array()

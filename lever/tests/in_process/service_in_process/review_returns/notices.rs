@@ -777,10 +777,13 @@ fn a_group_with_an_interrupted_task_shows_which_results_still_come() {
         let now = scene.followed(before);
         assert_eq!(states(&now), [held, pending, waiting]);
         assert!((RecoveryAction::ReturnResults {}).request("parent", &now).is_none());
+        assert!(now.iter().all(|task| RecoveryAction::for_task(task).is_none()));
+        assert!(!scene.holds_result());
         scene.finish(2);
         let now = scene.followed(now);
         assert_eq!(states(&now), [held, pending, pending]);
         assert!((RecoveryAction::ReturnResults {}).request("parent", &now).is_some());
+        assert!(scene.holds_result());
         if moved {
             scene
                 .db

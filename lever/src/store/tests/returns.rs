@@ -863,9 +863,21 @@ fn check_readers(store: &Store, every: &[Standing]) {
         if !standing.within {
             let interrupted = standing.state == "interrupted" && standing.returned.is_none();
             let outstanding = standing.other == "done" || standing.state == "done" && standing.arrived().is_none();
-            let needs_release = standing.on_hold && ended && standing.other != "working" && outstanding;
-            let expected = standing.delivery == "held" && (interrupted || needs_release);
+            let can_return = ended && standing.other != "working";
+            let expected =
+                standing.delivery == "held" && can_return && (interrupted || standing.on_hold && outstanding);
             assert_eq!(summary_of(store, "parent").result_on_hold, expected, "{said}");
+            if standing.delivery == "held" && standing.on_hold {
+                store
+                    .conn
+                    .execute("UPDATE task_groups SET needs_decision=1", [])
+                    .unwrap();
+                assert_eq!(summary_of(store, "parent").result_on_hold, expected, "restart: {said}");
+                store
+                    .conn
+                    .execute("UPDATE task_groups SET needs_decision=0", [])
+                    .unwrap();
+            }
         }
 
         let untold = store
