@@ -1156,3 +1156,33 @@ fn an_embedded_copy_of_a_shared_picture_is_refused_even_in_another_thread() {
         0
     );
 }
+
+#[test]
+fn a_reply_picture_linked_into_attachments_keeps_only_its_saved_copy_available() {
+    let mut showing = Showing::new();
+    let path = showing.dir.0.join("project/plot.png");
+    RgbImage::from_pixel(48, 30, Rgb([1u8, 2, 3])).save(&path).unwrap();
+    showing.reply("![Plot](plot.png)");
+    showing.told_next();
+    let shown = showing.told_next();
+    let id = &shown["video"]["picture"]["id"];
+    let read = json!({"op":"read-viewed-image","thread":showing.thread,"id":id});
+    let open = json!({"op":"open-viewed-image","thread":showing.thread,"id":id});
+    let before = showing.ask(&read);
+    assert_eq!(before["original"], true);
+    assert_eq!(before["copy"]["state"], "kept");
+    let private = showing
+        .dir
+        .0
+        .join("attachments")
+        .join(&showing.thread)
+        .join("private.png");
+    fs::hard_link(path, private).unwrap();
+    let after = showing.ask(&read);
+    assert_eq!(after["copy"], before["copy"]);
+    assert_eq!(after["original"], false);
+    let listener = UnixListener::bind(showing.dir.0.join("launcher.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(showing.ask(&open)["status"], "changed");
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}

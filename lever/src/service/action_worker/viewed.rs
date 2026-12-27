@@ -607,12 +607,23 @@ impl Sight {
         if !path.is_absolute() {
             return Opening::Unread;
         }
-        let Some((opened, file)) = open(path, max_bytes) else {
-            return if self.refuses(&led_to(path)) {
-                Opening::Refused
-            } else {
-                Opening::Unread
-            };
+        match open_regular_nonblock(path, max_bytes) {
+            Ok((file, _)) => self.check_opened(path, file),
+            Err(_) => self.unread(path),
+        }
+    }
+
+    fn unread(&self, path: &Path) -> Opening {
+        if self.refuses(&led_to(path)) {
+            Opening::Refused
+        } else {
+            Opening::Unread
+        }
+    }
+
+    pub(super) fn check_opened(&self, path: &Path, file: File) -> Opening {
+        let Ok(opened) = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) else {
+            return self.unread(path);
         };
         if self.refuses(path) || self.refuses(&opened) || self.is_linked_from_refused(&file) {
             return Opening::Refused;
@@ -692,12 +703,6 @@ fn holds(folder: &Path, file: &Metadata) -> bool {
             })
         })
     })
-}
-
-fn open(path: &Path, max_bytes: Option<u64>) -> Option<(PathBuf, File)> {
-    let (file, _) = open_regular_nonblock(path, max_bytes).ok()?;
-    let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
-    Some((opened, file))
 }
 
 #[cfg(test)]
