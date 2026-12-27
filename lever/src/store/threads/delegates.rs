@@ -21,7 +21,8 @@ const LEFT_OUT_BYTES: usize = 480;
 
 const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
     SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
-      AND live.stop_scope IS NULL AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=live.child_thread))";
+      AND live.stop_scope IS NULL AND live.id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
+      AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=live.child_thread))";
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
@@ -281,6 +282,7 @@ impl Store {
                     state=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN 'stopped' ELSE state END,
                     ended_at=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN ?3 ELSE NULL END
                  WHERE group_id=?1 AND ended_at IS NULL
+                   AND id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=tasks.child_thread)",
                     params![stop.group, stop.by_person, now],
                 )

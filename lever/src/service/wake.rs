@@ -351,8 +351,8 @@ impl Service {
                             self.checked_fleet_inspect(peer, incoming, &folders, &result, log, &mut effects);
                             continue;
                         }
-                        crate::fleet::TaskCheck::Send { thread, task, address } => {
-                            self.checked_fleet_send(peer, &thread, &task, address, &folders, &result)
+                        crate::fleet::TaskCheck::Send { contact, call, address } => {
+                            self.checked_fleet_send(peer, contact, *call, address, &folders, &result)
                         }
                     }
                 }

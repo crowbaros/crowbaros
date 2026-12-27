@@ -77,15 +77,8 @@ impl Service {
                 if matches!(saved.summary, FleetTaskView::Outgoing { child: Some(_), .. }) {
                     return self.contact_member(peer, saved, address, FleetTaskCall::Status { id });
                 }
-                let folders = self.folder_rules(saved.folder.cwd);
-                self.check_project_folders(
-                    peer,
-                    ProjectCheck::Fleet {
-                        thread: thread.clone(),
-                        folders,
-                        check: Box::new(TaskCheck::Send { thread, task, address }),
-                    },
-                )
+                let work = saved.work.clone();
+                self.check_member_access(peer, saved, address, FleetTaskCall::Start { id, work })
             }
             FleetRequest::AnswerTask {
                 thread,
@@ -101,6 +94,7 @@ impl Service {
                 };
                 if saved.stopped
                     || saved.ended
+                    || !self.allows_machine_turns(&thread)
                     || !ticket.comes_from(&saved.pair)
                     || !matches!(&saved.summary, FleetTaskView::Outgoing {
                         state:FleetTaskState::Question, child:Some(child), unconfirmed:false, independent:false, limits:Some(known), ..
@@ -109,7 +103,7 @@ impl Service {
                     return refused("Check the assignment and its current limits before answering.");
                 }
                 let id = saved.id.clone();
-                self.contact_member(
+                self.check_member_access(
                     peer,
                     saved,
                     address,
@@ -125,6 +119,27 @@ impl Service {
         }
     }
 
+    fn check_member_access(
+        &mut self,
+        peer: u64,
+        saved: OutgoingTask,
+        address: SocketAddr,
+        call: FleetTaskCall,
+    ) -> wire::RequestOutcome {
+        self.check_project_folders(
+            peer,
+            ProjectCheck::Fleet {
+                thread: saved.id.parent,
+                folders: self.folder_rules(saved.folder.cwd),
+                check: Box::new(TaskCheck::Send {
+                    contact: saved.contact,
+                    call: Box::new(call),
+                    address,
+                }),
+            },
+        )
+    }
+
     fn saved_member(&self, thread: &str, task: &str) -> Result<OutgoingTask, wire::RequestOutcome> {
         self.recorded()
             .outgoing_task(thread, task)
@@ -135,23 +150,28 @@ impl Service {
     pub(in crate::service) fn checked_fleet_send(
         &mut self,
         peer: u64,
-        thread: &str,
-        task: &str,
+        contact: i64,
+        call: FleetTaskCall,
         address: SocketAddr,
         folders: &FolderRules,
         result: &ProjectResult,
     ) -> wire::RequestOutcome {
-        let saved = match self.saved_member(thread, task) {
+        let Some(id) = call.id() else {
+            return refused("Choose a paired assignment.");
+        };
+        let saved = match self.saved_member(&id.parent, &id.task) {
             Ok(saved) => saved,
             Err(outcome) => return outcome,
         };
-        if let Err(outcome) = self.check_outgoing_start(&saved, folders, result) {
+        if saved.contact != contact || &saved.id != id {
+            return refused("The assignment changed. Check the task before sending.");
+        }
+        if let Err(outcome) = self.check_outgoing_access(&saved, folders, result) {
+            if contact > 0 && matches!(call, FleetTaskCall::Start { .. }) {
+                return self.contact_member(peer, saved, address, FleetTaskCall::Status { id: id.clone() });
+            }
             return outcome;
         }
-        let call = FleetTaskCall::Start {
-            id: saved.id.clone(),
-            work: saved.work.clone(),
-        };
         self.contact_member(peer, saved, address, call)
     }
 
@@ -177,7 +197,7 @@ impl Service {
         if outcome.reply.is_none() {
             self.peers.task_contacts.insert(peer, TaskContact::Member(contact));
         }
-        outcome.broadcasts.push(event);
+        outcome.broadcasts.extend(event);
         outcome
     }
 
@@ -227,6 +247,14 @@ impl Service {
                     }
                 }
             }
+            (None, Ok(FleetReply::Revoked { pair })) => match self.record().fleet_revoked(pair) {
+                Ok(changes) => effects.broadcasts.extend(changes),
+                Err(_) => {
+                    effects.push_outcome(Some(peer),wire::error_outcome(ErrorCode::StorageError,
+                        "Pairing removed. Lever could not refresh the open assignments. Check their status on the destination."));
+                    return;
+                }
+            },
             (Some(_), Ok(_)) => {
                 effects.replies.push(reply(peer, Err(Failure::Unpaired)));
                 return;

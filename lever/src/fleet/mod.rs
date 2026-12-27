@@ -121,8 +121,8 @@ pub(crate) struct IncomingTask {
 pub(crate) enum TaskCheck {
     Inspect(IncomingTask),
     Send {
-        thread: String,
-        task: String,
+        contact: i64,
+        call: Box<crowbar_protocol::lever::FleetTaskCall>,
         address: std::net::SocketAddr,
     },
 }

@@ -17,7 +17,7 @@ impl Service {
         let check = || {
             super::super::decode::validate_group(&request)?;
             let parent = self.admit_group(&request, false)?;
-            if self.recorded().stop_caught(&request.thread, request.turn) {
+            if !self.allows_machine_turns(&request.thread) {
                 return Err(refused(
                     "This thread stopped. Send a new message before assigning work.",
                 ));
@@ -64,7 +64,10 @@ impl Service {
         if !access.limited() || exceeds_giver(&giving.giver(), access) {
             return Err(refused("Choose read-only access within this parent’s limits."));
         }
-        if self.recorded().stop_caught(thread, turn) || self.delegation_settings().is_none() {
+        if !self.allows_machine_turns(thread)
+            || self.recorded().stop_caught(thread, turn)
+            || self.delegation_settings().is_none()
+        {
             return Err(refused(
                 "Check this thread and its delegation settings before sending work.",
             ));
@@ -108,7 +111,7 @@ impl Service {
         Ok(DelegatePlans::Ready(plans, None, limit))
     }
 
-    pub(in crate::service) fn check_outgoing_start(
+    pub(in crate::service) fn check_outgoing_access(
         &self,
         task: &OutgoingTask,
         folders: &FolderRules,
@@ -116,14 +119,7 @@ impl Service {
     ) -> Result<(), RequestOutcome> {
         let thread = &task.id.parent;
         let parent = self.delegate_parent(thread)?;
-        if result.folder() != Some(&task.folder)
-            || task.stopped
-            || !matches!(
-                task.summary,
-                crowbar_protocol::lever::FleetTaskView::Outgoing { child: None, .. }
-            )
-            || task.ended
-        {
+        if result.folder() != Some(&task.folder) || task.stopped || task.ended {
             return Err(refused(
                 "The assignment or its folder changed. Check the task before sending.",
             ));

@@ -1,7 +1,7 @@
 use super::{Recorded, Recorder, task_event};
 use crate::service::wire::{Broadcast, unix_now};
 use crate::store::{IncomingAssignment, OutgoingTask};
-use crowbar_protocol::lever::{FleetTaskId, FleetTaskReceipt, FleetWork};
+use crowbar_protocol::lever::{FleetPair, FleetTaskId, FleetTaskReceipt, FleetWork};
 
 impl Recorded<'_> {
     pub(in crate::service) fn outgoing_task(&self, parent: &str, task: &str) -> Result<Option<OutgoingTask>, String> {
@@ -30,13 +30,25 @@ impl Recorder<'_> {
         self.store.close_incoming(id, refused)
     }
 
+    pub(in crate::service) fn fleet_revoked(&mut self, pair: &FleetPair) -> Result<Vec<Broadcast>, String> {
+        Ok(self
+            .store
+            .fleet_revoked(pair)?
+            .into_iter()
+            .map(|(thread, task)| task_event(thread, task))
+            .collect())
+    }
+
     pub(in crate::service) fn fleet_contact(
         &mut self,
         outgoing: &OutgoingTask,
         stop: bool,
-    ) -> Result<(i64, Broadcast), String> {
+    ) -> Result<(i64, Option<Broadcast>), String> {
         let (contact, task) = self.store.fleet_contact(outgoing, stop)?;
-        Ok((contact, task_event(outgoing.id.parent.clone(), task)))
+        Ok((
+            contact,
+            (!outgoing.ended).then(|| task_event(outgoing.id.parent.clone(), task)),
+        ))
     }
 
     pub(in crate::service) fn reconcile_fleet(

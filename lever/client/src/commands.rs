@@ -1072,6 +1072,30 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             for task in tasks {
                 let shared = folders.as_ref().and_then(|folders| folders.of_task(task, thread));
                 println!("  {}", task_line_in(task, status, shared));
+                if task.state.is_active()
+                    && let Some(status) = task.fleet.as_deref().and_then(|fleet| fleet.status())
+                {
+                    let command = if status == crowbar_protocol::lever::FleetTaskState::Question {
+                        "decide"
+                    } else {
+                        "sync"
+                    };
+                    println!(
+                        "    crowbar-agent fleet {command} {} {} IP:PORT",
+                        plain(thread),
+                        plain(&task.id)
+                    );
+                    if !task.independent
+                        && !task.group_stopped
+                        && status != crowbar_protocol::lever::FleetTaskState::Stopping
+                    {
+                        println!(
+                            "    crowbar-agent fleet stop {} {} IP:PORT",
+                            plain(thread),
+                            plain(&task.id)
+                        );
+                    }
+                }
                 if task.waits_to_start() {
                     println!("    crowbar-agent withdraw-task {} {}", plain(thread), plain(&task.id));
                 }
@@ -1081,7 +1105,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 if let Some(child) = task.child.as_ref().filter(|_| task.delegates.is_some()) {
                     println!("    crowbar-agent tasks {}", plain(&child.thread));
                 }
-                if let Some(answer) = task.excerpt.as_deref().filter(|_| task.recovery.is_some()) {
+                if let Some(answer) = task.excerpt.as_deref().filter(|_| {
+                    task.recovery.is_some() && task.fleet.as_deref().and_then(|fleet| fleet.status()).is_none()
+                }) {
                     println!("    {}", plain(answer));
                 }
                 if let Some(action) = RecoveryAction::for_task(task)

@@ -63,7 +63,7 @@ impl Store {
             .conn
             .prepare_cached(&format!(
                 "SELECT g.parent_thread, b.value,
-                count(*) FILTER (WHERE (t.child_thread IS NOT NULL OR t.id IN (SELECT task FROM fleet_outbox))
+                count(*) FILTER (WHERE (t.child_thread IS NOT NULL OR t.id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent')))
                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
                   AND NOT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task=t.id)),
                 count(*) FILTER (WHERE {ready} AND {HELD_BACK}='free'

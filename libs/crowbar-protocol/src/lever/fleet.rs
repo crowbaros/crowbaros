@@ -145,6 +145,11 @@ pub enum FleetReport {
 }
 
 impl FleetCall {
+    pub fn is_answer(&self) -> bool {
+        matches!(self, Self::Answer { .. })
+            || matches!(self, Self::Task(call) if matches!(call.as_ref(), FleetTaskCall::Answer { .. }))
+    }
+
     /// Matches a report to this operation on an authenticated connection.
     pub fn accepts(&self, pair: &FleetPair, report: &FleetReport) -> bool {
         match (self, report) {

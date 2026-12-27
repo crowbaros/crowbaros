@@ -2,7 +2,7 @@ use super::{FolderRules, ProjectCheck, ProjectResult, Service, TaskCheck, wire};
 use crate::fleet::{IncomingTask, Route};
 use crate::log::Log;
 use crate::service::delegation::TargetsQuery;
-use crate::store::{DelegateGroup, FleetGroup, IncomingAssignment, fleet_digest};
+use crate::store::{DelegateGroup, FleetGroup, IncomingAssignment, TaskEvidence, fleet_digest};
 use crowbar_protocol::lever::{
     DelegateCapacity, DelegateStatus, DelegateTarget, FleetChild, FleetLimits, FleetReport, FleetTarget, FleetTaskCall,
     FleetTaskReceipt, FleetTaskReport, FleetTaskState, Reply, TaskState, TaskSummary,
@@ -183,6 +183,9 @@ impl Service {
     }
 
     fn fleet_offers(&self, thread: &str, folders: &FolderRules, result: &ProjectResult) -> Offers {
+        if !self.project_settings_current(folders.revision) || !self.allows_machine_turns(thread) {
+            return Offers::default();
+        }
         let query = TargetsQuery {
             thread: Some(thread),
             cwd: Some(&folders.cwd),
@@ -246,7 +249,15 @@ impl Service {
                     IncomingAssignment::Unknown => (),
                     IncomingAssignment::Closed(state) => receipt.state = state,
                     IncomingAssignment::Accepted(task) => {
-                        receipt.limits.status = offers.status(&task);
+                        receipt.limits.status = if result.folder().is_some_and(|folder| {
+                            self.recorded()
+                                .task_folder_matches(&id.thread, folder, TaskEvidence::Result(&task.id))
+                                .unwrap_or(false)
+                        }) {
+                            offers.status(&task)
+                        } else {
+                            DelegateStatus::ProjectUnavailable
+                        };
                         self.fill_fleet_receipt(&incoming, &task, &mut receipt, log, effects);
                     }
                 }

@@ -134,7 +134,9 @@ fn harness(task: &TaskSummary, state: &agent::AgentState) -> rows::HarnessMark {
 }
 
 fn has_result(task: &TaskSummary) -> bool {
-    task.state == TaskState::Done && task.child.is_some()
+    task.state == TaskState::Done
+        && (task.child.is_some()
+            || task.excerpt.is_some() && matches!(task.fleet.as_deref(), Some(FleetTaskView::Outgoing { .. })))
 }
 
 fn discussion(parent: &agent::AgentState, tasks: &[TaskSummary], p: Palette) -> Option<Div> {

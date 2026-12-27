@@ -257,11 +257,13 @@ impl FleetTaskReceipt {
             && self.state != State::Unsent
             && self.child.as_ref().is_none_or(|child| {
                 child.turn > 0
+                    && child.turn <= i64::MAX as u64
                     && !child.thread.trim().is_empty()
                     && child.thread.len() <= 128
                     && !child.thread.contains(char::is_control)
             })
             && (self.child.is_some() || matches!(self.state, State::Refused | State::Stopped | State::Unconfirmed))
+            && (self.child.is_some() || (!self.independent && self.result.is_none()))
             && (self.state != State::Refused || self.child.is_none())
             && (self.result.is_none()
                 || matches!(
@@ -269,6 +271,14 @@ impl FleetTaskReceipt {
                     State::Done | State::Failed | State::Interrupted | State::Stopped
                 ))
             && (self.state == State::Question) == self.decision.is_some()
+            && self.answered.as_ref().is_none_or(|ticket| {
+                !self.independent
+                    && ticket.comes_from(pair)
+                    && self
+                        .child
+                        .as_ref()
+                        .is_some_and(|c| ticket.thread == c.thread && ticket.turn == c.turn)
+            })
             && self.decision.as_ref().is_none_or(|decision| {
                 !self.independent
                     && decision.is_for(pair)
@@ -314,22 +324,27 @@ impl FleetTaskCall {
         match (self, report) {
             (Self::Targets {}, FleetTaskReport::Targets { thread, targets, .. }) => {
                 !thread.trim().is_empty()
-                    && targets.iter().all(|target| {
-                        !target.access.is_empty()
+                    && !thread.contains(char::is_control)
+                    && thread.len() <= 128
+                    && targets.iter().enumerate().all(|(index, target)| {
+                        !target.instance.trim().is_empty()
+                            && !targets[..index].iter().any(|other| other.instance == target.instance)
+                            && !target.access.is_empty()
                             && target.access.iter().all(|a| a.limited())
                             && !target.models.is_empty()
+                            && target.models.iter().all(|model| {
+                                !model.id.trim().is_empty()
+                                    && model.efforts.as_ref().is_some_and(|levels| {
+                                        !levels.is_empty() && levels.iter().all(|level| !level.trim().is_empty())
+                                    })
+                            })
                     })
             }
             (_, FleetTaskReport::Receipt(receipt)) => {
                 self.id().is_some_and(|id| receipt.matches(id, pair))
                     && match (self, &receipt.answered) {
-                        (Self::Answer { ticket, .. }, Some(got)) => {
-                            ticket == got
-                                && ticket.comes_from(pair)
-                                && receipt
-                                    .child
-                                    .as_ref()
-                                    .is_some_and(|c| ticket.thread == c.thread && ticket.turn == c.turn)
+                        (Self::Answer { ticket, limits, .. }, Some(got)) => {
+                            ticket == got && *limits == receipt.limits && limits.status == DelegateStatus::Available
                         }
                         (_, None) => true,
                         _ => false,

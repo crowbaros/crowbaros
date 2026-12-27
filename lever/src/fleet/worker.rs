@@ -50,7 +50,7 @@ enum Pairing {
 fn confirmed_report(pair: &FleetPair, call: &FleetCall, received: Result<FleetReport>) -> Result<FleetReport> {
     match received {
         Ok(report) if call.accepts(pair, &report) => Ok(report),
-        _ if matches!(call, FleetCall::Answer { .. }) => Err(Failure::UnknownAnswer),
+        _ if call.is_answer() => Err(Failure::UnknownAnswer),
         Err(error) => Err(error),
         Ok(_) => Err(Failure::Verification),
     }

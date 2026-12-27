@@ -13,6 +13,7 @@ pub(crate) struct OutgoingTask {
     pub stopped: bool,
     pub ended: bool,
     pub summary: FleetTaskView,
+    answer: Option<String>,
 }
 
 pub(crate) enum IncomingAssignment {
@@ -30,7 +31,7 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT f.pair,f.binding,f.work,f.summary,f.contact,t.cwd,g.folder_id,t.stop_scope IS NOT NULL,
-                    t.ended_at IS NOT NULL
+                    t.ended_at IS NOT NULL,f.answer
              FROM fleet_outbox f JOIN tasks t ON t.id=f.task JOIN task_groups g ON g.id=t.group_id
              WHERE f.task=?1 AND g.parent_thread=?2",
                 params![task, parent],
@@ -47,11 +48,37 @@ impl Store {
                         },
                         stopped: row.get(7)?,
                         ended: row.get(8)?,
+                        answer: row.get(9)?,
                     })
                 },
             )
             .optional()
             .map_err(failed)
+    }
+
+    pub(crate) fn fleet_revoked(&self, pair: &FleetPair) -> Result<Vec<(String, TaskSummary)>, String> {
+        let serialized = serde_json::to_string(pair).map_err(|e| e.to_string())?;
+        self.all_or_none("mark the lost pairing", || {
+            let ids = self
+                .conn
+                .prepare(
+                    "UPDATE fleet_outbox SET contact=contact+1,summary=json_set(summary,'$.unconfirmed',json('true'))
+                 WHERE pair=?1 AND task IN (SELECT id FROM tasks WHERE ended_at IS NULL)
+                 RETURNING binding",
+                )
+                .and_then(|mut statement| {
+                    statement
+                        .query_map([serialized], |row| from_json(row, "binding", &row.get::<_, String>(0)?))?
+                        .collect::<Result<Vec<FleetTaskId>, _>>()
+                })
+                .map_err(failed)?;
+            ids.into_iter()
+                .map(|id| {
+                    let task = self.fleet_member(&id)?;
+                    Ok((id.parent, task))
+                })
+                .collect()
+        })
     }
 
     pub(crate) fn fleet_contact(&self, outgoing: &OutgoingTask, stop: bool) -> Result<(i64, TaskSummary), String> {
@@ -103,7 +130,7 @@ impl Store {
         self.all_or_none("match the result to the paired assignment", || {
             let id = &receipt.id;
             let Some(saved) = self.fleet_outgoing(&id.parent, &id.task)? else {
-                return Ok(None);
+                return Err("The parent no longer has this assignment.".into());
             };
             let FleetTaskView::Outgoing {
                 child,
@@ -118,7 +145,7 @@ impl Store {
                 || !receipt.matches(&saved.id, &saved.pair)
                 || child.is_some() && child != &receipt.child
                 || *independent && !receipt.independent
-                || saved.ended && *state != receipt.state
+                || saved.ended && (*state != receipt.state || saved.answer != receipt.result || child != &receipt.child)
             {
                 return Err("The receipt does not match the assignment on this machine.".into());
             }

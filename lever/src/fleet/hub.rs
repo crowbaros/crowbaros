@@ -78,13 +78,7 @@ impl Fleet {
             return Ok(Vec::new());
         }
         let removing = matches!(request, FleetRequest::Revoke { .. });
-        let answering = matches!(
-            request,
-            FleetRequest::Contact {
-                operation: FleetCall::Answer { .. },
-                ..
-            }
-        );
+        let answering = matches!(&request,FleetRequest::Contact {operation,..} if operation.is_answer());
         let pair = match &request {
             FleetRequest::AcceptTasks { pair, .. }
             | FleetRequest::Revoke { pair }

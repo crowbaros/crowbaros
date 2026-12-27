@@ -174,6 +174,7 @@ pub(super) const UNSETTLED_ASSIGNMENT_WORK: &str = "EXISTS (
 )";
 
 const AT_WORK: &str = "NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+    AND t.id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
     AND (t.ended_at IS NULL
       OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
       OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
@@ -719,6 +720,8 @@ impl Store {
                     OR parent_thread IN (SELECT child FROM branch))
                  RETURNING parent_thread,id,EXISTS (
                      SELECT 1 FROM tasks t JOIN promotions p ON p.child_thread=t.child_thread
+                     WHERE t.group_id=task_groups.id AND t.ended_at IS NULL) OR EXISTS (
+                     SELECT 1 FROM tasks t JOIN fleet_outbox f ON f.task=t.id
                      WHERE t.group_id=task_groups.id AND t.ended_at IS NULL),within_task"
             ))
             .map_err(failed)?;

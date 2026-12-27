@@ -19,6 +19,7 @@ struct Machine {
 impl Machine {
     fn new() -> Self {
         let directory = TempDir::new();
+        std::fs::write(directory.0.join("limited-tools"), "[]").unwrap();
         let (lever, person, thread) = delegate_parent(&directory.0);
         Self {
             lever,
