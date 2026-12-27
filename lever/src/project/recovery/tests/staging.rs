@@ -143,3 +143,59 @@ fn reopening_an_interrupted_write_recognizes_its_own_prefix_and_preserves_a_repl
         assert_eq!(kit.holds_no_temporary_file(), !replace);
     }
 }
+
+fn moved_original(kit: &Kit) -> super::super::restore::Place {
+    kit.write("page", "before");
+    let target = kit.root.join("page");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let mut book = kit.book();
+    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    let restore = Restore {
+        id: "cut".into(),
+        project: "p",
+        parent: "point",
+        at: 2,
+        scope: &kit.scope,
+        folders: BTreeMap::new(),
+        wanted: vec![Wanted {
+            path: "page".into(),
+            now: Some(found("before")),
+            then: None,
+        }],
+    };
+    restore.record(&mut book).unwrap();
+    let mut staged = Vec::new();
+    assert!(restore.stage(&book, &places, &mut Vec::new(), &mut staged).is_ok());
+    book.conn
+        .execute("UPDATE points SET staged=1 WHERE id='cut'", [])
+        .unwrap();
+    fs::rename(target, kit.root.join(".crowbar-restore-cut-0")).unwrap();
+    staged.pop().unwrap()
+}
+
+#[test]
+fn a_late_edit_to_the_displaced_file_is_kept_beside_the_result() {
+    let kit = Kit::new();
+    let place = moved_original(&kit);
+    let name = ".crowbar-restore-cut-0";
+    kit.write(name, "later");
+    assert_eq!(
+        place.release_original(name.as_ref(), found("before").entry).ok(),
+        Some(Swapped::DoneBeside)
+    );
+    assert_eq!(kit.text(name), "later");
+}
+
+#[test]
+fn a_crash_between_the_deletion_and_its_journal_update_leaves_proof_in_the_moved_file() {
+    let mut kit = Kit::new();
+    moved_original(&kit);
+    kit.restart();
+    let preview = kit.preview();
+    assert_eq!(preview.restores.len(), 1);
+    assert_eq!(kit.book().changes("cut").unwrap()[0].path, "page");
+    assert!(kit.holds_no_temporary_file());
+    assert!(kit.read("page").is_none());
+}

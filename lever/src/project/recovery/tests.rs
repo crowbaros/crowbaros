@@ -866,11 +866,13 @@ fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
         }],
     };
     let mut staged = Vec::new();
-    assert!(restore.stage(&places, &mut Vec::new(), &mut staged).is_ok());
+    let mut book = kit.book();
+    restore.record(&mut book).unwrap();
+    assert!(restore.stage(&book, &places, &mut Vec::new(), &mut staged).is_ok());
     let outside = kit.outer.join("outside");
     fs::rename(kit.root.join("part"), &outside).unwrap();
     kit.write("part/a", "after\n");
-    assert_eq!(restore.swap(&places, 0, &staged[0]), Swapped::Left);
+    assert_eq!(restore.swap(&book, &places, 0, &staged[0]).ok(), Some(Swapped::Left));
     assert_eq!(fs::read(outside.join("a")).unwrap(), b"after\n");
     assert_eq!(kit.text("part/a"), "after\n");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
@@ -894,7 +896,11 @@ fn a_folder_swapped_for_a_link_does_not_pass_its_permissions_on() {
         }],
     };
     let mut made = Vec::new();
-    assert!(restore.stage(&places, &mut made, &mut Vec::new()).is_ok());
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let mut book = kit.book();
+    restore.record(&mut book).unwrap();
+    assert!(restore.stage(&book, &places, &mut made, &mut Vec::new()).is_ok());
     let private = kit.outer.join("private");
     fs::write(&private, "mine").unwrap();
     fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();

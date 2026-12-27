@@ -44,6 +44,14 @@ CREATE TABLE IF NOT EXISTS files (
     PRIMARY KEY(point,after,path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_by_digest ON files(digest);
+CREATE TABLE IF NOT EXISTS restore_steps (
+    point TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    original BLOB,
+    created BLOB,
+    written INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(point,path)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS integrations (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
     project TEXT NOT NULL,
@@ -208,6 +216,11 @@ fn free_space(folder: &Path) -> Option<u64> {
     Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
+fn has_contents(conn: &Connection, digest: &Digest) -> rusqlite::Result<bool> {
+    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM contents WHERE digest=?1)")?
+        .query_row([digest], |row| row.get(0))
+}
+
 impl Book {
     pub(super) fn open(path: &Path) -> Result<Self, ProjectError> {
         std::fs::OpenOptions::new()
@@ -235,12 +248,14 @@ impl Book {
     }
 
     pub(super) fn has(&self, digest: &Digest) -> rusqlite::Result<bool> {
-        self.conn
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM contents WHERE digest=?1)")?
-            .query_row([digest], |row| row.get(0))
+        has_contents(&self.conn, digest)
     }
 
     pub(super) fn save_start(&mut self, start: &Start) -> Result<(), ProjectError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| storage(&error))?;
         let snapshot = &start.snapshot;
         let mut files = Vec::new();
         let mut size = 0u64;
@@ -254,7 +269,11 @@ impl Book {
                 Some(text) => Some(text.as_bytes()),
                 None => start.large.get(&entry.digest).map(Vec::as_slice),
             };
-            let bytes = bytes.filter(|_| !self.has(&entry.digest).unwrap_or_default());
+            let bytes = if bytes.is_some() && has_contents(&tx, &entry.digest).map_err(|error| storage(&error))? {
+                None
+            } else {
+                bytes
+            };
             size += bytes.map_or(0, <[u8]>::len) as u64;
             files.push((name, entry, bytes));
         }
@@ -263,8 +282,7 @@ impl Book {
                 "There is too little free space to keep the files from before a turn.".into(),
             ));
         }
-        let save = |conn: &mut Connection| -> rusqlite::Result<()> {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let save = |tx: rusqlite::Transaction<'_>| -> rusqlite::Result<()> {
             NewPoint {
                 id: &start.point,
                 project: &start.project,
@@ -289,7 +307,7 @@ impl Book {
             }
             tx.commit()
         };
-        save(&mut self.conn).map_err(|error| storage(&error))
+        save(tx).map_err(|error| storage(&error))
     }
 
     pub(super) fn save_end(&mut self, point: &str, ending: &Ending) -> Result<(), ProjectError> {

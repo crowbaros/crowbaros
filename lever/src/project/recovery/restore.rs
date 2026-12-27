@@ -1,9 +1,12 @@
+mod progress;
+
 use super::super::ProjectError;
 use super::super::copies;
 use super::super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
 use super::super::history::Scope;
 use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
+use progress::Progress;
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, RenameFlags, fchmod, mkdirat, openat, renameat_with, statat, unlinkat,
 };
@@ -65,14 +68,72 @@ pub(super) struct Places<'a> {
     roots: Vec<(PathBuf, CopyFolder, File)>,
     scope: &'a Scope,
     others: BTreeSet<&'a str>,
+    integration: bool,
 }
 
 pub(super) struct Place {
     folder: File,
     name: OsString,
+    integration: bool,
+    progress: Progress,
 }
 
-fn read(folder: &File, name: &OsStr) -> Now {
+impl Place {
+    fn read(&self, name: &OsStr) -> Now {
+        read(&self.folder, name, self.integration)
+    }
+
+    fn discard(&self, temporary: &OsStr, then: Option<Entry>) -> Result<Swapped, Trouble> {
+        let Some(created) = self.progress.created else {
+            return Ok(Swapped::Left);
+        };
+        if !self.read(temporary).matches(then) || progress::at(self, temporary)? != Some(created) {
+            return Ok(Swapped::Beside);
+        }
+        unlinkat(&self.folder, temporary, AtFlags::empty())?;
+        Ok(Swapped::Left)
+    }
+
+    pub(super) fn release_original(&self, temporary: &OsStr, original: Entry) -> Result<Swapped, Trouble> {
+        if progress::at(self, temporary)?.is_none() {
+            return Ok(Swapped::Done);
+        }
+        if !self.read(temporary).matches(Some(original)) || progress::at(self, temporary)? != self.progress.original {
+            return Ok(Swapped::DoneBeside);
+        }
+        unlinkat(&self.folder, temporary, AtFlags::empty())?;
+        self.folder.sync_all()?;
+        Ok(Swapped::Done)
+    }
+
+    fn clean_partial(&self, temporary: &OsStr, expected: &[u8]) -> Result<(), Trouble> {
+        let Some(created) = self.progress.created else {
+            return Ok(());
+        };
+        if progress::at(self, temporary)? != Some(created) {
+            return Ok(());
+        }
+        let file = match read(&self.folder, temporary, false) {
+            Now::Absent => return Ok(()),
+            Now::Unusable => return Err(lost("Lever couldn’t verify a temporary file. Review it again.").into()),
+            Now::File(file) => file,
+        };
+        if expected.starts_with(&file.bytes) && progress::at(self, temporary)? == Some(created) {
+            unlinkat(&self.folder, temporary, AtFlags::empty())?;
+            self.folder.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+fn plain(file: &File) -> bool {
+    matches!(
+        rustix::fs::flistxattr(file, &mut [0u8; 1]),
+        Ok(0) | Err(Errno::OPNOTSUPP)
+    )
+}
+
+fn read(folder: &File, name: &OsStr, integration: bool) -> Now {
     let look = || -> Result<Now, ProjectError> {
         let stat = match statat(folder, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
@@ -88,10 +149,7 @@ fn read(folder: &File, name: &OsStr) -> Now {
             return Ok(Now::Unusable);
         }
         let (file, meta) = open_entry(folder, name, READ_FILE, &stat)?;
-        if !matches!(
-            rustix::fs::flistxattr(&file, &mut [0u8; 1]),
-            Ok(0) | Err(Errno::OPNOTSUPP)
-        ) {
+        if integration && !plain(&file) {
             return Ok(Now::Unusable);
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
@@ -117,6 +175,12 @@ fn verified(folder: &CopyFolder) -> Result<File, ProjectError> {
 }
 
 impl<'a> Places<'a> {
+    pub(super) fn for_integration(scope: &'a Scope, registered: &'a [String]) -> Result<Self, ProjectError> {
+        let mut places = Self::open(Path::new(&scope.cwd), scope, scope, registered)?;
+        places.integration = true;
+        Ok(places)
+    }
+
     pub(super) fn open(
         base: &'a Path,
         saved: &Scope,
@@ -144,6 +208,7 @@ impl<'a> Places<'a> {
             base,
             roots,
             scope,
+            integration: false,
             others: scope
                 .excluded_identities
                 .iter()
@@ -219,7 +284,12 @@ impl<'a> Places<'a> {
                 return Err(unsafe_place());
             }
         }
-        Ok(Some(Place { folder, name }))
+        Ok(Some(Place {
+            folder,
+            name,
+            integration: self.integration,
+            progress: Progress::default(),
+        }))
     }
 
     /// Whether the project's rules leave the file out now.
@@ -258,7 +328,7 @@ impl<'a> Places<'a> {
             return Now::Unusable;
         }
         match self.place(path, None) {
-            Ok(Some(place)) => read(&place.folder, &place.name),
+            Ok(Some(place)) => place.read(&place.name),
             Ok(None) => Now::Absent,
             Err(_) => Now::Unusable,
         }
@@ -310,6 +380,7 @@ fn remove(place: &Place, name: &OsStr) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Swapped {
     Done,
+    DoneBeside,
     /// The file is as it was.
     Left,
     /// It changed twice at that moment. The newest version is in its place
@@ -327,7 +398,12 @@ pub(super) fn put_back(place: &Place, temporary: &OsStr, written: Option<Entry>)
     if move_file(place, temporary, &place.name, RenameFlags::EXCHANGE).is_err() {
         return Swapped::Beside;
     }
-    if read(&place.folder, temporary).entry() == written {
+    if place.read(temporary).entry() == written
+        && place
+            .progress
+            .created
+            .is_none_or(|id| progress::at(place, temporary).ok() == Some(Some(id)))
+    {
         remove(place, temporary);
         return Swapped::Left;
     }
@@ -342,7 +418,7 @@ impl Restore<'_> {
 
     /// Keeps what is about to be replaced, so that an interrupted restore can
     /// be cleaned up and a finished one taken back.
-    fn record(&self, book: &mut Book) -> rusqlite::Result<()> {
+    pub(super) fn record(&self, book: &mut Book) -> rusqlite::Result<()> {
         let tx = book.conn.transaction()?;
         NewPoint {
             id: &self.id,
@@ -356,6 +432,7 @@ impl Restore<'_> {
         }
         .insert(&tx)?;
         for (index, file) in self.wanted.iter().enumerate() {
+            Progress::begin(&tx, &self.id, &file.path)?;
             for (after, found) in [(false, &file.now), (true, &file.then)] {
                 let temporary = after.then(|| self.temporary(index));
                 let entry = found.as_ref().map(|found| found.entry);
@@ -372,37 +449,53 @@ impl Restore<'_> {
 
     pub(super) fn stage(
         &self,
+        book: &Book,
         places: &Places<'_>,
         made: &mut Vec<Made>,
         staged: &mut Vec<Place>,
     ) -> Result<(), Trouble> {
         for (index, file) in self.wanted.iter().enumerate() {
-            let place = places
+            let mut place = places
                 .place(&file.path, file.then.is_some().then_some(&mut *made))?
                 .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
-            let folder = place.folder.try_clone()?;
+            place.progress.original = progress::at(&place, &place.name)?;
             if let Some(then) = &file.then {
                 let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
                 let mut output = File::from(openat(
-                    &folder,
+                    &place.folder,
                     self.temporary(index),
                     flags,
                     Mode::from_raw_mode(0o600),
                 )?);
+                place.progress.created = Some(progress::opened(&output)?);
                 staged.push(place);
+                staged[index].progress.save(book, &self.id, &file.path)?;
                 #[cfg(test)]
                 super::tests::staging::before_write(&mut output, &then.bytes)?;
                 output.write_all(&then.bytes)?;
                 fchmod(&output, Mode::from_raw_mode(then.entry.mode))?;
+                if places.integration && !plain(&output) {
+                    return Err(lost(
+                        "The project folder adds file attributes that Lever can’t preserve. No files changed.",
+                    )
+                    .into());
+                }
                 output.sync_all()?;
             } else {
+                place.progress.save(book, &self.id, &file.path)?;
                 staged.push(place);
             }
         }
         Ok(())
     }
 
-    pub(super) fn swap(&self, places: &Places<'_>, index: usize, place: &Place) -> Swapped {
+    pub(super) fn swap(
+        &self,
+        book: &Book,
+        places: &Places<'_>,
+        index: usize,
+        place: &Place,
+    ) -> Result<Swapped, Trouble> {
         let file = &self.wanted[index];
         let temporary = OsString::from(self.temporary(index));
         let then = file.then.as_ref().map(|found| found.entry);
@@ -410,31 +503,35 @@ impl Restore<'_> {
             (Some(_), Some(_)) => (&temporary, &place.name, RenameFlags::EXCHANGE),
             (None, Some(_)) => (&temporary, &place.name, RenameFlags::NOREPLACE),
             (Some(_), None) => (&place.name, &temporary, RenameFlags::NOREPLACE),
-            (None, None) => return Swapped::Left,
+            (None, None) => return Ok(Swapped::Left),
         };
-        if !read(&place.folder, &temporary).matches(then) {
-            return Swapped::Beside;
+        if !place.read(&temporary).matches(then) || progress::at(place, &temporary)? != place.progress.created {
+            return Ok(Swapped::Beside);
         }
         if !places.still_holds(place, &file.path)
             || !places
                 .look(&file.path)
                 .matches(file.now.as_ref().map(|found| found.entry))
+            || progress::at(place, &place.name)? != place.progress.original
             || move_file(place, from, to, flags).is_err()
         {
-            if then.is_some() && read(&place.folder, &temporary).matches(then) {
-                remove(place, &temporary);
-            }
-            return Swapped::Left;
+            return place.discard(&temporary, then);
         }
         if let Some(now) = &file.now {
-            let replaced = read(&place.folder, &temporary);
-            if replaced.entry() != Some(now.entry) || !places.still_holds(place, &file.path) {
-                return put_back(place, &temporary, then);
+            let replaced = place.read(&temporary);
+            if replaced.entry() != Some(now.entry)
+                || !places.still_holds(place, &file.path)
+                || progress::at(place, &temporary)? != place.progress.original
+            {
+                return Ok(put_back(place, &temporary, then));
             }
-            remove(place, &temporary);
         }
-        let _ = place.folder.sync_all();
-        Swapped::Done
+        place.folder.sync_all()?;
+        Progress::mark_written(book, &self.id, &file.path)?;
+        if let Some(now) = &file.now {
+            return place.release_original(&temporary, now.entry);
+        }
+        Ok(Swapped::Done)
     }
 
     /// Gives the folders that were made the permissions they had.
@@ -460,53 +557,55 @@ impl Restore<'_> {
     ) -> Result<Done, ProjectError> {
         self.record(book).map_err(|error| storage(&error))?;
         let (mut made, mut staged) = (Vec::new(), Vec::new());
-        let ready = self.stage(places, &mut made, &mut staged).and_then(|()| {
+        let ready = self.stage(book, places, &mut made, &mut staged).and_then(|()| {
             book.conn
                 .execute("UPDATE points SET staged=1 WHERE id=?1", [&self.id])
                 .map_err(Trouble::from)
         });
         if let Err(trouble) = ready {
+            let mut clean = true;
             for (index, place) in staged.iter().enumerate() {
-                if let Some(then) = &self.wanted[index].then
-                    && read(&place.folder, OsStr::new(&self.temporary(index))).matches(Some(then.entry))
-                {
-                    remove(place, OsStr::new(&self.temporary(index)));
+                if let Some(then) = &self.wanted[index].then {
+                    clean &= place
+                        .clean_partial(OsStr::new(&self.temporary(index)), &then.bytes)
+                        .is_ok();
                 }
             }
             remove_empty(&made);
-            let _ = book.conn.execute("DELETE FROM points WHERE id=?1", [&self.id]);
+            if clean {
+                let _ = book.conn.execute("DELETE FROM points WHERE id=?1", [&self.id]);
+            }
             return Err(trouble.0);
         }
         let (mut done, mut beside_kept) = (Done::default(), Vec::new());
         for (index, place) in staged.iter().enumerate() {
             let path = self.wanted[index].path.clone();
-            let swapped = if current(&path, done.left.is_empty()) {
-                self.swap(places, index, place)
+            let swapped = if current(&path, done.left.is_empty() && beside_kept.is_empty()) {
+                self.swap(book, places, index, place)
             } else {
                 let temporary = self.temporary(index);
                 let then = self.wanted[index].then.as_ref().map(|file| file.entry);
-                if read(&place.folder, OsStr::new(&temporary)).matches(then) {
-                    if then.is_some() {
-                        remove(place, OsStr::new(&temporary));
-                    }
-                    Swapped::Left
-                } else {
-                    Swapped::Beside
-                }
-            };
+                place.discard(OsStr::new(&temporary), then)
+            }
+            .map_err(|_| {
+                lost("Lever couldn’t finish putting the files in place. Review the saved result before retrying.")
+            })?;
+            if matches!(swapped, Swapped::Beside | Swapped::DoneBeside) {
+                let beside = Path::new(&path).with_file_name(self.temporary(index));
+                beside_kept.push(beside.to_string_lossy().into_owned());
+            }
             match swapped {
-                Swapped::Done => done.restored.push(path),
-                Swapped::Left => done.left.push(path),
-                Swapped::Beside => {
-                    let beside = Path::new(&path).with_file_name(self.temporary(index));
-                    beside_kept.push(beside.to_string_lossy().into_owned());
-                    done.left.push(path);
-                }
+                Swapped::Done | Swapped::DoneBeside => done.restored.push(path),
+                Swapped::Left | Swapped::Beside => done.left.push(path),
             }
         }
         remove_empty(&made);
         self.open_up(&made);
-        let _ = finish(book, &self.id, &done.left, Ended::Whole);
+        if finish(book, &self.id, &done.left, Ended::Whole).is_err() && places.integration {
+            return Err(lost(
+                "Lever couldn’t confirm the files. Review the saved result before retrying.",
+            ));
+        }
         done.left.extend(beside_kept);
         Ok(done)
     }
@@ -514,7 +613,13 @@ impl Restore<'_> {
 
 fn remove_empty(made: &[Made]) {
     for folder in made.iter().rev() {
-        let _ = unlinkat(&folder.parent, &folder.name, AtFlags::REMOVEDIR);
+        if let (Ok(meta), Ok(stat)) = (
+            folder.folder.metadata(),
+            statat(&folder.parent, &folder.name, AtFlags::SYMLINK_NOFOLLOW),
+        ) && (meta.dev(), meta.ino()) == (stat.st_dev, stat.st_ino)
+        {
+            let _ = unlinkat(&folder.parent, &folder.name, AtFlags::REMOVEDIR);
+        }
     }
 }
 
@@ -528,6 +633,9 @@ enum Ended {
 
 fn finish(book: &mut Book, id: &str, left: &[String], ended: Ended) -> rusqlite::Result<()> {
     let tx = book.conn.transaction()?;
+    if ended != Ended::NotYet {
+        tx.execute("DELETE FROM restore_steps WHERE point=?1", [id])?;
+    }
     for path in left {
         tx.execute("DELETE FROM files WHERE point=?1 AND path=?2", [id, path])?;
     }
@@ -542,32 +650,72 @@ fn finish(book: &mut Book, id: &str, left: &[String], ended: Ended) -> rusqlite:
     tx.commit()
 }
 
-/// Cleans up one file of a restore that stopped partway. Returns whether the
-/// file may have been replaced, so that what it held must stay on record.
-fn settle_file(book: &Book, places: &Places<'_>, change: &Change, staged: bool) -> Result<bool, Trouble> {
+fn settle_step(book: &Book, point: &Point, change: &Change, place: &Place, temporary: &OsStr) -> Result<bool, Trouble> {
+    let progress = &place.progress;
+    if !point.staged {
+        if let Some(after) = change.after
+            && let Some(bytes) = book.contents(&after.digest)?
+        {
+            place.clean_partial(temporary, &bytes)?;
+        }
+        return Ok(false);
+    }
+    let beside = progress::at(place, temporary)?;
+    let displaced = progress.original.is_some() && beside == progress.original;
+    if progress.written || displaced && place.read(temporary).matches(change.before) {
+        if !progress.written {
+            Progress::mark_written(book, &point.id, &change.path)?;
+        }
+        if displaced && let Some(before) = change.before {
+            place.release_original(temporary, before)?;
+        }
+        return Ok(true);
+    }
+    if progress.created.is_some() && beside == progress.created {
+        place.discard(temporary, change.after)?;
+        return Ok(false);
+    }
+    let installed = progress::at(place, &place.name)? == progress.created;
+    if installed && displaced && place.read(&place.name).matches(change.after) {
+        return Ok(put_back(place, temporary, change.after) != Swapped::Left);
+    }
+    let written = installed && progress.created.is_some();
+    if written {
+        Progress::mark_written(book, &point.id, &change.path)?;
+    }
+    Ok(written)
+}
+
+fn settle_file(book: &Book, places: &Places<'_>, change: &Change, point: &Point) -> Result<bool, Trouble> {
     let Some(temporary) = change.temporary.as_deref().map(OsStr::new) else {
         return Ok(true);
     };
-    let Some(place) = places.place(&change.path, None)? else {
-        return Ok(staged);
+    let progress = Progress::load(book, &point.id, &change.path)?;
+    let Some(mut place) = places.place(&change.path, None)? else {
+        let legacy = point.staged && (!places.integration || change.after.is_some());
+        return Ok(progress.map_or(legacy, |step| step.written));
     };
-    let beside = read(&place.folder, temporary);
-    if !staged {
+    if let Some(progress) = progress {
+        place.progress = progress;
+        return settle_step(book, point, change, &place, temporary);
+    }
+    let beside = place.read(temporary);
+    if !point.staged {
         if let (Some(after), Now::File(file)) = (change.after, &beside)
             && (file.entry == after
                 || book
                     .contents(&after.digest)?
                     .is_some_and(|bytes| bytes.starts_with(&file.bytes))
-                || matches!(read(&place.folder, &place.name), Now::File(at)
+                || matches!(place.read(&place.name), Now::File(at)
                     if at.entry.digest == after.digest && at.bytes.starts_with(&file.bytes)))
         {
             remove(&place, temporary);
         }
         return Ok(false);
     }
-    let now = read(&place.folder, &place.name);
+    let now = place.read(&place.name);
     if matches!(beside, Now::Absent) {
-        return Ok(change.after.is_some() || !now.holds(change.before));
+        return Ok(change.after.is_some() || !places.integration && !now.holds(change.before));
     }
     if change.before.is_some() && beside.entry() == change.before {
         remove(&place, temporary);
@@ -581,10 +729,15 @@ fn settle_file(book: &Book, places: &Places<'_>, change: &Change, staged: bool) 
 }
 
 fn settle_one(book: &mut Book, point: &Point, scope: &Scope, registered: &[String]) -> Result<(), Trouble> {
-    let places = Places::open(point.base()?, &point.scope, scope, registered)?;
+    let mut places = Places::open(point.base()?, &point.scope, scope, registered)?;
+    places.integration = book.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM integrations WHERE point=?1)",
+        [&point.parent],
+        |row| row.get(0),
+    )?;
     let (mut left, mut ended) = (Vec::new(), Ended::Interrupted);
     for change in book.changes(&point.id)? {
-        match settle_file(book, &places, &change, point.staged) {
+        match settle_file(book, &places, &change, point) {
             Ok(true) => {}
             Ok(false) => left.push(change.path),
             Err(_) => ended = Ended::NotYet,
