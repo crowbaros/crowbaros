@@ -366,6 +366,9 @@ pub const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
 /// The copy of a project that a task works in by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCopy {
+    /// Lever is making this waiting assignment’s copy.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preparing: bool,
     /// Where the copy is, or none while it is chosen and not made yet.
     #[serde(flatten)]
     pub made: Option<ThreadCopy>,
@@ -588,6 +591,14 @@ impl TaskSummary {
             .partition(|task| task.state == TaskState::Interrupted);
         let names: Vec<_> = unfinished.iter().chain(&interrupted).map(|task| task.name()).collect();
         if names.is_empty() {
+            if self.needs.is_none()
+                && self
+                    .copy
+                    .as_ref()
+                    .is_some_and(|copy| copy.made.is_none() && (copy.preparing || self.project_limit.is_none()))
+            {
+                return Some("Preparing its copy".into());
+            }
             if let Some(limit) = self.project_limit {
                 return Some(
                     self.needs
@@ -595,9 +606,6 @@ impl TaskSummary {
                         .and_then(StartNeed::sentence)
                         .map_or_else(|| project_wait(limit), str::to_owned),
                 );
-            }
-            if self.needs.is_none() && self.copy.as_ref().is_some_and(|copy| copy.made.is_none()) {
-                return Some("Preparing its copy".into());
             }
             let needs = self.needs.as_ref().and_then(StartNeed::sentence);
             return Some(needs.map_or_else(|| "Ready to start".into(), |needs| format!("Ready to start. {needs}")));
@@ -2319,6 +2327,7 @@ mod proofs {
     fn removal_is_visible_and_a_stale_update_never_restores_the_copy() {
         let copy = |copy_removed| {
             Box::new(TaskCopy {
+                preparing: false,
                 made: Some(ThreadCopy {
                     copy_id: String::new(),
                     copy_path: String::new(),

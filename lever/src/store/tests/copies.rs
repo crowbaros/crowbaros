@@ -154,6 +154,50 @@ impl Copies {
 }
 
 #[test]
+fn only_an_admitted_copy_can_use_a_hidden_source_and_it_still_needs_its_owner_and_folder() {
+    let copies = Copies::new("admitted-copy");
+    let store = &copies.tree.store;
+    let available = |admitted| match store.project_folder_around("top", "/work", admitted) {
+        Ok(Some((project, source))) => {
+            assert_eq!(project, "p");
+            assert!(source.is("/work", "folder"));
+            true
+        }
+        Ok(None) | Err(crate::project::ProjectError::Invalid(_)) => false,
+        Err(error) => panic!("{}", error.message()),
+    };
+    let checked = [Folder {
+        path: "/work".into(),
+        identity: "folder".into(),
+    }];
+    let replaced = [Folder {
+        path: "/work".into(),
+        identity: "other".into(),
+    }];
+    for visibility in ["visible", "missing", "removed"] {
+        for missing in [false, true] {
+            store
+                .conn
+                .execute("UPDATE project_folders SET missing=?1", [missing])
+                .unwrap();
+            for archive in [None, Some("archive")] {
+                store
+                    .conn
+                    .execute("UPDATE projects SET visibility=?1,archive_id=?2", (visibility, archive))
+                    .unwrap();
+                let open = archive.is_none();
+                assert_eq!(store.delegation_project("top").unwrap().as_deref(), open.then_some("p"));
+                assert_eq!(available(None), open && !missing && visibility == "visible");
+                assert_eq!(available(Some(("p", &checked))), open);
+                assert!(!available(Some(("another", &checked))));
+                assert!(!available(Some(("p", &replaced))));
+                assert!(!available(Some(("p", &[]))));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_child_is_in_place_exactly_while_it_and_its_parent_are_where_the_work_was_given() {
     const LINE: [&str; 4] = ["top", "a", "b", "c"];
     for own in 0..8_u8 {
@@ -429,6 +473,7 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let plans = [plan("a", None, None), later(Some(chosen))];
     let begun = copies.begin(&request, &folder(), &plans).unwrap().remove(1);
     let decided = TaskCopy {
+        preparing: false,
         made: None,
         why: Some("Because.".into()),
         left_out: Vec::new(),
@@ -442,6 +487,18 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     copies.tree.end("a", &TurnState::Done);
     let due = store.due_task(&waiting).unwrap().unwrap();
     assert_eq!(due.assignment.workspace, Some(LaunchWorkspace::Copy(Box::new(options))));
+    store.take_changed_waits().unwrap();
+    let preparing = [waiting.clone()].into();
+    store.set_preparing_copies(&preparing).unwrap();
+    let changed = store.take_changed_waits().unwrap();
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].1.copy.as_ref().unwrap().preparing);
+    assert_eq!(
+        copies.saved(&changed[0].1),
+        Some(serde_json::to_string(&decided).unwrap())
+    );
+    store.set_preparing_copies(&preparing).unwrap();
+    assert!(store.take_changed_waits().unwrap().is_empty());
     assert!(
         store
             .begin_waiting(&waiting, &plan("b", None, None), 20, PROJECT_LIMIT)
@@ -457,7 +514,10 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     assert_eq!(copies.count("threads WHERE id='b'"), 0);
     let copy = copies.made("copy-2", "top");
     let (_, task) = begin(&copy).unwrap().unwrap();
-    assert_eq!(task.copy.unwrap().made.unwrap(), (&copy).into());
+    let claimed = task.copy.unwrap();
+    assert!(!claimed.preparing);
+    assert_eq!(claimed.made.unwrap(), (&copy).into());
+    assert_eq!(copies.count("preparing_task_copies"), 0);
     copies.at_home("b", &copy, "b");
     let mut shares = copies.tree.request("top", 2, &TaskReport::Each);
     shares.assignments[1].after = vec![1];

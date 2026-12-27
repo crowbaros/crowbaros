@@ -2283,8 +2283,13 @@ impl<'a> Recorder<'a> {
         Ok(self.tasks_ended(ended))
     }
 
-    pub(super) fn set_start_needs(&mut self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
-        self.store.set_start_needs(needs)
+    pub(super) fn set_start_needs(
+        &mut self,
+        needs: &BTreeMap<String, StartNeed>,
+        preparing: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        self.store.set_start_needs(needs)?;
+        self.store.set_preparing_copies(preparing)
     }
 
     pub(super) fn not_started(&mut self, task: &str, reason: &str) -> Result<Vec<Broadcast>, String> {

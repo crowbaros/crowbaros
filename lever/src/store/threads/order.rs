@@ -5,7 +5,7 @@ use super::{
 use crowbar_protocol::lever::{Assignment, LaunchWorkspace, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
     WHEN p.state IN ('starting','working') THEN 'pending'
@@ -432,6 +432,32 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
+    }
+
+    pub(crate) fn set_preparing_copies(&self, preparing: &BTreeSet<String>) -> Result<(), String> {
+        let failed = |e| format!("could not note which copies are being made: {e}");
+        let current: BTreeSet<String> = self
+            .conn
+            .prepare_cached("SELECT task FROM preparing_task_copies")
+            .and_then(|mut query| query.query_map([], |row| row.get(0))?.collect())
+            .map_err(failed)?;
+        if current == *preparing {
+            return Ok(());
+        }
+        self.all_or_none("note which copies are being made", || {
+            for task in current.symmetric_difference(preparing) {
+                let sql = if preparing.contains(task) {
+                    "INSERT INTO preparing_task_copies VALUES (?1)"
+                } else {
+                    "DELETE FROM preparing_task_copies WHERE task=?1"
+                };
+                self.conn.execute(sql, [task]).map_err(failed)?;
+                self.conn
+                    .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                    .map_err(failed)?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn set_start_needs(&self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {

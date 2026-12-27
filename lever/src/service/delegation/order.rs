@@ -131,12 +131,20 @@ impl Service {
                 StartNeed::Decision,
             ))
             .collect();
+        let mut preparing = BTreeSet::new();
         for waiting in due {
+            let task = &waiting.task.id;
             if let Some(need) = self.start_need(waiting)? {
-                needs.insert(waiting.task.id.clone(), need);
+                needs.insert(task.clone(), need);
+            }
+            if self
+                .start_copy_of(task)
+                .is_some_and(|copy| matches!(copy.slot, Slot::Ordered(_)))
+            {
+                preparing.insert(task.clone());
             }
         }
-        self.record().set_start_needs(&needs)
+        self.record().set_start_needs(&needs, &preparing)
     }
 
     fn start_need(&self, waiting: &WaitingTask) -> Result<Option<StartNeed>, String> {

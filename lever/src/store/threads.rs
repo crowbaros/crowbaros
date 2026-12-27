@@ -305,6 +305,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='starting' THEN
                         (SELECT n.need FROM start_needs n WHERE n.task=t.id)
                     END AS needs,t.copy,
+                    EXISTS (SELECT 1 FROM preparing_task_copies c WHERE c.task=t.id) AS preparing_copy,
                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
@@ -409,10 +410,13 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }
         _ => None,
     };
-    let copy: Option<Box<TaskCopy>> = r
+    let mut copy: Option<Box<TaskCopy>> = r
         .get::<_, Option<String>>("copy")?
         .map(|saved| from_json(r, "copy", &saved))
         .transpose()?;
+    if let Some(copy) = &mut copy {
+        copy.preparing = r.get("preparing_copy")?;
+    }
     let folder = match copy.as_ref().and_then(|copy| copy.made.as_ref()) {
         Some(made) => made.copy_path.clone(),
         None => r.get("work_folder")?,

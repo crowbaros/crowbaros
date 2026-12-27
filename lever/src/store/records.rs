@@ -231,6 +231,7 @@ pub(crate) struct ChosenCopy {
 impl ChosenCopy {
     pub(super) fn saved(&self) -> serde_json::Result<String> {
         serde_json::to_string(&TaskCopy {
+            preparing: false,
             made: None,
             why: self.why.clone(),
             left_out: Vec::new(),
@@ -249,6 +250,7 @@ impl TakenCopy {
     pub(super) fn saved(&self) -> serde_json::Result<String> {
         serde_json::to_string(&SavedTaskCopy {
             task: TaskCopy {
+                preparing: false,
                 made: Some((&self.copy).into()),
                 why: self.why.clone(),
                 left_out: Vec::new(),
