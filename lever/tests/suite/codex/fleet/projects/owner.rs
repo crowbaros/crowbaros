@@ -242,7 +242,7 @@ fn linked_launch_requiring_images_rechecks_the_image_harness_after_catalog_selec
     assert_eq!(saved["reply"], "instance", "{saved}");
     let probe = json!({"op":"check-instances","id":"builtin-antigravity"});
     call(&mut person, probe.clone());
-    check_withdrawn_images(&machines, &mut person, |person| {
+    check_withdrawn_images(&machines, &mut person, true, |person| {
         std::fs::remove_file(program).unwrap();
         call(person, probe);
     });
@@ -261,7 +261,7 @@ fn linked_launch_requiring_images_rechecks_the_folder_restriction_after_catalog_
             json!({"op":"set-project-capabilities","expected":[],"projects":projects}),
         );
         assert_eq!(saved["project_capabilities"], projects, "{saved}");
-        check_withdrawn_images(&machines, &mut person, |_| {
+        check_withdrawn_images(&machines, &mut person, alias, |_| {
             std::fs::remove_dir(&restricted).unwrap();
             if alias {
                 std::os::unix::fs::symlink(&machines.link.place.folder, &restricted).unwrap();
@@ -270,7 +270,12 @@ fn linked_launch_requiring_images_rechecks_the_folder_restriction_after_catalog_
     }
 }
 
-fn check_withdrawn_images(machines: &Machines, person: &mut UnixStream, withdraw: impl FnOnce(&mut UnixStream)) {
+fn check_withdrawn_images(
+    machines: &Machines,
+    person: &mut UnixStream,
+    folders_available: bool,
+    withdraw: impl FnOnce(&mut UnixStream),
+) {
     let limits = json!([{"folder":machines.link.place.folder,"allowed":["fixture"]}]);
     let saved = call(
         person,
@@ -290,8 +295,19 @@ fn check_withdrawn_images(machines: &Machines, person: &mut UnixStream, withdraw
     });
     withdraw(person);
     let unavailable = call(person, status);
-    assert_eq!(unavailable["reply"], "project-capability-status", "{unavailable}");
-    assert_ne!(unavailable["state"], "ready", "{unavailable}");
+    if folders_available {
+        assert_eq!(unavailable["reply"], "project-capability-status", "{unavailable}");
+        assert_ne!(unavailable["state"], "ready", "{unavailable}");
+    } else {
+        assert_eq!(unavailable["code"], "project-error", "{unavailable}");
+        assert!(
+            unavailable["message"]
+                .as_str()
+                .unwrap()
+                .contains("image generation limits"),
+            "{unavailable}"
+        );
+    }
     std::fs::remove_file(hold).unwrap();
     let frame = read_until(&mut visitor, |v| v.get("reply").is_some());
     let ServerMessage::Reply(Reply::LinkedProject(answer)) = serde_json::from_value(frame.clone()).unwrap() else {
