@@ -142,6 +142,12 @@ fn sign_in_window(model: &Entity<Model>, cx: &mut TestAppContext) -> AnyWindowHa
     cx.update(|cx| sign_in_screen(model, cx)).unwrap().into()
 }
 
+fn lock_windows(cx: &mut TestAppContext) -> Vec<AnyWindowHandle> {
+    let mut found = cx.update(|cx| screens(cx));
+    found.sort_by_key(|(display, _)| u64::from(*display));
+    found.into_iter().map(|(_, screen)| screen.into()).collect()
+}
+
 fn lock(model: &Entity<Model>, cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(|cx| set_lock_screen(model, true, cx));
     let window = sign_in_window(model, cx);
@@ -405,12 +411,21 @@ fn a_preview_never_reaches_the_lock_screen(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_still_lock_screen_draws_nothing(cx: &mut TestAppContext) {
     let model = start(cx);
+    let second = (1097., 617.);
+    cx.simulate_display_added(DisplayId::new(7), None);
+    screen(7, second, (1920, 1080), cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
     show(&model, &update(Some(picture(2, [250, 250, 245])), None), cx);
-    let window = lock(&model, cx);
-    let wakes = cx.frame_wake_count(window);
+    lock(&model, cx);
+    let windows = lock_windows(cx);
+    assert_eq!(windows.len(), 2);
+    at_scale(windows[1], second, 1.75, cx);
+    cx.run_until_parked();
+    let wakes = |cx: &mut TestAppContext| [0, 1].map(|nth| cx.frame_wake_count(windows[nth]));
+    let before = wakes(cx);
     cx.executor().advance_clock(Duration::from_secs(60));
     cx.run_until_parked();
-    assert_eq!(cx.frame_wake_count(window), wakes);
+    assert_eq!(wakes(cx), before);
 }
 
 #[gpui::test]
@@ -546,8 +561,10 @@ fn an_override_of_its_own_artworks_theme_brings_back_the_saved_picture(cx: &mut 
 #[gpui::test]
 fn only_one_original_is_drawn_at_a_time(cx: &mut TestAppContext) {
     let model = start(cx);
-    let small = size(DevicePixels(112), DevicePixels(48));
-    screen(1, (56., 24.), (112, 48), cx);
+    let sizes = [(112, 48), (224, 96)];
+    cx.simulate_display_added(DisplayId::new(7), None);
+    screen(1, (56., 24.), sizes[0], cx);
+    screen(7, (112., 48.), sizes[1], cx);
     cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
     let (_, mut choice) = own_artwork();
     apply(&model, &choice, cx);
@@ -569,9 +586,15 @@ fn only_one_original_is_drawn_at_a_time(cx: &mut TestAppContext) {
     choice.image = Some(desktop);
     apply(&model, &choice, cx);
     assert_eq!(busy(cx), (false, true));
-    cx.run_until_parked();
+    cx.update(|cx| set_lock_screen(&model, true, cx));
+    while cx.executor().tick() {
+        assert_ne!(busy(cx), (true, true));
+    }
     model.read_with(cx, |m, _| {
-        assert!(m.native.image(small).is_some() && m.lock_native.image(small).is_some());
+        for (width, height) in sizes {
+            let size = size(DevicePixels(width), DevicePixels(height));
+            assert!(m.native.image(size).is_some() && m.lock_native.image(size).is_some());
+        }
     });
 }
 
@@ -607,16 +630,21 @@ fn a_display_that_changes_while_locked_leaves_no_old_picture_or_shade_behind(cx:
 #[gpui::test]
 fn the_wallpaper_reaches_every_edge_at_fractional_scales(cx: &mut TestAppContext) {
     let model = start(cx);
+    cx.simulate_display_added(DisplayId::new(7), None);
     cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
-    let background = cx.windows()[0];
+    let backgrounds = cx.windows();
     let mut choice = update(Some(picture(1, [12, 16, 24])), None);
     active(&mut choice).wallpaper = adjusted(Fit::Fill, 40, false);
     show(&model, &choice, cx);
     for physical in [(1366, 768), (1920, 1080), (2256, 1503), (1081, 1921)] {
         for scale in [1.25, 1.5, 1.75] {
             let exact = (physical.0 as f32 / scale, physical.1 as f32 / scale);
-            screen(1, exact, physical, cx);
-            at_scale(background, exact, scale, cx);
+            for id in [1, 7] {
+                screen(id, exact, physical, cx);
+            }
+            for background in &backgrounds {
+                at_scale(*background, exact, scale, cx);
+            }
             cx.run_until_parked();
             for logical in [
                 exact,
@@ -624,29 +652,32 @@ fn the_wallpaper_reaches_every_edge_at_fractional_scales(cx: &mut TestAppContext
                 (exact.0.round(), exact.1.round()),
             ] {
                 cx.update(|cx| set_lock_screen(&model, true, cx));
-                let window = sign_in_window(&model, cx);
-                at_scale(window, logical, scale, cx);
-                cx.run_until_parked();
-                let mut view = gpui::VisualTestContext::from_window(window, cx);
-                let picture = view.debug_bounds("Placed picture").unwrap();
-                let quads = view.update(|window, _| window.painted_quads());
-                let veil = quads
-                    .iter()
-                    .find(|quad| quad.background.as_solid().unwrap().a < 1.)
-                    .unwrap();
-                let whole = size(px(logical.0), px(logical.1)).to_device_pixels(scale);
-                let reach = picture.bottom_right();
-                let picture = size(reach.x, reach.y).to_device_pixels(scale);
-                assert!(
-                    picture.width >= whole.width && picture.height >= whole.height,
-                    "{picture:?} of {whole:?} at {scale}"
-                );
-                let veil = veil.bounds.intersect(&veil.content_mask.bounds).bottom_right();
-                assert_eq!(
-                    (veil.x.0 as i32, veil.y.0 as i32),
-                    (whole.width.0, whole.height.0),
-                    "at {scale}"
-                );
+                let windows = lock_windows(cx);
+                assert_eq!(windows.len(), 2);
+                for window in windows {
+                    at_scale(window, logical, scale, cx);
+                    cx.run_until_parked();
+                    let mut view = gpui::VisualTestContext::from_window(window, cx);
+                    let picture = view.debug_bounds("Placed picture").unwrap();
+                    let quads = view.update(|window, _| window.painted_quads());
+                    let veil = quads
+                        .iter()
+                        .find(|quad| quad.background.as_solid().unwrap().a < 1.)
+                        .unwrap();
+                    let whole = size(px(logical.0), px(logical.1)).to_device_pixels(scale);
+                    let reach = picture.bottom_right();
+                    let picture = size(reach.x, reach.y).to_device_pixels(scale);
+                    assert!(
+                        picture.width >= whole.width && picture.height >= whole.height,
+                        "{picture:?} of {whole:?} at {scale}"
+                    );
+                    let veil = veil.bounds.intersect(&veil.content_mask.bounds).bottom_right();
+                    assert_eq!(
+                        (veil.x.0 as i32, veil.y.0 as i32),
+                        (whole.width.0, whole.height.0),
+                        "at {scale}"
+                    );
+                }
                 cx.update(|cx| set_lock_screen(&model, false, cx));
             }
         }
@@ -679,6 +710,9 @@ fn its_own_picture_that_was_replaced_during_a_preview_never_shows_again(cx: &mut
 #[gpui::test]
 fn the_room_for_the_clock_follows_the_digits_of_its_hour(cx: &mut TestAppContext) {
     let model = start(cx);
+    let second = (1920., 1080.);
+    cx.simulate_display_added(DisplayId::new(7), None);
+    screen(7, second, (3840, 2160), cx);
     let mut choice = update(Some(picture(1, [12, 16, 24])), None);
     active(&mut choice).lock_screen.layout = LockScreenLayout::Left;
     show(&model, &choice, cx);
@@ -689,8 +723,10 @@ fn the_room_for_the_clock_follows_the_digits_of_its_hour(cx: &mut TestAppContext
         assert!(cx.update(|cx| crate::read_clock(&model, cx)));
         cx.run_until_parked();
         let (format, time) = model.read_with(cx, |m, _| (m.time_format, m.lock_time.clone()));
-        let expected = Geometry::new(LockScreenLayout::Left, DISPLAY, format).saying(&time);
-        assert_eq!(ready(&model, cx).geometry, expected);
+        for display in [DISPLAY, second] {
+            let expected = Geometry::new(LockScreenLayout::Left, display, format).saying(&time);
+            assert_eq!(ready_at(&model, display, cx).geometry, expected);
+        }
     }
 }
 

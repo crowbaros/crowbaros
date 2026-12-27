@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    Answer, KeyboardInteractivity, LockScreen, answered, follow_displays, once_nothing_is_lost, screens,
+    Answer, KeyboardInteractivity, LockScreen, answered, follow_displays, once_nothing_is_lost, prepare, screens,
     set_lock_screen, sign_in_screen,
 };
 use crate::{
-    apply_appearance, launcher_client::LauncherClient, model::Model, tests::test_model, theme_catalog::fallback,
-    unlock::UnlockClient, wallpaper::CustomWallpaper,
+    apply_appearance,
+    launcher_client::LauncherClient,
+    model::Model,
+    tests::test_model,
+    theme_catalog::{Recovery, Update, fallback},
+    unlock::UnlockClient,
+    wallpaper::{CustomWallpaper, RenderedWallpaper},
 };
 use crowbar_theme::{
-    lock_screen::LockWallpaper,
-    wallpaper::{Info, Origin},
+    lock_screen::{LockScreenLayout, LockWallpaper},
+    wallpaper::{Dim, Info, Origin, Plain, PlainWallpaper},
 };
 use gpui::{
     AppContext, Bounds, Capslock, DevicePixels, DisplayId, Entity, EntityId, HeadlessAppContext, Modifiers,
@@ -19,12 +24,13 @@ use gpui::{
 use proptest::prelude::*;
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     rc::Rc,
     sync::Arc,
 };
 
 const FIRST: u64 = 1;
+const WHOLE: Size<gpui::Pixels> = size(px(1280.), px(800.));
 const PLACE: gpui::Point<gpui::Pixels> = point(px(9.), px(9.));
 
 fn display(id: u64) -> DisplayId {
@@ -78,9 +84,8 @@ impl<'a> Desk<'a> {
 
     fn view(&self, screen: WindowHandle<LockScreen>) -> VisualTestContext {
         let mut view = VisualTestContext::from_window(screen.into(), self.cx);
-        let whole = size(px(1280.), px(800.));
-        if view.update(|window, _| window.viewport_size()) != whole {
-            view.simulate_resize(whole);
+        if view.update(|window, _| window.viewport_size()) != WHOLE {
+            view.simulate_resize(WHOLE);
         }
         view.run_until_parked();
         view
@@ -414,7 +419,7 @@ fn a_display_with_only_the_wallpaper_draws_nothing_new_for_a_key(cx: &mut TestAp
     assert_eq!(changed.take(), BTreeSet::from([7]));
 }
 
-fn picture(mark: u8) -> crate::wallpaper::RenderedWallpaper {
+fn picture(mark: u8) -> RenderedWallpaper {
     CustomWallpaper {
         info: Info {
             revision: format!("{mark:02x}").repeat(16),
@@ -436,12 +441,12 @@ fn every_display_draws_one_picture_at_its_own_size_and_is_ready_for_a_click(cx: 
     desk.plug(7);
     let pixels = |width, height| size(DevicePixels(width), DevicePixels(height));
     let sizes: [(u64, Size<DevicePixels>); 2] = [(1, pixels(1280, 800)), (7, pixels(2560, 1600))];
-    let logical = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.)));
+    let logical = Bounds::new(point(px(0.), px(0.)), WHOLE);
     for (id, pixels) in sizes {
         desk.cx
             .simulate_display_geometry_change(display(id), logical, Some(pixels));
     }
-    let show = |desk: &mut Desk, picture: &crate::wallpaper::RenderedWallpaper| {
+    let show = |desk: &mut Desk, picture: &RenderedWallpaper| {
         let mut update = fallback(true, None);
         update.saved.revision = desk.model.read_with(desk.cx, |m, _| m.appearance_revision) + 1;
         update.saved.lock_wallpaper = Some(picture.info.clone());
@@ -489,6 +494,28 @@ enum Step {
     LateAnswer,
     Lock(bool),
     Leave,
+    Save(Choice),
+    PixelsArrive,
+    Preview(bool),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Choice {
+    Desktop(usize),
+    Plain,
+    Own(usize),
+    Follow,
+    Look(u8),
+}
+
+fn choices() -> impl Strategy<Value = Choice> {
+    prop_oneof![
+        3 => (0_usize..2).prop_map(Choice::Desktop),
+        1 => Just(Choice::Plain),
+        3 => (2_usize..4).prop_map(Choice::Own),
+        1 => Just(Choice::Follow),
+        2 => (0_u8..40).prop_map(Choice::Look),
+    ]
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
@@ -503,8 +530,194 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         1 => Just(Step::LateAnswer),
         3 => prop::bool::weighted(0.7).prop_map(Step::Lock),
         1 => Just(Step::Leave),
+        6 => choices().prop_map(Step::Save),
+        5 => Just(Step::PixelsArrive),
+        2 => any::<bool>().prop_map(Step::Preview),
     ];
     prop::collection::vec(step, 1..40)
+}
+
+const PREVIEWED: usize = 4;
+
+struct Gallery {
+    pictures: Vec<RenderedWallpaper>,
+    saved: Update,
+    on_the_way: VecDeque<Update>,
+    previewing: bool,
+}
+
+impl Gallery {
+    fn new(desk: &mut Desk) -> Self {
+        desk.cx.update(|cx| cx.set_global(Recovery::default()));
+        let pictures: Vec<_> = (0..=PREVIEWED).map(|mark| picture(mark as u8 + 1)).collect();
+        let mut saved = fallback(true, None);
+        saved.image = Some(pictures[0].clone());
+        saved.saved.wallpaper = Some(pictures[0].info.clone());
+        let mut gallery = Self {
+            pictures,
+            saved,
+            on_the_way: VecDeque::new(),
+            previewing: false,
+        };
+        gallery.save(Choice::Desktop(0), desk);
+        while gallery.pixels_arrive(desk) {}
+        gallery
+    }
+
+    fn save(&mut self, choice: Choice, desk: &mut Desk) {
+        self.choose(choice);
+        self.learn(desk);
+        desk.cx.update(|cx| prepare(&desk.model, cx));
+    }
+
+    fn learn(&self, desk: &mut Desk) {
+        desk.cx.update(|cx| cx.global::<Recovery>().learn(&self.saved.saved));
+    }
+
+    fn choose(&mut self, choice: Choice) {
+        let supply = |nth: usize| {
+            let picture = self.pictures[nth].clone();
+            (Some(picture.info.clone()), Some(picture))
+        };
+        let Update {
+            saved,
+            image,
+            lock_image,
+        } = &mut self.saved;
+        saved.revision += 1;
+        let active = &mut saved.catalog.active;
+        match choice {
+            Choice::Desktop(nth) => {
+                active.wallpaper.plain = None;
+                (saved.wallpaper, *image) = supply(nth);
+            }
+            Choice::Plain => {
+                active.wallpaper.plain = Some(PlainWallpaper {
+                    kind: Plain::Gradient,
+                    kept: None,
+                });
+                (saved.wallpaper, *image) = (None, None);
+            }
+            Choice::Own(nth) => {
+                active.lock_screen.wallpaper = Some(LockWallpaper::default());
+                (saved.lock_wallpaper, *lock_image) = supply(nth);
+            }
+            Choice::Follow => {
+                active.lock_screen.wallpaper = None;
+                (saved.lock_wallpaper, *lock_image) = (None, None);
+            }
+            Choice::Look(dim) => {
+                active.colors.canvas = u32::from(dim) << 8;
+                active.wallpaper.adjustments.dim = Dim::new(dim).unwrap();
+                active.lock_screen.layout = LockScreenLayout::ALL[usize::from(dim) % 4];
+            }
+        }
+        self.on_the_way.push_back(self.saved.clone());
+    }
+
+    fn pixels_arrive(&mut self, desk: &mut Desk) -> bool {
+        let Some(update) = self.on_the_way.pop_front() else {
+            return false;
+        };
+        self.previewing = false;
+        desk.cx.update(|cx| {
+            apply_appearance(&desk.model, update, cx);
+            cx.refresh_windows();
+        });
+        true
+    }
+
+    fn preview(&mut self, on: bool, desk: &mut Desk) {
+        if !self.on_the_way.is_empty() {
+            return;
+        }
+        let mut shown = self.saved.clone();
+        if on {
+            shown.saved.trial_sequence = Some(1);
+            shown.saved.catalog.active.colors.canvas = 0xff_00ff;
+            shown.saved.catalog.active.wallpaper.plain = None;
+            shown.saved.wallpaper = Some(self.pictures[PREVIEWED].info.clone());
+            shown.image = Some(self.pictures[PREVIEWED].clone());
+        }
+        desk.cx.update(|cx| {
+            cx.global::<Recovery>().learn(&shown.saved);
+            apply_appearance(&desk.model, shown, cx);
+            cx.refresh_windows();
+        });
+        assert_eq!(desk.model.read_with(desk.cx, |m, _| m.trial_sequence.is_some()), on);
+        self.previewing = on;
+    }
+
+    fn picture(&self) -> Option<gpui::ImageId> {
+        let Update { image, lock_image, .. } = &self.saved;
+        let picture = lock_image.as_ref().or(image.as_ref());
+        picture.map(|picture| picture.image.id)
+    }
+
+    fn assert_nothing_replaced_shows(&self, desk: &mut Desk, step: &Step) {
+        let saved = self.picture();
+        for (display, screen) in desk.screens() {
+            desk.cx.simulate_window_resize(screen.into(), WHOLE);
+            let (held, canvas) = desk
+                .cx
+                .update_window(screen.into(), |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let pictures = self.pictures.iter().map(|picture| &picture.image);
+                    let held: Vec<_> = pictures.filter(|image| window.has_image_atlas_entry(image)).collect();
+                    let held: Vec<_> = held.into_iter().map(|image| image.id).collect();
+                    let ground = window
+                        .painted_quads()
+                        .first()
+                        .and_then(|quad| quad.background.as_solid());
+                    (held, ground)
+                })
+                .unwrap();
+            assert!(
+                held.iter().all(|image| Some(*image) == saved),
+                "{step:?} shows {held:?} on {display}, not {saved:?}"
+            );
+            assert_ne!(canvas, Some(gpui::rgb(0xff_00ff).into()), "{step:?} on {display}");
+        }
+    }
+
+    fn assert_settled(&self, desk: &mut Desk, step: &Step) {
+        if self.previewing || !self.on_the_way.is_empty() {
+            return;
+        }
+        let canvas = self.saved.saved.catalog.active.colors.canvas;
+        for (display, screen) in desk.screens() {
+            let (shows, ground) = desk.view(screen).update(|window, _| {
+                let pictures = self.pictures.iter().map(|picture| &picture.image);
+                let mut held = pictures.filter(|image| window.has_image_atlas_entry(image));
+                (
+                    held.next().map(|image| image.id),
+                    window.painted_quads()[0].background.as_solid(),
+                )
+            });
+            assert_eq!(shows, self.picture(), "{step:?} on {display}");
+            assert_eq!(ground, Some(gpui::rgb(canvas).into()), "{step:?} on {display}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_display_plugged_in_after_a_save_brings_nothing_replaced_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let mut gallery = Gallery::new(&mut desk);
+    desk.lock(true);
+    gallery.assert_settled(&mut desk, &Step::Lock(true));
+    for (id, choice) in [(7, Choice::Desktop(1)), (9, Choice::Own(2)), (11, Choice::Plain)] {
+        gallery.choose(choice);
+        gallery.learn(&mut desk);
+        desk.plug(id);
+        let step = Step::Plug(id);
+        gallery.assert_nothing_replaced_shows(&mut desk, &step);
+        gallery.pixels_arrive(&mut desk);
+        gallery.assert_nothing_replaced_shows(&mut desk, &step);
+        desk.cx.run_until_parked();
+        gallery.assert_settled(&mut desk, &step);
+    }
 }
 
 #[derive(Default)]
@@ -519,6 +732,7 @@ struct Expected {
 fn walk(steps: Vec<Step>) {
     let mut cx = TestAppContext::single();
     let mut desk = Desk::new(&mut cx);
+    let mut gallery = Gallery::new(&mut desk);
     let mut late = None;
     let mut left = None;
     let mut locked = false;
@@ -593,8 +807,17 @@ fn walk(steps: Vec<Step>) {
             Step::Leave => {
                 left.get_or_insert_with(|| desk.leave());
             }
+            Step::Save(choice) => gallery.save(choice, &mut desk),
+            Step::PixelsArrive => {
+                gallery.pixels_arrive(&mut desk);
+            }
+            Step::Preview(on) => gallery.preview(on, &mut desk),
             Step::Type(_) | Step::Backspace | Step::Submit | Step::Answer(_) => continue,
         }
+        gallery.assert_nothing_replaced_shows(&mut desk, &step);
+        desk.cx.run_until_parked();
+        gallery.assert_nothing_replaced_shows(&mut desk, &step);
+        gallery.assert_settled(&mut desk, &step);
         if let Some(left) = &left {
             let kept = !expected.displays.is_empty() || expected.busy || !expected.password.is_empty();
             let goes = !(locked && kept);
@@ -628,7 +851,7 @@ fn walk(steps: Vec<Step>) {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
     #[test]
-    fn one_display_signs_in_whatever_comes_goes_or_is_pressed(steps in steps()) {
+    fn one_display_signs_in_and_none_shows_a_replaced_picture_whatever_happens(steps in steps()) {
         walk(steps);
     }
 }
