@@ -19,7 +19,9 @@ fn attached(scene: &mut Scene) -> Value {
         .db
         .execute_batch(
             "INSERT INTO projects(id,name) VALUES ('book','Book');
-         UPDATE threads SET project_id='book' WHERE id='parent';
+         INSERT INTO project_folders(project,path,identity,main)
+           SELECT 'book',t.cwd,g.folder_id,1 FROM task_groups g JOIN threads t ON t.id=g.parent_thread;
+         UPDATE threads SET project_id='book',project_state='chosen',project_choices=NULL WHERE id='parent';
          INSERT INTO project_conversations(project,thread) VALUES ('book','parent');
          UPDATE turns SET from_person=1 WHERE thread_id='parent' AND turn_number=1;
          UPDATE tasks SET access='ask-first',limited_to='parent';",
