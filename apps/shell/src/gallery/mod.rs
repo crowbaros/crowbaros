@@ -1052,6 +1052,22 @@ mod tests {
                     };
                     assert!(first.tasks[1].never_started() && first.tasks[1].child.is_none());
                     assert!(second.tasks[2].waits_to_start() && second.tasks[2].child.is_none());
+                    if name == "delegates-project-queue" {
+                        let project = controller.project().get("tide").unwrap();
+                        assert_eq!(state.open_thread_project(), Some(project.id.as_str()));
+                        assert_eq!(state.open_thread_summary().unwrap().cwd, project.primary);
+                        assert_eq!(project.name, "Tide");
+                        assert!(second.tasks[2].after.is_empty());
+                        assert_eq!(second.tasks[2].project_limit, Some(2));
+                        assert_eq!(
+                            second
+                                .tasks
+                                .iter()
+                                .filter(|task| task.child.is_some() && task.state.is_active())
+                                .count(),
+                            2
+                        );
+                    }
                     let held = name == "delegates-waiting-held";
                     let close = RecoveryAction::ReturnResults {}.request("parent", &second.tasks);
                     assert_eq!(close.is_some(), held, "{name}");

@@ -2946,7 +2946,7 @@ fn waiting_delegates(name: &str) -> Scene {
             prompt_may_have_been_sent: (state == TaskState::Interrupted).then_some(false),
             excerpt: match id {
                 "settings" => Some("Two settings control retries: attempts and backoff.".into()),
-                "limit" => Some("The worker stops after the third attempt.".into()),
+                "limit" if !queued => Some("The worker stops after the third attempt.".into()),
                 "restart" if writes => Some("A restart keeps the count.".into()),
                 _ => None,
             },
@@ -2998,7 +2998,13 @@ fn waiting_delegates(name: &str) -> Scene {
         (90, 75),
     );
     second.tasks = vec![
-        task("limit", 2, 0, TaskState::Done, Vec::new()),
+        task(
+            "limit",
+            2,
+            0,
+            if queued { TaskState::Working } else { TaskState::Done },
+            Vec::new(),
+        ),
         task("restart", 2, 1, unfinished.clone(), Vec::new()),
         task(
             "summary",
@@ -3012,25 +3018,44 @@ fn waiting_delegates(name: &str) -> Scene {
         ),
     ];
     if queued {
-        second.answer =
-            "One thread is checking restart recovery. The summary will start when a project place opens.".into();
+        second.answer = "Two threads are checking the code. The summary will start when a project place opens.".into();
         second.tasks[2].after.clear();
         second.tasks[2].project_limit = Some(2);
     }
     let mut parent = resumed("parent", "Fix the retry limit", cwd, vec![first, second]);
     parent.mode = Some("full-access".into());
+    let mut settings = instances();
+    if queued && let AgentEvent::Instances(snapshot) = &mut settings {
+        snapshot.delegation.project_limits.insert("tide".into(), 2);
+    }
+    let mut events = vec![connected(Some(parent)), home(), settings];
+    if queued {
+        let project = crowbar_protocol::lever::ProjectSummary {
+            id: "tide".into(),
+            name: "Tide".into(),
+            primary: cwd.into(),
+            folders: Vec::new(),
+            folder_identities: Default::default(),
+            pinned: false,
+            archive: None,
+            icon: Default::default(),
+            start: Default::default(),
+        };
+        for row in &mut threads {
+            row.project = Some(project.id.clone());
+        }
+        events.push(AgentEvent::Projects(Vec::new(), vec![project], Some(HOME.into())));
+    }
+    events.extend([
+        AgentEvent::Threads {
+            threads,
+            finished: true,
+        },
+        offer(),
+        efforts(),
+    ]);
     Scene {
-        events: vec![
-            connected(Some(parent)),
-            home(),
-            instances(),
-            AgentEvent::Threads {
-                threads,
-                finished: true,
-            },
-            offer(),
-            efforts(),
-        ],
+        events,
         then: Vec::new(),
     }
 }
