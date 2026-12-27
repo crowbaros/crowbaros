@@ -1688,6 +1688,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         .unwrap()
         .clone();
     let reply_list = find_reply("list");
+    let reply_projects = find_reply("projects");
+    let reply_goals = find_reply("project-goals");
+    let reply_changed = find_reply("goal-changed");
+    let query_goals = blocks.iter().find(|v| v["op"] == "project-goals").unwrap().clone();
+    let change_goal = blocks.iter().find(|v| v["op"] == "change-goal").unwrap().clone();
     let reply_sent = find_reply("sent");
     let reply_resumed = find_reply("resumed");
     let reply_turns = find_reply("turns");
@@ -1736,7 +1741,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..42 {
+        for turn_case in 0..44 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1915,6 +1920,27 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (41, "restore-recovery-point") => {
                     assert_eq!(req, restore);
                     write_framed(&mut stream, &reply_recovered);
+                }
+                (42 | 43, "projects") => {
+                    assert_eq!(req, json!({"op":"projects"}));
+                    write_framed(&mut stream, &reply_projects);
+                    assert_eq!(read_framed(&mut stream), json!({"op":"list","archived":true}));
+                    let mut list = reply_list.clone();
+                    list["threads"][0]["project"] = json!("p-book");
+                    list["threads"][0]["conversation"] = json!(true);
+                    write_framed(&mut stream, &list);
+                    let request = read_framed(&mut stream);
+                    let (expected, reply) = if turn_case == 42 {
+                        (&query_goals, &reply_goals)
+                    } else {
+                        (&change_goal, &reply_changed)
+                    };
+                    assert_eq!(&request, expected);
+                    ops_ref
+                        .lock()
+                        .unwrap()
+                        .insert(request["op"].as_str().unwrap().to_owned());
+                    write_framed(&mut stream, reply);
                 }
                 (35, "check-work-folder") => {
                     assert_eq!(
@@ -2365,6 +2391,25 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         ),
         "{done:?}"
     );
+    let status = lab.run(&["project", "Book", "--status"], "");
+    assert_eq!(status.status, 0, "{status:?}");
+    assert!(status.out.contains("Check references"));
+    let add = lab.run(
+        &[
+            "project",
+            "p-book",
+            "--add-goal",
+            "Check references",
+            "--from",
+            "t-01a2b3c4d5e6",
+            "1",
+            "--key",
+            "00000000000000000000000000000001",
+        ],
+        "",
+    );
+    assert_eq!(add.status, 0, "{add:?}");
+    assert!(add.out.contains("g-01a2b3c4d5e6"));
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

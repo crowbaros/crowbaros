@@ -868,3 +868,128 @@ fn a_project_retry_reviews_the_saved_access_and_keeps_the_requested_mode_for_new
     assert_eq!(turns[2]["message"], "Check it");
     assert_eq!(turns[2]["mode"], "full-access");
 }
+
+#[test]
+fn project_status_and_goal_changes_never_prompt_or_start_a_harness() {
+    let lab = books();
+    let mut query = person(&lab);
+    let [first, second, notes] = ["one/Book", "two/Book", "Notes"].map(|folder| {
+        let path = lab.directory.join("home").join(folder);
+        query(json!({"op":"open-project","path":path}))["project"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let ambiguous = lab.run(&["project", "Book", "--status"], "");
+    assert_eq!(ambiguous.status, 1);
+    assert!(ambiguous.err.contains(&first) && ambiguous.err.contains(&second));
+    let empty = lab.run(&["project", "Notes", "--status"], "Do not send this\n");
+    assert_eq!(empty.status, 0, "{empty:?}");
+    assert!(empty.out.contains("No project conversation") && empty.out.contains(&notes));
+    assert!(query(json!({"op":"list"}))["threads"].as_array().unwrap().is_empty());
+    assert!(lab.rpc_messages().is_empty());
+    let message = "Check references and compare endings";
+    let reply = lab.run(&["project", "Notes", message], "");
+    assert_eq!(reply.status, 0, "{reply:?}");
+    let thread = only_thread(&lab);
+    let before = lab.rpc_messages();
+    let key = "00000000000000000000000000000001";
+    let add = [
+        "project",
+        &notes,
+        "--add-goal",
+        "Check references",
+        "--from",
+        &thread,
+        "1",
+        "--key",
+        key,
+    ];
+    let saved = lab.run(&add, "");
+    assert_eq!(saved.status, 0, "{saved:?}");
+    assert!(saved.err.contains(key));
+    let retry = lab.run(&add, "");
+    assert_eq!(retry.status, 0, "{retry:?}");
+    assert_eq!(retry.out, saved.out);
+    assert!(retry.err.contains("Already saved"));
+    let next = lab.run(
+        &[
+            "project",
+            "Notes",
+            "--add-goal",
+            "Compare endings",
+            "--from",
+            &thread,
+            "1",
+            "--done-when",
+            "Two versions",
+            "--stop-when",
+            "Before publishing",
+        ],
+        "",
+    );
+    assert_eq!(next.status, 0, "{next:?}");
+    assert!(next.err.contains("--key "));
+    let read = json!({"op":"project-goals","project":notes,"thread":thread,"version":1});
+    let page = query(read.clone());
+    let goals = page["goals"].as_array().unwrap();
+    assert_eq!(goals.len(), 2);
+    let id = goals[1]["goal"].as_str().unwrap();
+    let edit = [
+        "project",
+        "Notes",
+        "--edit-goal",
+        id,
+        "--expect",
+        "1",
+        "Keep the second ending",
+        "--done-when",
+        "",
+    ];
+    let corrected = lab.run(&edit, "");
+    assert_eq!(corrected.status, 0, "{corrected:?}");
+    assert_eq!(lab.run(&edit, "").status, 1);
+    assert_eq!(
+        lab.run(&["project", &first, "--finish-goal", id, "--expect", "2"], "")
+            .status,
+        1
+    );
+    assert_eq!(
+        lab.run(
+            &["project", "Notes", "--add-goal", "Another", "--from", "t-another", "1"],
+            ""
+        )
+        .status,
+        1
+    );
+    let status = lab.run(&["project", "Notes", "--status"], "");
+    assert_eq!(status.status, 0, "{status:?}");
+    for expected in [
+        message,
+        "Check references",
+        "Keep the second ending",
+        "Stop when  Before publishing",
+        "Revision 2",
+        "You in the terminal",
+        &format!("crowbar-thread://{thread}#turn-1"),
+        id,
+    ] {
+        assert!(status.out.contains(expected), "missing {expected} in {status:?}");
+    }
+    assert!(!status.out.contains("Two versions") && !status.out.contains("Compare endings"));
+    let history = lab.run(&["project", "Notes", "--goal-history", id], "");
+    assert_eq!(history.status, 0, "{history:?}");
+    assert!(history.out.contains("Two versions"));
+    assert!(history.out.find("Compare endings").unwrap() < history.out.find("Keep the second ending").unwrap());
+    let finish = lab.run(&["project", "Notes", "--finish-goal", id, "--expect", "2"], "");
+    assert_eq!(finish.status, 0, "{finish:?}");
+    assert!(finish.out.contains("Finished") && finish.out.contains("Revision 3"));
+    let reopen = lab.run(&["project", "Notes", "--reopen-goal", id, "--expect", "3"], "");
+    assert_eq!(reopen.status, 0, "{reopen:?}");
+    assert!(reopen.out.contains("Open") && reopen.out.contains("Revision 4"));
+    let current = query(read);
+    assert_eq!(current["goals"][0], goals[0]);
+    assert_eq!(current["goals"][1]["revision"], 4);
+    assert_eq!(query(json!({"op":"list"}))["threads"][0]["turns"], 1);
+    assert_eq!(lab.rpc_messages(), before);
+}
