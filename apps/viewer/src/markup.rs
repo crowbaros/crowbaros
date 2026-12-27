@@ -178,7 +178,7 @@ impl Viewer {
     }
 
     pub(crate) fn quote_visible(&mut self, cx: &mut Context<Self>) {
-        let failed = |s: &mut Self, error| s.status = error;
+        let failed = |s: &mut Self, error, cx: &mut Context<Self>| s.report(error, cx);
         match (self.quote(cx), self.quote_offer(cx)) {
             (Ok(request), Some((kind, snapshot))) => quote::offer(request, kind, snapshot, cx, failed),
             (request, _) => quote::open(request, cx, failed),
@@ -208,7 +208,7 @@ impl Viewer {
         };
         let raster = self.output_raster();
         if raster.is_none() && frame.is_none() {
-            self.status = "Wait for the picture or page to load.".into();
+            self.report("Wait for the picture or page to load.", cx);
             cx.notify();
             return;
         };
@@ -236,7 +236,7 @@ impl Viewer {
                         s.status.clear();
                         s.focus.focus(w, cx);
                     }
-                    Err(error) => s.status = error,
+                    Err(error) => s.report(error, cx),
                 }
                 cx.notify();
             });
@@ -318,7 +318,7 @@ impl Viewer {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                quote::open(result, cx, |s, error| s.status = error);
+                quote::open(result, cx, Self::report);
                 cx.notify();
             });
         })

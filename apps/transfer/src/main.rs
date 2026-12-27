@@ -326,7 +326,7 @@ impl TransferApp {
         let Some(record) = self.model.recent.iter().find(|item| item.id == id).cloned() else {
             return;
         };
-        crowbar_ui::quote::open(TransferModel::agent_quote(&record), cx, |app, error| {
+        crowbar_ui::quote::open(TransferModel::agent_quote(&record), cx, |app, error, _| {
             app.model.error = Some(error);
         });
     }

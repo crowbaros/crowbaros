@@ -9,6 +9,7 @@ use crate::{
     },
     tree_tests::{add_harbor, tests::fake_backends},
 };
+use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_theme::wallpaper::{Dim, Source};
 use crowbar_ui::{TextInput, TreeControl, audit_tree, capture_window_tree};
 use gpui::{Context, Entity, FocusHandle, Role, TestAppContext, VisualTestContext, px, size};
@@ -20,7 +21,7 @@ enum Change {
     Window(Size),
 }
 
-const CHANGES: [(&str, Change); 14] = [
+const CHANGES: [(&str, Change); 16] = [
     (
         "the search finds nothing",
         Change::Page(|page, on, cx| {
@@ -100,6 +101,21 @@ const CHANGES: [(&str, Change); 14] = [
     (
         "the adjustments are open",
         Change::Page(|page, on, _| page.controls.open = on),
+    ),
+    (
+        "the Lock Screen tab is open",
+        Change::Page(|page, on, cx| {
+            let tab = if on {
+                WallpaperTarget::Lock
+            } else {
+                WallpaperTarget::Desktop
+            };
+            page.show_tab(tab, cx);
+        }),
+    ),
+    (
+        "the lock screen follows the desktop",
+        Change::Page(WallpapersPage::follow_desktop),
     ),
     ("a small window", Change::Window((620., 700.))),
     ("a very wide window", Change::Window((2600., 1400.))),
@@ -204,7 +220,7 @@ impl Page<'_> {
     }
 }
 
-fn walk(size: Size, filter: Filter, offered: bool, cx: &mut TestAppContext) {
+fn walk(size: Size, tab: WallpaperTarget, filter: Filter, offered: bool, cx: &mut TestAppContext) {
     let (_dir, mut page) = open(size, cx);
     let mut walked = 0;
     for (what, change) in &CHANGES {
@@ -212,6 +228,7 @@ fn walk(size: Size, filter: Filter, offered: bool, cx: &mut TestAppContext) {
             let settle = |page: &mut Page<'_>| {
                 page.view.update(page.cx, |this, cx| {
                     let page = &mut this.pages.wallpapers;
+                    page.show_tab(tab, cx);
                     page.gallery.search.update(cx, TextInput::clear);
                     page.show_filter(filter, cx);
                     page.made = None;
@@ -293,17 +310,27 @@ fn the_keyboard_has_a_place_after_a_control_came_and_went_at_once(cx: &mut TestA
 
 #[gpui::test]
 fn the_keyboard_always_has_a_place_on_an_ordinary_page(cx: &mut TestAppContext) {
-    walk((1200., 900.), Filter::All, true, cx);
+    walk((1200., 900.), WallpaperTarget::Desktop, Filter::All, true, cx);
 }
 
 #[gpui::test]
 fn the_keyboard_always_has_a_place_on_a_small_page(cx: &mut TestAppContext) {
-    walk((620., 700.), Filter::All, true, cx);
+    walk((620., 700.), WallpaperTarget::Desktop, Filter::All, true, cx);
+}
+
+#[gpui::test]
+fn the_keyboard_always_has_a_place_on_the_lock_screen_tab(cx: &mut TestAppContext) {
+    walk((1200., 900.), WallpaperTarget::Lock, Filter::All, true, cx);
+}
+
+#[gpui::test]
+fn the_keyboard_always_has_a_place_on_a_small_lock_screen_tab(cx: &mut TestAppContext) {
+    walk((620., 700.), WallpaperTarget::Lock, Filter::All, true, cx);
 }
 
 #[gpui::test]
 fn the_keyboard_always_has_a_place_on_a_page_without_a_model(cx: &mut TestAppContext) {
-    walk((1200., 900.), Filter::Added, false, cx);
+    walk((1200., 900.), WallpaperTarget::Desktop, Filter::Added, false, cx);
 }
 
 #[gpui::test]

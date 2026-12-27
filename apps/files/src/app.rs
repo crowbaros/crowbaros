@@ -788,7 +788,7 @@ impl FilesApp {
 
     fn submit_quote(&mut self, quote: Result<QuoteRequest, String>, cx: &mut Context<Self>) {
         self.dismiss_overlay(cx);
-        crowbar_ui::quote::open(quote, cx, |app, error| {
+        crowbar_ui::quote::open(quote, cx, |app, error, _| {
             app.controller.status = None;
             app.controller.error = Some(error);
         });

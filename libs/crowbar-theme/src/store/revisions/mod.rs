@@ -16,6 +16,7 @@ use crate::{
     wallpaper::{self, Source},
 };
 use backdrop::SavedWallpaper;
+pub use backdrop::verify_picture;
 use desktop::Desktop;
 use files::invalid;
 pub use receipts::Application;
@@ -248,6 +249,7 @@ impl SavedAppearance {
             origin: self.wallpaper_info().map(|info| info.origin),
             plain: self.wallpaper().plain.map(|plain| plain.kind),
             keep: self.wallpaper_pinned(),
+            lock_origin: self.lock_wallpaper_info().map(|info| info.origin),
         }
     }
 

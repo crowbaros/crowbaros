@@ -15,6 +15,25 @@ fn listed() -> Value {
     json!({ "type": "string", "minLength": 1, "maxLength": 320, "description": "An ID that wallpaper set takes." })
 }
 
+pub(super) fn target() -> Value {
+    json!({ "type": "string", "enum": ["desktop", "lock"], "description": "Desktop by default. Lock changes the lock screen alone." })
+}
+
+pub(super) fn lock_choice() -> Value {
+    json!({
+        "type": "string", "minLength": 1, "maxLength": 320,
+        "description": "The lock screen's own wallpaper: what wallpaper set takes, or @desktop to follow the desktop."
+    })
+}
+
+pub(super) fn lock_adjustments() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "minProperties": 1,
+        "properties": { "fit": fit(), "dim": dim(), "tint": tint() },
+        "description": "How the lock screen shows its own wallpaper. One that follows the desktop first gets a copy of the desktop's."
+    })
+}
+
 fn fit() -> Value {
     json!({ "type": "string", "enum": Fit::ALL, "description": "Fill covers the display and crops the rest. Fit shows the whole picture on the theme's canvas. Center shows it at its own size." })
 }
@@ -64,12 +83,13 @@ pub(super) fn list(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "List every wallpaper: solid, gradient, those of all themes and the person's own.",
-        "Shown names the wallpaper on the desktop. A picture that several themes share is listed once, with their names. IDs that start with @added are pictures the person added, and @generated ones the Agent made. No picture is opened.",
+        "Shown names the wallpaper on the desktop and lock_screen the one on the lock screen. A picture that several themes share is listed once, with their names. IDs that start with @added are pictures the person added, and @generated ones the Agent made. No picture is opened.",
         json!({ "type": "object", "additionalProperties": false, "properties": {} }),
         json!({
-            "type": "object", "additionalProperties": false, "required": ["shown", "wallpapers"],
+            "type": "object", "additionalProperties": false, "required": ["shown", "lock_screen", "wallpapers"],
             "properties": {
                 "shown": { "type": ["string", "null"] },
+                "lock_screen": { "type": ["string", "null"] },
                 "wallpapers": { "type": "array", "items": {
                     "type": "object", "additionalProperties": false, "required": ["wallpaper", "themes"],
                     "properties": {
@@ -102,7 +122,7 @@ pub(super) fn remove(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Move one of the person's own wallpapers to the Trash.",
-        "Only @added and @generated pictures can be removed, so ask the person first. A desktop that shows the picture keeps showing it.",
+        "Only @added and @generated pictures can be removed, so ask the person first. A desktop or lock screen that shows the picture keeps showing it.",
         by_id(),
         by_id(),
     )
@@ -112,8 +132,8 @@ pub(super) fn adjust_input() -> Value {
     json!({
         "type": "object", "additionalProperties": false, "minProperties": 1,
         "properties": {
-            "fit": fit(), "dim": dim(), "tint": tint(),
-            "keep": { "type": "boolean", "description": "Keep this wallpaper when the theme changes." }
+            "target": target(), "fit": fit(), "dim": dim(), "tint": tint(),
+            "keep": { "type": "boolean", "description": "Keep this wallpaper when the theme changes. For the lock screen, true gives it a copy of the desktop's wallpaper to keep and false is refused." }
         }
     })
 }

@@ -51,8 +51,12 @@ impl AppearancePage {
         cx: &mut Context<Settings>,
     ) {
         let preview = ThumbnailSize::for_width((preview * window.scale_factor()) as u32);
-        let mut sampled: Vec<_> = self.sample_files().cloned().collect();
-        sampled.dedup();
+        let mut sampled = Vec::new();
+        for file in self.sample_files() {
+            if !sampled.contains(file) {
+                sampled.push(file.clone());
+            }
+        }
         let mut wanted: Vec<_> = sampled.iter().map(|file| (file.clone(), preview)).collect();
         wanted.extend(others);
         let motion = !self.state.preferences().reduced_motion;

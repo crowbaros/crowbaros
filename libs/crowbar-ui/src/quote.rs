@@ -111,13 +111,17 @@ pub fn offer<V: 'static>(
     kind: QuoteOffer,
     snapshot: impl FnOnce() -> Result<QuoteImage, String> + Send + 'static,
     cx: &mut Context<V>,
-    failed: fn(&mut V, String),
+    failed: fn(&mut V, String, &mut Context<V>),
 ) {
     let offer = send_offer(move || quote::offer_to(&quote::socket_path(), request, kind, snapshot).map_err(message));
     show_error(offer, cx, failed);
 }
 
-pub fn open<V: 'static>(quote: Result<QuoteRequest, String>, cx: &mut Context<V>, failed: fn(&mut V, String)) {
+pub fn open<V: 'static>(
+    quote: Result<QuoteRequest, String>,
+    cx: &mut Context<V>,
+    failed: fn(&mut V, String, &mut Context<V>),
+) {
     let task = cx.background_executor().spawn(async move {
         quote::submit_to(&quote::socket_path(), &quote?, quote::DEFAULT_TIMEOUT).map_err(message)
     });
@@ -160,12 +164,12 @@ async fn send_offer(work: impl FnOnce() -> Result<(), String> + Send + 'static) 
 fn show_error<V: 'static>(
     task: impl Future<Output = Result<(), String>> + 'static,
     cx: &mut Context<V>,
-    failed: fn(&mut V, String),
+    failed: fn(&mut V, String, &mut Context<V>),
 ) {
     cx.spawn(async move |this, cx| {
         if let Err(error) = task.await {
             let _ = this.update(cx, |view, cx| {
-                failed(view, error);
+                failed(view, error, cx);
                 cx.notify();
             });
         }

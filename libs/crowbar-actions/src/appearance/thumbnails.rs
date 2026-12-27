@@ -108,6 +108,7 @@ impl Thumbnails {
             .read_to_end(&mut bytes)
             .map_err(|error| unreadable(error.into()))?;
         let unchanged = settled && file.metadata().is_ok_and(|now| Stamp::of(&now) == stamp);
+        crowbar_theme::store::verify_picture(path, &bytes).map_err(|error| unreadable(error.into()))?;
         let made = made_from(&bytes, *size)?;
         if let Some(cache) = self.cache.as_ref().filter(|_| unchanged) {
             let _ = cache.store(&key, &made);

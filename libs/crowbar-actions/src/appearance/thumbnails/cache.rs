@@ -18,7 +18,7 @@ use std::{
 };
 
 pub(super) const LIMIT: u64 = 128 * 1024 * 1024;
-const FORMAT: &[u8] = b"crowbar-thumbnail-v1";
+const FORMAT: &[u8] = b"crowbar-thumbnail-v2";
 const SUFFIX: &str = ".thumbnail";
 const TEMP_PREFIX: &str = "thumbnail";
 const TEMP_START: &str = ".thumbnail.";

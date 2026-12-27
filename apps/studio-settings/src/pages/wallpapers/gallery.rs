@@ -319,7 +319,7 @@ pub(super) fn gallery(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Stateful<
     let chosen = page
         .appearance
         .state
-        .wallpaper()
+        .in_use(page.target())
         .and_then(|choice| page.position(&choice));
     let cursor = page.cursor();
     let mut cards = div()

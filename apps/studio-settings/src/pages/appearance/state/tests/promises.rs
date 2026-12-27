@@ -2,8 +2,11 @@
 //! Whatever the window shows after a person's last act is what the desktop becomes.
 
 use super::*;
-use crate::pages::appearance::state::look::{Look, Picture};
-use crowbar_actions::appearance::{AppearanceRevision, Wallpaper};
+use crate::pages::appearance::state::{
+    look::{Look, Picture},
+    queue::changes_lock_wallpaper,
+};
+use crowbar_actions::appearance::{AppearanceRevision, LockWallpaperChange, Wallpaper};
 use crowbar_theme::{
     cursor::CursorEdits,
     icons::IconEdits,
@@ -27,6 +30,12 @@ enum Act {
     Tint,
     Keep,
     Dim(u8),
+    LockFollows,
+    LockPicture(usize),
+    LockPlain(Plain),
+    LockFit(Fit),
+    LockTint,
+    LockDim(u8),
     Release,
     Remove(usize),
     Prefer(Box<PreferenceEdits>),
@@ -45,6 +54,7 @@ enum Place {
     Themes,
     Style,
     Wallpapers,
+    LockScreen,
 }
 
 impl Act {
@@ -55,6 +65,12 @@ impl Act {
             Self::Picture(_) | Self::Plain(_) | Self::Fit(_) | Self::Tint | Self::Keep | Self::Dim(_) => {
                 Some(Place::Wallpapers)
             }
+            Self::LockFollows
+            | Self::LockPicture(_)
+            | Self::LockPlain(_)
+            | Self::LockFit(_)
+            | Self::LockTint
+            | Self::LockDim(_) => Some(Place::LockScreen),
             _ => None,
         }
     }
@@ -70,6 +86,8 @@ enum Other {
     Keep(bool),
     Dim(u8),
     Prefer(Box<PreferenceEdits>),
+    Lock(LockWallpaperChange),
+    LockDim(u8),
     Undo,
     Damage,
 }
@@ -185,11 +203,9 @@ fn fields(preferences: AppearancePreferences) -> Fields {
     fields.collect()
 }
 
-fn merged(settled: &Fields, shown: &Fields, base: &Fields) -> Fields {
-    let chosen = shown.iter().filter(|(name, value)| settled[*name] != **value);
-    let mut merged = base.clone();
-    merged.extend(chosen.map(|(name, value)| (name.clone(), value.clone())));
-    merged
+fn carried<T: PartialEq>(desks: &[Desk], base: &Desk, part: impl Fn(&Desk) -> T) -> T {
+    let changed = desks.windows(2).filter(|pair| part(&pair[0]) != part(&pair[1]));
+    changed.map(|pair| part(&pair[1])).last().unwrap_or_else(|| part(base))
 }
 
 fn plain() -> impl Strategy<Value = Plain> {
@@ -211,6 +227,12 @@ fn quiet_act() -> impl Strategy<Value = Act> {
         1 => Just(Act::Tint),
         3 => Just(Act::Keep),
         3 => dim().prop_map(Act::Dim),
+        4 => Just(Act::LockFollows),
+        4 => (0..PICTURES.len()).prop_map(Act::LockPicture),
+        2 => plain().prop_map(Act::LockPlain),
+        1 => proptest::sample::select(Fit::ALL.to_vec()).prop_map(Act::LockFit),
+        1 => Just(Act::LockTint),
+        3 => dim().prop_map(Act::LockDim),
         2 => Just(Act::Release),
         1 => (0..OWN).prop_map(Act::Remove),
         5 => preference().prop_map(|edits| Act::Prefer(Box::new(edits))),
@@ -231,6 +253,14 @@ fn any_act() -> impl Strategy<Value = Act> {
         2 => any::<bool>().prop_map(Other::Keep),
         1 => dim().prop_map(Other::Dim),
         3 => preference().prop_map(|edits| Other::Prefer(Box::new(edits))),
+        3 => prop_oneof![
+            Just(LockWallpaperChange::FollowDesktop),
+            Just(LockWallpaperChange::Own),
+            (0..PICTURES.len()).prop_map(|index| LockWallpaperChange::Picture(source(index))),
+            plain().prop_map(LockWallpaperChange::Plain),
+        ]
+        .prop_map(Other::Lock),
+        1 => dim().prop_map(Other::LockDim),
         2 => Just(Other::Undo),
         1 => Just(Other::Damage),
     ];
@@ -277,9 +307,17 @@ struct Desk {
     keep: bool,
     adjustments: Adjustments,
     preferences: AppearancePreferences,
+    lock: Option<(Backdrop, Adjustments)>,
 }
 
-type Face = (String, Backdrop, bool, Adjustments, Fields);
+type Face = (
+    String,
+    Backdrop,
+    bool,
+    Adjustments,
+    Fields,
+    Option<(Backdrop, Adjustments)>,
+);
 
 impl Desk {
     fn of(revision: &AppearanceRevision, own: &BTreeMap<String, String>) -> Self {
@@ -294,7 +332,17 @@ impl Desk {
             }
             (None, None, None) => Backdrop::Builtin,
         };
+        let lock = saved.lock_wallpaper().map(|lock| {
+            let backdrop = match (lock.setup.plain, lock.setup.source, saved.lock_wallpaper_info()) {
+                (Some(plain), ..) => Backdrop::Plain(plain.kind, plain.kept),
+                (None, Some(source), _) => Backdrop::Picture(source.to_string()),
+                (None, None, Some(info)) => Backdrop::Pixels(own[&info.revision].clone()),
+                (None, None, None) => Backdrop::Builtin,
+            };
+            (backdrop, lock.setup.adjustments)
+        });
         Self {
+            lock,
             theme: saved.theme_id().to_owned(),
             background: saved.background().map(str::to_owned),
             backdrop,
@@ -306,16 +354,16 @@ impl Desk {
 
     fn on_show(look: &Look<'_>, own: &BTreeMap<String, String>) -> Self {
         let setup = look.setup();
-        let backdrop = match (setup.plain, look.source(), &look.picture) {
+        let shown = |look: &Look<'_>| match (look.setup().plain, look.source(), look.info()) {
             (Some(plain), ..) => Backdrop::Plain(plain.kind, plain.kept),
             (None, Some(source), _) => Backdrop::Picture(source.to_string()),
-            (None, None, Picture::Saved) => match look.record().wallpaper_info() {
-                Some(info) => Backdrop::Pixels(own[&info.revision].clone()),
-                None => Backdrop::Builtin,
-            },
-            (None, None, _) => Backdrop::Builtin,
+            (None, None, Some(info)) => Backdrop::Pixels(own[&info.revision].clone()),
+            (None, None, None) => Backdrop::Builtin,
         };
+        let lock = look.lock.as_ref().map(|lock| (shown(lock), lock.setup().adjustments));
+        let backdrop = shown(look);
         Self {
+            lock,
             theme: look.theme().to_owned(),
             background: look.background.map(str::to_owned),
             backdrop,
@@ -332,9 +380,10 @@ impl Desk {
             keep,
             adjustments,
             preferences,
+            lock,
             ..
         } = self.clone();
-        (theme, backdrop, keep, adjustments, fields(preferences))
+        (theme, backdrop, keep, adjustments, fields(preferences), lock)
     }
 
     fn is_own(&self) -> bool {
@@ -349,6 +398,7 @@ impl Desk {
 
 struct Model {
     settled: Desk,
+    waiting: Vec<Desk>,
     back: Option<Desk>,
     shown: Desk,
     chose_wallpaper: bool,
@@ -364,11 +414,38 @@ impl Model {
         self.grounds[&self.shown.theme][kind as usize]
     }
 
+    fn before(&self) -> &Desk {
+        self.waiting.last().unwrap_or(&self.settled)
+    }
+
+    fn start_another(&mut self) {
+        self.waiting.push(self.shown.clone());
+        self.chose_wallpaper = false;
+    }
+
+    fn part_from_lock_screen(&mut self) {
+        if self.shown.lock != self.before().lock {
+            self.start_another();
+        }
+    }
+
+    fn change_lock(&mut self, backdrop: Option<Backdrop>) {
+        if self.before().lock.is_some() && self.shown.lock.is_none() {
+            self.start_another();
+        }
+        let copied = match &self.shown.backdrop {
+            Backdrop::Plain(kind, kept) => Backdrop::Plain(*kind, Some(kept.unwrap_or_else(|| self.ground(*kind)))),
+            other => other.clone(),
+        };
+        let own = self.shown.lock.take().unwrap_or((copied, self.shown.adjustments));
+        self.shown.lock = Some((backdrop.unwrap_or(own.0), own.1));
+    }
+
     fn remembered(&self, theme: &str) -> Option<String> {
-        if theme == self.settled.theme {
-            self.settled.background.clone()
-        } else {
-            self.memory[theme].clone()
+        let mut looks = self.waiting.iter().rev().chain([&self.settled]);
+        match looks.find(|desk| desk.theme == theme) {
+            Some(desk) => desk.background.clone(),
+            None => self.memory[theme].clone(),
         }
     }
 
@@ -378,7 +455,7 @@ impl Model {
             Some(name) => Backdrop::Picture(format!("{}/{name}", self.shown.theme)),
             None => Backdrop::Builtin,
         };
-        let back_home = self.shown.theme == self.settled.theme && self.settled.is_own();
+        let back_home = self.shown.theme == self.before().theme && self.before().is_own();
         self.chose_wallpaper = !back_home;
     }
 
@@ -418,9 +495,9 @@ impl Model {
     fn choose_plain(&mut self, kind: Plain) {
         self.shown.background = self.remembered(&self.shown.theme);
         self.shown.backdrop = Backdrop::Plain(kind, self.shown.keep.then(|| self.ground(kind)));
-        self.chose_wallpaper = self.shown.theme != self.settled.theme
-            || self.settled.keep
-            || self.settled.backdrop != Backdrop::Plain(kind, None);
+        self.chose_wallpaper = self.shown.theme != self.before().theme
+            || self.before().keep
+            || self.before().backdrop != Backdrop::Plain(kind, None);
     }
 
     fn keep(&mut self, on: bool) -> bool {
@@ -430,22 +507,22 @@ impl Model {
             Backdrop::Plain(..) => false,
         };
         let lost = self.shown.keep
-            && !self.settled.keep
+            && !self.before().keep
             && !self.chose_wallpaper
-            && self.shown.theme != self.settled.theme
+            && self.shown.theme != self.before().theme
             && unlisted;
         self.shown.keep = on;
         let Backdrop::Plain(kind, _) = self.shown.backdrop else {
             return !lost;
         };
-        let stayed = !self.chose_wallpaper && self.shown.theme == self.settled.theme;
-        let earlier = match self.settled.backdrop {
+        let stayed = !self.chose_wallpaper && self.shown.theme == self.before().theme;
+        let earlier = match self.before().backdrop {
             Backdrop::Plain(_, kept) if stayed => kept,
             _ => None,
         };
         let kept = on.then(|| earlier.unwrap_or_else(|| self.ground(kind)));
         self.shown.backdrop = Backdrop::Plain(kind, kept);
-        self.chose_wallpaper |= on && self.shown.theme != self.settled.theme;
+        self.chose_wallpaper |= on && self.shown.theme != self.before().theme;
         true
     }
 
@@ -455,14 +532,24 @@ impl Model {
     }
 
     fn send(&mut self) {
-        if std::mem::take(&mut self.outdated) || self.shown != self.settled {
-            self.back = Some(std::mem::replace(&mut self.settled, self.shown.clone()));
+        let ahead = !self.waiting.is_empty();
+        let sent = if ahead {
+            self.waiting.remove(0)
+        } else {
+            self.shown.clone()
+        };
+        if std::mem::take(&mut self.outdated) || sent != self.settled {
+            self.back = Some(std::mem::replace(&mut self.settled, sent));
             self.remember();
         }
-        self.chose_wallpaper = false;
+        self.chose_wallpaper &= ahead;
     }
 
     fn undo(&mut self, waits: bool) {
+        if let Some(before) = self.waiting.pop() {
+            self.shown = before;
+            return;
+        }
         if !waits && let Some(back) = self.back.take() {
             self.back = Some(std::mem::replace(&mut self.settled, back));
             self.remember();
@@ -516,6 +603,7 @@ impl Window {
         });
         let model = Model {
             settled: desk.clone(),
+            waiting: Vec::new(),
             back: None,
             shown: desk,
             chose_wallpaper: false,
@@ -558,6 +646,12 @@ impl Window {
         read.map(|(latest, _)| latest)
     }
 
+    fn waiting_desks(&self) -> Vec<Desk> {
+        let (ahead, looks) = (self.state.queue.ahead.len(), self.state.promised());
+        let waiting = looks[looks.len() - ahead..].iter();
+        waiting.map(|look| Desk::on_show(look, &self.own)).collect()
+    }
+
     fn start_over(&mut self) {
         let latest = self.state.latest().unwrap();
         let saved = latest.choice();
@@ -577,8 +671,10 @@ impl Window {
         {
             back = Some(std::mem::replace(&mut settled, undone));
         }
+        let waiting = self.waiting_desks();
         let model = &mut self.model;
         model.shown = Desk::on_show(&self.state.look(), &self.own);
+        model.waiting = waiting;
         model.settled = settled;
         model.back = back;
         model.memory = memory;
@@ -611,6 +707,26 @@ impl Window {
         Ok(())
     }
 
+    fn change_desktop(&mut self, taken: bool) {
+        if taken {
+            self.model.part_from_lock_screen();
+        }
+    }
+
+    fn adjust_lock(&mut self, edits: SetupEdits) -> Checked {
+        self.state.adjust_on(WallpaperTarget::Lock, edits);
+        let Some((_, adjustments)) = &mut self.model.shown.lock else {
+            return Ok(());
+        };
+        let mut setup = crowbar_theme::wallpaper::Setup {
+            adjustments: *adjustments,
+            ..Default::default()
+        };
+        edits.apply(&mut setup);
+        *adjustments = setup.adjustments;
+        self.chose(true)
+    }
+
     fn person(&mut self, act: &Act) -> Checked {
         let shown = self.model.shown.theme.clone();
         let ignores = !self.state.editable();
@@ -623,6 +739,7 @@ impl Window {
                 };
                 let taken = self.state.choose_theme(THEMES[index]);
                 prop_assert!(taken || ignores || shown == THEMES[index]);
+                self.change_desktop(taken);
                 let known = |model: &mut Model| model.choose_theme(THEMES[index]) && !(drawn && model.shown.keep);
                 if taken && shown != THEMES[index] && !known(&mut self.model) {
                     self.model.shown = Desk::on_show(&self.state.look(), &self.own);
@@ -638,6 +755,7 @@ impl Window {
                 let picture = format!("{shown}/{name}");
                 let on_show = self.model.shown.backdrop == Backdrop::Picture(picture.clone());
                 prop_assert!(taken || ignores || on_show);
+                self.change_desktop(taken);
                 if taken {
                     self.model.choose_background(&name);
                 }
@@ -657,6 +775,7 @@ impl Window {
             Act::Follow => {
                 let taken = self.state.follow_theme(&shown);
                 prop_assert!(taken || ignores || self.model.shown.is_own());
+                self.change_desktop(taken);
                 if taken {
                     self.model.show_own();
                     self.model.shown.keep = false;
@@ -671,6 +790,7 @@ impl Window {
                 }
                 let taken = self.state.choose_wallpaper(&Choice::Picture(source.clone()));
                 prop_assert!(taken != ignores);
+                self.change_desktop(taken);
                 if taken {
                     self.model.choose_picture(&source);
                 }
@@ -680,17 +800,84 @@ impl Window {
                 let taken = self.state.choose_wallpaper(&Choice::Plain(kind));
                 let on_show = matches!(self.model.shown.backdrop, Backdrop::Plain(shown, _) if shown == kind);
                 prop_assert!(taken != (ignores || on_show));
+                self.change_desktop(taken);
                 if taken {
                     self.model.choose_plain(kind);
                 }
                 self.chose(taken)
             }
             Act::Fit(_) | Act::Tint | Act::Keep | Act::Dim(_) if ignores => Ok(()),
+            Act::LockFit(_) | Act::LockTint | Act::LockDim(_) if ignores => Ok(()),
+            Act::LockFollows => {
+                let follows = self.model.shown.lock.is_none();
+                let taken = self.state.follow_desktop(!follows);
+                prop_assert!(taken != ignores);
+                if taken && follows {
+                    self.model.change_lock(None);
+                } else if taken {
+                    self.model.shown.lock = None;
+                }
+                self.chose(taken)
+            }
+            Act::LockPicture(index) => {
+                let source = source(index);
+                let picture = Backdrop::Picture(source.to_string());
+                let on_show = self
+                    .model
+                    .shown
+                    .lock
+                    .as_ref()
+                    .is_some_and(|(shown, _)| *shown == picture);
+                if self.removing.contains(&source) || on_show {
+                    return Ok(());
+                }
+                let choice = Choice::Picture(source);
+                let taken = self.state.choose_wallpaper_on(WallpaperTarget::Lock, &choice);
+                prop_assert!(taken != ignores);
+                if taken {
+                    self.model.change_lock(Some(picture));
+                }
+                self.chose(taken)
+            }
+            Act::LockPlain(kind) => {
+                let plain = Backdrop::Plain(kind, Some(self.model.ground(kind)));
+                let on_show = self.model.shown.lock.as_ref().is_some_and(|(shown, _)| *shown == plain);
+                let choice = Choice::Plain(kind);
+                let taken = self.state.choose_wallpaper_on(WallpaperTarget::Lock, &choice);
+                prop_assert!(taken != (ignores || on_show));
+                if taken {
+                    self.model.change_lock(Some(plain));
+                }
+                self.chose(taken)
+            }
+            Act::LockFit(fit) => self.adjust_lock(SetupEdits {
+                fit: Some(fit),
+                ..SetupEdits::default()
+            }),
+            Act::LockTint => {
+                let tint = self.model.shown.lock.as_ref().map(|(_, adjustments)| !adjustments.tint);
+                self.adjust_lock(SetupEdits {
+                    tint,
+                    ..SetupEdits::default()
+                })
+            }
+            Act::LockDim(percent) => {
+                let dim = Dim::new(percent).unwrap();
+                self.state.hold_dim(WallpaperTarget::Lock, dim);
+                let Some((_, adjustments)) = &mut self.model.shown.lock else {
+                    return Ok(());
+                };
+                adjustments.dim = dim;
+                self.chose(true)?;
+                self.model.held = true;
+                Ok(())
+            }
             Act::Fit(fit) => {
                 self.state.adjust(SetupEdits {
                     fit: Some(fit),
                     ..SetupEdits::default()
                 });
+                self.change_desktop(true);
                 self.model.shown.adjustments.fit = fit;
                 self.chose(true)
             }
@@ -700,6 +887,7 @@ impl Window {
                     tint: Some(tint),
                     ..SetupEdits::default()
                 });
+                self.change_desktop(true);
                 self.model.shown.adjustments.tint = tint;
                 self.chose(true)
             }
@@ -709,6 +897,7 @@ impl Window {
                     keep: Some(keep),
                     ..SetupEdits::default()
                 });
+                self.change_desktop(true);
                 if !self.model.keep(keep) {
                     self.model.shown = Desk::on_show(&self.state.look(), &self.own);
                 }
@@ -716,7 +905,8 @@ impl Window {
             }
             Act::Dim(percent) => {
                 let dim = Dim::new(percent).unwrap();
-                self.state.hold_dim(dim);
+                self.state.hold_dim(WallpaperTarget::Desktop, dim);
+                self.change_desktop(true);
                 self.model.shown.adjustments.dim = dim;
                 self.chose(true)?;
                 self.model.held = true;
@@ -787,7 +977,8 @@ impl Window {
     }
 
     fn waits(&self) -> bool {
-        self.model.shown != self.model.settled
+        !self.model.waiting.is_empty()
+            || self.model.shown != self.model.settled
             || ((self.model.outdated || self.model.held) && self.state.queue.waiting())
     }
 
@@ -806,6 +997,8 @@ impl Window {
         let face = self.face();
         let waited = self.wallpaper_waits();
         let next = self.state.queue.choice.clone();
+        let lock_waited = self.lock_waits();
+        let kept = self.kept();
         let chosen = next.wallpaper.is_some();
         let undoing = self.state.queue.undo;
         let seen = self.state.saved().revision();
@@ -819,15 +1012,14 @@ impl Window {
         if result.is_err() {
             prop_assert!(!allowed || self.unseen, "refused with no other program: {step:?}");
             prop_assert_eq!(&before, &after);
-            let settled = self.model.settled.clone();
-            let shown = self.model.shown.clone();
+            let mut desks = vec![self.model.settled.clone()];
+            desks.extend(self.model.waiting.iter().cloned());
+            desks.push(self.model.shown.clone());
             let outdated = result.as_ref().is_err_and(|error| error.kind == ErrorKind::Conflict);
             self.state.finish(result);
             self.refused()?;
             if outdated {
-                prop_assert_eq!(&self.state.queue.choice.theme, &next.theme);
-                prop_assert_eq!(self.state.queue.choice.preferences, next.preferences);
-                prop_assert_eq!(self.state.queue.choice.setup.dim, next.setup.dim);
+                prop_assert_eq!(self.kept(), kept);
                 prop_assert!(!self.wallpaper_waits());
             }
             if matches!(step, Step::Reset) {
@@ -835,25 +1027,23 @@ impl Window {
             }
             let now = self.face();
             let base = Desk::of(self.state.latest().unwrap(), &self.own);
-            let theme = if shown.theme == settled.theme {
-                &base.theme
-            } else {
-                &shown.theme
-            };
-            prop_assert_eq!(&now.0, theme);
-            let (mine, before, saved) = (shown.adjustments, settled.adjustments, base.adjustments);
+            prop_assert_eq!(&now.0, &carried(&desks, &base, |desk| desk.theme.clone()));
             let adjustments = Adjustments {
-                fit: if mine.fit == before.fit { saved.fit } else { mine.fit },
-                dim: if mine.dim == before.dim { saved.dim } else { mine.dim },
-                tint: if mine.tint == before.tint {
-                    saved.tint
-                } else {
-                    mine.tint
-                },
+                fit: carried(&desks, &base, |desk| desk.adjustments.fit),
+                dim: carried(&desks, &base, |desk| desk.adjustments.dim),
+                tint: carried(&desks, &base, |desk| desk.adjustments.tint),
             };
             prop_assert_eq!(now.3, adjustments);
-            let [settled, shown, base] = [&settled, &shown, &base].map(|desk| fields(desk.preferences));
-            prop_assert_eq!(&now.4, &merged(&settled, &shown, &base));
+            for (name, value) in &now.4 {
+                let kept = carried(&desks, &base, |desk| fields(desk.preferences)[name].clone());
+                prop_assert_eq!(value, &kept, "{}", name);
+            }
+            let backdrop = |face: &Face| face.5.clone().map(|(backdrop, _)| backdrop);
+            if lock_waited && !self.lock_waits() && backdrop(&now) != backdrop(&face) {
+                prop_assert!(self.state.error.as_ref().unwrap().contains("lock screen"));
+            } else if lock_waited {
+                prop_assert_eq!(backdrop(&now), backdrop(&face));
+            }
             let waits = self.state.queue.choice.wallpaper.is_some();
             if waits && matches!(next.wallpaper, Some(WallpaperChange::Picture(_))) {
                 prop_assert_eq!(&now.1, &face.1);
@@ -873,7 +1063,12 @@ impl Window {
             Step::Apply(change, _) => {
                 let (before, after) = (before.unwrap(), after.choice());
                 let before = before.choice();
-                let about_the_wallpaper = change.wallpaper.is_some() || change.setup.keep.is_some();
+                let about_the_wallpaper =
+                    change.wallpaper.is_some() || change.setup.keep.is_some() || changes_lock_wallpaper(change);
+                if !changes_lock_wallpaper(change) {
+                    prop_assert_eq!(after.lock_wallpaper(), before.lock_wallpaper());
+                    prop_assert_eq!(after.lock_wallpaper_info(), before.lock_wallpaper_info());
+                }
                 prop_assert!(!about_the_wallpaper || before.revision() == seen);
                 if change.theme.is_none() {
                     prop_assert_eq!(after.theme_id(), before.theme_id());
@@ -918,8 +1113,31 @@ impl Window {
     }
 
     fn wallpaper_waits(&self) -> bool {
-        let choice = &self.state.queue.choice;
-        choice.wallpaper.is_some() || choice.setup.keep.is_some()
+        self.lock_waits()
+            || self
+                .waiting_changes()
+                .any(|choice| choice.wallpaper.is_some() || choice.setup.keep.is_some())
+    }
+
+    fn waiting_changes(&self) -> impl Iterator<Item = &AppearanceChange> {
+        self.state.queue.ahead.iter().chain([&self.state.queue.choice])
+    }
+
+    fn lock_waits(&self) -> bool {
+        self.waiting_changes().any(changes_lock_wallpaper)
+    }
+
+    fn kept(&self) -> Vec<AppearanceChange> {
+        let kept = self.waiting_changes().map(|choice| AppearanceChange {
+            theme: choice.theme.clone(),
+            preferences: choice.preferences,
+            setup: SetupEdits {
+                keep: None,
+                ..choice.setup
+            },
+            ..AppearanceChange::default()
+        });
+        kept.filter(|choice| !choice.is_empty()).collect()
     }
 
     fn learned(&mut self, face: &Face, waited: bool, not_undone: bool) -> Checked {
@@ -934,6 +1152,7 @@ impl Window {
         for (name, value) in &now.4 {
             prop_assert!(*value == face.4[name] || *value == base.4[name], "{name}");
         }
+        prop_assert_eq!(&now.5, &base.5);
         self.start_over();
         Ok(())
     }
@@ -952,6 +1171,7 @@ impl Window {
                 self.refused()?;
             }
             self.model.held = false;
+            self.model.waiting.clear();
             self.model.shown = self.model.settled.clone();
         } else if std::mem::take(&mut self.unseen) {
             self.learned(&face, wallpaper_waited, false)?;
@@ -971,6 +1191,8 @@ impl Window {
             Other::Keep(keep) => change.setup.keep = Some(*keep),
             Other::Dim(percent) => change.setup.dim = Dim::new(*percent),
             Other::Prefer(edits) => change.preferences = **edits,
+            Other::Lock(wallpaper) => change.lock_wallpaper = Some(wallpaper.clone()),
+            Other::LockDim(percent) => change.lock_setup.dim = Dim::new(*percent),
             Other::Own => {
                 let (picture, name) = self.take_picture();
                 change.wallpaper = Some(WallpaperChange::Personal(picture));
@@ -996,7 +1218,8 @@ impl Window {
 
     fn go(&mut self, place: Place) -> Result<bool, TestCaseError> {
         let left = std::mem::replace(&mut self.place, place);
-        Ok(left == Place::Wallpapers && place != left && self.act(&Act::Release)?)
+        let adjusts = matches!(left, Place::Wallpapers | Place::LockScreen);
+        Ok(adjusts && place != left && self.act(&Act::Release)?)
     }
 
     fn act(&mut self, act: &Act) -> Result<bool, TestCaseError> {
@@ -1012,15 +1235,30 @@ impl Window {
             Act::Elsewhere(other) => self.elsewhere(other),
             _ => self.person(act)?,
         }
+        let collapsed = self.model.waiting.len() > self.state.queue.ahead.len();
+        if collapsed {
+            let last = self.model.waiting.last().map(Desk::face);
+            prop_assert!(self.model.outdated || last == Some(self.model.shown.face()));
+            self.model.waiting = self.waiting_desks();
+        }
+        if collapsed || matches!(act, Act::Undo) {
+            self.model.chose_wallpaper = self.state.queue.choice.wallpaper.is_some();
+        }
+        prop_assert_eq!(self.model.waiting.len(), self.state.queue.ahead.len());
         if self.sent.is_none() {
             self.sent = self.state.next();
-            if matches!(self.sent, Some(Step::Apply(..))) {
+            if let Some(Step::Apply(change, _)) = &self.sent {
+                let follows = change.lock_wallpaper == Some(LockWallpaperChange::FollowDesktop);
+                prop_assert!(!follows || change.lock_setup.is_empty(), "{change:?}");
                 self.model.send();
             }
         }
         self.remove();
-        if let Backdrop::Picture(picture) = self.face().1 {
-            self.seen.insert(picture);
+        let face = self.face();
+        for backdrop in [Some(face.1), face.5.map(|(backdrop, _)| backdrop)] {
+            if let Some(Backdrop::Picture(picture)) = backdrop {
+                self.seen.insert(picture);
+            }
         }
         if self.state.unreadable().is_none() {
             prop_assert_eq!(self.face(), self.model.shown.face());
@@ -1034,7 +1272,10 @@ impl Window {
 
     fn settle(&mut self) -> Checked {
         self.act(&Act::Release)?;
-        for _ in 0..8 {
+        for _ in 0..64 {
+            if self.sent.is_none() {
+                break;
+            }
             self.act(&Act::Write)?;
         }
         prop_assert!(!self.state.queue.unsaved());

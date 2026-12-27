@@ -3,8 +3,8 @@
 //! (`CROWBAR_DISPLAY_SOCKET`).
 //!
 //! Used by the `input`, `power` and `displays` actions to query and apply live
-//! settings on a running CrowbarOS desktop without giving callers access to the
-//! shell's private control channel.
+//! settings on a running CrowbarOS desktop, and to lock it, without giving callers
+//! access to the shell's private control channel.
 
 use crate::error::ActionError;
 use crate::settings_model::input::{INPUT_SCHEMA_VERSION, InputSettings};
@@ -27,6 +27,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(4);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_BRIDGE_REPLY: usize = 64 * 1024;
 const MAX_DISPLAYS_REPLY: usize = 1024 * 1024;
+const LOCK_UNAVAILABLE: &str = "The desktop is not running here, so there is nothing to lock.";
 pub(crate) const DISPLAYS_UNAVAILABLE: &str = "Display controls are currently unavailable on this session.";
 
 /// Error returned while speaking to Fulcrum's settings bridge.
@@ -78,6 +79,11 @@ pub trait FulcrumBridge: Send + Sync {
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError>;
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError>;
     fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError>;
+    /// Locks the desktop, for the person's own programs alone, and returns once the session is locked.
+    /// Only the person's password unlocks it.
+    fn lock(&self) -> Result<(), FulcrumError> {
+        Err(FulcrumError::NotConfigured(LOCK_UNAVAILABLE.into()))
+    }
     /// Sends one display request and returns Fulcrum's reply to it.
     fn exchange_displays(&self, _request: &Value) -> Result<Value, FulcrumError> {
         Err(FulcrumError::NotConfigured(DISPLAYS_UNAVAILABLE.into()))
@@ -352,6 +358,21 @@ impl FulcrumBridge for SocketFulcrumBridge {
         Ok(())
     }
 
+    fn lock(&self) -> Result<(), FulcrumError> {
+        let reply = self.exchange_within(
+            &json!(Request::Lock),
+            MAX_BRIDGE_REPLY,
+            LOCK_UNAVAILABLE,
+            "Fulcrum refused to lock the desktop.",
+        )?;
+        if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
+            return Err(FulcrumError::Failed(
+                "Unexpected reply when locking the desktop.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn exchange_displays(&self, request: &Value) -> Result<Value, FulcrumError> {
         self.exchange_within(
             request,
@@ -405,6 +426,15 @@ mod tests {
     }
 
     macro_rules! contract {
+        ("lock", $direction:literal) => {
+            serde_json::from_str::<Value>(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../compositor/tests/fixtures/shell-control/lock.",
+                $direction,
+                ".json"
+            )))
+            .unwrap()
+        };
         ($message:literal) => {
             serde_json::from_str::<Value>(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -467,6 +497,7 @@ mod tests {
                 contract!("configure_window_default.reply"),
                 contract!("configure_window_app.reply"),
                 contract!("clear_window_placement.reply"),
+                contract!("lock", "reply"),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
@@ -524,6 +555,7 @@ mod tests {
         ] {
             assert_eq!(client.update_window_placement(&change), Ok(()));
         }
+        assert_eq!(client.lock(), Ok(()));
 
         assert_eq!(
             server.join().unwrap(),
@@ -536,6 +568,7 @@ mod tests {
                 contract!("configure_window_default.request"),
                 contract!("configure_window_app.request"),
                 contract!("clear_window_placement.request"),
+                contract!("lock", "request"),
             ]
         );
         let _ = std::fs::remove_file(&path);
