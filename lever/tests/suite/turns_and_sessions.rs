@@ -884,6 +884,8 @@ fn compare_documented_versions(blocks: &[Value], mut endings: Value) {
         let list = ask_lever(&mut peer, json!({"op":"list"}));
         list["threads"][0]["project"] == opened["project"]
     });
+    let models = ask_lever(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+    assert_eq!(models["reply"], "models", "{models}");
     endings["thread"] = json!(parent);
     endings["turn"] = json!(1);
     for task in endings["assignments"].as_array_mut().unwrap() {

@@ -167,7 +167,7 @@ fn comparing_in_a_narrow_drawer_saves_only_the_chosen_versions_and_keeps_the_dra
     win.simulate_keystrokes("escape");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     view.read_with(win, |v, cx| {
-        assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft")
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft");
     });
 }
 
