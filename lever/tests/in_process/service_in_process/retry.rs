@@ -823,6 +823,55 @@ fn a_request_the_person_answered_is_asked_about_though_no_act_followed() {
 }
 
 #[test]
+fn a_retried_file_wait_ignores_its_own_edits_even_after_restart() {
+    for restart in [false, true] {
+        let dir = TempDir::new();
+        let project = dir.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let thread = set_wait_between_turns(
+            &mut svc,
+            &handle,
+            &mut log,
+            &project,
+            json!({"on":"file_changed","path":"result","repeat":true}),
+        );
+        let path = project.join("result");
+        std::fs::write(&path, "ready").unwrap();
+        svc.frames_on_wait_fds_ready();
+        svc.on_wake(&mut log);
+        let mut rig = Rig {
+            svc,
+            handle,
+            log,
+            thread: thread.clone(),
+        };
+        assert_eq!(rig.turns()[1]["origin"], "wait");
+        rig.fail(2, unreachable());
+        if restart {
+            drop(rig);
+            rig = Rig::reopen(&dir, &thread);
+        }
+        assert_eq!(rig.retry(PERSON, 2, true)["turn"], 3);
+        if restart {
+            drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "watch", "full-access");
+        }
+        std::fs::write(&path, "our edit").unwrap();
+        rig.svc.frames_on_wait_fds_ready();
+        rig.svc.on_wake(&mut rig.log);
+        let waits = json!({"op":"waits","thread":thread});
+        let wait = &rig.ask(PERSON, &waits)["waits"][0];
+        assert_eq!(wait["turns"], 1);
+        assert_ne!(wait["came"], true, "{wait}");
+        finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, &thread, 3);
+        std::fs::write(&path, "another edit").unwrap();
+        rig.svc.frames_on_wait_fds_ready();
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(rig.ask(PERSON, &waits)["waits"][0]["came"], true);
+    }
+}
+
+#[test]
 fn retry_sends_the_waits_note_and_event_only_on_request_and_leaves_the_schedule_alone() {
     for (repeat, interrupted) in [(false, false), (true, true)] {
         let dir = TempDir::new();
