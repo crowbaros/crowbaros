@@ -148,6 +148,29 @@ fn an_outer_group_stop_names_the_paired_tasks_parent_and_waits_for_confirmation(
 }
 
 #[test]
+fn stopping_an_interrupted_branch_updates_its_earlier_row_until_confirmation() {
+    let mut work = Nested::start("wait");
+    work.origin.restart();
+    let before = work.outer();
+    assert_eq!(before.state, crowbar_protocol::lever::TaskState::Interrupted);
+    let stop = json!({"op":"stop-group","thread":work.parent,"group":work.group});
+    let reply = call(&mut work.origin.person, stop);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let pending = work.outer();
+    assert_eq!(heading(&pending), Some("Stopping group"));
+    assert!(
+        pending.supersedes(&before) && !before.supersedes(&pending),
+        "{before:?} {pending:?}"
+    );
+    work.synced();
+    work.owner.wait_for("stopped", 1);
+    assert_eq!(work.synced(), State::Stopped);
+    let confirmed = work.outer();
+    assert_eq!(heading(&confirmed), Some("Group stopped"));
+    assert!(confirmed.supersedes(&pending) && !pending.supersedes(&confirmed));
+}
+
+#[test]
 fn closing_a_lost_nested_stop_preserves_the_unknown_outcome_for_the_parent() {
     let mut work = Nested::start("wait");
     work.stop();
