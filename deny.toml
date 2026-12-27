@@ -12,7 +12,7 @@ ignore = [
     { id = "RUSTSEC-2026-0545", reason = "zip 3.0.0 AES HMAC truncation; apps/files disables aes-crypto via default-features = false" },
     { id = "RUSTSEC-2026-0548", reason = "zip 3.0.0 ZipStreamReader header mismatch; apps/files never uses ZipStreamReader" },
     { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.38.2 WAL page-size mismatch CVE-2026-119375; lever opens only its private user-owned SQLite store until rusqlite 0.41 upgrade" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1 unmaintained notice; pulled transitively by gpui-pre-linux (ashpd, accesskit_unix, oo7) and zbus 5" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5.15.1 is unmaintained and still used directly by the workspace, accesskit_atspi_common and zbus 5" },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 unmaintained notice; pulled transitively by gpui-pre and gpui-component" },
 ]
 
@@ -82,8 +82,8 @@ skip = [
     { crate = "bitflags@1.3.2", reason = "pulled by fluent-uri/globwalk/lsp-types" },
     { crate = "block-buffer@0.10.4", reason = "pulled by digest 0.10 alongside digest 0.11" },
     { crate = "convert_case@0.10.0", reason = "pulled by derive_more-impl alongside proptest-macro 0.11" },
-    { crate = "cpufeatures@0.2.17", reason = "pulled by aes/sha2 0.10 alongside sha2 0.11" },
-    { crate = "crypto-common@0.1.7", reason = "pulled by cipher/digest 0.10 alongside digest 0.11" },
+    { crate = "cpufeatures@0.2.17", reason = "pulled by sha2 0.10 alongside sha2 0.11" },
+    { crate = "crypto-common@0.1.7", reason = "pulled by digest 0.10 alongside digest 0.11" },
     { crate = "darling@0.21.3", reason = "pulled by deku_derive alongside serde_with_macros 0.24" },
     { crate = "darling_core@0.21.3", reason = "pulled by darling 0.21" },
     { crate = "darling_macro@0.21.3", reason = "pulled by darling 0.21" },
@@ -109,7 +109,7 @@ skip = [
     { crate = "read-fonts@0.37.0", reason = "pulled alongside read-fonts 0.41" },
     { crate = "rustc-hash@1.1.0", reason = "pulled alongside rustc-hash 2" },
     { crate = "serde_spanned@0.6.9", reason = "pulled by toml 0.8 alongside toml 1" },
-    { crate = "sha2@0.10.9", reason = "pulled by crowbar-vendor-apps/crowbar-lever/oo7 while rust-embed uses sha2 0.11" },
+    { crate = "sha2@0.10.9", reason = "pulled by the workspace while oo7 and rust-embed-utils use sha2 0.11" },
     { crate = "skrifa@0.40.0", reason = "pulled by cosmic-text 0.19 alongside swash/usvg 0.44" },
     { crate = "spin@0.9.9", reason = "pulled by flume alongside gpui-pre 0.10" },
     { crate = "syn@2.0.119", reason = "proc-macro dependencies split across syn 2 and syn 3" },
@@ -119,7 +119,7 @@ skip = [
     { crate = "toml_datetime@0.6.11", reason = "pulled by toml 0.8 alongside toml 1" },
     { crate = "toml_edit@0.22.27", reason = "pulled by rust-i18n alongside proc-macro-crate 0.25" },
     { crate = "winnow@0.7.15", reason = "pulled by toml_edit 0.22 alongside toml 1/zbus" },
-    { crate = "zbus@5.19.0", reason = "pulled by workspace/oo7/ashpd while notify-rust uses zbus 6" },
+    { crate = "zbus@5.19.0", reason = "pulled by the workspace and accesskit_unix while ashpd, oo7 and notify-rust use zbus 6" },
     { crate = "zbus_macros@5.19.0", reason = "pulled by zbus 5 alongside zbus 6" },
 ]
 
