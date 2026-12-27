@@ -121,11 +121,11 @@ fn teardown_removes_only_our_root_even_with_a_sibling_mount() {
             }
         })
         .unwrap();
-    assert_eq!(calls, 3);
+    assert_eq!(calls, 4);
 }
 
 #[test]
-fn teardown_leaves_a_missing_or_replaced_route_alone_and_checks_the_current_machine() {
+fn teardown_leaves_a_missing_or_replaced_route_alone() {
     for config in [SERVING, b"null"] {
         Route::new(ORIGIN, 9020)
             .unwrap()
@@ -136,15 +136,6 @@ fn teardown_leaves_a_missing_or_replaced_route_alone_and_checks_the_current_mach
             })
             .unwrap();
     }
-    let route = Route::new(ORIGIN, 8371).unwrap();
-    let result = route.disable(|args| {
-        if args == SERVE {
-            return Ok(SERVING.to_vec());
-        }
-        assert_eq!(args, STATUS);
-        Ok(br#"{"BackendState":"Running","Self":{"DNSName":"new.example.org."}}"#.to_vec())
-    });
-    assert_eq!(result.unwrap_err(), CHANGED);
 }
 
 #[test]
@@ -167,4 +158,29 @@ fn teardown_keeps_a_shared_tcp_listener_for_another_hostname() {
         _ => panic!("unexpected mutation"),
     });
     assert!(result.unwrap_err().contains("shares this port"));
+}
+
+#[test]
+fn a_renamed_machine_can_finish_cleanup_once_the_old_handler_is_gone() {
+    let route = Route::new(ORIGIN, 8371).unwrap();
+    let renamed = br#"{"BackendState":"Running","Self":{"DNSName":"new.example.org."}}"#;
+    for (config, expected) in [(SERVING, Err(CHANGED.to_owned())), (b"null".as_slice(), Ok(()))] {
+        let result = route.disable(|args| match args {
+            STATUS => Ok(renamed.to_vec()),
+            SERVE => Ok(config.to_vec()),
+            _ => panic!("another machine name must never be targeted"),
+        });
+        assert_eq!(result, expected);
+    }
+    let mut renamed_during_read = false;
+    let result = route.disable(|args| match args {
+        STATUS if renamed_during_read => Ok(renamed.to_vec()),
+        STATUS => Ok(MACHINE.to_vec()),
+        SERVE => {
+            renamed_during_read = true;
+            Ok(b"null".to_vec())
+        }
+        _ => panic!("unexpected mutation"),
+    });
+    assert_eq!(result.unwrap_err(), CHANGED);
 }

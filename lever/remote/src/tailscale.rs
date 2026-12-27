@@ -179,14 +179,19 @@ impl Route {
     }
 
     fn disable(&self, mut call: impl FnMut(&[&str]) -> Result<Vec<u8>, String>) -> Result<(), String> {
+        let before: Status = decode(&call(STATUS)?).map_err(|_| UNKNOWN)?;
+        let machine = before.name()?;
         let config = Serve::parse(&call(SERVE)?)?;
-        let status: Status = decode(&call(STATUS)?).map_err(|_| UNKNOWN)?;
-        if !status.name()?.eq_ignore_ascii_case(&self.host) {
+        let after: Status = decode(&call(STATUS)?).map_err(|_| UNKNOWN)?;
+        if !after.name()?.eq_ignore_ascii_case(machine) {
             return Err(CHANGED.into());
         }
         let Some(web) = self.installed(&config) else {
             return Ok(());
         };
+        if !machine.eq_ignore_ascii_case(&self.host) {
+            return Err(CHANGED.into());
+        }
         let suffix = format!(":{}", self.port);
         if web.handlers.len() == 1
             && config

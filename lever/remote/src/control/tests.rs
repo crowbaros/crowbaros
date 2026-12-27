@@ -237,9 +237,9 @@ fn a_restart_after_the_proxy_is_installed_can_finish_teardown() {
     assert!(stopped.is_err());
     drop(host);
     assert!(!net.config.borrow().is_null());
-    let mut host = open(root.path(), &run);
+    let host = open(root.path(), &run);
     assert!(!host.running());
-    host.disable().unwrap();
+    assert!(host.route().unwrap().is_none());
     assert!(net.config.borrow().is_null());
 }
 
@@ -317,4 +317,35 @@ fn losing_storage_after_installation_rolls_back_once_before_contacting_lever() {
     assert_eq!(error, SAVE);
     assert!(host.route().unwrap().is_none());
     assert!(net.config.borrow().is_null());
+}
+
+#[test]
+fn changing_backend_readiness_cannot_hide_a_saved_route_during_teardown() {
+    for starts_online in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let net = Tailnet::default();
+        let transition = Cell::new(None);
+        let run = |args: &[&str]| {
+            if let Some(online) = transition.get() {
+                transition.set(Some(!starts_online));
+                if !online {
+                    return match args {
+                        ["serve", "status", "--json"] => Ok(b"null".to_vec()),
+                        ["status", ..] => Ok(br#"{"BackendState":"NoState"}"#.to_vec()),
+                        _ => panic!("unexpected mutation"),
+                    };
+                }
+            }
+            net.call(args)
+        };
+        let mut host = open(root.path(), &run);
+        host.enable(None).unwrap();
+        transition.set(Some(starts_online));
+        assert!(host.disable().is_err());
+        assert!(!host.running());
+        assert!(host.route().unwrap().is_some());
+        transition.set(None);
+        host.disable().unwrap();
+        assert!(net.config.borrow().is_null());
+    }
 }
