@@ -389,7 +389,12 @@ fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
     writeln!(input, "the ending").unwrap();
     let second = read_framed(&mut connection);
     assert_eq!(second["op"], "send");
-    assert!(second["model"].is_null() && second["workspace"].is_null());
+    assert!(second["model"].is_null() && second["cwd"].is_null());
+    let thread = &person(&lab)(json!({"op":"list"}))["threads"][0];
+    assert_eq!(
+        second["workspace"],
+        json!({"type":"existing_copy","id":thread["copy_id"],"path":thread["cwd"]})
+    );
     let accepted = person(&lab)(second.clone());
     assert_eq!(accepted["reply"], "sent", "{accepted}");
     drop(connection);
@@ -470,6 +475,10 @@ fn a_replacement_project_message_can_recover_its_receipt_in_the_prepared_copy() 
     let retry = read_framed(&mut connection);
     assert_eq!(retry["op"], "send");
     assert_eq!(retry["thread"], "t-1");
+    assert_eq!(
+        retry["workspace"],
+        json!({"type":"existing_copy","id":"c-one","path":"/copy"})
+    );
     for field in ["conversation", "draft_key", "model", "text"] {
         assert_eq!(retry[field], send[field], "{field}");
     }
@@ -587,6 +596,7 @@ fn a_project_receipt_survives_a_pending_choice_of_access_without_selecting_a_mod
     assert_eq!(retry["op"], "send");
     assert_eq!(retry["draft_key"], "index");
     assert_eq!(retry["thread"], "t-1");
+    assert_eq!(retry["workspace"], json!({"type":"root","folder":"/book"}));
     assert_eq!(retry["expected_mode"], "choose-access");
     assert!(retry["mode"].is_null());
     write_framed(

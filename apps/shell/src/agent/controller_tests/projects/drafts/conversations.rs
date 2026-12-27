@@ -193,8 +193,44 @@ fn a_conversation_send_waits_for_storage_and_a_lost_reply_only_opens_the_recorde
     ctrl.handle_intent(AgentIntent::DraftChanged("Continue".into()));
     let sent = ctrl.handle_intent(AgentIntent::Enter);
     assert!(has_command(&sent, |c| matches!(c, AgentCommand::Send {
-        thread: Some(thread), conversation: Some(project), expected_mode: Some(shown), ..
-    } if thread == "main" && project == "one" && shown == "ask-first")));
+        thread: Some(thread), conversation: Some(project), expected_mode: Some(shown), workspace: Some(place), ..
+    } if thread == "main" && project == "one" && shown == "ask-first"
+        && matches!(&place.workspace, crowbar_protocol::lever::LaunchWorkspace::Root { folder: Some(folder) } if folder == "/work/Books"))));
+}
+
+#[test]
+fn a_project_message_names_the_copy_visible_in_the_drawer() {
+    let mut ctrl = restored();
+    let mut main = listed_thread("main", "Index", "/copy");
+    main.project = Some("one".into());
+    main.conversation = true;
+    main.copy = Some(Box::new(crowbar_protocol::lever::ThreadCopy {
+        copy_id: "c-one".into(),
+        copy_path: "/copy".into(),
+        copy_source: "/work/Books".into(),
+        copy_branch: None,
+        copy_removed: false,
+    }));
+    ctrl.handle_event(AgentEvent::Threads {
+        threads: vec![main],
+        finished: false,
+    });
+    no_replay(&act(&mut ctrl, conversation()));
+    let opened = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"main","title":"Index","cwd":"/copy","mode":"ask-first",
+        "copy_id":"c-one","copy_source":"/work/Books","copy_path":"/copy",
+        "turns":[{"turn":1,"message":"Check the index","state":"done","answer":"Ready."}]
+    }))
+    .unwrap();
+    no_replay(&ctrl.handle_event(opened));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Continue".into()));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&sent, |c| matches!(c,
+        AgentCommand::Send { conversation: Some(project), workspace: Some(place), .. }
+        if project == "one" && matches!(&place.workspace,
+            crowbar_protocol::lever::LaunchWorkspace::ExistingCopy { id: Some(id), path: Some(path) }
+            if id == "c-one" && path == "/copy")
+    )));
 }
 
 #[test]
