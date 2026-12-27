@@ -1971,7 +1971,11 @@ impl Service {
         let remaining = self.stop_timeout.saturating_sub(asked?.elapsed());
         if remaining.is_zero()
             && !self.turns.stop_held(thread)
-            && (self.turns.has_unstopped_work(thread) || self.thread_harness(thread).is_some_and(Harness::scheduling))
+            && (self.turns.has_unstopped_work(thread)
+                || self
+                    .harnesses
+                    .harness(&HarnessKey::Thread(thread.to_owned()))
+                    .is_some_and(Harness::scheduling))
             && self.recorded().goal_closed(thread, turn)
         {
             return None;

@@ -366,7 +366,7 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
                         "Stopped this goal. Other work continues. Actions may already have taken effect. Check the results before starting again."
                     ),
                     GoalChange::Resume { .. } => {
-                        println!("Open for new work. Nothing restarted. Earlier waits and reports stay held.")
+                        println!("Open for new work. Nothing restarted. Earlier waits and reports stay held.");
                     }
                     _ => {}
                 }
