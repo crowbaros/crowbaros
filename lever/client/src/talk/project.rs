@@ -314,16 +314,17 @@ impl Destination {
             eprintln!("Message not sent. Check access and use /resend to send it.");
             return Ok(Ended::Refused);
         }
-        let repeat = if self.retry_options {
-            "with the same options and message"
+        let command = format!("project {} --key {}", plain(&self.id), plain(&key));
+        if let Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) = &options.workspace {
+            eprintln!(
+                "To retry this message, use {command} --use-copy {} with the same message. Omit --folder, --copy, --branch and --exclude. Keep the other options.",
+                plain(id)
+            );
+        } else if self.retry_options {
+            eprintln!("To retry this message, use {command} with the same options and message.");
         } else {
-            "with the same message and no other options"
-        };
-        eprintln!(
-            "To retry this message, use project {} --key {} {repeat}.",
-            plain(&self.id),
-            plain(&key)
-        );
+            eprintln!("To retry this message, use {command} with the same message and no other options.");
+        }
         let request = ClientRequest::Send {
             conversation: Some(self.id.clone()),
             request: None,

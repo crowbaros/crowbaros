@@ -138,8 +138,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   Each send prints a retry key. If the reply is lost, use the printed
   project ID and `--key KEY` with that same message. Include the original
-  options only for the first message of the session. For a later line,
-  use `crowbar-agent project ID --key KEY "the later line"`. The ID keeps
+  options only for the first message of the session. When the terminal
+  prints `--use-copy ID`, use it in place of `--folder`, `--copy`, `--branch`
+  and `--exclude`. This returns to the prepared copy even if you replaced
+  the message while reviewing access. For a later line, use
+  `crowbar-agent project ID --key KEY "the later line"`. The ID keeps
   the destination clear even if the name changes. Lever returns the saved
   thread when it already accepted that message. Use a fresh key for a
   different message or to send one you took back or stopped while queued.
