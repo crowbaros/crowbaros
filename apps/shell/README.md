@@ -1919,6 +1919,8 @@ exercise the choices and verify which prompts reach the harness.
   A newer thread, a matching title or a shared folder never replaces it.
   Summoning the drawer restores the place and draft you left. A link,
   waiting request or search result still opens its own target.
+  Returning from **Focus on project** with `Alt+Left` keeps the same
+  project and conversation. Reading it starts no harness.
 - The conversation keeps its identity through a rename, folder recovery,
   archive and restore. Restore starts no work. Deleting its thread or
   moving it into a different project leaves the name ready for a new
@@ -2704,7 +2706,9 @@ that can receive images. Escape closes Quote without staging anything.
 Check **To** before staging. Click it or press Ctrl+P to search by
 project, folder or thread title. Click a row or use Up, Down and Enter.
 Choose **Project conversation in** a project to stage material in the
-same conversation as the drawer and terminal. If it has no thread yet,
+same conversation as the drawer and terminal. When two projects with
+the same name work in the same folder, compare their primary folders
+or search by primary path or project ID. If it has no thread yet,
 the selection waits in its draft. Staging starts no thread and sends
 nothing. Choose **New thread in** a project for a fresh draft in its
 primary folder. You can also choose **New thread** with **No project**, an

@@ -1372,7 +1372,7 @@ fn retry_in(
         {
             if let Some(destination) = project.as_ref() {
                 *conversation = Some(destination.id().to_owned());
-                *expected_mode = record.mode.clone();
+                expected_mode.clone_from(&record.mode);
             }
             *retry = Some(SendRetry { turn, repeat });
         }

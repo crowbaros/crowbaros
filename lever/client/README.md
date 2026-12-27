@@ -122,19 +122,29 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   Before the first message, leaving with Ctrl+D creates no thread and
   runs no Model. Check the working folder or separate copy and access
-  on standard error. The first send accepts the folder, copy and harness
+  on standard error. If you see **Harness settings** in the line editor,
+  type your message and press Enter to check access in this folder.
+  Review the access shown. The message stays unsent until you enter
+  `/resend` or write a replacement. If access changes in the drawer, the
+  terminal shows the change and holds your next message for review.
+  With a message on the command line, the terminal checks and prints
+  the access before sending in one step. Use `--mode` to choose it.
+  The first send accepts the folder, copy and harness
   choices below and uses the project's starting preferences and Lever
   Settings for the rest. Preparing a copy for a conversation runs no
   setup actions. Later messages keep the thread's location and choices
   unless you choose another harness, Model, effort, switch or mode.
   To work elsewhere, use `launch` for an independent thread.
 
-  Each message prints a retry key. If the reply is lost, repeat the same
-  command using the printed project ID and `--key KEY` before the message.
-  This keeps the destination clear even if the name changes. Lever returns the saved
-  thread when it already accepted that message. Give a different message
-  a fresh key. In the line editor, `/resend` tries the last refused message
-  again. `/retry` is for a turn that started and went unanswered.
+  Each send prints a retry key. If the reply is lost, use the printed
+  project ID and `--key KEY` with that same message. Include the original
+  options only for the first message of the session. For a later line,
+  use `crowbar-agent project ID --key KEY "the later line"`. The ID keeps
+  the destination clear even if the name changes. Lever returns the saved
+  thread when it already accepted that message. Use a fresh key for a
+  different message or to send one you took back or stopped while queued.
+  In the line editor, `/resend` tries the last unsent message again.
+  `/retry` is for a turn that started and went unanswered.
 
   Concurrent first messages with compatible choices go to one thread
   in the order Lever accepts them. If another client chose a different

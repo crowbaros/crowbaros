@@ -7617,6 +7617,12 @@ Request:
   `conversation` so Lever can reject a moved or deleted destination.
   An ordinary send, a Side thread and [`launch-thread`](#launch-thread)
   leave this association alone.
+- On a conversation send, `expected_mode` names the access the person saw.
+  For a new thread using harness settings, read the concrete mode from
+  the folder's Models before sending. A changed choice returns
+  `invalid-mode` before the message can start or join a queue. This
+  expectation grants no access. An explicit `mode` still chooses access.
+  An accepted key returns its receipt even if the mode has since changed.
 - Lever records the binding and receipt with the first turn. A competing
   first send can join the same thread when the place, access and starting
   choices agree. Check the destination again if Lever refuses a conflict.
@@ -7629,8 +7635,10 @@ Request:
   same project, message, attachments and explicit choices returns
   `draft-resolved` with the saved thread. While that message still waits
   in the queue, the terminal receives the same `queued` ID and follows it
-  through to its answer. A different message needs a
-  fresh key. A project rename, archive or restore keeps the association.
+  through to its answer. Taking the message back or stopping it in the
+  queue marks the receipt withdrawn. Repeating that key returns an error.
+  Use a fresh key to send it again or to send a different message.
+  A project rename, archive or restore keeps the association.
   A missing folder blocks new work there. Deleting the thread or moving
   it out of the project releases the binding and retires its keys. Even
   moving it back leaves the thread independent.
@@ -7934,7 +7942,8 @@ Lever returns the same key and the result of the attempt.
 ```
 
 The thread ID means Lever saved the message. A `null` thread on its own
-means the attempt did not commit. Keep the draft for review. When Lever
+means the attempt did not commit or the queued message was withdrawn.
+Keep the draft for review. When Lever
 accepted the message and the project conversation was then deleted or
 moved, it returns a `null` thread and `"retired":true`. Clear the accepted
 message, keep later edits and leave the old thread closed. The lookup
@@ -9200,9 +9209,12 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
   person's answer), and the starting mode.
-  `draft_sends` keeps only the drawer's first-send key and the resulting
-  thread ID or `NULL`. The receipt survives thread deletion so that a
-  delayed send cannot recreate the thread. Unsent drafts stay with the shell.
+  `project_conversations` pairs a local project ID with a single thread.
+  `draft_sends` keeps each draft key with its thread ID or `NULL`. A keyed
+  project message also records its project, a digest of the message and
+  explicit choices, its queue ID if it waited and whether it was withdrawn.
+  A receipt survives thread deletion so that a delayed send cannot recreate
+  the thread. Unsent drafts stay with the client.
   SQLite indexes waiting requests by thread so the thread list can skip
   answered and withdrawn requests. It indexes each subagent's messages
   in sequence so Lever can append text or reopen a thread without scanning

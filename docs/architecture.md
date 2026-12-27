@@ -2218,6 +2218,8 @@ today from the deliveries that establish these guarantees.
   conversation. A [resume](../lever/README.md#resume) from a project
   carries both IDs, including after reconnect. Lever checks the binding
   before reading the saved record and starts no harness for this read.
+  Keep both IDs in the drawer's saved selection and return paths.
+  Open a catalog only to check a choice or send a message.
   Neither reading the project nor staging an app selection
   creates a thread. **+**, **New thread**, independent launches, links,
   requests and search results keep their own destinations.
@@ -2230,8 +2232,11 @@ today from the deliveries that establish these guarantees.
   send with compatible choices joins the same thread. When it is busy,
   store the message and its receipt together in the ordinary queue,
   preserving acceptance order. A mismatch leaves the draft with its
-  sender. Each key identifies one project message across restarts.
-  Replaying it returns its saved destination without another prompt.
+  sender. Both clients include the access shown in `expected_mode`.
+  Check it before starting or queuing work. Each key identifies one
+  project message across restarts. Replaying it returns its saved
+  destination without another prompt, even after access changes.
+  Taking back or dropping a queued message closes its key as unsent.
 - **The association follows project identity.** A rename, missing folder,
   archive or restore keeps it. Restore sends nothing. A message that names
   a thread must still match the association at commit. Deleting the thread
