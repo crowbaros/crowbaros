@@ -260,8 +260,8 @@ fn a_pending_project_reference_cannot_make_a_copys_only_commit_safe_to_discard()
     put(root, "page", "unique");
     let id = save(root, "only here");
     git(&fixture.source, &["fetch", "-q", root.to_str().unwrap(), "HEAD"]);
-    assert_eq!(work(&copy).1, [id.clone()]);
-    put(&fixture.source, ".git/refs/heads/topic.lock", &format!("{id}\n"));
+    assert_eq!(work(&copy).1, std::slice::from_ref(&id));
+    put(&fixture.source, ".git/refs/heads/topic.lock", format!("{id}\n"));
     let check = inspect(plan(&[&copy]).review);
     assert!(check.review.copies[0].blocked.is_some(), "{check:?}");
     fs::remove_file(fixture.source.join(".git/refs/heads/topic.lock")).unwrap();
