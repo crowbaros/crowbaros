@@ -146,32 +146,56 @@ fn same(receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
     revision(receipt, places).is_ok_and(|current| current == receipt.destination_revision)
 }
 
-struct ProjectFiles {
-    readable: String,
-    complete: bool,
+pub(crate) struct ProjectFiles {
+    head: String,
+    snapshot: history::Snapshot,
+    files: BTreeMap<std::path::PathBuf, [u8; 32]>,
 }
 
 impl ProjectFiles {
-    fn covered(self) -> Option<String> {
-        self.complete.then_some(self.readable)
+    fn covered(&self) -> Option<String> {
+        let snapshot = &self.snapshot;
+        snapshot.covers_project().then(|| {
+            fingerprint((
+                &self.head,
+                &self.files,
+                &snapshot.modes,
+                &snapshot.folders,
+                &snapshot.groups,
+            ))
+        })
+    }
+
+    fn differs(&self, other: &Self) -> bool {
+        let (start, end) = (&self.snapshot, &other.snapshot);
+        self.head != other.head
+            || start.groups.keys().chain(end.groups.keys()).any(|path| {
+                start.observed(path)
+                    && end.observed(path)
+                    && (self.files.get(path) != other.files.get(path)
+                        || start.modes.get(path) != end.modes.get(path)
+                        || start.folders.get(path) != end.folders.get(path)
+                        || start.groups.get(path) != end.groups.get(path))
+            })
     }
 }
 
 fn project_files(destination: &CopyFolder, registered: &[String]) -> Option<ProjectFiles> {
     let before = compare::head(destination).ok()?;
-    let snapshot = history::capture(&scope(destination), registered, LOOK_LIMITS);
+    let mut snapshot = history::capture(&scope(destination), registered, LOOK_LIMITS);
     if compare::head(destination).ok()? != before {
         return None;
     }
-    let files: BTreeMap<_, _> = snapshot
-        .files
-        .iter()
+    drop(snapshot.take_large());
+    let files = std::mem::take(&mut snapshot.files)
+        .into_iter()
         .filter(|(_, file)| !matches!(file, history::Contents::WatcherProbe(_)))
         .map(|(path, file)| (path, file.digest()))
         .collect();
     Some(ProjectFiles {
-        readable: fingerprint((before, files, &snapshot.modes, &snapshot.folders, &snapshot.groups)),
-        complete: snapshot.covers_project(),
+        head: before,
+        files,
+        snapshot,
     })
 }
 
@@ -413,6 +437,7 @@ impl Job {
                         && check.files.is_some()
                         && check.files
                             == project_files(&receipt.destination, &self.plan.registered)
+                                .as_ref()
                                 .and_then(ProjectFiles::covered)
                 });
             return Ok(IntegrationResult::Review {
@@ -473,7 +498,7 @@ pub(crate) struct Check {
     pub(crate) registered: Vec<String>,
     pub(crate) revision: String,
     pub(crate) at: i64,
-    pub(crate) readable_at_start: Option<String>,
+    pub(crate) readable_at_start: Option<Box<ProjectFiles>>,
 }
 
 impl Check {
@@ -504,12 +529,18 @@ impl Check {
                     .readable_at_start
                     .as_ref()
                     .zip(observed.as_ref())
-                    .is_some_and(|(start, end)| start != &end.readable);
+                    .is_some_and(|(start, end)| start.differs(end));
         if changed && !finished {
             return Err(stale());
         }
+        let covered_start = !finished
+            || self.readable_at_start.is_some() && receipt.check.as_ref().is_some_and(|check| check.files.is_some());
+        let files = observed
+            .as_ref()
+            .filter(|_| covered_start)
+            .and_then(ProjectFiles::covered);
         if !finished {
-            self.readable_at_start = observed.as_ref().map(|files| files.readable.clone());
+            self.readable_at_start = observed.map(Box::new);
             if let Some(earlier) = receipt.check.take() {
                 receipt.earlier_checks.push(earlier);
                 if receipt.earlier_checks.len() > 16 {
@@ -517,9 +548,6 @@ impl Check {
                 }
             }
         }
-        let covered_start = !finished
-            || self.readable_at_start.is_some() && receipt.check.as_ref().is_some_and(|check| check.files.is_some());
-        let files = observed.filter(|_| covered_start).and_then(ProjectFiles::covered);
         let invalidated = changed && run.status == ProjectScriptStatus::Succeeded;
         receipt.check = Some(IntegrationCheck {
             files,

@@ -116,6 +116,7 @@ pub(crate) struct Snapshot {
     excluded_inputs: bool,
     incomplete: bool,
     stopped: bool,
+    stopped_in: Option<PathBuf>,
     large: Large,
 }
 
@@ -141,6 +142,17 @@ impl Snapshot {
 
     pub(crate) fn covers(&self, path: &Path) -> bool {
         !path.ancestors().any(|part| self.skipped.contains(part))
+    }
+
+    pub(super) fn observed(&self, path: &Path) -> bool {
+        self.covers(path)
+            && (!self.stopped
+                || self.groups.contains_key(path)
+                || self.stopped_in.as_ref().is_some_and(|stopped| {
+                    path.ancestors()
+                        .find(|parent| self.folders.contains_key(*parent))
+                        .is_some_and(|parent| !stopped.starts_with(parent))
+                }))
     }
 }
 
@@ -359,6 +371,7 @@ impl Scan<'_> {
             self.paths += relative.as_os_str().len();
             if self.entries > MAX_ENTRIES || self.paths > MAX_PATH_BYTES || Instant::now() >= self.deadline {
                 self.snapshot.stopped = true;
+                self.snapshot.stopped_in = Some(self.relative(path));
                 break;
             }
             if excluded_name(&full).is_some()
