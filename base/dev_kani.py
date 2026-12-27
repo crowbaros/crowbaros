@@ -62,7 +62,7 @@ def install(stable):
         rootfs.run(*capacity.command("build", stable / "bin/cargo", "install", "--locked", "--no-track",
                                      "--path", work / PROXY_NAME, "--root", stage), cwd=work, env=env)
         rootfs.run(stage / "bin/cargo-kani", "setup", "--use-local-bundle", bundle,
-                   "--use-local-toolchain", nightly, cwd=work, env=env)
+                   "--use-local-toolchain", nightly, cwd=work, env=dict(env, TAR_OPTIONS="--no-same-owner"))
         (stage / "toolchain").symlink_to(f"kani-{KANI_VERSION}/toolchain")
         if not complete(stage, nightly):
             raise SystemExit("Kani setup did not install the pinned release and toolchain. Run setup kani again.")

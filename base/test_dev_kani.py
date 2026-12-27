@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -96,6 +97,7 @@ echo 'Kani Rust Verifier {dev_kani.KANI_VERSION} (cargo plugin)'
 """)
             return
         self.assertEqual(cmd[:3], [str(stage / "bin/cargo-kani"), "setup", "--use-local-bundle"])
+        self.assertEqual(env.get("TAR_OPTIONS"), "--no-same-owner")
         self.assertEqual(Path(cmd[3]).read_bytes(), b"bundle")
         self.assertEqual(cmd[4], "--use-local-toolchain")
         release = stage / f"kani-{dev_kani.KANI_VERSION}"
@@ -124,6 +126,22 @@ echo 'Kani Rust Verifier {dev_kani.KANI_VERSION} (cargo plugin)'
         self.assertTrue(packages.call_args.kwargs["install_vm"])
         self.assertEqual(len(self.downloads), 3)
         self.assertFalse((self.bin / "cargo-kani").exists())
+
+    def test_a_first_install_requests_the_missing_build_tools_once_and_skips_vm_setup(self):
+        def install(argv, *, cwd, snapshot_label):
+            self.assertEqual(argv[-2], "_setup-root")
+            plan = json.loads(Path(argv[-1]).read_text())
+            self.assertEqual(plan["packages"], crowbar_dev.CFG["build_packages"])
+            self.assertFalse(plan["install_vm"])
+            self.assertTrue(snapshot_label)
+            executable(self.bin / "gcc", "exit 1")
+
+        os.environ["PATH"] = str(self.bin)
+        (self.bin / "gcc").unlink()
+        with patch.object(crowbar_dev, "elevate_command", side_effect=install) as elevate:
+            crowbar_dev.main(["setup", "kani"])
+            crowbar_dev.main(["setup", "kani"])
+        elevate.assert_called_once()
 
     def test_setup_without_rustup_and_a_repeat_changes_nothing(self):
         cache_link = self.home / "cache"

@@ -1551,7 +1551,8 @@ def cmd_setup(args):
             for tool in KANI_BIN_LINKS:
                 link_dev_tool(link.parent / "dev-cargo", home / ".local/bin" / tool)
         except (OSError, subprocess.CalledProcessError, tarfile.TarError) as error:
-            die(f"Kani setup stopped. {error}\nRun base/crowbar_dev.py setup kani to try again.")
+            detail = f"Exit code {error.returncode}." if isinstance(error, subprocess.CalledProcessError) else str(error)
+            die(f"Kani setup stopped. {detail}\nRun base/crowbar_dev.py setup kani to try again.")
         dev_kani.check_tools(toolchain)
 
 
