@@ -17,13 +17,27 @@ const UNHURRIED: TimeLimits = TimeLimits::new(Duration::from_secs(600), Duration
 #[test]
 fn concurrent_copies_can_all_open_the_first_recovery_database() {
     let kit = Kit::new();
+    kit.write("page", "original");
     let start = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
+        for index in 0..4 {
+            let kit = &kit;
+            let start = &start;
+            scope.spawn(move || {
                 start.wait();
-                let book = kit.keeper.open().unwrap();
-                assert!(book.point("missing").unwrap().is_none());
+                let mut book = kit.keeper.open().unwrap();
+                let point = format!("c-{index}:snapshot");
+                assert!(book.point(&point).unwrap().is_none());
+                let mut snapshot = history::capture(&kit.scope, &[], UNHURRIED);
+                book.save_start(&Start {
+                    point,
+                    project: "p".into(),
+                    at: 1,
+                    scope: kit.scope.clone(),
+                    large: snapshot.take_large(),
+                    snapshot: Arc::new(snapshot),
+                })
+                .unwrap();
                 let mode: String = book
                     .conn
                     .query_row("PRAGMA journal_mode", [], |row| row.get(0))
@@ -32,6 +46,10 @@ fn concurrent_copies_can_all_open_the_first_recovery_database() {
             });
         }
     });
+    let book = kit.book();
+    for index in 0..4 {
+        assert!(book.point(&format!("c-{index}:snapshot")).unwrap().is_some());
+    }
 }
 
 struct Kit {
