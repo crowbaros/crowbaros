@@ -66,6 +66,7 @@ enum Stage {
 }
 
 pub(super) struct PendingLaunch {
+    linked: Option<Box<crate::store::LinkedMessage>>,
     args: LaunchThread,
     source: Option<Source>,
     destination: Destination,
@@ -205,8 +206,18 @@ impl Service {
     pub(in super::super) fn handle_launch(
         &mut self,
         peer: u64,
+        args: LaunchThread,
+        source: Option<Source>,
+    ) -> RequestOutcome {
+        self.begin_launch_request(peer, args, source, None)
+    }
+
+    pub(in crate::service) fn begin_launch_request(
+        &mut self,
+        peer: u64,
         mut args: LaunchThread,
         source: Option<Source>,
+        linked: Option<Box<crate::store::LinkedMessage>>,
     ) -> RequestOutcome {
         let bridge = source.is_some();
         let asked = args.switches.take_if(|_| bridge).unwrap_or_default();
@@ -231,6 +242,7 @@ impl Service {
             let destination = workspace.destination(self, &args, destination)?;
             let revision = self.folder_rules(destination.cwd.clone()).revision;
             let launch = PendingLaunch {
+                linked,
                 args,
                 source,
                 destination,
@@ -323,7 +335,16 @@ impl Service {
             None
         };
         let copy = launch.workspace.copy().cloned().map(Box::new);
-        let result = self.check_project_folders(peer, ProjectCheck::Launch { source, copy, folders });
+        let require_images = launch.linked.as_ref().is_some_and(|message| message.require_images);
+        let result = self.check_project_folders(
+            peer,
+            ProjectCheck::Launch {
+                source,
+                copy,
+                folders,
+                require_images,
+            },
+        );
         if result.reply.is_none() {
             self.mcp.launches.insert(peer, launch);
         }
@@ -494,6 +515,16 @@ impl Service {
         }
         let allowed = folders.launch_instances(result.matches().ok_or_else(|| refused(CHANGED))?);
         let checked = result.launch_folders().ok_or_else(|| refused(CHANGED))?;
+        if launch.linked.as_deref().is_some_and(|linked| {
+            linked.revision != folders.revision
+                || !linked.matches(checked)
+                || launch.destination.project_id() != Some(&linked.place.project)
+                || launch.destination.cwd != linked.place.folder
+                || launch.source.is_some()
+                || !matches!(launch.workspace, Workspace::Root(_))
+        }) {
+            return Err(refused(CHANGED));
+        }
         if launch
             .selection
             .as_ref()
@@ -537,6 +568,9 @@ impl Service {
                 return Err(refused(CHANGED));
             }
         }
+        if launch.linked.as_ref().is_some_and(|message| message.require_images) {
+            self.check_linked_images(peer, result)?;
+        }
         if matches!(launch.stage, Stage::Opening) {
             launch.selection = Some(LaunchSelection::new(allowed, checked.to_vec()));
             launch.stage = Stage::Selecting(Instant::now() + Duration::from_secs(45));
@@ -548,6 +582,9 @@ impl Service {
             &folder.cwd,
             &destination.defaults(),
         )?;
+        if launch.linked.is_some() {
+            self.check_linked_launch(peer, &choice)?;
+        }
         if allowed.is_some_and(|ids| !ids.contains(&choice.instance)) {
             return Err(refused("This folder no longer allows the selected harness."));
         }
@@ -572,6 +609,7 @@ impl Service {
             .destination
             .receipt(&launch.args, choice, launch.workspace.copy(), thread)?;
         let record = LaunchRecord {
+            linked: launch.linked.as_deref(),
             configured_access,
             project_baseline: project_baseline.as_deref(),
             request: &launch.args,
@@ -752,6 +790,18 @@ impl Service {
             .any(|launch| launch.destination.project_id() == Some(project))
     }
 
+    pub(in crate::service) fn withdraw_linked_launch(&mut self, peer: u64) {
+        if self
+            .mcp
+            .launches
+            .get(&peer)
+            .is_some_and(|launch| launch.linked.is_some())
+        {
+            self.mcp.launches.remove(&peer);
+            self.cancel_catalog_lookup(peer);
+        }
+    }
+
     pub(in super::super) fn cancel_launches(&mut self, thread: Option<&str>, turn: Option<u64>) {
         let cancelled: Vec<_> = self
             .mcp
@@ -769,6 +819,10 @@ impl Service {
         for (peer_id, launch) in cancelled {
             self.cancel_catalog_lookup(peer_id);
             self.cancel_launch_copy(peer_id);
+            if launch.linked.is_some() {
+                self.stop_linked_call(peer_id);
+                continue;
+            }
             let reason = if let Some(setup) = launch.setup {
                 setup.stop(self);
                 "The launch was stopped. The copy is kept. Check its contents before continuing."
@@ -953,6 +1007,7 @@ mod tests {
             };
             let revision = self.service.project_revision();
             PendingLaunch {
+                linked: None,
                 args,
                 source,
                 destination,
@@ -1298,6 +1353,7 @@ mod tests {
         );
         let folders = fx.service.folder_rules(fx.root.to_string_lossy().into_owned());
         let check = ProjectCheck::Launch {
+            require_images: false,
             source: Some(LaunchCallerFolder {
                 thread: "t-caller".into(),
                 cwd: fx.root.clone(),

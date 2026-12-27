@@ -1,3 +1,5 @@
+mod projects;
+
 use super::*;
 use crate::store::RequestRecord;
 use crowbar_protocol::lever::{

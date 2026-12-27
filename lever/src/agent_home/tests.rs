@@ -401,6 +401,40 @@ fn links_and_git_locks_do_not_redirect_or_partially_publish_an_edit() {
 }
 
 #[test]
+fn project_choices_have_history_without_becoming_instructions() {
+    let home = Home::new();
+    let path = "project/book/project.json";
+    let initial = r#"{"name":"Book","icon":"pencil","pinned":false}"#;
+    let invalid = r#"{"name":"Book","icon":"pencil","pinned":false,"mode":"full-access"}"#;
+    assert!(home.request(edit(path, None, invalid)).is_err());
+    assert!(!home.root().exists());
+    let first = home.save(path, None, initial);
+    let next = initial.replace("false", "true");
+    let second = home.save(path, Some(&first), &next);
+    assert!(home.request(edit(path, Some(&second), invalid)).is_err());
+    assert!(home.request(edit(path, Some(&first), initial)).is_err());
+    assert_eq!(home.read(path, None), next);
+    assert_eq!(home.read(path, Some(&first)), initial);
+    let context = DefinitionContext {
+        project: Some("book".into()),
+        ..Default::default()
+    };
+    let choices = instructions(&home.0, &context).unwrap();
+    assert_eq!(choices.summary.revision.as_ref(), Some(&second));
+    assert!(choices.text.is_none() && choices.summary.sources.is_empty());
+    let instruction = "project/book/instructions/project.md";
+    home.save(instruction, None, "Use short headings.");
+    let chosen = instructions(&home.0, &context).unwrap();
+    assert_eq!(chosen.summary.sources.len(), 1);
+    assert_eq!(chosen.summary.sources[0].path, key(instruction));
+    let text = chosen.text.unwrap();
+    assert!(text.contains("Use short headings."));
+    assert!(!text.contains("pinned"));
+    home.request(recover(path, Some(&second), &first)).unwrap();
+    assert_eq!(home.read(path, None), initial);
+}
+
+#[test]
 fn a_context_keeps_other_projects_and_instances_out_and_kinds_separate() {
     let home = Home::new();
     home.save(STYLE, None, "Default.");

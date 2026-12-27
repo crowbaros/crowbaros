@@ -224,6 +224,25 @@ impl ProjectActions {
         }
     }
 
+    pub(super) fn linked(
+        &self,
+        request: Box<crowbar_protocol::lever::LinkedProjectRequest>,
+    ) -> Result<Box<crowbar_protocol::lever::LinkedProjectReply>, String> {
+        use crowbar_protocol::lever::LinkedProjectRequest;
+        let keyed =
+            matches!(request.as_ref(), LinkedProjectRequest::Visit { operation, .. } if operation.key().is_some());
+        let deadline = Instant::now() + LOOK_DEADLINE;
+        let mut stream = self.connect(Instant::now() + INIT_DEADLINE).ok_or(OFFLINE)?;
+        match exchange(&mut stream, &ClientRequest::LinkedProject(request), deadline) {
+            Some(Reply::LinkedProject(answer)) => Ok(answer),
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ if keyed => Err(
+                "Lever did not confirm the result. The owner may still be processing the message. Wait, then choose Check receipt before sending again.".into(),
+            ),
+            _ => Err("Lever did not confirm the request. Check the destination and try again.".into()),
+        }
+    }
+
     pub(super) fn work_folder(&self, folder: CheckWorkFolder) -> Result<Box<WorkFolder>, String> {
         let deadline = Instant::now() + LOOK_DEADLINE;
         let mut stream = self.connect(deadline).ok_or(OFFLINE)?;
@@ -500,6 +519,63 @@ pub(crate) mod tests {
 
     fn request(peer: &mut std::os::unix::net::UnixStream) -> ClientRequest {
         serde_json::from_value(crate::agent::wire::read_frame(peer).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_linked_message_with_no_answer_keeps_the_receipt_check_as_the_next_step() {
+        use crowbar_protocol::lever::{
+            FleetDestination, FleetMachine, FleetPair, LinkedProject, LinkedProjectRequest, MachineId, ProjectPlace,
+            ProjectVisit,
+        };
+        let machine = |name: &str| FleetMachine {
+            name: name.into(),
+            id: MachineId(name.into()),
+        };
+        let link = LinkedProject {
+            local: "here".into(),
+            name: "Book".into(),
+            destination: FleetDestination {
+                address: "127.0.0.1:1234".parse().unwrap(),
+                pair: FleetPair {
+                    local: machine("Reader"),
+                    peer: machine("Writer"),
+                    pairing: "agreed".into(),
+                },
+            },
+            place: ProjectPlace {
+                owner: machine("Writer").id,
+                project: "there".into(),
+                folder: "/work/Book".into(),
+                identity: "checked".into(),
+            },
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let projects = ProjectActions::new(&path);
+        for operation in [
+            ProjectVisit::Launch {
+                key: "first".into(),
+                text: "Read the chapter".into(),
+                require_images: false,
+                expected: Default::default(),
+            },
+            ProjectVisit::Resolve { key: "first".into() },
+        ] {
+            let action = Box::new(LinkedProjectRequest::Visit {
+                link: link.clone(),
+                operation: Box::new(operation),
+            });
+            std::thread::scope(|scope| {
+                let peer = scope.spawn(|| request(&mut connect(&listener)));
+                let reason = projects.linked(action.clone()).unwrap_err();
+                assert!(matches!(peer.join().unwrap(), ClientRequest::LinkedProject(seen) if seen == action));
+                assert!(
+                    reason.contains("may still") && reason.contains("Check receipt"),
+                    "{reason}"
+                );
+            });
+        }
     }
 
     #[test]

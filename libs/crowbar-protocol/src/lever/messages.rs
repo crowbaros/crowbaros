@@ -665,6 +665,7 @@ pub enum ClientRequest {
     },
     AgentHome(super::AgentHomeRequest),
     Fleet(Box<super::FleetRequest>),
+    LinkedProject(Box<super::LinkedProjectRequest>),
     Guidance(super::GuidanceTarget),
     CapabilityStatus,
     ThreadImageStatus {
@@ -749,7 +750,10 @@ pub enum ClientRequest {
 impl ClientRequest {
     /// Writes the request as one frame, wiping the encoded private answer after use.
     pub fn write_to(&self, stream: &mut impl std::io::Write) -> std::io::Result<()> {
-        if matches!(self, Self::AnswerSecret { .. } | Self::Fleet(_)) {
+        if matches!(
+            self,
+            Self::AnswerSecret { .. } | Self::Fleet(_) | Self::LinkedProject(_)
+        ) {
             crowbar_ipc::frames::write_private_frame(stream, self, 512 * 1024)
         } else {
             crowbar_ipc::frames::write_frame(stream, self)
@@ -1069,6 +1073,7 @@ pub enum Reply {
     },
     AgentHome(super::AgentHomeReply),
     Fleet(Box<super::FleetReply>),
+    LinkedProject(Box<super::LinkedProjectReply>),
     Guidance(super::Guidance),
     /// Lever could not say what applies to this target.
     GuidanceRefused {

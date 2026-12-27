@@ -319,6 +319,7 @@ pub(in super::super) enum ProjectCheck {
         source: Option<LaunchCallerFolder>,
         copy: Option<Box<ProjectCopy>>,
         folders: FolderRules,
+        require_images: bool,
     },
     LaunchPrompt {
         thread: String,
@@ -745,6 +746,7 @@ pub(in super::super) struct ProjectResult {
     instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
+    image_matches: Option<Vec<bool>>,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) checked_copy: Option<CheckedCopy>,
     limits: Option<FolderRules>,
@@ -1235,6 +1237,7 @@ impl Service {
     pub(in super::super) fn cancel_checks(&mut self, thread: Option<&str>, turn: Option<u64>) {
         self.cancel_preparing(thread, turn);
         if turn.is_none() {
+            self.cancel_linked_checks(thread);
             self.cancel_recoveries(thread, None);
         }
         let mut replies = Vec::new();
@@ -1520,6 +1523,14 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (mut cwd, mut folders) = check.folders();
+        let image_folders = matches!(
+            &check,
+            ProjectCheck::Launch {
+                require_images: true,
+                ..
+            }
+        )
+        .then(|| self.project_capability_paths().collect::<Vec<_>>());
         let limits = check
             .first_copy_cwd()
             .map(|folder| self.folder_rules(folder.to_owned()));
@@ -1739,6 +1750,14 @@ impl Service {
                 } else {
                     resolve(cwd, &folders, require_real, process_cwd)
                 };
+                let image_matches = image_folders.and_then(|paths| {
+                    let verified = resolved.as_ref()?.folder.as_ref()?;
+                    if paths.is_empty() {
+                        return Some(Vec::new());
+                    }
+                    let check = resolve(Some(PathBuf::from(&verified.cwd)), &paths, true, None)?;
+                    (check.folder.as_ref()? == verified).then_some(check.matches)
+                });
                 let other_working_folders = other_working_folders.filter(|paths| {
                     copy.as_ref()
                         .is_some_and(|copy| !crate::project::copies::used_through_alias(copy, paths))
@@ -1792,6 +1811,7 @@ impl Service {
                     instances,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),
+                    image_matches,
                     destination,
                     checked_copy,
                     limits,
