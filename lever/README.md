@@ -7223,6 +7223,9 @@ folder would give the file a different group, Lever leaves it alone.
 An older receipt without a group cannot restore a deleted file with
 group permissions. The combined `.gitignore` edits must leave every
 selected path visible throughout application and recovery.
+Lever also refuses additions that would put a regular `HEAD` file beside
+both `objects` and `refs` directories. Lever treats that folder as Git
+metadata and could no longer reach the files to recover them.
 Resolve conflicts in a copy and compare again.
 The copies, Git index and commits stay in place.
 
@@ -7245,13 +7248,27 @@ about to change in `recovery.db`. It stages every file, then rechecks the
 selection and authority as it writes. Stop, disconnection or a late edit
 can leave some changes in place. Open **Saved results** before retrying.
 Review the files and the recovery preview. **No files changed** means
-there is nothing to put back. A conflict blocks recovery. Stopping before
-the first file goes back keeps the earlier result and check. Resuming an
-interrupted recovery skips files it already put back.
+there is nothing to put back. A conflict in the preview blocks that
+recovery. Stopping before the first file goes back keeps the earlier
+result and check. Resuming skips files Lever already put back.
+
+If a folder moved or was replaced, **Left for review** names the affected
+paths. Lever keeps the recovery point and offers the other confirmed
+files in the preview. A file can appear under both **Written** and
+**Left for review** when the write finished but Lever can’t verify the
+file or its folder now. An unconfirmed write stays out of **Written**,
+and an unconfirmed recovery stays out of **Restored**.
+Return the original file or folder to its place and reopen
+the saved result for a fresh preview. A replacement with identical
+contents is still a different file. An older result without the identity
+of a file it added leaves that file for the person to review.
+
 If a file beside the result may contain another edit, **Left for review**
 gives its exact path, including the hidden `.crowbar-restore-` name.
-Check that file before deleting it. The receipt keeps the path after
-recovery too.
+For a moved folder, look for that name in the original folder. Lever
+can finish cleanup when the folder returns. Check any file left there
+before deleting it. The receipt keeps the names of files left beside the
+result after recovery too.
 The saved result survives a restart and removal of the source copies.
 Running a check is separate from applying. The receipt keeps the latest
 check and up to 16 `earlier_checks`, without command output. A current
@@ -7260,8 +7277,13 @@ of the destination’s files and Git state. A changed dependency, an
 unfinished check or missing coverage leaves `check_current` false.
 Skipped hard links, ignored files and excluded names such as `BUILD`,
 `node_modules` and `.env` count as missing coverage. Lever does not
-read those inputs to verify a check. After Lever has decided the outcome, Stop can no
-longer change it. Read
+read those inputs to verify a check. A scan that runs out of time or
+reaches a size or entry limit also leaves coverage incomplete. Lever
+compares what it could verify at both ends of the check, including
+contents, permissions, groups and which files and folders were present.
+An observed change invalidates a pass. A shorter scan alone leaves a
+successful command marked **check passed with incomplete file coverage**.
+After Lever has decided the outcome, Stop can no longer change it. Read
 `check.status` for success or failure. Restoring files cannot recall
 messages or undo effects of commands outside these files.
 
@@ -8333,7 +8355,7 @@ A preview changes nothing:
 | `interrupted` | Lever stopped before the turn ended, so it can't tell the turn's edits from later ones. | Yes |
 | `changed-since` | Someone changed the same or a neighboring line since, or a file without lines. | No |
 | `not-kept` | Its earlier contents were not kept. | No |
-| `unavailable` | It is ignored now, is a link, belongs to another project or can't be read. | No |
+| `unavailable` | The file is ignored now, is a link, belongs to another project, can’t be read or would get a different group in this folder. Other files can still go back. | No |
 
 `threads` names other threads that reported an edit to the file during the
 turn or since. An edit counts for the file that the reported path led to at the

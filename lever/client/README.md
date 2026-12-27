@@ -187,9 +187,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   the saved point before trying again. A check is a separate command in
   the original folder. Review its command first. Reopen the point for its
   outcome and a fresh recovery preview. Recovery keeps later independent
-  edits. **No files changed** needs no recovery. A check with incomplete
-  file coverage cannot confirm the current project, even when the command
-  passed. The [same operation](../README.md#integrate-copies) is available
+  edits. If a folder moved or was replaced, **Left for review** lists
+  the affected paths. Use the recovery preview for the other files.
+  Return the original folder and reopen the same point to review the
+  remaining paths. **No files changed** needs no recovery. A check with
+  incomplete file coverage cannot confirm the current project, even when
+  the command passed. The [same operation](../README.md#integrate-copies) is available
   in the drawer. The terminal needs no display.
 - **Removing finished copies.** `crowbar-agent copies Book` shows each
   copy’s ID, thread, group, disk use and any unique files or commits. Use
