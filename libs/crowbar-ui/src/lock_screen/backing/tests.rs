@@ -185,8 +185,8 @@ proptest! {
         let backing = Backing::behind(&geometry, &wallpaper, &palette);
         let high = palette.contrast == ContrastMode::High;
         let words = [
-            Some((geometry.time.area, if high { 7. } else { 3. })),
-            geometry.date.map(|line| (line.area, if high { 7. } else { 4.5 })),
+            Some((geometry.time.ink(), if high { 7. } else { 3. })),
+            geometry.date.map(|line| (line.ink(), if high { 7. } else { 4.5 })),
         ];
         for (area, least) in words.into_iter().flatten() {
             let lowest = lowest(&geometry, area, &wallpaper, palette.canvas, &backing);
@@ -219,7 +219,7 @@ proptest! {
             }
         }
         prop_assert!(shade.area.x < area.x && shade.area.right() > area.right());
-        prop_assert!(shade.area.width < area.width.max(geometry.date.unwrap().area.width) + 300.);
+        prop_assert!(shade.area.width < area.width.max(geometry.date.unwrap().area.width) * 1.4 + 600.);
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::*;
 use crowbar_theme::lock_screen::LockScreenLayout::{Centered, Left, Minimal, Split};
-use gpui::{Font, FontRun, FontWeight, PlatformTextSystem, font, px};
+use gpui::{Font, FontRun, FontWeight, PlatformTextSystem, RenderGlyphParams, font, px};
 use proptest::prelude::*;
 
 fn apart(one: Area, other: Area) -> bool {
@@ -61,7 +61,8 @@ fn each_layout_has_its_own_composition() {
         );
     }
     let (centered, left, split, minimal) = (of(Centered), of(Left), of(Split), of(Minimal));
-    assert_eq!(left.time.area.x, left.card.area.x);
+    assert_eq!(left.date.unwrap().area.x, left.card.area.x);
+    assert_eq!(split.date.unwrap().area.x, left.card.area.x);
     assert!(left.card.area.right() < 960.);
     assert_eq!(split.time.area.x, left.time.area.x);
     assert!(split.card.area.x > 1300. && split.card.area.y > 700. && split.time.area.bottom() < 400.);
@@ -112,13 +113,32 @@ fn the_clock_keeps_room_for_every_time_and_date_at_every_weight() {
             .iter()
             .flat_map(move |month| (1..=31).map(move |number| format!("{day}, {month} {number}")))
     });
-    for weight in [FontWeight::NORMAL, FontWeight::SEMIBOLD] {
-        let face = text
-            .font_id(&Font {
-                weight,
-                ..font(crate::FONT_UI)
+    let id = |weight| {
+        let face = Font {
+            weight,
+            ..font(crate::FONT_UI)
+        };
+        text.font_id(&face).unwrap()
+    };
+    let regular = id(FontWeight::NORMAL);
+    for letter in "0123456789:,ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".chars() {
+        let bounds = text
+            .glyph_raster_bounds(&RenderGlyphParams {
+                font_id: regular,
+                glyph_id: text.glyph_for_char(regular, letter).unwrap(),
+                font_size: px(1000.),
+                subpixel_variant: Default::default(),
+                scale_factor: 1.,
+                is_emoji: false,
+                subpixel_rendering: false,
+                dilation: 0,
             })
             .unwrap();
+        let (top, bottom) = (bounds.top().0 as f32 / 1000., bounds.bottom().0 as f32 / 1000.);
+        assert!(top >= -TALLEST && bottom <= LOWEST, "{letter}: {top} to {bottom}");
+    }
+    for weight in [FontWeight::NORMAL, FontWeight::SEMIBOLD] {
+        let face = id(weight);
         let widest = |lines: Vec<String>| {
             lines
                 .into_iter()

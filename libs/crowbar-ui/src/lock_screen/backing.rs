@@ -15,11 +15,12 @@ const LARGE_TEXT: f64 = 3.;
 const TEXT: f64 = 4.5;
 const HIGH: f64 = 7.;
 const ROUNDING: f64 = 1.04;
-const PREFER_THEME: u8 = 26;
+const PREFER_THEME: u8 = 14;
 const GROUND_STEPS: u16 = 64;
 const MOST_NODES: f32 = 160.;
 const NODE: f32 = 6.;
 const AROUND_TEXT: f32 = 2.;
+const ROUND: f32 = 2.6;
 
 /// The ink of the clock and the date over a wallpaper, and the soft shade that lets them be read.
 #[derive(Clone)]
@@ -245,8 +246,8 @@ impl Backing {
             display: geometry.display,
         };
         let words: Vec<_> = [
-            Some((geometry.time.area, time)),
-            geometry.date.map(|line| (line.area, date)),
+            Some((geometry.time.ink(), time)),
+            geometry.date.map(|line| (line.ink(), date)),
         ]
         .into_iter()
         .flatten()
@@ -321,37 +322,72 @@ fn around(area: Area, by: f32) -> Area {
     }
 }
 
+struct Glow {
+    middle: (f32, f32),
+    inner: (f32, f32),
+    outer: (f32, f32),
+    strength: f32,
+}
+
+impl Glow {
+    fn new(area: Area, soft: f32, strength: u8) -> Self {
+        let around = 2_f32.powf(ROUND.recip());
+        let inner = (area.width / 2. * around, area.height / 2. * around);
+        Self {
+            middle: (area.x + area.width / 2., area.y + area.height / 2.),
+            inner,
+            outer: (inner.0 + 1.5 * soft, inner.1 + soft),
+            strength: f32::from(strength),
+        }
+    }
+
+    fn area(&self) -> Area {
+        Area {
+            x: self.middle.0 - self.outer.0,
+            y: self.middle.1 - self.outer.1,
+            width: 2. * self.outer.0,
+            height: 2. * self.outer.1,
+        }
+    }
+
+    fn at(&self, (x, y): (f32, f32)) -> u8 {
+        let across = ((x - self.middle.0).abs(), (y - self.middle.1).abs());
+        let reach =
+            |edge: (f32, f32)| ((across.0 / edge.0).powf(ROUND) + (across.1 / edge.1).powf(ROUND)).powf(ROUND.recip());
+        let (past, left) = ((reach(self.inner) - 1.).max(0.), (1. - reach(self.outer)).max(0.));
+        let away = if past == 0. { 0. } else { past / (past + left) };
+        (self.strength * (1. - away * away * (3. - 2. * away))).round() as u8
+    }
+}
+
 impl Shade {
     fn over(parts: &[(Area, u8)], text: f32, light_ink: bool) -> Option<Self> {
-        let mut shown = parts.iter().filter(|part| part.1 > 0).map(|part| part.0);
-        let first = shown.next()?;
-        let whole = shown.fold(first, |one, other| {
+        let shaded = parts.iter().filter(|part| part.1 > 0).copied();
+        let (words, strength) = shaded.reduce(|(one, least), (other, more)| {
             let (x, y) = (one.x.min(other.x), one.y.min(other.y));
-            Area {
+            let both = Area {
                 x,
                 y,
                 width: one.right().max(other.right()) - x,
                 height: one.bottom().max(other.bottom()) - y,
-            }
-        });
-        let soft = (text * 0.9).clamp(24., 130.);
-        let node = NODE.max((whole.width.max(whole.height) + 2. * soft) / (MOST_NODES - 4.));
-        let whole = around(whole, soft + 2. * node);
+            };
+            (both, least.max(more))
+        })?;
+        let soft = (text * 1.2).clamp(36., 180.);
+        let widest = Glow::new(words, soft, strength).area().width;
+        let node = NODE.max(widest / (MOST_NODES - 8.));
+        let glow = Glow::new(around(words, 1.5 * node), soft, strength);
+        let whole = around(glow.area(), node);
         let count = |length: f32| (length / node).ceil() as u32 + 1;
         let (columns, rows) = (count(whole.width), count(whole.height));
         let place = |start: f32, length: f32, at: u32, of: u32| start + length * at as f32 / (of - 1) as f32;
-        let mut rgba = Vec::with_capacity(columns as usize * rows as usize * 4);
         let color = if light_ink { 0 } else { u8::MAX };
+        let mut rgba = Vec::with_capacity(columns as usize * rows as usize * 4);
         for row in 0..rows {
             let y = place(whole.y, whole.height, row, rows);
             for column in 0..columns {
                 let x = place(whole.x, whole.width, column, columns);
-                let strength = parts
-                    .iter()
-                    .map(|(area, strength)| fading(around(*area, 1.5 * node), (x, y), soft, *strength))
-                    .max()
-                    .unwrap_or(0);
-                rgba.extend_from_slice(&[color, color, color, strength]);
+                rgba.extend_from_slice(&[color, color, color, glow.at((x, y))]);
             }
         }
         Some(Self {
@@ -359,14 +395,6 @@ impl Shade {
             image: crate::render_image_from_rgba(columns, rows, rgba)?,
         })
     }
-}
-
-fn fading(area: Area, (x, y): (f32, f32), soft: f32, strength: u8) -> u8 {
-    let beside = (area.x - x).max(x - area.right()).max(0.);
-    let above = (area.y - y).max(y - area.bottom()).max(0.);
-    let away = (beside.hypot(above) / soft).min(1.);
-    let left = 1. - away * away * (3. - 2. * away);
-    (f32::from(strength) * left).round() as u8
 }
 
 #[cfg(test)]

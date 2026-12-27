@@ -7,6 +7,11 @@ const TIME_12_HOUR: f32 = 4.4;
 const TIME_24_HOUR: f32 = 2.92;
 const DATE: f32 = 12.95;
 const DATE_LINE: f32 = 1.35;
+const ASCENT: f32 = 1.066;
+const DESCENT: f32 = 0.3;
+const TALLEST: f32 = 0.76;
+const LOWEST: f32 = 0.27;
+const BEARING: f32 = 0.05;
 const FIELD_NARROW: f32 = 200.;
 
 /// Part of a display, in logical pixels.
@@ -50,6 +55,19 @@ pub enum Along {
 pub struct Line {
     pub area: Area,
     pub size: f32,
+}
+
+impl Line {
+    /// The part of the area that letters and digits reach, from the tallest to a descender.
+    pub fn ink(self) -> Area {
+        let baseline = (self.area.height - (ASCENT + DESCENT) * self.size) / 2. + ASCENT * self.size;
+        let top = baseline - TALLEST * self.size;
+        Area {
+            y: self.area.y + top,
+            height: (TALLEST + LOWEST) * self.size,
+            ..self.area
+        }
+    }
 }
 
 /// The measures inside the sign-in card, from its top to its foot.
@@ -112,7 +130,7 @@ fn clock_size(layout: LockScreenLayout, room: Room, (width, height): (f32, f32))
         return if small {
             (reach * 0.075).clamp(44., 88.)
         } else {
-            (reach * 0.145).clamp(64., 168.)
+            (reach * 0.13).clamp(64., 152.)
         };
     }
     if small {
@@ -127,7 +145,7 @@ fn date_size(layout: LockScreenLayout, room: Room, clock: f32, height: f32) -> O
         Room::Tight => None,
         Room::Short | Room::Compact => Some((height * 0.04).clamp(12., 16.)),
         Room::Full if layout == LockScreenLayout::Minimal => Some((clock * 0.24).clamp(15., 20.)),
-        Room::Full => Some((clock * 0.17).clamp(17., 28.)),
+        Room::Full => Some((clock * 0.19).clamp(17., 28.)),
     }
 }
 
@@ -279,6 +297,9 @@ impl Geometry {
             TimeFormat::TwentyFourHour => TIME_24_HOUR,
         };
         let mut time = line(clock, widest_time, 1.);
+        if along == Along::Start {
+            time.area.x -= clock * BEARING;
+        }
         let most = (width - 2. * edge.0) / DATE;
         let mut date = date_size(layout, room, clock, height).map(|size| line(size.min(most), DATE, DATE_LINE));
         let date_gap = if full { clock * 0.05 } else { 2. };
