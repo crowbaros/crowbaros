@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MIT
-use super::{AgentSurface, WorkspaceTarget};
 use crate::agent::{AgentRenderSnapshot, AgentState};
 use crate::agent_workspaces::{self, MenuEntry, WindowAction};
-use crate::channel::Receiver;
-use crate::compositor::{AGENT_WORKSPACE, Request, Snapshot, WorkspaceOutcome};
+use crate::compositor::{AGENT_WORKSPACE, Request, Snapshot};
 use crowbar_protocol::lever::{TaskSummary, WorkspaceAction};
-use gpui::{Context, Task};
-use std::time::Duration;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct Assignment {
@@ -112,83 +108,5 @@ impl Choice {
             Action::Bring(window) if owns(window) => Some(agent_workspaces::bring_here(window.clone(), snapshot)),
             _ => None,
         }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Feedback {
-    pub(super) notice: Option<&'static str>,
-    waiting: Option<Task<()>>,
-}
-
-impl AgentSurface {
-    pub(super) fn switch_workspace(&mut self, thread: String, target: WorkspaceTarget, cx: &mut Context<Self>) {
-        let m = self.model.read(cx);
-        let (action, request) = match target {
-            WorkspaceTarget::Agent => (WorkspaceAction::Visit, Request::Show { thread }),
-            WorkspaceTarget::Personal(_) => {
-                let Some(visited) = m.snapshot.visiting.as_deref() else {
-                    return self.workspace_result(None, cx);
-                };
-                (
-                    WorkspaceAction::Return,
-                    Request::arrange(WorkspaceAction::Return, visited, None, &m.snapshot),
-                )
-            }
-        };
-        let reply = m.compositor.agent_workspace_requests(vec![request]);
-        self.workspace_result(Some((action, reply)), cx);
-    }
-
-    pub(super) fn use_task_workspace(&mut self, choice: &Choice, cx: &mut Context<Self>) {
-        let m = self.model.read(cx);
-        if choice.requests(&m.snapshot).is_none() || !choice.assignment.matches(&m.agent.render_snapshot()) {
-            return self.workspace_result(None, cx);
-        }
-        let action = match choice.action {
-            Action::Visit(_) => WorkspaceAction::Visit,
-            Action::Return => WorkspaceAction::Return,
-            Action::Bring(_) => WorkspaceAction::BringHere,
-        };
-        let choice = choice.clone();
-        let reply = m
-            .compositor
-            .checked_workspace_requests(move |snapshot| choice.requests(snapshot));
-        self.workspace_result(Some((action, reply)), cx);
-    }
-
-    pub(super) fn workspace_result(
-        &mut self,
-        pending: Option<(WorkspaceAction, Receiver<WorkspaceOutcome>)>,
-        cx: &mut Context<Self>,
-    ) {
-        const CHANGED: &str = "The window or workspace changed. Check the task and try again.";
-        if self.workspace_feedback.notice.take().is_some() {
-            cx.notify();
-        }
-        self.workspace_feedback.waiting = Some(cx.spawn(async move |this, cx| {
-            let message = match pending {
-                None => CHANGED,
-                Some((action, reply)) => match reply.recv().await {
-                    Ok(WorkspaceOutcome::Applied) => return,
-                    Ok(WorkspaceOutcome::Changed) => CHANGED,
-                    Ok(WorkspaceOutcome::Unavailable) | Err(_) => "The desktop is unavailable. Try again.",
-                    Ok(WorkspaceOutcome::Failed) => match action {
-                        WorkspaceAction::Visit => "Couldn’t visit that workspace. Check the window and try again.",
-                        WorkspaceAction::Return => "Couldn’t return to your workspace. Try again.",
-                        WorkspaceAction::BringHere => "Couldn’t bring that window here. Check the task and try again.",
-                    },
-                },
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.workspace_feedback.notice = Some(message);
-                cx.notify();
-            });
-            cx.background_executor().timer(Duration::from_secs(5)).await;
-            let _ = this.update(cx, |this, cx| {
-                this.workspace_feedback.notice = None;
-                cx.notify();
-            });
-        }));
     }
 }

@@ -443,7 +443,6 @@ impl Render for AgentSurface {
             self.scroll.composer_tools = false;
             self.unwrapped_code.clear();
             self.copied_code = None;
-            self.workspace_feedback = Default::default();
             self.clear_live_tails();
             self.live_rows().borrow_mut().clear();
             self.reset_selection_for_thread_change(window, cx);
@@ -1433,7 +1432,7 @@ impl Render for AgentSurface {
                                 .child(self.newest_button(state.working() && !state.waiting(), composing, p, cx)),
                         )
                     })
-                    .when_some(self.workspace_feedback.notice.filter(|_| in_thread), |area, message| {
+                    .when_some(self.workspace_notice().filter(|_| in_thread), |area, message| {
                         area.child(workspace_notice(message, column, p))
                     })
             })

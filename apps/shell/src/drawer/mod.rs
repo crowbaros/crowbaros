@@ -44,7 +44,7 @@ pub(crate) use window::{
 
 use crowbar_protocol::lever::{
     GeneratedImageLaunchStatus, MAX_NOTE_SEARCH_BYTES, ViewedImageCopy, ViewedImageReply, ViewedImageRequest,
-    ViewedImageWire,
+    ViewedImageWire, WorkspaceAction,
 };
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
 use gpui::{prelude::*, *};
@@ -58,8 +58,10 @@ use crate::{
         controller::{NoteAction, QuoteAt, QuoteInput},
         quote_place::QuotePlace,
     },
+    channel::Receiver,
     composer::{Composer, PastePoint},
-    compositor, drawer_place,
+    compositor::{self, WorkspaceOutcome},
+    drawer_place,
     model::{Model, QuotePopoverState, agent_surface_moved},
     quote_card::{CardEvent, QuoteCard, Report},
 };
@@ -396,6 +398,12 @@ enum WorkspaceTarget {
 }
 
 #[derive(Default)]
+struct WorkspaceFeedback {
+    notice: Option<&'static str>,
+    waiting: Option<Task<()>>,
+}
+
+#[derive(Default)]
 struct ProjectCursor {
     index: usize,
     action: Option<Box<ThreadAction>>,
@@ -508,7 +516,7 @@ pub(crate) struct AgentSurface {
     pub(crate) rename_blur: Option<Subscription>,
     /// Timer that auto-advances after selecting a single-choice Q&A option.
     pub(crate) question_advance_task: Option<Task<()>>,
-    workspace_feedback: workspace::Feedback,
+    workspace_feedback: WorkspaceFeedback,
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
     pub(crate) quotes: selection::QuoteSelection,
     _input_sub: Subscription,
@@ -801,7 +809,7 @@ impl AgentSurface {
             _rename_sub: rename_sub,
             rename_blur: None,
             question_advance_task: None,
-            workspace_feedback: workspace::Feedback::default(),
+            workspace_feedback: WorkspaceFeedback::default(),
             frame: Rc::new(RefCell::new(ControlFrame::default())),
             quotes,
             _input_sub: input_sub,
@@ -1436,6 +1444,80 @@ impl AgentSurface {
             return (snapshot.workspace > 0).then_some(WorkspaceTarget::Personal(snapshot.workspace));
         }
         crate::agent_workspaces::thread_has_windows(snapshot, thread).then_some(WorkspaceTarget::Agent)
+    }
+
+    fn switch_workspace(&mut self, thread: String, target: WorkspaceTarget, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let (action, request) = match target {
+            WorkspaceTarget::Agent => (WorkspaceAction::Visit, compositor::Request::Show { thread }),
+            WorkspaceTarget::Personal(_) => {
+                let Some(visited) = m.snapshot.visiting.as_deref() else {
+                    return self.workspace_result(None, cx);
+                };
+                (
+                    WorkspaceAction::Return,
+                    compositor::Request::arrange(WorkspaceAction::Return, visited, None, &m.snapshot),
+                )
+            }
+        };
+        let reply = m.compositor.agent_workspace_requests(vec![request]);
+        self.workspace_result(Some((action, reply)), cx);
+    }
+
+    fn use_task_workspace(&mut self, choice: &workspace::Choice, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        if choice.requests(&m.snapshot).is_none() || !choice.assignment.matches(&m.agent.render_snapshot()) {
+            return self.workspace_result(None, cx);
+        }
+        let action = match choice.action {
+            workspace::Action::Visit(_) => WorkspaceAction::Visit,
+            workspace::Action::Return => WorkspaceAction::Return,
+            workspace::Action::Bring(_) => WorkspaceAction::BringHere,
+        };
+        let choice = choice.clone();
+        let reply = m
+            .compositor
+            .checked_workspace_requests(move |snapshot| choice.requests(snapshot));
+        self.workspace_result(Some((action, reply)), cx);
+    }
+
+    fn workspace_result(
+        &mut self,
+        pending: Option<(WorkspaceAction, Receiver<WorkspaceOutcome>)>,
+        cx: &mut Context<Self>,
+    ) {
+        const CHANGED: &str = "The window or workspace changed. Check the task and try again.";
+        if self.workspace_feedback.notice.take().is_some() {
+            cx.notify();
+        }
+        self.workspace_feedback.waiting = Some(cx.spawn(async move |this, cx| {
+            let message = match pending {
+                None => CHANGED,
+                Some((action, reply)) => match reply.recv().await {
+                    Ok(WorkspaceOutcome::Applied) => return,
+                    Ok(WorkspaceOutcome::Changed) => CHANGED,
+                    Ok(WorkspaceOutcome::Unavailable) | Err(_) => "The desktop is unavailable. Try again.",
+                    Ok(WorkspaceOutcome::Failed) => match action {
+                        WorkspaceAction::Visit => "Couldn’t visit that workspace. Check the window and try again.",
+                        WorkspaceAction::Return => "Couldn’t return to your workspace. Try again.",
+                        WorkspaceAction::BringHere => "Couldn’t bring that window here. Check the task and try again.",
+                    },
+                },
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.workspace_feedback.notice = Some(message);
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.workspace_feedback.notice = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn workspace_notice(&self) -> Option<&'static str> {
+        self.workspace_feedback.notice
     }
 
     fn desktop<'a>(&'a self, cx: &'a App) -> &'a compositor::Snapshot {
@@ -2195,6 +2277,7 @@ impl AgentSurface {
     }
 
     pub(crate) fn reset_selection_for_thread_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_feedback = WorkspaceFeedback::default();
         let held = self
             .take_lightbox(window, cx)
             .is_some_and(|lightbox| lightbox.holds_focus(window));
