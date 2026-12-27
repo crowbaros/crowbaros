@@ -274,6 +274,10 @@ fn a_finished_subagent_outside_the_latest_page_gets_its_final_update() {
             assert!(matches!(request(peer), ClientRequest::ReadTurns {thread,before:2} if thread == "a"));
             send(
                 peer,
+                json!({"event":"text","thread":"b","turn":1,"text":"Still working"}),
+            );
+            send(
+                peer,
                 json!({"reply":"turns","thread":"a","turns":[
                     {"turn":1,"message":"Check","state":"done","subagents":[{"subagent":"child","state":"done"}]}
                 ]}),
@@ -282,13 +286,57 @@ fn a_finished_subagent_outside_the_latest_page_gets_its_final_update() {
         |session| {
             session.resume("a").unwrap();
             let before = session.stream.cursor();
-            session.resume("a").unwrap();
+            let wire::Reply::Turns { cursor, .. } = session
+                .dispatch(Request::Turns {
+                    thread: "a".into(),
+                    before: None,
+                })
+                .unwrap()
+            else {
+                panic!("expected turns")
+            };
+            assert_eq!(cursor, before);
             let snapshot = session.stream.snapshot();
             assert!(snapshot.turns.iter().all(|t| t.thread != "a" || t.turn.0 == 66));
-            let (_, json) = session.stream.feed().next(Some(&before)).unwrap();
+            let feed = session.stream.feed();
+            let (delta, json) = feed.next(Some(&cursor)).unwrap();
+            let frame: Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                frame["event"],
+                json!({"type":"answer_delta","thread":"b","turn":"1","text":"Still working"})
+            );
+            let (last, json) = feed.next(Some(&delta)).unwrap();
+            assert!(feed.next(Some(&last)).is_none());
             let frame: Value = serde_json::from_str(&json).unwrap();
             assert_eq!(frame["event"]["turn"]["turn"], "1");
             assert_eq!(frame["event"]["turn"]["rows"][0]["state"], "done");
+        },
+    );
+}
+
+#[test]
+fn an_unchanged_act_outside_the_latest_page_uses_no_replay_space() {
+    scripted(
+        |peer| {
+            let older =
+                json!({"turn":1,"message":"Check","state":"interrupted","acts":[{"act":"a","state":"working"}]});
+            let latest = json!({"turn":66,"message":"End","state":"done"});
+            assert!(matches!(request(peer), ClientRequest::Resume {thread,..} if thread == "a"));
+            send(peer, json!({"reply":"resumed","thread":"a","turns":[older,latest]}));
+            assert!(matches!(request(peer), ClientRequest::Resume {thread,..} if thread == "a"));
+            send(
+                peer,
+                json!({"reply":"resumed","thread":"a","turns":[latest],"more":true}),
+            );
+            assert!(matches!(request(peer), ClientRequest::ReadTurns {thread,before:2} if thread == "a"));
+            send(peer, json!({"reply":"turns","thread":"a","turns":[older]}));
+        },
+        |session| {
+            session.resume("a").unwrap();
+            let before = session.stream.cursor();
+            session.resume("a").unwrap();
+            assert_eq!(session.stream.cursor(), before);
+            assert!(session.stream.feed().next(Some(&before)).is_none());
         },
     );
 }

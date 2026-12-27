@@ -200,9 +200,11 @@ impl Session<'_> {
             .last()
             .filter(|t| page.thread == id && t.turn == number)
             .ok_or_else(super::disconnected)?;
-        self.publish(Update::Turn {
-            turn: Box::new(project::turn(id, record)),
-        })
+        let turn = project::turn(id, record);
+        if self.stream.snapshot().turns.contains(&turn) {
+            return Ok(());
+        }
+        self.publish(Update::Turn { turn: Box::new(turn) })
     }
 
     fn event(&mut self, event: Event) -> io::Result<()> {
