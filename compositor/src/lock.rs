@@ -50,8 +50,8 @@ use std::{
 pub use crate::model::lock::LOCK_NAMESPACE;
 use crate::{State, event_loop::TimerKey, log, model::ids::SurfaceId};
 
-/// What a locked display shows where no lock screen is: Nightwatch Void ground
-/// (`#030B13`), matching the lock screen's wallpaper edge.
+/// What a locked display shows where no lock screen is: a near-black blue
+/// (`#030B13`), whatever the person's theme and wallpaper.
 pub const LOCKED_BACKGROUND: u32 = 0xff03_0b13;
 
 /// The longest a `lock` waits for its answer: for every display to show the

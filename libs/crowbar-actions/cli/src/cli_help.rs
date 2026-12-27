@@ -60,6 +60,11 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--bar-and-dock <inherit|small|medium|large>] \\\n\
              \x20                            [--expected-revision <number>] \\\n\
              \x20                            [--reduced-motion <true|false>] \\\n\
+             \x20                            [--lock-layout <centered|left|split|minimal>] \\\n\
+             \x20                            [--lock-wallpaper <background|id|@solid|@gradient|@desktop>] \\\n\
+             \x20                            [--lock-fit <fill|fit|center>] \\\n\
+             \x20                            [--lock-dim <0-80>] \\\n\
+             \x20                            [--lock-tint <on|off>] \\\n\
              \x20                            [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
@@ -134,15 +139,15 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::WallpaperSet => format!(
-            "Usage: crowbar wallpaper set <background|id|@solid|@gradient> [--json]\n       crowbar wallpaper set --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar wallpaper set <background|id|@solid|@gradient> [--lock] [--json]\n       crowbar wallpaper set --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperPin => format!(
-            "Usage: crowbar wallpaper pin <image> [--json]\n       crowbar wallpaper pin --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar wallpaper pin <image> [--lock] [--json]\n       crowbar wallpaper pin --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperFollow => format!(
-            "Usage: crowbar wallpaper follow [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar wallpaper follow [--lock] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperList => format!(
@@ -158,7 +163,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::WallpaperAdjust => format!(
-            "Usage: crowbar wallpaper adjust [--fit fill|fit|center] [--dim <0-80>] [--tint on|off] [--keep on|off] [--json]\n       crowbar wallpaper adjust --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar wallpaper adjust [--lock] [--fit fill|fit|center] [--dim <0-80>] [--tint on|off] [--keep on|off] [--json]\n       crowbar wallpaper adjust --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperNext => format!(
@@ -392,7 +397,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar idle-art disable [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
-        ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => format!(
+        ActionId::PowerLock | ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => format!(
             "Usage: crowbar power {} [--json] [--input <json|->]\n\n{}\n",
             id.act(),
             desc.description

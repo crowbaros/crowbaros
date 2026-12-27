@@ -106,6 +106,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::FontsChanged => crowbar_ui::FontBook::look_again(cx),
+            Event::AppearanceSaved => lock::prepare(model, cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);
                 if m.agent.state().yolo_mode() == on
@@ -405,11 +406,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Notification(number, message) => notification_cards::receive(model, number, message, cx),
             Event::NotificationsEnded => notification_cards::connection_ended(model, cx),
-            Event::Unlock(result) => {
-                if let Some(w) = model.read(cx).lock.and_then(|w| w.downcast::<lock::LockScreen>()) {
-                    let _ = w.update(cx, |v, _, cx| v.answered(result, cx));
-                }
-            }
+            Event::Unlock(result) => lock::answered(model, result, cx),
             Event::AgentLaunch(result) => {
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
@@ -575,16 +572,23 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     if let Some(gate) = cx.try_global::<theme_catalog::Recovery>() {
         gate.remember(&update);
     }
-    let theme_catalog::Update { saved, image } = update;
+    let theme_catalog::Update {
+        saved,
+        image,
+        lock_image,
+    } = update;
     crowbar_ui::FontBook::follow(saved.catalog.active.typography, cx);
     let current = model.read(cx);
-    let picture_changed = current.wallpaper.as_ref().map(|p| &p.info) != image.as_ref().map(|p| &p.info);
+    let info = |picture: &Option<wallpaper::RenderedWallpaper>| picture.as_ref().map(|p| p.info.clone());
+    let picture_changed = info(&current.wallpaper) != info(&image);
     let preferences_changed = current.preferences != saved.preferences;
     let catalog_changed = current.themes.as_ref() != Some(&saved.catalog);
     if !preferences_changed
         && !catalog_changed
         && !picture_changed
+        && info(&current.lock_wallpaper) == info(&lock_image)
         && current.wallpaper_info == saved.wallpaper
+        && current.lock_wallpaper_info == saved.lock_wallpaper
         && current.appearance_revision == saved.revision
         && current.trial_sequence == saved.trial_sequence
         && current.cancellable_preview == saved.requires_receipt
@@ -614,6 +618,8 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         m.trial_sequence = saved.trial_sequence;
         m.cancellable_preview = saved.requires_receipt;
         m.wallpaper_info = saved.wallpaper;
+        m.lock_wallpaper_info = saved.lock_wallpaper;
+        m.lock_wallpaper = lock_image;
         if picture_changed {
             log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
             if let Some(old) = std::mem::replace(&mut m.wallpaper, image) {
@@ -635,7 +641,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
 fn read_clock(model: &Entity<Model>, cx: &mut App) -> bool {
     let format = crowbar_ui::time_format::current(cx);
     let now = ClockDisplay::now(format);
-    model.update(cx, |m, _| {
+    let changed = model.update(cx, |m, _| {
         let changed = m.time_format != format
             || m.clock != now.bar
             || m.lock_time != now.lock_time
@@ -647,7 +653,11 @@ fn read_clock(model: &Entity<Model>, cx: &mut App) -> bool {
             m.lock_date = now.lock_date;
         }
         changed
-    })
+    });
+    if changed {
+        lock::prepare(model, cx);
+    }
+    changed
 }
 
 fn follow_time_format(model: &Entity<Model>, cx: &mut App) {
@@ -721,13 +731,14 @@ fn run() -> anyhow::Result<()> {
     let unlock_client = UnlockClient::from_env();
 
     let frames = compositor.clone();
-    let (entries, found, fonts) = (launcher_client.clone(), tx.carrying(), tx.clone());
+    let (entries, found, news_tx) = (launcher_client.clone(), tx.carrying(), tx.clone());
     let appearance = theme_catalog::watch(
         launcher_client.clone(),
         move |theme| frames.set_frames(theme),
         move |news| match news {
             theme_catalog::News::IconPacks => catalog::refresh(entries.clone(), found.clone()),
-            theme_catalog::News::Fonts => drop(fonts.send(Event::FontsChanged)),
+            theme_catalog::News::Fonts => drop(news_tx.send(Event::FontsChanged)),
+            theme_catalog::News::Saved => drop(news_tx.send(Event::AppearanceSaved)),
         },
     )
     .unwrap_or_else(|error| {
@@ -1158,11 +1169,13 @@ mod tests {
                     themes: Vec::new(),
                     shipped_backgrounds: Vec::new(),
                     original_family: None,
+                    lock_original_family: None,
                 },
                 wallpaper: None,
                 lock_wallpaper: None,
             },
             image: None,
+            lock_image: None,
         };
         assert!(cx.update(|cx| apply_appearance(&model, update.clone(), cx)));
         model.read_with(cx, |m, _| {

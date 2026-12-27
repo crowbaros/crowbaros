@@ -653,6 +653,21 @@ pub const TIME_ZONE_PICKER: SettingsPageEntry = SettingsPageEntry {
     keywords: &["timezone", "time zone", "zone", "travel", "city", "clock"],
 };
 
+/// The launcher's way to the Lock Screen tab on the Wallpapers page.
+pub const LOCK_SCREEN_TAB: SettingsPageEntry = SettingsPageEntry {
+    app: SettingsApp::StudioSettings,
+    slug: "lock-screen",
+    title: "Lock Screen Layout",
+    breadcrumb: "Studio Settings › Wallpapers",
+    uri: "crowbar-studio-settings://lock-screen",
+    icon: "image",
+    summary: "Preview, wallpaper, dim, tint",
+    keywords: &["lock", "lock screen", "layout", "sign in", "login"],
+};
+
+/// What the launcher leads to besides whole pages.
+pub const SETTINGS_PAGE_PARTS: [SettingsPageEntry; 2] = [TIME_ZONE_PICKER, LOCK_SCREEN_TAB];
+
 /// Every Settings page entry across both Studio Settings and Lever Settings.
 pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 19] = [
     STUDIO_SETTINGS_PAGES[0],
@@ -695,7 +710,7 @@ fn parse_studio_slug(raw: &str) -> Option<StudioSettingsPage> {
     }
     match raw.to_ascii_lowercase().as_str() {
         "appearance" => Some(StudioSettingsPage::Appearance),
-        "wallpapers" | "wallpaper" => Some(StudioSettingsPage::Wallpapers),
+        "wallpapers" | "wallpaper" | "lock-screen" => Some(StudioSettingsPage::Wallpapers),
         "displays" | "display" => Some(StudioSettingsPage::Displays),
         "windows" | "window" => Some(StudioSettingsPage::Windows),
         "network" => Some(StudioSettingsPage::Network),
@@ -734,12 +749,18 @@ pub fn parse_studio_settings_arg(raw: &str) -> Option<StudioSettingsPage> {
 /// Whether `raw`, a deep link or a bare slug, asks for the time zone picker
 /// and not only the Date & Time page it is on.
 pub fn asks_for_time_zone_picker(raw: &str) -> bool {
+    asks_for(raw, &TIME_ZONE_PICKER)
+}
+
+/// Whether `raw`, a deep link or a bare slug, asks for the Lock Screen tab and
+/// not only the Wallpapers page it is on.
+pub fn asks_for_lock_screen_tab(raw: &str) -> bool {
+    asks_for(raw, &LOCK_SCREEN_TAB)
+}
+
+fn asks_for(raw: &str, part: &SettingsPageEntry) -> bool {
     let slug = strip_scheme_prefix(raw, SettingsApp::StudioSettings.scheme()).unwrap_or(raw);
-    parse_studio_settings_arg(raw).is_some()
-        && slug
-            .trim()
-            .trim_matches('/')
-            .eq_ignore_ascii_case(TIME_ZONE_PICKER.slug)
+    parse_studio_settings_arg(raw).is_some() && slug.trim().trim_matches('/').eq_ignore_ascii_case(part.slug)
 }
 
 fn parse_lever_path(raw: &str) -> Option<LeverSettingsTarget> {
@@ -853,29 +874,39 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn only_the_time_zone_link_asks_for_the_picker_and_it_is_on_the_date_and_time_page() {
-        for raw in [
-            TIME_ZONE_PICKER.uri,
-            TIME_ZONE_PICKER.slug,
-            "Crowbar-Studio-Settings://Time-Zone/",
-        ] {
-            assert_eq!(
-                parse_studio_settings_arg(raw),
-                Some(StudioSettingsPage::DateTime),
-                "{raw}"
-            );
-            assert!(asks_for_time_zone_picker(raw), "{raw}");
-        }
-        for entry in ALL_SETTINGS_PAGES {
-            assert!(!asks_for_time_zone_picker(entry.uri), "{}", entry.uri);
-        }
-        for raw in [
-            "",
-            "crowbar-lever-settings://time-zone",
-            "crowbar-studio-settings://time-zone/x",
-            "time-zone\n",
-        ] {
-            assert!(!asks_for_time_zone_picker(raw), "{raw:?}");
+    fn only_its_own_link_asks_for_a_part_of_a_page_and_it_leads_to_the_page_it_is_on() {
+        type Asks = fn(&str) -> bool;
+        let parts: [(SettingsPageEntry, StudioSettingsPage, Asks); 2] = [
+            (
+                TIME_ZONE_PICKER,
+                StudioSettingsPage::DateTime,
+                asks_for_time_zone_picker,
+            ),
+            (
+                LOCK_SCREEN_TAB,
+                StudioSettingsPage::Wallpapers,
+                asks_for_lock_screen_tab,
+            ),
+        ];
+        assert_eq!(parts.map(|(part, ..)| part), SETTINGS_PAGE_PARTS);
+        for (part, page, asks) in parts {
+            let slug = part.slug;
+            let shouted = format!("{}/", part.uri.to_ascii_uppercase());
+            for raw in [part.uri, slug, &shouted] {
+                assert_eq!(parse_studio_settings_arg(raw), Some(page), "{raw}");
+                assert!(asks(raw), "{raw}");
+            }
+            for entry in ALL_SETTINGS_PAGES.iter().chain(&SETTINGS_PAGE_PARTS) {
+                assert_eq!(asks(entry.uri), *entry == part, "{}", entry.uri);
+            }
+            for raw in [
+                String::new(),
+                format!("crowbar-lever-settings://{slug}"),
+                format!("crowbar-studio-settings://{slug}/x"),
+                format!("{slug}\n"),
+            ] {
+                assert!(!asks(&raw), "{raw:?}");
+            }
         }
     }
 

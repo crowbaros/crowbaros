@@ -359,6 +359,8 @@ pub struct WallpaperEntry {
 pub struct WallpaperList {
     /// The wallpaper on the desktop, or none for a picture that is not in this list.
     pub shown: Option<String>,
+    /// The wallpaper on the lock screen, or none for a picture that is not in this list.
+    pub lock_screen: Option<String>,
     pub wallpapers: Vec<WallpaperEntry>,
 }
 
@@ -369,15 +371,20 @@ pub struct WallpaperRemoved {
 
 /// List the plain wallpapers and every picture without any filesystem paths.
 pub fn list_wallpapers(paths: &AppearancePaths) -> Result<WallpaperList, ActionError> {
-    let shown = super::get(paths)?.wallpaper_choice;
+    let saved = super::get(paths)?;
     let files = wallpapers(paths);
-    let shown = shown.and_then(|choice| {
+    let listed = |choice: Option<String>| {
+        let choice = choice?;
         let Ok(source) = choice.parse::<Source>() else {
             return Some(choice);
         };
         let same = files.iter().find(|file| file.places.contains(&source));
         same.map(|file| file.source().to_string())
-    });
+    };
+    let (shown, lock_screen) = (
+        listed(saved.wallpaper_choice),
+        listed(saved.lock_screen.wallpaper_choice),
+    );
     let plain = Plain::ALL.map(|kind| WallpaperEntry {
         wallpaper: format!("@{}", kind.label().to_lowercase()),
         themes: Vec::new(),
@@ -388,6 +395,7 @@ pub fn list_wallpapers(paths: &AppearancePaths) -> Result<WallpaperList, ActionE
     });
     Ok(WallpaperList {
         shown,
+        lock_screen,
         wallpapers: plain.into_iter().chain(pictures).collect(),
     })
 }

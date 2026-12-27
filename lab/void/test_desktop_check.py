@@ -171,7 +171,7 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
 
 
 class StudioSettingsNavigation(unittest.TestCase):
-    pages = ['displays', 'windows', 'network', 'sound', 'bluetooth', 'input', 'power', 'date-time', 'defaults', 'about', 'storage']
+    pages = ['wallpapers', 'displays', 'windows', 'network', 'sound', 'bluetooth', 'input', 'power', 'date-time', 'defaults', 'about', 'storage']
 
     def setUp(self):
         self.enterContext(patch.object(apps.time, 'sleep'))
@@ -193,7 +193,7 @@ class StudioSettingsNavigation(unittest.TestCase):
     def visits(self, theme):
         prefix = '05' if theme == 'light' else '06'
         steps = []
-        for suffix, page in zip(['', *'0abcde', 'e0', *'fgh'], self.pages, strict=True):
+        for suffix, page in zip(['', '0', '00', *'abcde', 'e0', *'fgh'], self.pages, strict=True):
             steps.extend(['ctrl+l', 'tab', 'ret', f'{prefix}{suffix}-settings-{page}-{theme}'])
             if theme == 'light' and page == 'sound':
                 steps.extend(['tab'] * 8 + ['left', 'tab', 'spc'])
@@ -209,6 +209,13 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.session.check.assert_called_once()
         self.assertTrue(self.session.check.call_args.args[1])
         run.assert_called_once_with(self.session)
+
+    def test_the_walk_visits_every_page_below_appearance_in_the_order_of_the_sidebar(self):
+        registry = (guest.ROOT / 'libs/crowbar-protocol/src/settings/mod.rs').read_text()
+        entries = registry[registry.index('pub const STUDIO_SETTINGS_PAGES'):registry.index('pub const LEVER_SETTINGS_PAGES')]
+        slugs = ['defaults' if slug == 'default-apps' else slug for slug in re.findall(r'slug: "([a-z-]+)"', entries)]
+        self.assertEqual(slugs, ['appearance', *self.pages])
+        self.assertEqual([page for _, page in apps.SETTINGS_PAGES], self.pages)
 
     def test_each_page_waits_for_its_own_new_load_before_capture(self):
         events = ['system' if page == 'about' else page for page in self.pages]
@@ -254,7 +261,7 @@ class StudioSettingsNavigation(unittest.TestCase):
 
     def test_the_light_pass_gets_back_to_the_sidebar_from_mute_before_bluetooth(self):
         events = iter([
-            'opened theme=nullkeel-light reduced_motion=true', 'displays-loaded count=1', 'windows-loaded live=true',
+            'opened theme=nullkeel-light reduced_motion=true', 'wallpapers-loaded count=20', 'displays-loaded count=1', 'windows-loaded live=true',
             'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
             'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
             'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',

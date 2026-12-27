@@ -1323,6 +1323,7 @@ pub(super) fn summary(
     subagents: u64,
 ) -> ThreadSummary {
     ThreadSummary {
+        result_on_hold: false,
         finished: false,
         copy: None,
         side: None,

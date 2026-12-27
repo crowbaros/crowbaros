@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use crate::theme::Wallpaper;
 use crowbar_theme::{
     ActiveTheme,
     wallpaper::{Fit, Ground, Veil},
@@ -28,7 +27,7 @@ pub(crate) struct Motion {
 }
 
 pub(crate) enum Picture {
-    Builtin(Wallpaper, Arc<RenderImage>),
+    Builtin(Arc<RenderImage>),
     Supplied(Arc<RenderImage>, (u32, u32)),
     Plain(Ground),
 }
@@ -42,7 +41,7 @@ pub(crate) enum Drawn {
 impl Picture {
     pub(crate) fn drawn(&self) -> Drawn {
         match self {
-            Self::Builtin(_, image) | Self::Supplied(image, _) => Drawn::Image(image.id),
+            Self::Builtin(image) | Self::Supplied(image, _) => Drawn::Image(image.id),
             Self::Plain(ground) => Drawn::Plain(*ground),
         }
     }

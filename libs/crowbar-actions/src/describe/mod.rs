@@ -67,6 +67,7 @@ pub enum ActionId {
     InputSet,
     PowerGet,
     PowerSet,
+    PowerLock,
     PowerRestart,
     PowerOff,
     PowerSleep,
@@ -213,7 +214,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 150;
+    pub const COUNT: usize = 151;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -367,6 +368,7 @@ impl ActionId {
         Self::VendorAppsNext,
         Self::ServicesEnable,
         Self::ServicesDisable,
+        Self::PowerLock,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -522,6 +524,7 @@ impl ActionId {
             Self::VendorAppsNext => 147,
             Self::ServicesEnable => 148,
             Self::ServicesDisable => 149,
+            Self::PowerLock => 150,
         }
     }
 
@@ -535,7 +538,8 @@ impl ActionId {
     pub fn is_the_persons_alone(self) -> bool {
         matches!(
             self,
-            Self::RecordStart
+            Self::PowerLock
+                | Self::RecordStart
                 | Self::RecordStop
                 | Self::RecordStatus
                 | Self::RecordPause
@@ -598,7 +602,12 @@ impl ActionId {
             Self::IconPacksList | Self::IconPacksInstall | Self::IconPacksRemove => "icon-packs",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::TimeFormatGet | Self::TimeFormatSet => "time-format",
-            Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
+            Self::PowerGet
+            | Self::PowerSet
+            | Self::PowerLock
+            | Self::PowerRestart
+            | Self::PowerOff
+            | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::SoftwareSearch
             | Self::SoftwareShow
@@ -688,6 +697,7 @@ impl ActionId {
             Self::ServicesStop | Self::RecordStop => "stop",
             Self::PowerRestart | Self::ServicesRestart => "restart",
             Self::PowerOff => "off",
+            Self::PowerLock => "lock",
             Self::PowerSleep => "sleep",
             Self::SnapshotsCreate | Self::ThemeCreate | Self::SystemCopyCreate => "create",
             Self::ThemeExport => "export",
@@ -903,6 +913,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ZoneSuggestionsSet => zone_suggestions::set(id),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
+        ActionId::PowerLock => settings::describe(id, settings::Action::PowerLock),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),
         ActionId::IdleArtSet => settings::describe(id, settings::Action::IdleArtSet),
         ActionId::IdleArtDisable => settings::describe(id, settings::Action::IdleArtDisable),

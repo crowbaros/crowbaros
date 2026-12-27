@@ -27,6 +27,7 @@ pub struct AppearanceLock {
     _lock: fs::File,
     from_agent: bool,
     current: SavedAppearance,
+    replaced: Option<SavedAppearance>,
     found: Found,
 }
 
@@ -111,6 +112,7 @@ impl AppearanceLock {
             _lock: lock,
             from_agent: false,
             current,
+            replaced: None,
             found,
         })
     }
@@ -137,6 +139,7 @@ impl AppearanceLock {
             _lock: lock,
             from_agent,
             current,
+            replaced: None,
             found,
         };
         writer.save(desktop, previous, &[], true)?;
@@ -151,6 +154,12 @@ impl AppearanceLock {
 
     pub fn current(&self) -> &SavedAppearance {
         &self.current
+    }
+
+    /// What the last save of this writer replaced. None before it saves, and after a reset that
+    /// could not read the record.
+    pub fn replaced(&self) -> Option<&SavedAppearance> {
+        self.replaced.as_ref()
     }
 
     /// Save a change, and keep the desktop it replaces for Undo. Returns false, and saves
@@ -374,7 +383,8 @@ impl AppearanceLock {
             let _ = crowbar_fs::sync_parent_dir(&dir);
         }
         let _ = backdrop::prune(&dir, &[next.pictures(), self.current.pictures()].concat());
-        self.current = next;
+        let replaced = std::mem::replace(&mut self.current, next);
+        self.replaced = (!matches!(self.found, Found::Unreadable)).then_some(replaced);
         self.found = Found::Saved(bytes);
         Ok(())
     }

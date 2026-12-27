@@ -24,6 +24,8 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
+const UNDRAWN: u32 = 0x080d12;
+
 pub(crate) fn open_backgrounds(model: &Entity<Model>, cx: &mut App) {
     sync_backgrounds(model, cx);
     cx.subscribe(model, |model, _: &InterruptFade, cx| finish_transition(&model, cx))
@@ -136,7 +138,7 @@ pub(crate) fn transition(
             let Some(image) = builtin(m.builtin_wallpaper(), cx) else {
                 return;
             };
-            Picture::Builtin(m.builtin_wallpaper(), image)
+            Picture::Builtin(image)
         }
     };
     let layers: Vec<_> = exact_layers(cx)
@@ -198,7 +200,10 @@ pub(crate) fn sync_native(model: &Entity<Model>, cx: &mut App) {
             }
         }
         let art = native::selected(m.wallpaper.as_ref(), m.themes.as_ref());
-        m.native.sync(art, layers.into_iter().map(|(_, size)| size))
+        let own = native::selected_for_lock(m.lock_wallpaper.as_ref(), art, m.themes.as_ref());
+        let sizes = || layers.iter().map(|(_, size)| *size);
+        m.lock_native.sync(own, sizes());
+        m.native.sync(art, sizes())
     });
     for image in evicted {
         let size = image.size(0);
@@ -206,6 +211,7 @@ pub(crate) fn sync_native(model: &Entity<Model>, cx: &mut App) {
         refresh_size(size, cx);
     }
     draw_next(model, cx);
+    lock::prepare(model, cx);
 }
 
 fn refresh_size(size: Size<DevicePixels>, cx: &mut App) {
@@ -222,7 +228,13 @@ fn draw_next(model: &Entity<Model>, cx: &mut App) {
     if model.read(cx).motion.fading.is_some() {
         return;
     }
-    let Some(job) = model.update(cx, |m, _| m.native.start()) else {
+    let Some((own, job)) = model.update(cx, |m, _| {
+        if m.native.busy() || m.lock_native.busy() {
+            return None;
+        }
+        let desktop = m.native.start().map(|job| (false, job));
+        desktop.or_else(|| m.lock_native.start().map(|job| (true, job)))
+    }) else {
         return;
     };
     let model = model.clone();
@@ -230,8 +242,18 @@ fn draw_next(model: &Entity<Model>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
-            if let Some(size) = model.update(cx, |m, _| m.native.finish(result)) {
-                refresh_size(size, cx);
+            let native = |m: &mut Model| {
+                if own {
+                    m.lock_native.finish(result)
+                } else {
+                    m.native.finish(result)
+                }
+            };
+            if let Some(size) = model.update(cx, |m, _| native(m)) {
+                if !own {
+                    refresh_size(size, cx);
+                }
+                lock::prepare(&model, cx);
             }
             draw_next(&model, cx);
         });
@@ -291,37 +313,11 @@ fn drawing(
     let (image, size) = match picture {
         Picture::Plain(ground) => return layer.bg(crowbar_ui::ground_fill(*ground)),
         Picture::Supplied(image, size) => (image.clone(), *size),
-        Picture::Builtin(_, image) => {
+        Picture::Builtin(image) => {
             let size = image.size(0);
             (image.clone(), (size.width.0 as u32, size.height.0 as u32))
         }
     };
-    if fit == Fit::Fill
-        && matches!(picture, Picture::Builtin(theme::Wallpaper::Nightwatch, _))
-        && let Some((width, height)) = lock::nightwatch_size(vp.width.into(), vp.height.into())
-    {
-        return layer
-            .when(vp.width > px(width), |layer| {
-                layer.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .right(px(width))
-                        .bg(rgb(lock::LOCK_GROUND)),
-                )
-            })
-            .child(
-                img(image)
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .w(px(width))
-                    .h(px(height))
-                    .object_fit(ObjectFit::Fill),
-            );
-    }
     let screen = (screen.width.0 as f32, screen.height.0 as f32);
     let area = (f32::from(vp.width), f32::from(vp.height));
     layer.child(crowbar_ui::placed_picture(image, size, fit, screen, area))
@@ -353,14 +349,15 @@ fn picture_for_layer(
     let image = window
         .use_asset::<ImgResourceLoader>(&asset(wallpaper.asset_name()).into(), cx)?
         .ok()?;
-    Some(Picture::Builtin(wallpaper, image))
+    Some(Picture::Builtin(image))
 }
 
 impl Render for Background {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        lock::follow_window(&self.model, Some(self.display_id), window, cx);
         let shown = self.shown.take();
         let m = self.model.read(cx);
-        let desktop = div().relative().size_full().overflow_hidden().bg(rgb(lock::LOCK_VOID));
+        let desktop = div().relative().size_full().overflow_hidden().bg(rgb(UNDRAWN));
         let active = m.themes.as_ref().map(|catalog| &catalog.active);
         let fallback = ActiveTheme::fallback;
         let mut look = active.map_or_else(|| Look::of(&fallback()), Look::of);
@@ -374,7 +371,7 @@ impl Render for Background {
         if retired {
             native = native.filter(|frame| shown == Some(Drawn::Image(frame.id)));
             if native.is_none() && picture.as_ref().is_none_or(|p| shown != Some(p.drawn())) {
-                let crate::theme_catalog::Update { saved, image } = m.committed_appearance(cx);
+                let crate::theme_catalog::Update { saved, image, .. } = m.committed_appearance(cx);
                 let active = &saved.catalog.active;
                 look = Look::of(active);
                 picture = picture_for_layer(active.builtin_wallpaper, active.ground(), image.as_ref(), window, cx);

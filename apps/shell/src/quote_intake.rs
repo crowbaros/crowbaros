@@ -20,6 +20,7 @@ use gpui::RenderImage;
 use image::ImageDecoder as _;
 use std::fmt;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -492,9 +493,9 @@ fn hand_over<T>(
     answer.map_err(|_| NoAnswer::TimedOut)?.map_err(NoAnswer::Refused)
 }
 
-fn is_the_persons(framed: &FramedStream) -> bool {
-    let caller = crowbar_ipc::peer_cred(framed)
-        .and_then(|peer| caller_for_peer_under(framed, peer.pid, DEFAULT_LEVER_CGROUP_PATH));
+pub(crate) fn is_the_persons(peer: &impl AsRawFd) -> bool {
+    let caller =
+        crowbar_ipc::peer_cred(peer).and_then(|cred| caller_for_peer_under(peer, cred.pid, DEFAULT_LEVER_CGROUP_PATH));
     speaks_for_the_person(&caller)
 }
 

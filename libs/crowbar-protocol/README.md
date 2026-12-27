@@ -101,7 +101,8 @@ links none of what is here (`xtask` checks it,
   record that follows. A refusal has no payload. An optional `OriginalArtwork`
   in the reply names the theme ID, family and file of a verified system
   picture. The optional `Themes.original_family` identifies its current
-  catalog source. Readers can ignore both and use the same bounded pixels.
+  catalog source, and `lock_original_family` that of the lock screen's own
+  picture. Readers can ignore them and use the same bounded pixels.
   A `Reply<FontFiles>` line to `desktop_font` gives the size of each file of a
   font, and the files follow.
   A [desktop trial](../../base/launcher/README.md#desktop-previews)
@@ -202,14 +203,14 @@ links none of what is here (`xtask` checks it,
 - **`settings_bridge`**: The shell accepts display, input and power requests
   (`outputs`, `configure_output`, `trial_output`, `confirm_output`,
   `revert_output`, `input_config`, `configure_input`, `power_config`,
-  `configure_power`) and the read-only `frame_capabilities`
-  query. The contract defines each op's name and fields
+  `configure_power`), `lock`, and the read-only `frame_capabilities`
+  query. It carries no `unlock`. The contract defines each op's name and fields
   (`Op`, `Field`), the typed `Request` and `Reply`, and the display types
   the `outputs` reply carries. The actions library builds its requests from
   it and the shell takes from it which fields each op may carry. Its tests
   hold it to Fulcrum's contract files in
-  `compositor/tests/fixtures/settings-bridge/` and the capabilities exchange
-  in `compositor/tests/fixtures/shell-control/`.
+  `compositor/tests/fixtures/settings-bridge/` and the lock and capabilities
+  exchanges in `compositor/tests/fixtures/shell-control/`.
 
 - **`recorder`** carries what the shell and `crowbar record` ask of the
   [recorder](../../base/recorder/README.md): `start` with a display, a region or

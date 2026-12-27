@@ -138,6 +138,8 @@ impl Compositor {
     /// that far behind is stuck.
     const MAX_OWED: usize = 8;
 
+    const LOCK_REPLY_WITHIN: Duration = Duration::from_secs(3);
+
     fn lock_channel(&self) -> Result<MutexGuard<'_, Option<Channel>>> {
         self.channel
             .lock()
@@ -170,6 +172,20 @@ impl Compositor {
                 *guard = None;
                 Err(error)
             }
+        }
+    }
+
+    fn lock_and_wait(&self) -> Result<()> {
+        let mut guard = self.lock_channel()?;
+        let channel = guard.as_ref().context("The compositor channel is closed")?;
+        let socket = channel.writer.try_clone()?;
+        let usual = socket.read_timeout()?;
+        socket.set_read_timeout(usual.map(|usual| usual.max(Self::LOCK_REPLY_WITHIN)))?;
+        let reply = self.exchange(&mut guard, &ControlRequest::Lock);
+        socket.set_read_timeout(usual)?;
+        match reply? {
+            IncomingReply::Error { message: why } => bail!("The compositor refused: {why}"),
+            IncomingReply::Taken(_) => Ok(()),
         }
     }
 }
@@ -338,12 +354,11 @@ impl Adapter for Compositor {
     }
 
     fn lock(&self, locked: bool) -> Result<()> {
-        let request = if locked {
-            ControlRequest::Lock
+        if locked {
+            self.lock_and_wait()
         } else {
-            ControlRequest::Unlock
-        };
-        self.request(&request).map(drop)
+            self.request(&ControlRequest::Unlock).map(drop)
+        }
     }
 
     fn agent_keyboard(&self, to_surface: bool) -> Result<()> {

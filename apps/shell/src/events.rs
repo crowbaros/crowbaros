@@ -62,6 +62,7 @@ pub(crate) enum Event {
     ProjectActionStopFailed(u64, String),
     CheckProjectActions,
     FontsChanged,
+    AppearanceSaved,
     UpdatesReady(u32),
     /// The launcher's entries and icons, read again.
     Apps(crate::catalog::Catalog),
