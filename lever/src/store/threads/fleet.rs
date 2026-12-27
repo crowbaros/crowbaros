@@ -113,6 +113,8 @@ impl Store {
                 "WITH RECURSIVE above(id) AS (
                     SELECT within_task FROM task_groups WHERE id=?1
                     UNION
+                    SELECT p.assignment FROM tasks m JOIN fleet_stop_branches p ON p.member=m.id WHERE m.group_id=?1
+                    UNION
                     SELECT g.within_task FROM above a CROSS JOIN tasks t ON t.id=a.id
                       CROSS JOIN task_groups g ON g.id=t.group_id
                      WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)

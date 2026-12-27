@@ -2304,7 +2304,7 @@ impl<'a> Recorder<'a> {
                 && let WireEvent::Task { thread, task } = event.as_ref()
             {
                 self.turns.row_told(thread, task);
-                if task.ended.is_some()
+                if (task.ended.is_some() || task.independent)
                     && matches!(
                         task.fleet.as_deref(),
                         Some(crowbar_protocol::lever::FleetTaskView::Outgoing { .. })

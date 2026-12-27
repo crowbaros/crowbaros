@@ -268,18 +268,25 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         FROM task_discussions d WHERE d.group_id=g.id
                     ) END AS discussion,
                     EXISTS (SELECT 1 FROM tasks_asking a WHERE a.task=t.id) AS waiting_for_person,
-                    CASE WHEN EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id) THEN (
+                    CASE WHEN EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id)
+                           OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id) THEN (
                         WITH RECURSIVE below(id) AS (
                             SELECT t.id
                             UNION
                             SELECT b.id FROM below w CROSS JOIN task_groups o ON o.within_task=w.id CROSS JOIN tasks b ON b.group_id=o.id
                             WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
                               AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=b.id AND f.summary->>'$.independent')
+                        ), members(id) AS (
+                            SELECT id FROM below WHERE id<>t.id
+                            UNION
+                            SELECT p.member FROM below w CROSS JOIN fleet_stop_branches p ON p.assignment=w.id
                         ), paired_stops AS (
                             SELECT o.parent_thread,b.ended_at,f.summary->>'$.state' AS state
-                              FROM below w CROSS JOIN fleet_outbox f ON f.task=w.id
+                              FROM members w CROSS JOIN fleet_outbox f ON f.task=w.id
                               CROSS JOIN tasks b ON b.id=w.id CROSS JOIN task_groups o ON o.id=b.group_id
-                             WHERE w.id<>t.id AND (b.stop_scope IS NOT NULL OR f.summary->>'$.state'='stopping')
+                             WHERE NOT (f.summary->>'$.independent')
+                               AND (b.stop_scope IS NOT NULL OR f.summary->>'$.state'='stopping'
+                                 OR (g.stopped OR t.stop_scope IS NOT NULL) AND f.summary->>'$.state'='outcome-unknown')
                         )
                         SELECT json_object(
                             'pending_stops',(SELECT json_group_array(DISTINCT parent_thread ORDER BY parent_thread)
@@ -463,7 +470,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         Some(made) => made.copy_path.clone(),
         None => r.get("work_folder")?,
     };
-    let waiting = r.get::<_, bool>("waiting_for_person")? || ended.is_none() && !independent && below.waiting();
+    let waiting = r.get::<_, bool>("waiting_for_person")? || ended.is_none() && below.waiting();
     let mut group_stopped = r.get::<_, bool>("stopped")?;
     if let Some(crowbar_protocol::lever::FleetTaskView::Outgoing { state, independent, .. }) = fleet.as_deref_mut() {
         use crowbar_protocol::lever::FleetTaskState;

@@ -3523,6 +3523,14 @@ waits to start** or **Waiting for 1 task to start**. When results are ready
 and the child needs a project place to answer, `delegates.project_limit`
 gives the limit. The child has already started and keeps its link.
 
+A local task can end while Stop still needs confirmation on another
+machine. Its `delegates.pending_stops` lists the local threads with
+paired assignments to sync. Use `crowbar-agent tasks THREAD` on each
+one to find the assignment and its `fleet sync` command. A confirmed
+Stop or an independent child drops out of that list. If the local wait
+ends without an answer, `delegates.stop_unconfirmed` is true on the
+stopped branch. Work may still be running on the other machine.
+
 Each result that comes back starts a turn in the child, and `child.turn` moves on
 to it. It never moves back. The answer of the last such turn is the one that goes
 to the parent. `waiting` is also true while a thread under the child waits for
