@@ -118,7 +118,8 @@ def open_folder(stub, project, index, app, path, *, keyboard=False):
     if keyboard:
         controls = sorted(session.agent_view()['controls'], key=lambda c: c['y'])
         rows = [c['id'] for c in controls if c['id'].startswith(
-            ('project-source:', 'project-new-thread:', 'project-files:', 'project-terminal:', 'recover-folder:'))]
+            ('project-source:', 'project-new-thread:', 'open-lever-settings', 'project-files:',
+             'project-terminal:', 'recover-folder:'))]
         for _ in range(rows.index(target)):
             session.key('down')
         session.key('ret')

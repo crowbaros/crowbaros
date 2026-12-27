@@ -72,7 +72,7 @@ class ProjectDesktop(unittest.TestCase):
         self.assertEqual(self.session.key.call_args_list, [call('meta_l'), call('tab'), call('ret')])
 
     def folder_menu(self, recover=True):
-        rows = ['project-source:add-folder', 'project-new-thread:p-a', 'project-files:p-a:0',
+        rows = ['project-source:add-folder', 'project-new-thread:p-a', 'open-lever-settings', 'project-files:p-a:0',
                 'project-terminal:p-a:0']
         if recover:
             rows.append('recover-folder:' + projects.ATLAS)
@@ -83,7 +83,7 @@ class ProjectDesktop(unittest.TestCase):
         self.session.agent_view.side_effect = [menu, {'drawer_up': False}, {'drawer_up': False}]
 
     def test_each_terminal_must_report_its_own_folder_and_take_the_keyboard(self):
-        for index, folder, steps in [(0, projects.ATLAS, 3), (1, projects.MAPS, 6)]:
+        for index, folder, steps in [(0, projects.ATLAS, 4), (1, projects.MAPS, 7)]:
             with self.subTest(folder=folder):
                 self.session.key.reset_mock()
                 self.folder_menu()
@@ -110,7 +110,7 @@ class ProjectDesktop(unittest.TestCase):
                 focused = {'active': files}
                 self.session.snapshot.side_effect = [{'clients': []}, {'clients': [files]}, focused, focused]
                 projects.open_folder(self.stub, 'p-a', 1, 'files', projects.MAPS, keyboard=True)
-                self.assertEqual(self.session.key.call_args_list, [call('down')] * (4 + recover) + [call('ret')])
+                self.assertEqual(self.session.key.call_args_list, [call('down')] * (5 + recover) + [call('ret')])
 
     def test_a_matching_title_on_an_old_or_agent_window_cannot_prove_a_personal_launch(self):
         for address, owner, title in [('old', None, projects.MAPS), ('new', 'agent', projects.MAPS),
