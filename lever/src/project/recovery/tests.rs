@@ -14,6 +14,26 @@ use std::sync::Arc;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 const UNHURRIED: TimeLimits = TimeLimits::new(Duration::from_secs(600), Duration::from_secs(600));
 
+#[test]
+fn concurrent_copies_can_all_open_the_first_recovery_database() {
+    let kit = Kit::new();
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                start.wait();
+                let book = kit.keeper.open().unwrap();
+                assert!(book.point("missing").unwrap().is_none());
+                let mode: String = book
+                    .conn
+                    .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(mode, "wal");
+            });
+        }
+    });
+}
+
 struct Kit {
     outer: PathBuf,
     root: PathBuf,
