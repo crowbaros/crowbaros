@@ -54,6 +54,9 @@ fn confirmed_report(pair: &FleetPair, call: &FleetCall, received: Result<FleetRe
     match received {
         Ok(report) if call.accepts(pair, &report) => Ok(report),
         _ if call.is_answer() => Err(Failure::UnknownAnswer),
+        Ok(FleetReport::Invalid {} | FleetReport::Stale {}) if matches!(call, FleetCall::Task(_)) => {
+            Err(Failure::AssignmentRoute)
+        }
         Err(error) => Err(error),
         Ok(_) => Err(Failure::Verification),
     }

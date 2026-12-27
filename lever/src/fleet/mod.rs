@@ -22,6 +22,7 @@ pub(crate) enum Failure {
     Address,
     Unavailable,
     ProjectFolder,
+    AssignmentRoute,
     UnknownAnswer,
     Verification,
     Expired,
@@ -74,6 +75,10 @@ impl Failure {
             Self::ProjectFolder => (
                 Refused,
                 "The project folder is missing or changed. Check it on this machine.",
+            ),
+            Self::AssignmentRoute => (
+                Refused,
+                "This assignment route is unavailable. Check the receiving thread and the address from fleet accept.",
             ),
             Self::UnknownAnswer => (
                 Refused,

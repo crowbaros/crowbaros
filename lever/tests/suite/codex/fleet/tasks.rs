@@ -558,6 +558,10 @@ fn assignment_and_project_routes_on_one_pairing_refuse_each_others_calls() {
         address,
     };
     let project = projects::project(&owner.lever, &owner.directory.0.join("Manuscript"), None);
+    call(
+        &mut owner.person,
+        json!({"op":"models","instance":"fixture","cwd":"/tmp"}),
+    );
     let (_share, shared) = projects::share(&owner.lever, &pair.reversed(), &project);
     let wrong = projects::ask(
         &origin.lever,
@@ -595,7 +599,13 @@ fn assignment_and_project_routes_on_one_pairing_refuse_each_others_calls() {
         1
     );
     assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
-    request(&mut origin.person, FleetRequest::TaskTargets { destination });
+    let offered = request(&mut origin.person, FleetRequest::TaskTargets { destination });
+    assert!(
+        matches!(&offered, FleetReply::Received { response: FleetReport::Task(report), .. }
+        if matches!(report.as_ref(), FleetTaskReport::Targets { targets, .. }
+        if targets.iter().any(|target| target.offers(&member(&pair, &owner, "wait").work)))),
+        "{offered:?}"
+    );
     assert_eq!(origin.status(task, address, false).state, State::Working);
     assert_eq!(owner.tasks().len(), 1);
     for error in [targets, send] {

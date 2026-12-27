@@ -6,8 +6,10 @@ thread on a machine without a display. Work continues on the owner if the
 other terminal leaves. There is no relay or automatic destination.
 
 To [link an existing project](linked-projects.md) and work on its
-machine, open a separate project route for the paired machine. An
-ordinary question route carries no permission to start work.
+machine, open a separate project route for the paired machine. To
+[give read-only assignments](fleet-tasks.md), use the address from
+`fleet accept` for the chosen thread. An ordinary question route carries
+no permission to start work.
 
 ## Pair once
 
@@ -97,6 +99,8 @@ thread and unattributed callers cannot manage fleet connections.
 | `Cancel` | `Cancelled` while the worker is waiting for a local choice. Close the socket to interrupt an outstanding `Wait`. |
 | `Listen { pair, listen }` | `Listening { pair, address }` then `Wait` to serve identity checks. |
 | `ShareProject { pair, project, listen }` | `SharingProject { pair, project, address }` then `Wait` for [project visits](linked-projects.md#client-contract). |
+| `AcceptTasks { pair, thread, listen }` | `AcceptingTasks { pair, thread, address }` then `Wait` for [assignments](fleet-tasks.md#person-socket). |
+| `TaskTargets`, `Assign`, `SyncTask`, `TaskQuestion`, `AnswerTask`, `CloseTask` | [Choose, save and follow assignments](fleet-tasks.md#person-socket) from their parent thread. |
 | `Route { pair, thread, listen }` | `Routing { pair, thread, address }` then `Wait` to serve the chosen peer for that thread. |
 | `Contact { destination, operation }` | `Received { destination, response }` after a fresh authenticated exchange with the selected peer. |
 | `Revoke { pair }` | `Revoked { pair }` after removal from the local record. |
@@ -127,6 +131,7 @@ to its call. This comparison relies on the authenticated transport.
 | `Verify` | `Verified` after checking both pinned keys and the pairing. |
 | `Pending` | `Question` with a ticket and public prompts, `Idle` for no pending request, `LocalOnly` for a protected decision, or `VerificationOnly` when no thread was offered. |
 | `Project` | Only a project route can serve a project offer or visit. Clients use [linked project requests](linked-projects.md#client-contract). |
+| `Task` | An assignment route returns `Task` with targets or a receipt for the selected work. Use the [assignment requests](fleet-tasks.md#person-socket) on the origin. |
 | `Answer { ticket, answer }` | `Answered { ticket }` echoes the accepted ticket, `Invalid` rejects unsuitable answers and `Stale` refuses a request that no longer matches. |
 
 A `FleetTicket` names the origin, destination, pairing, route, thread,
