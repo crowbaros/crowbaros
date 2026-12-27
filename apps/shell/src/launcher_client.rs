@@ -2067,6 +2067,7 @@ mod tests {
                 original_family: None,
             },
             wallpaper: None,
+            lock_wallpaper: None,
         })
         .to_value();
         let (client, asked) = answering(vec![

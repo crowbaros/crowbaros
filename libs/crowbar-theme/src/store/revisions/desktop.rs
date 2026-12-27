@@ -2,7 +2,7 @@
 
 use super::{backdrop::SavedWallpaper, invalid};
 use crate::{
-    ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors, accessibility, builtin,
+    ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors, accessibility, builtin, lock_screen::LockScreen,
     preferences::AppearancePreferences, validate_slug,
 };
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,10 @@ impl Desktop {
             icons: preferences.icons,
             cursor: preferences.cursor,
             wallpaper: wallpaper.setup.clone(),
+            lock_screen: LockScreen {
+                layout: preferences.lock_layout,
+                wallpaper: None,
+            },
             generation: revision,
         }
     }

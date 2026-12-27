@@ -940,6 +940,10 @@ pub struct AppearanceSnapshot<Preferences, Catalog, Info> {
     /// A picture header or an explicit null for built-in artwork.
     #[serde(deserialize_with = "Option::deserialize")]
     pub wallpaper: Option<Info>,
+    /// The header of the lock screen's own picture. None while it follows the desktop, or shows
+    /// built-in artwork or a plain color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_wallpaper: Option<Info>,
 }
 
 /// A system collection picture verified against the transferred pixels.
@@ -2685,6 +2689,7 @@ mod tests {
                         original_family: None,
                     },
                     wallpaper: Some(header()),
+                    lock_wallpaper: None,
                 }),
                 json!({
                     "ok": true,
@@ -2916,6 +2921,7 @@ mod tests {
                     original_family: Some("ember".into()),
                 },
                 wallpaper,
+                lock_wallpaper: Some(header()),
             });
         }
         back(ThemeApplied {

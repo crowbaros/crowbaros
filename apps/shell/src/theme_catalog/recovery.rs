@@ -277,6 +277,7 @@ pub(crate) fn reset(current: &Preferences, catalog: Option<&ThemeCatalog>) -> Up
                 reduced_motion: current.reduced_motion,
                 ..Preferences::default()
             },
+            lock_wallpaper: None,
         },
         image: None,
     }

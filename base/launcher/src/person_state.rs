@@ -326,6 +326,7 @@ fn snapshot_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<S
             original_family,
         },
         wallpaper,
+        lock_wallpaper: None,
     };
     let mut bytes = Reply::Accepted(&snapshot).to_value().to_string().len() + 1;
     if bytes > MAX_APPEARANCE_REPLY_BYTES {

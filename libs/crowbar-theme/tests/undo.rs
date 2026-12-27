@@ -5,6 +5,7 @@ use crowbar_theme::{
     ThemeStore, builtin,
     cursor::CursorEdits,
     icons::{FolderColor, IconEdits, Treatment},
+    lock_screen::LockScreenLayout,
     preferences::{AppearancePreferences, PreferenceEdits},
     store::{AppearanceLock, DesktopChange, SavedAppearance, WallpaperEdit},
     style::{Density, Style, StyleEdits},
@@ -54,9 +55,10 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
         proptest::option::of(prop::sample::select(FolderColor::ALL.to_vec())),
         proptest::option::of(prop::sample::select(TextSize::STOPS.to_vec())),
         proptest::option::of(any::<bool>()),
+        proptest::option::of(prop::sample::select(LockScreenLayout::ALL.to_vec())),
     )
         .prop_map(
-            |((style, density), font, treatment, folder, text_size, reduced_motion)| PreferenceEdits {
+            |((style, density), font, treatment, folder, text_size, reduced_motion, lock_layout)| PreferenceEdits {
                 visuals: StyleEdits {
                     style,
                     density,
@@ -77,6 +79,7 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
                 },
                 text_size,
                 reduced_motion,
+                lock_layout,
             },
         )
 }

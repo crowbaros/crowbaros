@@ -6,6 +6,7 @@ use crate::{
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, IconStyle},
     json::present,
+    lock_screen::LockScreenLayout,
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, TextSize, Typography},
     wallpaper,
@@ -17,6 +18,12 @@ use std::str::FromStr;
 /// A name given for a wallpaper that is none of the built-in ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidName(String);
+
+impl InvalidName {
+    pub(crate) fn new(message: String) -> Self {
+        Self(message)
+    }
+}
 
 impl fmt::Display for InvalidName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -115,6 +122,7 @@ pub struct AppearancePreferences {
     pub icons: IconStyle,
     pub cursor: Cursor,
     pub reduced_motion: bool,
+    pub lock_layout: LockScreenLayout,
 }
 
 impl Default for AppearancePreferences {
@@ -126,6 +134,7 @@ impl Default for AppearancePreferences {
             icons: IconStyle::default(),
             cursor: Cursor::default(),
             reduced_motion: true,
+            lock_layout: LockScreenLayout::default(),
         }
     }
 }
@@ -146,6 +155,8 @@ pub struct PreferenceEdits {
     pub text_size: Option<TextSize>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub reduced_motion: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub lock_layout: Option<LockScreenLayout>,
 }
 
 impl PreferenceEdits {
@@ -182,6 +193,7 @@ impl PreferenceEdits {
             },
             text_size: change(saved.text_size, wanted.text_size),
             reduced_motion: change(saved.reduced_motion, wanted.reduced_motion),
+            lock_layout: change(saved.lock_layout, wanted.lock_layout),
         }
     }
 
@@ -195,6 +207,9 @@ impl PreferenceEdits {
         }
         if let Some(reduced) = self.reduced_motion {
             to.reduced_motion = reduced;
+        }
+        if let Some(layout) = self.lock_layout {
+            to.lock_layout = layout;
         }
     }
 }

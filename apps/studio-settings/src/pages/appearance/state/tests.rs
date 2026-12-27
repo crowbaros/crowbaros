@@ -157,6 +157,7 @@ fn an_edit_names_exactly_the_settings_that_differ() {
             size: cursor::Size::ALL[4],
         },
         reduced_motion: false,
+        lock_layout: crowbar_theme::lock_screen::LockScreenLayout::Split,
     };
     let all = serde_json::to_value(PreferenceEdits::between(&saved, &wanted)).unwrap();
     let mut single = Vec::new();
