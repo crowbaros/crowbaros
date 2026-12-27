@@ -464,7 +464,7 @@ and `desktop.log` for the checks on saved selection and each destination.
 
 Run `lab/void/project_gallery.py --delegates` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
-Inspect the 144 numbered captures in order. Each set of eighteen uses fixed
+Inspect the 152 numbered captures in order. Each set of nineteen uses fixed
 records. In Dark and then Light, check the 360 px drawer at default and
 large text, then the 760 px split view and 1024 px window at large text.
 
@@ -497,8 +497,12 @@ large text, then the 760 px split view and 1024 px window at large text.
    should say **Trying again, attempt 2 of 3**.
 8. In the next frame, one task waits for two delegates, one works beside a
    delegate and one waits for you. The strip above names the asking thread and
-   the task it belongs to. In the last frame a delegate of a delegate is in
-   front. Beside it in the split view is the thread that gave it the work.
+   the task it belongs to. In the eighteenth frame a delegate of a delegate
+   is in front. Beside it in the split view is the thread that gave it the work.
+9. In the last frame, **Tide** has two delegates working. **Write the
+   summary** waits for a project place. Check that the limit of two and
+   the task’s **Stop** control fit, that **Stop group** remains separate
+   and that the waiting task has no child link.
 
 The gallery uses no provider and does not switch between real threads.
 

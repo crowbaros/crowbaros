@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 177] = [
+pub(crate) const SCENES: &[&str] = &[
     "thread",
     "thread-more",
     "generated-image",
@@ -185,6 +185,7 @@ pub(crate) const SCENES: [&str; 177] = [
     "delegates-waiting",
     "delegates-waiting-held",
     "delegates-waiting-message",
+    "delegates-project-queue",
     "delegate-child",
     "delegate-brief",
     "delegate-brief-whole",
@@ -779,7 +780,7 @@ mod tests {
 
     #[test]
     fn every_scene_reaches_a_state_from_its_records() {
-        for name in SCENES {
+        for &name in SCENES {
             let scene = scene(name);
             let mut controller = AgentController::restore(
                 crate::gallery::DraftArchive::default(),
@@ -1042,13 +1043,32 @@ mod tests {
                     assert!(changes.clone().any(|changes| !changes.reported.is_empty()));
                     assert!(changes.clone().any(|changes| !changes.unattributed.is_empty()));
                 }
-                "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" => {
+                "delegates-waiting"
+                | "delegates-waiting-held"
+                | "delegates-waiting-message"
+                | "delegates-project-queue" => {
                     use crowbar_protocol::lever::RecoveryAction;
                     let [first, second] = state.turns() else {
                         panic!("{name}")
                     };
                     assert!(first.tasks[1].never_started() && first.tasks[1].child.is_none());
                     assert!(second.tasks[2].waits_to_start() && second.tasks[2].child.is_none());
+                    if name == "delegates-project-queue" {
+                        let project = controller.project().get("tide").unwrap();
+                        assert_eq!(state.open_thread_project(), Some(project.id.as_str()));
+                        assert_eq!(state.open_thread_summary().unwrap().cwd, project.primary);
+                        assert_eq!(project.name, "Tide");
+                        assert!(second.tasks[2].after.is_empty());
+                        assert_eq!(second.tasks[2].project_limit, Some(2));
+                        assert_eq!(
+                            second
+                                .tasks
+                                .iter()
+                                .filter(|task| task.child.is_some() && task.state.is_active())
+                                .count(),
+                            2
+                        );
+                    }
                     let held = name == "delegates-waiting-held";
                     let close = RecoveryAction::ReturnResults {}.request("parent", &second.tasks);
                     assert_eq!(close.is_some(), held, "{name}");

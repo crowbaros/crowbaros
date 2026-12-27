@@ -78,6 +78,8 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     copy: task.copy.clone(),
                 },
                 None if task.waits_to_start() => DelegateOutcome::Waits {
+                    project_limit: task.project_limit,
+                    needs: task.needs.clone(),
                     after: task.after.iter().map(|before| before.task.clone()).collect(),
                     access: task.access,
                     mode: task.mode.clone(),
@@ -86,7 +88,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                 },
                 None => DelegateOutcome::Refused {
                     refusal: task.error.clone().unwrap_or_else(|| {
-                        if task.after.is_empty() {
+                        if !task.unstarted() {
                             "The child that took this work was deleted.".into()
                         } else {
                             "This task was stopped before it started.".into()
@@ -531,6 +533,13 @@ impl Store {
     }
 
     pub(crate) fn record_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
+        self.all_or_none("record what the task started from", || {
+            self.check_assignment_project(thread, turn)?;
+            self.save_delegate_source(thread, turn, source)
+        })
+    }
+
+    fn save_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
         let saved = self
             .conn
             .execute(
@@ -770,7 +779,12 @@ impl Store {
         request: &DelegateGroup,
         folder: &CheckedFolder,
         plans: &[DelegatePlan],
-        Admission { by_person, limits, now }: Admission,
+        Admission {
+            by_person,
+            limits,
+            project_limit,
+            now,
+        }: Admission,
     ) -> Result<(DelegateReceipt, Vec<TaskSummary>), String> {
         let cwd = folder.cwd.as_str();
         let group = format!("g-{}", sys::random_hex(12));
@@ -826,6 +840,7 @@ impl Store {
                     .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])
                     .map_err(|e| format!("could not start the task discussion: {e}"))?;
             }
+            let mut places = self.reserve_project_places(&request.thread, &group, project_limit)?;
             let mut given = Vec::new();
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));
@@ -833,6 +848,18 @@ impl Store {
                     && !matches!(plan, DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. })
                 {
                     return Err("A task with an order starts after the tasks it names.".into());
+                }
+                if choice.after.is_empty() && !matches!(plan, DelegatePlan::Refused { .. }) {
+                    let queued = matches!(plan, DelegatePlan::Waits { .. });
+                    if queued != (places == Some(0)) {
+                        return Err("The project’s available places changed. Check the task again.".into());
+                    }
+                    if queued && (request.messages || choice.continue_child.is_some()) {
+                        return Err("This assignment needs a project place before it can be given.".into());
+                    }
+                    if let Some(free) = &mut places {
+                        *free = free.saturating_sub(1);
+                    }
                 }
                 self.check_continued(request, folder, choice, plan, now)?;
                 let (child, turn) = self
@@ -880,6 +907,9 @@ impl Store {
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
                     self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
+                    if choice.after.is_empty() {
+                        self.note_project_wait(&id, project_limit)?;
+                    }
                 }
                 given.push((state != "refused").then_some(id));
             }

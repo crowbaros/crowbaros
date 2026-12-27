@@ -30,7 +30,7 @@ impl Service {
         parent: &ThreadMeta,
         choice: &Assignment,
     ) -> Result<Option<Copied>, RequestOutcome> {
-        match self.copy_ready(thread, parent, (choice, &LaunchCopy::default())) {
+        match self.copy_ready(thread, parent, (choice, &LaunchCopy::default()), None) {
             Ok(ready) => Ok(Some(ready.copied)),
             Err(ProjectError::Storage(error)) => Err(storage(error)),
             Err(_) => Ok(None),
@@ -118,7 +118,7 @@ impl Service {
             .filter_map(|(at, member)| Some((at, member.writes_in()?.clone())))
             .unzip();
         let mode = self.access_now(&request.thread, &parent.mode);
-        let copied = self.copied_folder(&request.thread, parent, &mode).ok()?;
+        let copied = self.copied_folder(&request.thread, parent, &mode, None).ok()?;
         let after: Vec<_> = request.assignments.iter().map(|choice| &*choice.after).collect();
         let places = elsewhere(&places, |index| {
             let at = movable[index];
@@ -152,7 +152,7 @@ impl Service {
         if !targets.iter().any(could_change_files) {
             return Ok(None);
         }
-        match self.copied_folder(thread, parent, &giving.mode) {
+        match self.copied_folder(thread, parent, &giving.mode, None) {
             Ok(copied) => Ok(Some(CopyOffer {
                 available: true,
                 why: None,

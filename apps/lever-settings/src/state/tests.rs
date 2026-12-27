@@ -2045,6 +2045,7 @@ fn every_limit_on_delegates_lever_takes_is_a_choice_or_shows_as_the_current_one(
     for (limit, range) in [
         (DelegateLimit::Levels, DelegationSettings::LEVELS),
         (DelegateLimit::AtOnce, DelegationSettings::ACTIVE),
+        (DelegateLimit::PerProject, DelegationSettings::ACTIVE),
     ] {
         for value in range.clone() {
             let choices = limit.choices(value);
@@ -2059,6 +2060,28 @@ fn every_limit_on_delegates_lever_takes_is_a_choice_or_shows_as_the_current_one(
         assert_eq!((usual.first(), usual.last()), (Some(range.start()), Some(range.end())));
     }
     assert_eq!(DelegateLimit::AtOnce.choices(7), [1, 2, 3, 4, 6, 7, 8, 12, 16]);
+}
+
+#[test]
+fn project_places_follow_the_default_unless_set_and_keep_a_concurrent_edit() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    assert!(state.set_project_limit("p-book", Some(1), &backend));
+    assert!(state.set_delegate_limit(DelegateLimit::PerProject, 4, &backend));
+    let saved = backend.instances().unwrap().delegation;
+    assert_eq!(saved.project_limit("p-book"), 1);
+    assert_eq!(saved.project_limit("p-other"), 4);
+    backend.inner.lock().unwrap().snapshot.delegation.per_project = 6;
+    assert!(!state.set_project_limit("p-book", None, &backend));
+    assert_eq!(state.snapshot().delegation, saved);
+    state.apply_snapshot(backend.instances().unwrap());
+    assert!(state.set_project_limit("p-book", None, &backend));
+    let saved = backend.instances().unwrap().delegation;
+    assert!(saved.project_limits.is_empty());
+    assert_eq!(saved.project_limit("p-book"), 6);
+    state.apply_disconnected("Stopped".into());
+    assert!(!state.set_project_limit("p-book", Some(2), &backend));
 }
 
 #[test]

@@ -1189,6 +1189,7 @@ fn a_check_of_a_copy_that_a_waiting_task_no_longer_has_starts_nothing_and_leaves
     });
     desk.ends("second try", Ok(new.clone()));
     let late = StartCheck {
+        policy_only: false,
         task: "task-1".into(),
         parent: PARENT.into(),
         folders: desk.service.folder_rules("/work/Notes".into()),

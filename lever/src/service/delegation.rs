@@ -8,6 +8,7 @@ mod ordinary;
 mod own_copy;
 mod place;
 mod plan;
+mod project_queue;
 mod recovery;
 mod refusal;
 mod targets;
@@ -89,6 +90,7 @@ pub(super) struct SidePlan {
 
 pub(super) enum TaskDelivery {
     Wait,
+    ProjectWait { task: String, limit: u8 },
     Hold,
     Heard,
     Send(String, Vec<String>),
@@ -596,13 +598,18 @@ impl Service {
         Ok(taken.unwrap_or_default())
     }
 
-    pub(super) fn delegate_capacity(&self, thread: &str) -> Result<DelegateCapacity, RequestOutcome> {
+    fn delegate_capacity(
+        &self,
+        thread: &str,
+        directory: CatalogDirectory<'_>,
+    ) -> Result<DelegateCapacity, RequestOutcome> {
         let limits = self.branch_limits();
         let taken = self.taken_places(thread, None)?;
         Ok(DelegateCapacity {
             limit: MAX_ACTIVE_DELEGATES,
             active: taken.parent,
             available: limits.room(taken).unwrap_or_default(),
+            project: self.checked_project_budget(thread, directory)?,
             branch: Some(BranchCapacity {
                 limit: limits.active,
                 active: taken.branch,
@@ -843,6 +850,7 @@ impl Service {
                 if self.limited_verification(instance).is_some() {
                     self.confirm_child_binding(child, instance, owner.child_key.as_deref(), result)?;
                 }
+                self.check_recovery_project(&source.thread, owner.project.as_deref())?;
                 let (parent, ready) = self.recovery_parent_status(&source.thread, &owner.saved, result)?;
                 parent_ready = ready;
                 (parent, DelegateUse::Assignment)
@@ -1024,6 +1032,9 @@ impl Service {
             || target.recovered && self.check_recovery_owner(&target.parent, &parent).is_err()
         {
             return Ok(TaskDelivery::Hold);
+        }
+        if let Some((task, limit)) = self.answer_wait(&target.parent)? {
+            return Ok(TaskDelivery::ProjectWait { task, limit });
         }
         for result in &mut results {
             result.task.return_pending = false;
@@ -1366,6 +1377,7 @@ mod tests {
                 Admission {
                     by_person: true,
                     limits: BranchLimits::default(),
+                    project_limit: crowbar_protocol::lever::DelegationSettings::DEFAULT_PER_PROJECT,
                     now: 4,
                 },
             )

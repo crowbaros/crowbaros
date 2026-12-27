@@ -318,6 +318,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::OpenVideo(_)
         | ClientRequest::Stop { .. }
         | ClientRequest::StopCommand { .. }
+        | ClientRequest::WithdrawTask { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -741,6 +742,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     Ok(match op {
         "status" => ClientRequest::Status,
         "watch" => ClientRequest::Watch,
+        "stop" | "stop-all" if value.get("task").is_some() => {
+            return refused("Use withdraw-task to stop a waiting task.");
+        }
         "stop" | "stop-all" if value.get("group").is_some() => return refused("Use stop-group to stop a task group."),
         "stop" | "stop-all" if value.get("act").is_some() => return refused("Use stop-command to stop one command."),
         "stop-all" => ClientRequest::StopAll,
@@ -1008,6 +1012,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::StopCommand {
                 thread: thread(value)?,
                 act: act.into(),
+            }
+        }
+        "withdraw-task" => {
+            let Some(task) = filled(value, "task").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
+                return refused("Choose one waiting task and its parent thread.");
+            };
+            ClientRequest::WithdrawTask {
+                thread: thread(value)?,
+                task: task.into(),
             }
         }
         "stop-group" => {
@@ -2306,6 +2319,10 @@ mod tests {
             ClientRequest::StopCommand {
                 thread: thread(),
                 act: "a-1".into(),
+            },
+            ClientRequest::WithdrawTask {
+                thread: thread(),
+                task: "task-missing".into(),
             },
             ClientRequest::StopGroup {
                 thread: thread(),

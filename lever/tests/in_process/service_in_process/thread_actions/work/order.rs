@@ -8,6 +8,7 @@ use super::*;
 mod copies;
 mod holds;
 mod nested;
+mod project_queue;
 mod reads;
 mod starting;
 mod waiting;
