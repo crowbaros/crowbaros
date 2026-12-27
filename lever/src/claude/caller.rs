@@ -242,6 +242,8 @@ impl ParentCalls {
         }
         let reason = if main && report_mode_changed {
             "Claude Code’s access no longer matches the request that started this work. Ask the person to send a new message to continue."
+        } else if main && matches!(self.prompt, Prompt::Reporting(_)) {
+            "Lever can’t verify this tool call against Claude Code’s background report. Ask the person to send a new message to continue."
         } else if main && matches!(self.prompt, Prompt::Idle | Prompt::Submitted(_)) {
             mcp::UNVERIFIED_REPORT
         } else {
