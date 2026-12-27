@@ -2,14 +2,15 @@ use super::{Service, unavailable, wire};
 use crate::fleet::ProjectContact;
 use crate::log::Log;
 use crate::project::{Folder, FolderFingerprint};
+use crate::service::catalog::LaunchChoice;
 use crate::service::decode::SendRequest;
 use crate::service::instances::{FolderRules, ProjectCheck, ProjectResult};
 use crate::service::{SendCaller, SendClient};
 use crate::store::{LaunchProject, LinkedMessage};
 use crowbar_protocol::lever::{
-    CapabilityAvailability, ErrorCode, FleetProjectCall, FleetProjectReport, FleetReport, LaunchThread,
-    LaunchWorkspace, LinkedThread, OwnedThread, ProjectCapabilityQuery, ProjectOffer, ProjectPlace, ProjectReport,
-    ProjectStart, ProjectVisit, Reply,
+    CONFIGURED_ACCESS, CapabilityAvailability, ErrorCode, FleetProjectCall, FleetProjectReport, FleetReport, LastPick,
+    LaunchThread, LaunchWorkspace, LinkedThread, NewThreadStart, OwnedThread, ProjectCapabilityQuery, ProjectOffer,
+    ProjectPlace, ProjectReport, ProjectStart, ProjectVisit, Reply, StartDefaults,
 };
 use std::sync::mpsc;
 
@@ -29,14 +30,70 @@ pub(super) struct Pending {
 enum Stage {
     Images {
         text: String,
-        expected: ProjectStart,
+        review: LaunchReview,
     },
-    Launch,
+    Launch(LaunchReview),
     Reply {
         target: OwnedThread,
         text: String,
         expected: ProjectStart,
     },
+}
+
+struct LaunchReview {
+    expected: ProjectStart,
+    implicit: Option<String>,
+    settings: NewThreadStart,
+    last: LastPick,
+}
+
+impl LaunchReview {
+    fn new(owner: &Service, expected: ProjectStart) -> Self {
+        Self {
+            expected,
+            implicit: owner.default_instance_id(),
+            settings: owner.new_thread_start().clone(),
+            last: owner.last_pick().clone(),
+        }
+    }
+
+    fn matches(&self, owner: &Service, choice: &LaunchChoice) -> bool {
+        let expected = &self.expected;
+        let instance = choice.instance.as_str();
+        let mode = if choice.configured_access {
+            CONFIGURED_ACCESS
+        } else {
+            &choice.mode
+        };
+        if expected.instance.as_deref() != Some(instance)
+            || expected.mode.as_deref() != Some(mode)
+            || expected.model.as_ref().is_some_and(|id| *id != choice.model)
+            || (expected.effort.is_some() && expected.effort != choice.effort)
+            || expected
+                .switches
+                .iter()
+                .any(|(id, on)| choice.switches.get(id) != Some(on))
+        {
+            return false;
+        }
+        let before = StartDefaults {
+            project: expected,
+            settings: &self.settings,
+            last: &self.last,
+            default_instance: self.implicit.as_deref(),
+        };
+        let implicit = owner.default_instance_id();
+        let current = StartDefaults {
+            project: expected,
+            settings: owner.new_thread_start(),
+            last: owner.last_pick(),
+            default_instance: implicit.as_deref(),
+        };
+        let model = Some(choice.model.as_str());
+        before.model(instance) == current.model(instance)
+            && before.effort(instance, model) == current.effort(instance, model)
+            && before.switches(instance, model) == current.switches(instance, model)
+    }
 }
 
 fn refusal(reason: &str) -> wire::RequestOutcome {
@@ -255,16 +312,17 @@ impl Service {
                                 require_images,
                                 ..
                             } if expected == start => {
+                                let review = LaunchReview::new(self, expected);
                                 if require_images {
-                                    Stage::Images { text, expected }
+                                    Stage::Images { text, review }
                                 } else {
-                                    let outcome = self.linked_launch(peer, &message, text, &expected);
+                                    let outcome = self.linked_launch(peer, &message, text, &review.expected);
                                     self.peers.linked.pending.insert(
                                         peer,
                                         Pending {
                                             message,
                                             reply,
-                                            stage: Stage::Launch,
+                                            stage: Stage::Launch(review),
                                         },
                                     );
                                     effects.push_outcome(Some(peer), outcome);
@@ -347,6 +405,11 @@ impl Service {
             None,
             Some(Box::new(message.clone())),
         )
+    }
+
+    pub(in crate::service) fn linked_launch_matches(&self, peer: u64, choice: &LaunchChoice) -> bool {
+        matches!(self.peers.linked.pending.get(&peer), Some(Pending { stage: Stage::Launch(review), .. })
+            if review.matches(self, choice))
     }
 
     pub(in crate::service) fn checked_linked_reply(
@@ -433,7 +496,7 @@ impl Service {
                 let applies = match &pending.stage {
                     Stage::Reply { target, .. } => thread.is_none_or(|id| id == target.thread),
                     Stage::Images { .. } => thread.is_none(),
-                    Stage::Launch => false,
+                    Stage::Launch(_) => false,
                 };
                 applies.then_some(peer)
             })
@@ -454,13 +517,13 @@ impl Service {
                 continue;
             };
             let mut frame = item.message;
-            if let Stage::Images { text, expected } = stage {
+            if let Stage::Images { text, review } = stage {
                 if !matches!(frame.as_reply(),Some(Reply::ProjectCapabilityStatus(status)) if status.state==CapabilityAvailability::Ready)
                 {
                     self.finish_visit(reply, message.place, unavailable(IMAGES));
                     continue;
                 }
-                let outcome = self.linked_launch(peer, &message, text, &expected);
+                let outcome = self.linked_launch(peer, &message, text, &review.expected);
                 effects.broadcasts.extend(outcome.broadcasts);
                 let Some(result) = outcome.reply else {
                     self.peers.linked.pending.insert(
@@ -468,7 +531,7 @@ impl Service {
                         Pending {
                             message,
                             reply,
-                            stage: Stage::Launch,
+                            stage: Stage::Launch(review),
                         },
                     );
                     continue;
