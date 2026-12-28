@@ -2962,6 +2962,12 @@ calling thread's current project. The one exception is
   General history and fresh-session handoffs omit saved history and
   assignment tool payloads. A result turn shows its heading and the
   parent's answer.
+- Choosing a thread for one turn gives no access to its project's notes.
+  In every view, `read_thread` checks the notes behind an answer before
+  showing it. If the check fails, the Agent still sees your original
+  request. Lever leaves out the generated messages, answer, tool activity,
+  requests and work by helpers for that turn and says why. You can still
+  open the original history.
 
 #### A thread the person chooses
 
@@ -3109,16 +3115,7 @@ no turn or Model call for one.
   can read, a web address, or a file that is in the project now. Lever holds
   the suggestion in memory and saves only that it asked and how you answered.
   The thread's record says that `find_notes` and `keep_note` ran, without what
-  they were given or returned. When the project conversation, an attached
-  assignment or a wait in that work looks up notes, Lever keeps the project, note
-  IDs and revisions, without text or search terms. If the Agent chooses
-  a goal later in the turn, those checks follow the work it assigns.
-  Even without a goal, Lever checks notes before sending briefs,
-  returning wait plans or passing answers to another session. This
-  includes lookups by native helpers and by children with their parent's
-  access. Making a child independent leaves the check in place for its
-  original assignment.
-  The goal links to the answer without previewing it. Lever refuses a suggestion
+  they were given or returned. Lever refuses a suggestion
   with characters you could not see. A suggestion without a source links to
   the message the turn answers. Only the main session of a turn you started
   can suggest one, or the main session of a child with its parent's access
@@ -3129,6 +3126,16 @@ no turn or Model call for one.
   shows that the child waits for you, as with its other requests. A suggestion
   waits up to 200 seconds. After that, or when the turn, the connection or
   Lever ends, nothing is kept.
+- **When work uses notes.** For each match returned to any thread,
+  including a lookup by a native helper, Lever records the project,
+  note ID and revision without text or search terms. A brief, task
+  message or wait plan keeps the checks from the moment Lever accepted
+  it. A later lookup, message or result on that turn leaves earlier work
+  alone. The checks apply even if the Agent picks a goal later in the
+  turn or works without one. A goal links to the answer without
+  previewing it. Making a child independent keeps the checks on its
+  original assignment. [Moving a parent](#moving-a-parent) explains
+  when Lever can pass an answer on.
 - **When a source goes away.** If its thread is archived, deleted or moved
   to another project, the note stays and says only that its source is no
   longer available. For the Agent the same goes for a thread it cannot
@@ -4341,6 +4348,9 @@ If this turn used project notes, Lever refuses each read-only assignment
 before creating its child. A read-only child cannot receive a brief that
 may include those notes. You can give it work in a separate message that
 uses no notes. Other assignments in the group can still start.
+Lever checks the notes before making a copy or starting a child, including
+when work has waited to start. It checks again before retrying a start and
+before sending the brief to the harness.
 
 The receipt confirms that Lever saved the assignments together with the
 first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends
@@ -5584,20 +5594,34 @@ labels out of the evidence it gives the Agent, completion notices and
 the goal's task list. If a prerequisite fails, Lever names it by its
 position in the group.
 
-A child with its parent's access can use a current note in a brief, a
-continuation or a wait plan even when it cannot open the linked message.
-Lever checks that the message still exists and belongs to the same project.
+Looking up a note, passing on an answer and opening the source have
+different rules.
 
-Reports, prerequisites and every page of `task_result` can include the
-answer while the reader and recipient can still see the same notes
-and the recipient can open any linked messages. A goal shows a note
-link only when the thread that looked it up can read the source.
-Lever checks every note revision returned across all lookups in the
-turn, including those beyond the four most recent notes shown as
-evidence. `earlier_evidence` indicates more observations. Lever checks
-again before an automatic return. If a note changed or a source is
-unavailable, the result explains why Lever withheld the answer. You
-can open the original child thread.
+- A child with its parent's access can use a current note in a brief,
+  continuation or wait plan even when it cannot open the linked message.
+  Lever checks that the project is available, the note is unchanged and
+  the message still exists in that project. Each thread that read or
+  passed on the note and the recipient must still have access to the notes.
+- For reports, prerequisites, task messages and each page of `task_result`
+  or `read_thread`, the recipient must also be able to open any linked
+  message in an ordinary thread. A note you kept from an assignment can
+  still support a report. Lever checks the source without sending the
+  assignment link or giving the Agent access to its history.
+- A goal shows a note link only when the thread that looked it up can
+  read the source. An attached Side may look up notes and read its parent,
+  but the parent cannot read Side and a note cannot link to it.
+
+Lever checks every revision used, including those beyond the four most
+recent notes shown as evidence. `earlier_evidence` indicates more
+observations. Lever checks again before an automatic return. If a note
+changed or a source is unavailable, the result explains why Lever withheld
+the answer. You can open the original child thread.
+
+Only text that reaches the Agent carries those checks forward. An empty
+answer, a withheld message or text outside the requested page adds none.
+A separate message you send the parent starts its own set of checks.
+These limits apply to what Lever gives the Agent. A running harness can
+remember what it has already seen.
 
 Each finished group still gets its [result turn](#what-a-report-holds) once,
 after queued messages. That report can include the original result of a
