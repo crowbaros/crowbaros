@@ -1,7 +1,8 @@
 use super::*;
 
-#[test]
-fn goal_handoff_a_fresh_session_on_the_original_acp_instance_receives_the_account_once() {
+mod recovery;
+
+fn original_acp(modes: bool) {
     let dir = TempDir::new();
     let folder = dir.0.join("Draft");
     fs::create_dir(&folder).unwrap();
@@ -9,7 +10,7 @@ fn goal_handoff_a_fresh_session_on_the_original_acp_instance_receives_the_accoun
         let script = crate::common::write_script(
             &dir.0,
             &json!({
-                "load_session":false, "session_prefix":prefix,"modes":true,"mode_values":["ask-first","full-access"],
+                "load_session":false, "session_prefix":prefix,"modes":modes,"mode_values":["ask-first","full-access"],
                 "models":[{"id":"editor","name":"Editor"}], "default_model":"editor",
                 "turns":[{"match":"","steps":[{"kind":"text","text":"Ready."}]}]
             }),
@@ -38,21 +39,47 @@ fn goal_handoff_a_fresh_session_on_the_original_acp_instance_receives_the_accoun
     lever.kill_and_wait();
     let lever = start("fresh-");
     let mut peer = handshake(&lever.person);
+    let mut explained = false;
     for (turn, text) in [(2, "What remains?"), (3, "Continue here")] {
         let sent = call(&mut peer, json!({"op":"send","thread":thread,"text":text}));
         assert_eq!(sent["turn"], turn, "{sent}");
         let events = turn_events(&mut peer, thread, turn);
         assert_eq!(text_of(&events), "Ready.", "{events:?}");
+        explained |= events.iter().any(|event| {
+            let text = event["text"].as_str().unwrap_or_default().to_lowercase();
+            event["event"] == "note" && text.contains("goal") && text.contains("access")
+        });
     }
     let received = crate::common::stub_prompts(&dir.0.join("editor.log"));
     let prompt = received.iter().find(|p| p.contains("What remains?")).unwrap();
-    assert!(prompt.contains("Prepare the proof") && prompt.contains("Stop before printing"));
+    if modes {
+        assert!(prompt.contains("Prepare the proof") && prompt.contains("Stop before printing"));
+    } else {
+        assert!(explained, "The person needs to know why the goal was withheld");
+        assert_eq!(prompt, "What remains?");
+        let page = call(
+            &mut peer,
+            json!({"op":"project-goals","version":1,"project":project,"thread":thread}),
+        );
+        assert_eq!(page["goals"][0]["goal"], added["goal"]["goal"]);
+        assert_eq!(page["goals"][0]["state"], "open");
+    }
     assert!(!prompt.contains("<thread-history>") && !prompt.contains("Unrelated earlier message"));
     assert!(!prompt.contains("project_goal"));
     assert_eq!(received.last().unwrap(), "Continue here");
     let current = resume(&mut peer, thread);
     assert_eq!(current["session_instance"], "editor");
     assert_eq!(current["mode"], "ask-first");
+}
+
+#[test]
+fn goal_handoff_a_fresh_session_on_the_original_acp_instance_receives_the_account_once() {
+    original_acp(true);
+}
+
+#[test]
+fn goal_handoff_recovery_an_acp_session_without_modes_can_continue_without_the_goal_account() {
+    original_acp(false);
 }
 
 fn ordinary_history(remove: bool) {

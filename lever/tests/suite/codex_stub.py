@@ -910,17 +910,20 @@ for line in sys.stdin:
         elif text == "Consult the project note":
             result = call_tools(bridge, [{"name": "find_notes", "arguments": {"search": "atlas"}}])
             done(str(result["replies"][0]["matches"]))
-        elif text in ("Quote the atlas entry", "Ask about the atlas entry"):
+        elif text in ("Quote the atlas entry", "Ask about the atlas entry", "Wait for the atlas proof"):
             result = call_tools(bridge, [{"name": "find_notes", "arguments": {"search": "atlas"}}])
             entry = result["replies"][0]["notes"][0]["text"]
             if text == "Quote the atlas entry":
                 done(entry)
+            elif text == "Wait for the atlas proof":
+                wait = {"name": "set_wait", "arguments": {"on": "notification_arrived", "note": entry}}
+                done(json.dumps(call_tools(bridge, [wait])))
             else:
                 emit("item/agentMessage/delta", turnId=str(turn), itemId="before", delta=entry)
                 send(id="pick-part", method="item/tool/requestUserInput", params={
                     "threadId": sid, "turnId": str(turn), "itemId": "ask",
                     "questions": [{"id": "part", "question": entry}]})
-        elif text == "Provider unavailable for this handoff":
+        elif text in ("Provider unavailable for this handoff", "/failed-handoff"):
             done("", status="failed")
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))

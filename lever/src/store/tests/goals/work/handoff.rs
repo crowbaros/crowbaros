@@ -5,6 +5,8 @@ use crowbar_protocol::lever::{
 };
 use std::task::Poll;
 
+mod recovery;
+
 #[test]
 fn goal_handoff_limits_work_to_open_goals_and_prioritizes_the_chosen_goal_across_pages() {
     let (tree, query, [chosen, second]) = setup("goal-account-pages");

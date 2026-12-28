@@ -124,6 +124,56 @@ fn working_child() -> (Book, String, Value, String) {
     (book, thread, goal, child)
 }
 
+#[test]
+fn goal_handoff_recovery_a_fresh_session_without_modes_cannot_take_a_live_assignment_on_the_same_instance() {
+    let (mut book, thread, _, child) = working_child();
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    book.harness.mark_exited(&thread);
+    book.svc.on_wake(&mut book.log);
+    book.harness.stop_reporting_modes();
+    book.harness.take_calls();
+    let sent = book.call(json!({"op":"send","thread":thread,"text":"How is the review going?"}));
+    assert_eq!(sent["turn"], 3, "{sent}");
+    drive_harness_start(&mut book.svc, &mut book.log, &thread);
+    book.harness.push_event(HarnessEvent::Initialized);
+    book.svc.on_harness_readable(&mut book.log);
+    book.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "unconfirmed".into(),
+        afresh: true,
+        catalog: None,
+        current_model: None,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        book.svc.on_wake(&mut book.log);
+        assert!(
+            !book
+                .harness
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+        );
+        let parent = book.call(json!({"op":"resume","thread":thread}));
+        let turn = &parent["turns"][2];
+        if turn["state"] != "working" {
+            assert_eq!(turn["state"], "failed", "{turn}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing access check");
+        std::thread::yield_now();
+    }
+    let tasks = book.call(json!({"op":"tasks","thread":thread}));
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks["tasks"][0]["child"]["thread"], child);
+    assert_eq!(tasks["tasks"][0]["state"], "working");
+    assert_eq!(
+        book.call(json!({"op":"resume","thread":child}))["turns"][0]["state"],
+        "working"
+    );
+}
+
 fn note_lookup(assigned: bool) {
     let (mut book, thread, goal, caller) = if assigned {
         working_child()

@@ -310,6 +310,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().session_modes.remove(session_id);
     }
 
+    pub(crate) fn stop_reporting_modes(&self) {
+        self.inner.lock().unwrap().capabilities.supports_modes = false;
+    }
+
     pub(crate) fn set_session_model(&self, session_id: &str, model: &str) {
         self.inner
             .lock()
