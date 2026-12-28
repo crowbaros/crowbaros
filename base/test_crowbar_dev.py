@@ -437,14 +437,22 @@ class TargetResolutionAndClassification(unittest.TestCase):
         self.assertIn("crowbar-lever", progs)
         self.assertIn("crowbaros-calc", progs)
 
-    def test_zbus_inputs_build_services_and_interfaces(self):
-        for path in ("third_party/gpui/patches/zbus-5.19.0-header-extensions.patch",
-                     "third_party/gpui/packaging/prepare-gpui.py"):
+    def test_workspace_dependencies_build_services_and_interfaces(self):
+        for path in ("Cargo.toml", "Cargo.lock"):
             with self.subTest(path=path):
                 progs, layers = crowbar_dev.classify_changed_paths(rootfs.ROOT, [path])
                 self.assertTrue({"crowbar-notify", "crowbar-lever", "crowbar", "crowbaros-shell"} <= set(progs))
                 self.assertNotIn("crowbar-compositor", progs)
                 self.assertEqual(layers, [])
+
+    def test_gpui_preparation_builds_interfaces_without_services(self):
+        progs, layers = crowbar_dev.classify_changed_paths(
+            rootfs.ROOT, ["third_party/gpui/packaging/prepare-gpui.py"]
+        )
+        self.assertIn("crowbaros-shell", progs)
+        self.assertNotIn("crowbar-notify", progs)
+        self.assertNotIn("crowbar-lever", progs)
+        self.assertEqual(layers, [])
 
     def test_classify_changed_paths_maps_layers_and_ignores_docs(self):
         progs, layers = crowbar_dev.classify_changed_paths(

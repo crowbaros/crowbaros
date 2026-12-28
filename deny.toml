@@ -119,8 +119,8 @@ skip = [
     { crate = "toml_datetime@0.6.11", reason = "pulled by toml 0.8 alongside toml 1" },
     { crate = "toml_edit@0.22.27", reason = "pulled by rust-i18n alongside proc-macro-crate 0.25" },
     { crate = "winnow@0.7.15", reason = "pulled by toml_edit 0.22 alongside toml 1/zbus" },
-    { crate = "zbus@5.19.0", reason = "pulled by the workspace and accesskit_unix while ashpd, oo7 and notify-rust use zbus 6" },
-    { crate = "zbus_macros@5.19.0", reason = "pulled by zbus 5 alongside zbus 6" },
+    { crate = "zbus@5.19.1", reason = "pulled by the workspace and accesskit_unix while ashpd, oo7 and notify-rust use zbus 6" },
+    { crate = "zbus_macros@5.19.1", reason = "pulled by zbus 5 alongside zbus 6" },
 ]
 
 [sources]
