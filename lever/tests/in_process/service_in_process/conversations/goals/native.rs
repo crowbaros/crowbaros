@@ -622,7 +622,7 @@ fn project_capacity_a_delayed_stop_never_deletes_a_new_question_from_an_older_he
     let before = book.call(query.clone());
     let pending = &before["status"][key]["desktop_asks"];
     assert_eq!(pending.as_array().map(Vec::len), Some(1), "{before}");
-    let turns = || {
+    let turns = |book: &Book| {
         book.db
             .prepare("SELECT turn_number FROM root_asks ORDER BY turn_number")
             .unwrap()
@@ -631,10 +631,19 @@ fn project_capacity_a_delayed_stop_never_deletes_a_new_question_from_an_older_he
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
     };
-    assert_eq!(turns(), [2, 3]);
+    assert_eq!(turns(&book), [2, 3]);
+    let still_pending = book.svc.on_wake(&mut book.log);
+    assert!(
+        still_pending
+            .broadcasts
+            .iter()
+            .all(|event| event.message["event"] != "goals-changed")
+    );
+    let retry = book.call(query.clone());
+    assert_eq!(&retry["status"][key]["desktop_asks"], pending, "{retry}");
     book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
     book.svc.on_wake(&mut book.log);
-    assert_eq!(turns(), [2]);
+    assert_eq!(turns(&book), [2]);
     let after = book.call(query);
     assert_eq!(&after["status"][key]["desktop_asks"], pending, "{after}");
     let decisions = book.call_as(TERMINAL, &json!({"op":"decisions","version":1}));

@@ -2565,6 +2565,19 @@ impl<'a> Recorder<'a> {
         self.store.forget_root_asks_of(thread)
     }
 
+    pub(super) fn retry_desktop_asks(&self, thread: &str) -> Result<Vec<Broadcast>, String> {
+        let owner = self.store.lineage(thread)?.origin;
+        let project = self
+            .store
+            .goal_conversation(&owner)
+            .map_err(|err| err.message().to_owned())?;
+        self.store.retry_retired_root_asks(thread)?;
+        Ok(project
+            .into_iter()
+            .map(|project| super::wire::goals_changed(project, owner.clone()))
+            .collect())
+    }
+
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
         self.journal.retry_stop(stop);
     }

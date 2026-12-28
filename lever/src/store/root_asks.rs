@@ -89,18 +89,38 @@ impl Store {
             .map(|removed| removed != 0)
     }
 
+    pub(crate) fn retry_retired_root_asks(&self, thread: &str) -> Result<(), String> {
+        self.delete_asks("thread_id=?1 AND id IN (SELECT ask FROM retired_root_asks)", thread)
+            .map(drop)
+    }
+
+    fn delete_asks(&self, predicate: &str, value: &str) -> Result<usize, String> {
+        let removed = self
+            .conn
+            .execute(&format!("DELETE FROM root_asks WHERE {predicate}"), [value])
+            .map_err(|err| err.to_string())?;
+        if self
+            .conn
+            .prepare_cached(&format!("SELECT 1 FROM root_asks WHERE {predicate}"))
+            .and_then(|mut stmt| stmt.exists([value]))
+            .map_err(|err| err.to_string())?
+        {
+            return Err("Some desktop questions were not removed.".into());
+        }
+        Ok(removed)
+    }
+
     fn retire_asks(&self, column: &str, value: &str, what: &str) -> Result<usize, String> {
-        self.conn
-            .execute(&format!("DELETE FROM root_asks WHERE {column}=?1"), [value])
-            .map_err(|e| {
-                let err = format!("could not forget {what}: {e}");
-                match self.conn.execute(
-                    &format!("INSERT OR IGNORE INTO retired_root_asks SELECT id FROM root_asks WHERE {column}=?1"),
-                    [value],
-                ) {
-                    Ok(_) => err,
-                    Err(overlay) => format!("{err}. Could not retire the question: {overlay}"),
-                }
-            })
+        let predicate = format!("{column}=?1");
+        self.delete_asks(&predicate, value).map_err(|error| {
+            let err = format!("could not forget {what}: {error}");
+            match self.conn.execute(
+                &format!("INSERT OR IGNORE INTO retired_root_asks SELECT id FROM root_asks WHERE {predicate}"),
+                [value],
+            ) {
+                Ok(_) => err,
+                Err(overlay) => format!("{err}. Could not retire the question: {overlay}"),
+            }
+        })
     }
 }
