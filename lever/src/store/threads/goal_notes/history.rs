@@ -22,6 +22,17 @@ fn omit_model_text(turn: &mut TurnRecord) {
 }
 
 impl Store {
+    pub(crate) fn history_replay(
+        &self,
+        source: &str,
+        turn: u64,
+        reader: &str,
+        unavailable: &[&str],
+    ) -> Result<NoteReplay, String> {
+        let input = self.note_reader(source, turn)?;
+        self.note_replay(input, Some(reader), unavailable).map_err(failed)
+    }
+
     pub(crate) fn prepare_history_turn(
         &self,
         source: &str,
@@ -29,8 +40,7 @@ impl Store {
         reader: &str,
         unavailable: &[&str],
     ) -> Result<NoteReplay, String> {
-        let input = self.note_reader(source, turn.turn)?;
-        let replay = self.note_replay(input, Some(reader), unavailable).map_err(failed)?;
+        let replay = self.history_replay(source, turn.turn, reader, unavailable)?;
         if replay == NoteReplay::Withheld {
             omit_model_text(turn);
         }

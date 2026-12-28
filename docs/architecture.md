@@ -2429,7 +2429,7 @@ today from the deliveries that establish these guarantees.
   and revision for each match returned by `find_notes`, even in an
   ordinary thread. Leave the search and note text out of that record.
   Each turn accumulates a flat set of sources and the threads that
-  received them. A brief, discussion message or wait plan keeps the
+  received them. A brief, sent message or wait plan keeps the
   set at acceptance, even when empty. Later reads on the same turn
   cannot change it. A missing source or reader fails the check.
   Index wait plans by source. Check a plan on save, on source changes
@@ -2437,8 +2437,10 @@ today from the deliveries that establish these guarantees.
   and notify wait watchers. Check a brief before making copies or
   starting children, on a start retry and again at dispatch.
   Carry the sources of text actually delivered in a report, prerequisite,
-  discussion or page of history or `task_result`, after applying size
-  limits and offsets. Omitted, empty and withheld answers add none.
+  message, history page, `task_result`, `list_waits` or `wait_thread`
+  preview, after applying size limits and offsets. Omitted, empty and
+  withheld answers add none. Give the title writer the same filtered
+  history as a fresh harness.
   Reusing a child's session carries its checks through waits and later
   assignments. A separate parent turn starts with its own inputs.
   These rules govern what Lever replays. A running harness can remember
@@ -2986,8 +2988,11 @@ today from the deliveries that establish these guarantees.
   access to history. Fulcrum's version 3 manager checks root and share
   allowances. A Request covers one action with its exact destination,
   settings and message. Recheck after approval, at restart, before steering
-  or queueing and before handing a prompt to the harness. Keep authority
-  in memory. Mark queued messages that depend on it so recovery drops them.
+  or queueing and before handing a prompt to the harness. Recheck the
+  message's original note inputs at delivery. Bind them to the receiving
+  turn when the message starts it or the harness accepts a steer. Keep
+  authority in memory. Mark queued messages that depend on it so recovery
+  drops them.
   See [Lever's thread tools](../lever/README.md#sending-and-stopping-another-thread).
 - **Fork at a fixed message.** Fork and Branch from here use one operation.
   Resolve the latest completed reply or the selected message when the

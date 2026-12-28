@@ -5,8 +5,9 @@ use super::super::turns::ThreadRead;
 use super::super::wire::{Broadcast, request_event, store_failed};
 use super::{Recorded, Recorder};
 use crate::log::Log;
-use crate::store::{RequestRecord, ThreadPlace};
-use crowbar_protocol::lever::{ThreadChoice, ThreadRequest};
+use crate::store::{NoteReplay, RequestRecord, ThreadPlace, WaitedTurn};
+use crate::thread_read::UNAVAILABLE;
+use crowbar_protocol::lever::{ThreadChoice, ThreadRequest, ThreadState, thread_link};
 
 fn chosen(choice: ThreadChoice) -> ThreadRequest {
     ThreadRequest {
@@ -108,6 +109,42 @@ impl Recorded<'_> {
 }
 
 impl Recorder<'_> {
+    pub(in crate::service) fn receive_waited_turn(
+        &self,
+        caller: &str,
+        turn: u64,
+        target: &str,
+        observed: Option<u64>,
+    ) -> Option<(WaitedTurn, String)> {
+        self.store
+            .replay_notes(caller, turn, || {
+                let mut result = self.store.waited_turn(target, observed).map_err(|_| UNAVAILABLE)?;
+                let link =
+                    thread_link(target, &crate::fulcrum::strip_share_fences(&result.title)).ok_or(UNAVAILABLE)?;
+                if let Some(state) = result.turn.and_then(|n| self.journal.turn_ending(target, n)) {
+                    result.state = state.into();
+                }
+                result.preview = result
+                    .preview
+                    .filter(|_| result.state == ThreadState::Done)
+                    .map(|s| crate::fulcrum::strip_share_fences(&s))
+                    .filter(|s| !s.is_empty());
+                let mut input = None;
+                if let Some(number) = result.turn.filter(|_| result.preview.is_some()) {
+                    match self
+                        .store
+                        .history_replay(target, number, caller, &self.turns.unavailable_history())?
+                    {
+                        NoteReplay::Withheld => result.preview = None,
+                        NoteReplay::Current(source) => input = Some(source),
+                        NoteReplay::Ordinary => {}
+                    }
+                }
+                Ok(((result, link), input))
+            })
+            .ok()
+    }
+
     pub(in crate::service) fn read_thread_mcp(
         &self,
         caller: &str,

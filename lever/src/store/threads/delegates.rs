@@ -188,7 +188,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite
         note_input: None,
         task,
         untrusted_evidence: true,
-        note: None,
+        note: withhold.then(|| super::goal_notes::WITHHELD.into()),
         files: None,
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         prompt_sent: row.get("prompt_sent")?,
@@ -1427,9 +1427,6 @@ impl Store {
                     let mut result = read_result(row, offset, replay == NoteReplay::Withheld)?;
                     let text = result.answer.as_deref().or(result.partial.as_deref());
                     result.note_input = replay.delivered(text.is_some_and(|text| !text.is_empty()));
-                    if replay == NoteReplay::Withheld {
-                        result.note = Some(super::goal_notes::WITHHELD.into());
-                    }
                     Ok(result)
                 },
             )

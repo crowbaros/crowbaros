@@ -2009,12 +2009,6 @@ impl<'a> Recorded<'a> {
         self.store.thread_title(thread_id)
     }
 
-    /// A thread's whole record as the store holds it, without the ends the
-    /// store has yet to take.
-    pub(super) fn as_stored(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
-        self.store.get_thread(thread_id)
-    }
-
     pub(super) fn history_for_handoff(&self, thread: &str) -> Result<Option<ThreadRecord>, String> {
         self.store.history_for_handoff(thread)
     }
@@ -2081,14 +2075,6 @@ impl<'a> Recorded<'a> {
             return None;
         }
         self.store.agent_history_access(caller, target).ok().flatten()
-    }
-
-    pub(super) fn waited_turn(&self, target: &str, turn: Option<u64>) -> Option<crate::store::WaitedTurn> {
-        let mut result = self.store.waited_turn(target, turn).ok()?;
-        if let Some(state) = result.turn.and_then(|n| self.journal.turn_ending(target, n)) {
-            result.state = state.into();
-        }
-        Some(result)
     }
 
     pub(super) fn add_pending_requests(&self, threads: &mut [crowbar_protocol::lever::ThreadSummary]) {

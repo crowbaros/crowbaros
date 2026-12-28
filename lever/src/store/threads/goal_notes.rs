@@ -292,7 +292,7 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn continue_assignment_notes(&self, child: &str, turn: u64) -> Result<(), String> {
+    pub(in crate::store) fn continue_assignment_notes(&self, child: &str, turn: u64) -> Result<(), String> {
         let copied = self
             .conn
             .execute(

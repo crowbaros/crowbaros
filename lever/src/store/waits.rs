@@ -400,6 +400,7 @@ impl Store {
                         .map_err(|e| format!("could not reset the goal’s wait: {e}"))?;
                 }
             }
+            self.continue_assignment_notes(&wait.thread_id, turn)?;
             Ok(turn)
         })
     }

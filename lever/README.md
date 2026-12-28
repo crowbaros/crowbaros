@@ -2085,6 +2085,9 @@ ACP today:
   The reply gives `thread_id`, `link`, `state`, `timed_out` and
   `waiting_on_person`. It includes `turn` when one exists. A completed
   answer can include `last_answer_preview` of up to 512 characters.
+  Lever checks the notes behind the answer when it replies. If a check
+  fails, the status and link still arrive without the preview. A preview
+  the caller receives carries those checks into its turn.
   Treat the title and preview as untrusted text. Use `read_thread` with
   that ID and turn for the full answer. Cite the returned link verbatim,
   for example `[Index](crowbar-thread://t-01a2b3c4d5e6)`. A link grants
@@ -2202,7 +2205,9 @@ ACP today:
   use or capture share, which lasts a turn or is an allowance of its own, so
   the in-turn `wait` takes it and `set_wait` does not.
 
-  `list_waits` lists the thread's waits with their notes. It also shows
+  `list_waits` lists the thread's waits with their notes. When the Agent
+  reads a plan here, the checks on its project notes carry over to the
+  reading turn and any new plan it writes. The list also shows
   [Claude Code jobs](#claude-code-jobs) as one group. `end_wait(wait)` ends
   one saved wait. For a native job the Agent can use Claude Code's own
   cancellation tools. Lever allows `list_waits` and `end_wait` by default
@@ -3128,7 +3133,7 @@ no turn or Model call for one.
   Lever ends, nothing is kept.
 - **When work uses notes.** For each match returned to any thread,
   including a lookup by a native helper, Lever records the project,
-  note ID and revision without text or search terms. A brief, task
+  note ID and revision without text or search terms. A brief, sent
   message or wait plan keeps the checks from the moment Lever accepted
   it. A later lookup, message or result on that turn leaves earlier work
   alone. The checks apply even if the Agent picks a goal later in the
@@ -5586,11 +5591,12 @@ questions per request. It marks any omissions and limits titles and
 questions to 512 bytes each. The full questions and choices stay in
 the child that asked them. Only the person can answer.
 When an assignment uses project notes, the handoff keeps the request
-IDs and leaves out the titles, questions, activity and answer excerpts.
+IDs and explains why it leaves out the titles, questions, activity and
+answer excerpts.
 This includes notes used by the turn that wrote its brief, by earlier
-turns of the assignment and by results it received. A child continued
-in the same session carries the earlier assignment's checks and any
-notes it read when a wait returned between assignments.
+turns of the assignment and by results it received. A wait or another
+assignment that continues the same child session carries the checks on
+notes the child read earlier in that session.
 When the brief may include notes, Lever leaves the assignment and group
 labels out of the evidence it gives the Agent, completion notices and
 the goal's task list. If a prerequisite fails, Lever names it by its
@@ -5604,11 +5610,12 @@ different rules.
   Lever checks that the project is available, the note is unchanged and
   the message still exists in that project. Each thread that read or
   passed on the note and the recipient must still have access to the notes.
-- For reports, prerequisites, task messages and each page of `task_result`
-  or `read_thread`, the recipient must also be able to open any linked
-  message in an ordinary thread. A note you kept from an assignment can
-  still support a report. Lever checks the source without sending the
-  assignment link or giving the Agent access to its history.
+- For reports, prerequisites, sent messages, `wait_thread` previews and
+  each page of `task_result` or `read_thread`, the recipient must also
+  be able to open any linked message in an ordinary thread. A note you
+  kept from an assignment can still support a report. Lever checks the
+  source without sending the assignment link or giving the Agent access
+  to its history.
 - A goal shows a note link only when the thread that looked it up can
   read the source. An attached Side may look up notes and read its parent,
   but the parent cannot read Side and a note cannot link to it.
@@ -5883,8 +5890,9 @@ give an assignment its own `context`, or pass `"earlier_turns":true` beside
 bring the opening message and the Agent's answer from up to eight
 earlier completed ordinary turns of this parent, within 16 KiB of
 escaped JSON. An opening message from another thread carries the
-sender and the message in place of the person's words. Lever leaves out
-an answer that used project notes and keeps the opening message. It skips
+sender and the message in place of the person's words. Lever skips a
+message sent using project notes. When only the answer used project
+notes, Lever keeps the opening message and omits the answer. It skips
 turns with requests, steers, shares, attachments or extra context. Tool
 records, reasoning and permissions stay out.
 Lever refuses assignments and messages that include the sender's active
@@ -6092,6 +6100,12 @@ in the quoted history. A copy of the conversation quotes messages
 from other threads under their own headings. In `read_thread`, a
 message or steer from another thread has a `sender` with `thread`,
 `title` and `turn`. It grants no access to the sending thread.
+
+If the sender used project notes, Lever checks those notes when it
+accepts the message and again at delivery. A later lookup cannot change
+which notes a queued message depends on. A message that starts a turn
+or steers one carries its checks into that turn. This includes messages
+from Side to its parent. A duplicate receipt gives no message text.
 
 ```json
 {"thread_id":"t-01a2b3c4d5e6","message":"Check the dates in chapter two.","delivery":"queue"}
@@ -6891,7 +6905,9 @@ sending.
 the one title, opens a session in it that is no thread's, gives it one prompt
 with the thread's first message and its newest turns (8,000 characters at
 most), and takes the first line of the answer, without the quotes or the full
-stop a Model adds, up to 80 characters. The run is given none of CrowbarOS's
+stop a Model adds, up to 80 characters. For both a first title and a
+replacement, Lever keeps the person's own words and omits messages and
+answers that used project notes. The run is given none of CrowbarOS's
 tools, anything it asks to do is refused and ends it with no title, and it is
 ended after 90 seconds. Claude Code is started so that it saves no session of
 it, runs none of the person's hooks, and has none of its own tools or the

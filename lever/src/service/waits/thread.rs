@@ -2,11 +2,10 @@ use super::super::decode::McpCall;
 use super::super::wire::ReplyFrame;
 use super::spec::MAX_ACTIVE_WAITS_PER_THREAD;
 use super::{PeerReply, RequestOutcome, Service, mcp_result};
-use crate::fulcrum::strip_share_fences;
 use crate::mcp::{DEFAULT_THREAD_WAIT_MS, MAX_THREAD_WAIT_MS};
 use crate::store::HistoryAccess;
 use crate::thread_read::UNAVAILABLE;
-use crowbar_protocol::lever::{ThreadState, thread_link};
+use crowbar_protocol::lever::ThreadState;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -69,7 +68,7 @@ impl ThreadWait {
                 == Some(&self.access)
     }
 
-    fn status(&self, service: &Service) -> Option<ReplyFrame> {
+    fn status(&self, service: &mut Service) -> Option<ReplyFrame> {
         let record = service.recorded();
         let active = record.working_turn_number(&self.target);
         let paused = active.is_none_or(|n| Some(n) == self.target_turn) && service.waiting_on_person(&self.target);
@@ -77,21 +76,18 @@ impl ThreadWait {
         if working && self.target != self.thread_id && Instant::now() < self.deadline {
             return None;
         }
-        let Some(result) = record.waited_turn(&self.target, self.target_turn) else {
-            return Some(mcp_result(false, UNAVAILABLE.into(), None));
-        };
-        let Some(link) = thread_link(&self.target, &strip_share_fences(&result.title)) else {
+        let Some((result, link)) =
+            service
+                .record()
+                .receive_waited_turn(&self.thread_id, self.turn, &self.target, self.target_turn)
+        else {
             return Some(mcp_result(false, UNAVAILABLE.into(), None));
         };
         let status = Status {
             thread_id: &self.target,
             link,
             timed_out: working && self.target != self.thread_id,
-            last_answer_preview: result
-                .preview
-                .filter(|_| result.state == ThreadState::Done)
-                .map(|s| strip_share_fences(&s))
-                .filter(|s| !s.is_empty()),
+            last_answer_preview: result.preview,
             state: result.state,
             waiting_on_person: paused,
             turn: result.turn,
