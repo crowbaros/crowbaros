@@ -35,6 +35,73 @@ fn compare(book: &mut Book, thread: &str, goal: &Value) {
 }
 
 #[test]
+fn goal_native_work_stop_discloses_an_unmatched_run_until_the_harness_identifies_its_call() {
+    use crowbar_lever::harness::{LaunchEvent, LaunchSender, SubagentLaunch};
+    for winner in [2, 3] {
+        let (mut book, thread, [first, second]) = working();
+        let fact = |event| HarnessEvent::Launch {
+            thread_id: thread.clone(),
+            event,
+        };
+        let sent = |call| {
+            fact(LaunchEvent::Sent {
+                call,
+                sender: LaunchSender::Session,
+            })
+        };
+        book.harness.push_event(sent(2));
+        compare(&mut book, &thread, &second);
+        book.harness.push_events([
+            sent(3),
+            fact(LaunchEvent::Started {
+                run: 4,
+                calls: vec![2, 3],
+            }),
+            HarnessEvent::SubagentUpdated {
+                thread_id: thread.clone(),
+                harness_subagent_id: "helper".into(),
+                title: Some("Read".into()),
+                state: Some("working".into()),
+                error: None,
+                launch: Some(SubagentLaunch {
+                    run: Some(4),
+                    ..Default::default()
+                }),
+            },
+        ]);
+        book.svc.on_harness_readable(&mut book.log);
+        let status = book.call(book.goals(&thread));
+        assert_eq!(status["unmatched_helpers"], 1, "{status}");
+        assert!(status["goals"][0].get("scope").is_none(), "{status}");
+        assert_eq!(status["goals"][1]["scope"]["background"], 0, "{status}");
+        let request = book.change(
+            &thread,
+            3,
+            json!({"kind":"stop","goal":first["goal"],"expected_revision":1}),
+        );
+        let receipt = book.call(request.clone());
+        assert_eq!(receipt["unmatched_helpers"], 1, "{receipt}");
+        assert!(task_cancellations(&book.harness).is_empty());
+        book.harness
+            .push_event(fact(LaunchEvent::Matched { run: 4, call: winner }));
+        book.svc.on_harness_readable(&mut book.log);
+        let cancelled = task_cancellations(&book.harness);
+        assert_eq!(cancelled.contains(&"helper".to_owned()), winner == 2, "{cancelled:?}");
+        let status = book.call(book.goals(&thread));
+        assert!(status.get("unmatched_helpers").is_none(), "{status}");
+        assert_eq!(
+            status["goals"][1]["scope"]["background"],
+            u32::from(winner == 3),
+            "{status}"
+        );
+        let replay = book.call(request);
+        assert_eq!(replay["replayed"], true, "{replay}");
+        assert!(replay.get("unmatched_helpers").is_none(), "{replay}");
+        assert!(task_cancellations(&book.harness).is_empty());
+    }
+}
+
+#[test]
 fn goal_native_work_a_late_reply_and_immediate_reuse_have_the_same_owners_at_every_batch_boundary() {
     for spoken in [false, true] {
         for stop_first in [false, true] {

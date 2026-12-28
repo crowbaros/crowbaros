@@ -227,6 +227,17 @@ impl Store {
         }
     }
 
+    fn unmatched_helpers(&self, thread: &str) -> Result<u32, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT count(*) FROM subagents s WHERE s.thread_id=?1 AND s.owner_turn IS NULL
+             AND (s.state='working' OR EXISTS (
+                 SELECT 1 FROM subagent_acts a WHERE a.subagent_id=s.id AND a.state='background'))",
+            )?
+            .query_row([thread], |row| row.get(0))?)
+    }
+
     pub(crate) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
@@ -261,6 +272,7 @@ impl Store {
                 }
             }
         }
+        let unmatched_helpers = self.unmatched_helpers(&query.thread)?;
         let latest = goal_source(&tx, &query.thread, None)?;
         let source = match query.source_turn {
             Some(turn) => goal_source(&tx, &query.thread, Some(turn))?,
@@ -277,6 +289,7 @@ impl Store {
             source,
             idle,
             session_jobs: false,
+            unmatched_helpers,
             goals: rows.into_iter().map(|(_, goal)| goal).collect(),
             next,
         })
@@ -327,11 +340,13 @@ impl Store {
         } else {
             GoalStop::default()
         };
+        let unmatched_helpers = self.unmatched_helpers(&request.thread)?;
         let pending_stops = self.pending_goal_stops(&goal.goal)?;
         tx.commit()?;
         Ok((
             GoalChanged {
                 pending_stops,
+                unmatched_helpers,
                 version: GOAL_VERSION,
                 project: request.project.clone(),
                 thread: request.thread.clone(),

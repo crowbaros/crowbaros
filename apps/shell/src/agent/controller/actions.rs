@@ -2302,7 +2302,11 @@ impl AgentController {
         if self.state.configured()
             && let Some(thread) = self.state.thread().map(str::to_string)
         {
-            self.stop_work(thread, self.state.turn_to_stop(), effects);
+            let all_work = self.project.goals().is_some_and(|goals| {
+                goals.thread == thread
+                    && (goals.unmatched_helpers > 0 || goals.session_jobs || self.state.subagent_working())
+            });
+            self.stop_work(thread, self.state.turn_to_stop().filter(|_| !all_work), effects);
         }
     }
 

@@ -1072,7 +1072,7 @@ fn goal_review_ctrl_c_discloses_that_it_also_drops_another_goals_queue() {
 }
 
 #[test]
-fn goal_review_terminal_identifies_scheduled_jobs_that_continue_after_goal_stop() {
+fn goal_review_terminal_distinguishes_work_outside_a_goals_stop_scope() {
     let lab = Lab::empty();
     let (mut client, mut connection) = project_connection(&lab, &["project", "Book", "--status"]);
     project_list(
@@ -1083,7 +1083,7 @@ fn goal_review_terminal_identifies_scheduled_jobs_that_continue_after_goal_stop(
     write_framed(
         &mut connection,
         &json!({
-            "reply":"project-goals","project":"book","thread":"t-1","version":1,"idle":false,"session_jobs":true,
+            "reply":"project-goals","project":"book","thread":"t-1","version":1,"idle":false,"session_jobs":true,"unmatched_helpers":2,
             "goals":[{"goal":"g-one","revision":1,"turn":1,"source":"Read","text":"Read the index",
                 "state":"open","actor":"terminal","change":"add","changed":1}]
         }),
@@ -1092,6 +1092,10 @@ fn goal_review_terminal_identifies_scheduled_jobs_that_continue_after_goal_stop(
     let out = client.out.lock().unwrap();
     assert!(out.contains("No work attached"), "{out}");
     assert!(out.contains("Scheduled jobs continue. Stop thread ends them."), "{out}");
+    assert!(
+        out.contains("2 helpers have no confirmed goal. Stop thread includes them."),
+        "{out}"
+    );
 }
 
 #[test]

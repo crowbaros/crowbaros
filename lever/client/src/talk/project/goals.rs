@@ -3,7 +3,7 @@ use crate::commands::pending_stop_notice;
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
     ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalRevision, GoalState, GoalWork, LaunchThread,
-    ProjectGoals, message_link,
+    ProjectGoals, message_link, unmatched_helper_notice,
 };
 
 #[derive(Debug, PartialEq)]
@@ -274,6 +274,9 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
                 );
                 println!("Actions may already have taken effect. Check the results before starting again.");
             }
+            if let Some(notice) = unmatched_helper_notice(page.unmatched_helpers) {
+                println!("{notice}");
+            }
             if page.session_jobs {
                 println!("Scheduled jobs continue. Stop thread ends them.");
             }
@@ -369,6 +372,11 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
             show(&row.thread, &saved.goal, false);
             for source in &saved.pending_stops {
                 println!("{}", pending_stop_notice(source));
+            }
+            if matches!(change, GoalChange::Stop { .. })
+                && let Some(notice) = unmatched_helper_notice(saved.unmatched_helpers)
+            {
+                println!("{notice}");
             }
             if !saved.replayed {
                 match change {

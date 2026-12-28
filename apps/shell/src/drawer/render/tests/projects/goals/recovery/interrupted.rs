@@ -228,6 +228,42 @@ fn goal_review_drawer_names_the_session_jobs_that_keep_running(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn goal_review_drawer_can_stop_unmatched_helpers_alongside_a_live_turn(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let notice = "1 helper has no confirmed goal. Stop thread includes it.";
+    assert!(!has(d.win, Role::Status, notice));
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"message","thread":"t-1","turn":3,"text":"Check names"}),
+    );
+    let query = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut result = page(&query, 1);
+    result["idle"] = json!(false);
+    result["unmatched_helpers"] = json!(1);
+    deliver(&d.view, d.win, result);
+    assert!(has(d.win, Role::Status, notice));
+    assert!(has(d.win, Role::Button, "Stop goal"));
+    assert!(has(d.win, Role::Button, "Stop thread"));
+    crate::drawer::render::tests::focus_button(d.win, "Stop thread");
+    d.keys("enter");
+    let sent: Vec<_> = d.commands.try_iter().collect();
+    assert!(
+        matches!(sent.as_slice(),[AgentCommand::Stop{thread,turn:None}] if thread=="t-1"),
+        "{sent:?}"
+    );
+    deliver_event(&d.view, d.win, AgentEvent::Disconnected);
+    assert!(!has(d.win, Role::Status, notice));
+}
+
+#[gpui::test]
 fn goal_review_drawer_can_stop_the_thread_when_only_scheduled_jobs_remain(cx: &mut TestAppContext) {
     let mut d = Drawer::open(cx);
     let warning = "Scheduled jobs continue. Stop thread ends them.";

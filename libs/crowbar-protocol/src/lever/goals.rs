@@ -1,4 +1,4 @@
-use super::serde_helpers::is_false;
+use super::serde_helpers::{is_false, is_zero};
 use super::words::{GoalActor, GoalChangeKind, GoalState};
 use serde::{Deserialize, Serialize};
 
@@ -169,9 +169,22 @@ pub struct GoalPage {
     pub idle: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub session_jobs: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unmatched_helpers: u32,
     pub goals: Vec<GoalRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
+}
+
+/// What a scoped Stop cannot reach while a native launch is unresolved.
+pub fn unmatched_helper_notice(count: u32) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 helper has no confirmed goal. Stop thread includes it.".into()),
+        _ => Some(format!(
+            "{count} helpers have no confirmed goal. Stop thread includes them."
+        )),
+    }
 }
 
 /// One deliberate change. An omitted condition on edit stays as it was.
@@ -233,6 +246,8 @@ pub struct GoalChanged {
     pub key: String,
     pub goal: GoalRevision,
     pub replayed: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unmatched_helpers: u32,
     /// Current paired Stops, separate from the original revision on replay.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_stops: Vec<String>,

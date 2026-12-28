@@ -3,7 +3,7 @@ use crate::agent::controller::{GoalAction, GoalEdit, GoalTarget, GoalsPanel};
 use crate::drawer::focus::{reveal_chosen_row, reveal_on_focus};
 use crate::drawer::render::forks::relation;
 use crate::drawer::render::notes::{field_box, line};
-use crowbar_protocol::lever::{ForkMessage, ForkPoint, GoalRevision, GoalState};
+use crowbar_protocol::lever::{ForkMessage, ForkPoint, GoalRevision, GoalState, unmatched_helper_notice};
 
 const SESSION_JOBS: &str = "Scheduled jobs continue. Stop thread ends them.";
 
@@ -144,14 +144,17 @@ fn revision_actions(
                 ))
                 .child(
                     control("goal-stop", "Stop goal", "S", GoalAction::Stop(target), true).aria_description(format!(
-                        "{} · {}. {} Actions may already have taken effect.",
+                        "{} · {}. {}{} Actions may already have taken effect.",
                         row.text,
                         row.stop_scope(),
                         if goals.session_jobs {
                             SESSION_JOBS
                         } else {
                             "Other work continues."
-                        }
+                        },
+                        unmatched_helper_notice(goals.unmatched_helpers)
+                            .map(|notice| format!(" {notice}"))
+                            .unwrap_or_default()
                     )),
                 ),
             GoalState::Stopped => actions.child(
@@ -564,6 +567,9 @@ pub(super) fn panel(
         }
         parts.push(surface.scrolling_form(list, p).into_any_element());
         if !history {
+            if let Some(notice) = unmatched_helper_notice(goals.unmatched_helpers) {
+                parts.push(status("goal-unmatched-helpers", notice, p).into_any_element());
+            }
             if goals.session_jobs {
                 parts.push(status("goal-session-jobs", SESSION_JOBS, p).into_any_element());
             }
