@@ -67,7 +67,7 @@ impl AgentSurface {
                 .id("task-decision")
                 .role(Role::Label)
                 .aria_label(format!("{title}, {context}"))
-                .when_some(focus, |d, handle| d.track_focus(handle))
+                .when_some(focus, InteractiveElement::track_focus)
                 .relative()
                 .w_full()
                 .min_w_0()

@@ -1768,6 +1768,28 @@ fn try_documented_versions(
 }
 
 #[test]
+fn the_drawers_documented_decision_link_selects_one_review() {
+    use crowbar_protocol::lever::{ClientRequest, DecisionLink, DecisionTarget};
+    let frame = readme_json_blocks()
+        .into_iter()
+        .find(|v| v["op"] == "open-decision")
+        .unwrap();
+    let request = ClientRequest::OpenDecision {
+        version: 1,
+        link: DecisionLink {
+            thread: "t-01a2b3c4d5e6".into(),
+            turn: 3,
+            target: DecisionTarget::Review {
+                group: "group-1".into(),
+                revision: 4,
+            },
+        },
+    };
+    assert_eq!(serde_json::to_value(&request).unwrap(), frame);
+    assert_eq!(serde_json::from_value::<ClientRequest>(frame).unwrap(), request);
+}
+
+#[test]
 fn client_speaks_and_reads_every_message_documented_in_readme() {
     use std::collections::BTreeSet;
     use std::os::unix::net::UnixListener;
@@ -1795,6 +1817,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "search-history"
                     | "open-history"
                     | "open-goal-source"
+                    | "open-decision"
                     | "set-project-start"
                     | "list-projects"
                     | "update-project"
@@ -1887,6 +1910,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         .clone();
     let reply_list = find_reply("list");
     let reply_projects = find_reply("projects");
+    let query_decisions = blocks.iter().find(|v| v["op"] == "decisions").unwrap().clone();
+    let reply_decisions = find_reply("decisions");
     let reply_goals = find_reply("project-goals");
     let reply_changed = find_reply("goal-changed");
     let query_goals = blocks.iter().find(|v| v["op"] == "project-goals").unwrap().clone();
@@ -1949,7 +1974,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..44 {
+        for turn_case in 0..45 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -2134,6 +2159,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (41, "restore-recovery-point") => {
                     assert_eq!(req, restore);
                     write_framed(&mut stream, &reply_recovered);
+                }
+                (44, "decisions") => {
+                    assert_eq!(req, query_decisions);
+                    write_framed(&mut stream, &reply_decisions);
                 }
                 (42 | 43, "projects") => {
                     assert_eq!(req, json!({"op":"projects"}));
@@ -2631,6 +2660,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     );
     assert_eq!(add.status, 0, "{add:?}");
     assert!(add.out.contains("g-01a2b3c4d5e6"));
+    let decisions = lab.run(&["decisions"], "");
+    assert_eq!(decisions.status, 0, "{decisions:?}");
+    assert!(decisions.out.contains("Check references"));
+    assert!(decisions.out.contains("r-01a2b3c4d5e6"));
+    assert!(decisions.out.contains("crowbar-agent --resume t-01a2b3c4d5e6"));
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

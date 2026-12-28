@@ -8844,8 +8844,14 @@ A `queued` event with `"state":"removed"` follows. Errors: `no-thread`,
 
 #### `decisions`
 
-The person can send `{"op":"decisions","version":1}` on the person or
-surface socket. The reply groups decisions by project and goal. For example,
+Run `crowbar-agent decisions` or send this request on the person or
+surface socket.
+
+```json
+{"op":"decisions","version":1}
+```
+
+The reply groups decisions by project and goal.
 
 ```json
 {"reply":"decisions","version":1,"decisions":[{"link":{"thread":"t-01a2b3c4d5e6","turn":3,"target":{"kind":"request","id":"r-01a2b3c4d5e6"}},"origin":"delegate","reason":"command","project":"p-book","project_name":"Book","goal":{"thread":"t-abcdef123456","goal":"g-01a2b3c4d5e6","revision":2,"text":"Check references"}}]}
@@ -8887,6 +8893,11 @@ task and need. The `decision-source` reply echoes the link. On a match,
 the connection subscribes to the owner and `source` holds its record
 with the selected group, even on an earlier turn. If the decision has
 gone or changed, the reply omits `source` and adds no subscription.
+
+```json
+{"reply":"decision-source","link":{"thread":"t-01a2b3c4d5e6","turn":3,"target":{"kind":"review","group":"group-1","revision":4}}}
+```
+
 Opening the group neither resumes work nor delivers results. The
 person still decides in the owning thread.
 
