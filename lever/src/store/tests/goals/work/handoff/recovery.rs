@@ -2,8 +2,11 @@ use super::*;
 use crowbar_protocol::lever::RESULT_EXCERPT_BYTES;
 
 mod continued;
+mod history;
 mod messages;
 mod snapshots;
+
+const MARKER: &str = "Atlas shows a stepping stone at Maple Bend";
 
 fn interrupted_move(after_command: bool, state: TurnState, prompted: bool, incomplete: bool) {
     let (mut tree, _, [goal, _]) = setup("goal-deferred-end");

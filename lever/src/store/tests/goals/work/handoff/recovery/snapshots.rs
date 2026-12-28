@@ -1,6 +1,5 @@
 use super::*;
 
-const MARKER: &str = "Atlas shows a stepping stone at Maple Bend";
 const LATER: &str = "The appendix lists the ferry timetable.";
 
 #[derive(Clone, Copy, Debug)]
