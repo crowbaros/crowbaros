@@ -57,6 +57,99 @@ fn goal_integration_a_continued_copy_keeps_its_owning_goal() {
     );
 }
 
+#[test]
+fn goal_integration_a_copy_used_for_two_revisions_requires_the_person_to_choose_the_current_one() {
+    let (mut work, thread, goal, child) = assigned_copy();
+    let (copy, folder) = work.copy_of(&child);
+    let first = work.task_id(&child);
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    assert_eq!(work.reads(&thread, &child).0["state"], "done");
+    work.finishes(&thread, 2);
+    let edit = json!({"op":"change-goal","version":1,"project":project,"thread":thread,
+        "key":format!("{:032x}",2),"change":{"kind":"edit","goal":goal,
+            "expected_revision":1,"text":"Review the revised chapter"}});
+    let revised = person(&mut work.pair, &edit);
+    assert_eq!(revised["goal"]["revision"], 2, "{revised}");
+    let current = json!({"goal":goal,"expected_revision":2});
+    let send = json!({"op":"send","thread":thread,"conversation":project,"draft_key":"revised-chapter",
+        "expected_mode":FULL,"workspace":{"type":"root","folder":work.pair.project},
+        "goal":current,"text":"Check the chapter again."});
+    let sent = by_person(&mut work.pair, &send);
+    let turn = sent["turn"].as_u64().unwrap_or_else(|| panic!("{sent}"));
+    work.prompt_in(&thread, turn).unwrap();
+    let assignment = with("fake", &json!({"continue_child":child,"files":["text"]}));
+    let again = receipt(&work.passes_on(&thread, "revised-chapter", &assignment));
+    let second = again["tasks"][0]["task"].as_str().unwrap_or_else(|| panic!("{again}"));
+    assert_eq!(again["tasks"][0]["copy"]["copy_id"], copy, "{again}");
+    assert_ne!(second, first, "{again}");
+    work.prompt_in(&child, 2).unwrap();
+    report_text(
+        &mut work,
+        &child,
+        2,
+        Path::new(&folder),
+        "second revision\nsame\nlast\n",
+    );
+    let revisions = work
+        .pair
+        .db
+        .prepare(
+            "SELECT w.revision FROM tasks t JOIN goal_group_origins w ON w.group_id=t.group_id
+         WHERE t.child_thread=?1 AND w.goal=?2 ORDER BY t.child_turn",
+        )
+        .unwrap()
+        .query_map([&child, &goal], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(revisions, [1, 2]);
+
+    let mut request = json!({"op":"integrate-copies","project":project,"action":{"type":"compare","copies":[copy]}});
+    let implicit = by_person(&mut work.pair, &request);
+    assert_eq!(implicit["reply"], "error", "{implicit}");
+    assert!(
+        implicit["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("goal revision")),
+        "{implicit}"
+    );
+    request["goal"] = json!({"goal":goal,"expected_revision":1});
+    let stale = by_person(&mut work.pair, &request);
+    assert_eq!(stale["reply"], "error", "{stale}");
+    request["goal"] = current;
+    let compared = by_person(&mut work.pair, &request);
+    assert_eq!(compared["type"], "compared", "{compared}");
+    assert_eq!(compared["goal"]["goal"], goal, "{compared}");
+    assert_eq!(compared["goal"]["revision"], 2, "{compared}");
+    assert_eq!(compared["sources"][0]["task"], second, "{compared}");
+    assert!(compared["changes"][0]["needs_person"].is_string(), "{compared}");
+    let selected = json!([compared["changes"][0]["id"]]);
+    request["action"] = json!({"type":"preview","copies":[copy],"selected":selected});
+    let preview = by_person(&mut work.pair, &request);
+    assert!(preview["digest"].is_string(), "{preview}");
+    for task in [first.as_str(), second] {
+        for arguments in [
+            json!({"task":task}),
+            json!({"task":task,"selected":selected,"preview":preview["digest"]}),
+        ] {
+            let held = work.calls_tool(&thread, "integrate_task", arguments);
+            assert_eq!(held["ok"], false, "{held}");
+        }
+    }
+    assert_eq!(
+        fs::read(work.pair.project.join("text")).unwrap(),
+        b"start\nsame\nlast\n"
+    );
+    request["action"] = json!({"type":"apply","copies":[copy],"selected":selected,"preview":preview["digest"]});
+    let applied = by_person(&mut work.pair, &request);
+    assert_eq!(applied["state"], "applied", "{applied}");
+    assert_eq!(applied["goal"]["revision"], 2, "{applied}");
+    assert_eq!(
+        fs::read(work.pair.project.join("text")).unwrap(),
+        b"second revision\nsame\nlast\n"
+    );
+}
+
 fn ready_to_check(command: &str) -> (Working, String, Value, Value) {
     ready_with_scripts(json!([{"id":"proof","name":"Proof","command":command}]))
 }

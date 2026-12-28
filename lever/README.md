@@ -7992,6 +7992,9 @@ Copies from a single goal revision can supply that target themselves.
 Choose the current goal explicitly when combining its work with an
 independent copy or revisiting an earlier revision. A different goal,
 revision or selection needs a new preview. Normal access rules apply.
+When assignments for two revisions of one goal use the same copy,
+only the person can choose its changes. Name the current revision
+even when the latest assignment used it.
 
 | Action type and fields | Result |
 | --- | --- |
