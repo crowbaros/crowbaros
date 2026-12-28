@@ -910,6 +910,9 @@ for line in sys.stdin:
         elif text == "Consult the project note":
             result = call_tools(bridge, [{"name": "find_notes", "arguments": {"search": "atlas"}}])
             done(str(result["replies"][0]["matches"]))
+        elif text == "Quote the atlas entry":
+            result = call_tools(bridge, [{"name": "find_notes", "arguments": {"search": "atlas"}}])
+            done(result["replies"][0]["notes"][0]["text"])
         elif text == "Provider unavailable for this handoff":
             done("", status="failed")
         elif text == "Use the review tools":

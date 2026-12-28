@@ -1,0 +1,345 @@
+use super::*;
+
+#[test]
+fn goal_handoff_a_fresh_session_on_the_original_acp_instance_receives_the_account_once() {
+    let dir = TempDir::new();
+    let folder = dir.0.join("Draft");
+    fs::create_dir(&folder).unwrap();
+    let start = |prefix: &str| {
+        let script = crate::common::write_script(
+            &dir.0,
+            &json!({
+                "load_session":false, "session_prefix":prefix,"modes":true,"mode_values":["ask-first","full-access"],
+                "models":[{"id":"editor","name":"Editor"}], "default_model":"editor",
+                "turns":[{"match":"","steps":[{"kind":"text","text":"Ready."}]}]
+            }),
+        );
+        let instance = json!({"id":"editor","name":"Editor","kind":"acp","enabled":true,
+            "program":crate::common::stub_bin(),"args":["--script",script,"--log",dir.0.join("editor.log")]});
+        start_with_instances(&dir.0, vec![instance])
+    };
+    let mut lever = start("original-");
+    let mut peer = handshake(&lever.person);
+    let project = call(&mut peer, json!({"op":"open-project","path":folder}))["project"].clone();
+    let first = call(
+        &mut peer,
+        json!({"op":"send","conversation":project,"project":project,"cwd":folder,
+        "instance":"editor","mode":"ask-first","draft_key":"first","text":"Unrelated earlier message"}),
+    );
+    assert_eq!(first["reply"], "sent", "{first}");
+    let thread = first["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, thread, 1)), "Ready.");
+    let added = call(
+        &mut peer,
+        json!({"op":"change-goal","version":1,"project":project,"thread":thread,
+        "key":format!("{:032x}",1),"change":{"kind":"add","turn":1,"text":"Prepare the proof","stop_when":"Stop before printing"}}),
+    );
+    assert_eq!(added["reply"], "goal-changed", "{added}");
+    lever.kill_and_wait();
+    let lever = start("fresh-");
+    let mut peer = handshake(&lever.person);
+    for (turn, text) in [(2, "What remains?"), (3, "Continue here")] {
+        let sent = call(&mut peer, json!({"op":"send","thread":thread,"text":text}));
+        assert_eq!(sent["turn"], turn, "{sent}");
+        let events = turn_events(&mut peer, thread, turn);
+        assert_eq!(text_of(&events), "Ready.", "{events:?}");
+    }
+    let received = crate::common::stub_prompts(&dir.0.join("editor.log"));
+    let prompt = received.iter().find(|p| p.contains("What remains?")).unwrap();
+    assert!(prompt.contains("Prepare the proof") && prompt.contains("Stop before printing"));
+    assert!(!prompt.contains("<thread-history>") && !prompt.contains("Unrelated earlier message"));
+    assert!(!prompt.contains("project_goal"));
+    assert_eq!(received.last().unwrap(), "Continue here");
+    let current = resume(&mut peer, thread);
+    assert_eq!(current["session_instance"], "editor");
+    assert_eq!(current["mode"], "ask-first");
+}
+
+fn ordinary_history(remove: bool) {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    if remove {
+        let removed = call(
+            &mut project.peer,
+            json!({"op":"remove-project","project":project.project}),
+        );
+        assert_eq!(removed["reply"], "ok", "{removed}");
+    } else {
+        let finished = call(
+            &mut project.peer,
+            json!({"op":"change-goal","version":1,"project":project.project,"thread":project.parent,
+                "key":format!("{:032x}",2),"change":{"kind":"finish","goal":project.goal,"expected_revision":1}}),
+        );
+        assert_eq!(finished["goal"]["state"], "finished", "{finished}");
+    }
+    let turn = open(&mut project.peer, &project.parent);
+    let events = turn_events(&mut project.peer, &project.parent, turn);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 1);
+    let prompt = &received[0];
+    assert!(
+        prompt.contains("<thread-history>") && prompt.contains("Earlier unrelated message"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Review the index") && !prompt.contains("Check the current project goals"));
+}
+
+#[test]
+fn goal_handoff_a_finished_goal_leaves_the_ordinary_history_available() {
+    ordinary_history(false);
+}
+
+#[test]
+fn goal_handoff_removing_the_project_keeps_the_thread_movable_without_its_goals() {
+    ordinary_history(true);
+}
+
+#[test]
+fn goal_handoff_a_selected_destination_pins_the_project_even_with_no_children() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    select(&mut project.peer, &project.parent, "other", "fixture");
+    let target = dir.0.join("Different");
+    let moved = call(
+        &mut project.peer,
+        json!({"op":"make-project","thread":project.parent,"path":target}),
+    );
+    assert_eq!(moved["code"], "refused", "{moved}");
+    assert!(!target.exists());
+    let history = resume(&mut project.peer, &project.parent);
+    assert_eq!(history["cwd"], project.folder.to_str().unwrap());
+    assert!(history["pending_move"].is_object());
+    assert_eq!(project.page()["goals"][0]["goal"], project.goal);
+    assert!(!other.0.join("parent-prompts").exists());
+}
+
+#[test]
+fn goal_handoff_a_waiting_assignment_keeps_both_conditions_without_its_brief() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let mut request = give("ordered", &["wait", "Private instructions for the second reader"]);
+    let next = &mut request["arguments"]["assignments"][1];
+    next["after"] = json!([1]);
+    next["done_when"] = json!("List both signed proofs");
+    next["stop_when"] = json!("Stop at an unsigned proof");
+    fs::write(dir.0.join("tool-calls"), json!([request]).to_string()).unwrap();
+    let source = project.linked("proofs", "Use the review tools");
+    let receipt = tool_results(&mut project.peer, &project.parent, source);
+    let tasks = &receipt["replies"][0]["tasks"];
+    assert_eq!(tasks[1]["after"], json!([tasks[0]["task"]]), "{receipt}");
+    let child = tasks[0]["child"].as_str().unwrap();
+    wait_until("the prerequisite to start", || {
+        resume(&mut project.peer, child)["turns"][0]["answer"] == "waiting"
+    });
+    let turn = open(&mut project.peer, &project.parent);
+    let events = turn_events(&mut project.peer, &project.parent, turn);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    let received = prompts(&other.0);
+    let prompt = &received[0];
+    let assignments: Vec<Value> =
+        serde_json::from_str(prompt.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    let waiting = &assignments[1];
+    assert_eq!(waiting["id"], tasks[1]["task"]);
+    assert_eq!(waiting["state"], "starting");
+    assert_eq!(
+        waiting["conditions"],
+        json!({"done_when":"List both signed proofs","stop_when":"Stop at an unsigned proof"})
+    );
+    assert!(!prompt.contains("Private instructions for the second reader"));
+    assert_eq!(
+        call(&mut project.peer, json!({"op":"stop","thread":project.parent}))["reply"],
+        "ok"
+    );
+}
+
+#[test]
+fn goal_handoff_a_childs_forgotten_note_stays_out_of_the_move_and_the_automatic_report() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let marker = "Atlas lists the brook under Alder";
+    let kept = call(
+        &mut project.peer,
+        json!({"op":"keep-note","project":project.project,
+        "draft":{"kind":"fact","text":marker,"source":format!("crowbar-thread://{}#turn-1",project.parent)}}),
+    );
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let note = kept["note"]["note"].as_str().unwrap();
+    let mut request = give("lookups", &["Which change?", "Quote the atlas entry"]);
+    request["arguments"]["assignments"][1]["access"] = json!("parent");
+    fs::write(dir.0.join("tool-calls"), json!([request]).to_string()).unwrap();
+    let n = project.linked("atlas", "Use the review tools");
+    let receipt = tool_results(&mut project.peer, &project.parent, n);
+    let tasks = &receipt["replies"][0]["tasks"];
+    assert_eq!(tasks.as_array().map(Vec::len), Some(2), "{receipt}");
+    let reader = tasks[1]["child"].as_str().unwrap();
+    wait_until("the child to finish reading while its sibling waits", || {
+        let history = resume(&mut project.peer, reader);
+        history["turns"][0]["state"] == "done" && project.status()["requests"][0]["thread"] == tasks[0]["child"]
+    });
+    assert_eq!(resume(&mut project.peer, reader)["turns"][0]["answer"], marker);
+    let before = project.status();
+    let decision = before["requests"][0].clone();
+    let forgotten = call(
+        &mut project.peer,
+        json!({"op":"forget-note","project":project.project,"note":note,"expected_revision":1}),
+    );
+    assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    let turn = open(&mut project.peer, &project.parent);
+    let events = turn_events(&mut project.peer, &project.parent, turn);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    let answer = call(
+        &mut handshake(&project.lever.surface),
+        json!({"op":"answer","thread":decision["thread"],
+        "request":decision["request"],"answer":"reply","responses":{"part":"Recovery"}}),
+    );
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    let results = report(&mut project.peer, &project.parent, turn);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["answer"], "Checked recovery");
+    assert_eq!(results[1]["id"], tasks[1]["task"]);
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 2);
+    for prompt in received {
+        assert!(prompt.contains(tasks[1]["task"].as_str().unwrap()));
+        assert!(!prompt.contains(marker) && !prompt.contains(note), "{prompt}");
+    }
+    assert_eq!(before["evidence"][0]["state"], "unavailable");
+    assert!(!before.to_string().contains(marker) && !before.to_string().contains(note));
+}
+
+fn slash(project: &mut Project) -> u64 {
+    let sent = call(
+        &mut project.peer,
+        json!({"op":"send","thread":project.parent,"instance":"other",
+        "model":"fixture","mode":"unrestricted","text":"/custom"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let turn = sent["turn"].as_u64().unwrap();
+    let events = turn_events(&mut project.peer, &project.parent, turn);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    turn
+}
+
+fn ordinary(project: &mut Project) -> u64 {
+    let sent = call(
+        &mut project.peer,
+        json!({"op":"send","thread":project.parent,"text":"Continue here"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let turn = sent["turn"].as_u64().unwrap();
+    let events = turn_events(&mut project.peer, &project.parent, turn);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    turn
+}
+
+#[test]
+fn goal_handoff_an_unrelated_wait_neither_receives_nor_consumes_a_deferred_account() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let turn = send_calls(
+        &dir.0,
+        &mut project.peer,
+        &project.parent,
+        json!([{"name":"set_wait","arguments":{"on":"notification_arrived"}}]),
+    );
+    let reply = tool_results(&mut project.peer, &project.parent, turn);
+    assert!(reply["replies"][0]["wait"].is_string(), "{reply}");
+    let command = slash(&mut project);
+    let mut surface = handshake(&project.lever.surface);
+    assert_eq!(
+        call(&mut surface, json!({"op":"notified","app":"Editor"}))["reply"],
+        "ok"
+    );
+    let wait = turn_events(&mut project.peer, &project.parent, command + 1);
+    assert_eq!(text_of(&wait), "answered", "{wait:?}");
+    assert!(wait.iter().any(|event| event["origin"] == "wait"));
+    assert_eq!(ordinary(&mut project), command + 2);
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 3);
+    assert_eq!(received[0], "/custom");
+    assert!(received[1].contains("Editor"));
+    assert!(!received[1].contains("Review the index") && !received[1].contains("<thread-history>"));
+    assert!(
+        !received[1].contains("Check the current project goals"),
+        "{}",
+        received[1]
+    );
+    assert!(received[2].contains("Review the index") && received[2].contains("Get approval before printing"));
+}
+
+#[test]
+fn goal_handoff_a_slash_command_leaves_the_report_for_the_successful_ordinary_message() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let (_, tasks) = project.group(&dir.0, "Which change?");
+    let decision = project.status()["requests"][0].clone();
+    assert_eq!(decision["thread"], tasks[0]["child"]);
+    let db = store(&project.lever);
+    let recipient = || {
+        db.query_row(
+            "SELECT instance FROM goal_recipients WHERE group_id IS NOT NULL",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    slash(&mut project);
+    assert_eq!(recipient(), "fixture");
+    let turn = ordinary(&mut project);
+    assert_eq!(recipient(), "other");
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0], "/custom");
+    assert!(received[1].contains("Review the index") && received[1].contains("Stop at a missing name"));
+    let answer = call(
+        &mut handshake(&project.lever.surface),
+        json!({"op":"answer","thread":decision["thread"],
+        "request":decision["request"],"answer":"reply","responses":{"part":"Recovery"}}),
+    );
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    let results = report(&mut project.peer, &project.parent, turn);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["answer"], "Checked recovery");
+    expect_delivery(&db, "delivered");
+    assert_eq!(prompts(&other.0).len(), 3);
+}
+
+#[test]
+fn goal_handoff_a_failed_ordinary_message_after_a_slash_command_cannot_redirect_later_returns() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    project.group(&dir.0, "wait");
+    let command = slash(&mut project);
+    let sent = call(
+        &mut project.peer,
+        json!({"op":"send","thread":project.parent,"text":"Provider unavailable for this handoff"}),
+    );
+    assert_eq!(sent["turn"], command + 1, "{sent}");
+    let events = turn_events(&mut project.peer, &project.parent, command + 1);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    let db = store(&project.lever);
+    let original = || {
+        db.query_row(
+            "SELECT instance='fixture' AND pending_move IS NULL AND recipient IS NULL FROM goal_wakes",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert!(original());
+    assert_eq!(ordinary(&mut project), command + 2);
+    assert!(original());
+    assert_eq!(
+        call(&mut project.peer, json!({"op":"stop","thread":project.parent}))["reply"],
+        "ok"
+    );
+    expect_delivery(&db, "suppressed");
+}

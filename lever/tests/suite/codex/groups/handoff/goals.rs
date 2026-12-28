@@ -1,3 +1,5 @@
+mod continuity;
+
 use super::*;
 use std::fs;
 

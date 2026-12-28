@@ -262,6 +262,28 @@ fn goal_continuation_rechecks_a_lost_file_change_and_keeps_the_original_receipt(
 }
 
 #[test]
+fn goal_handoff_a_link_at_the_recorded_root_cannot_revalidate_file_evidence() {
+    let dir = TempDir::new();
+    let mut check = file_check(&dir.0);
+    fs::write(check.folder.join("proof.pdf"), b"proof").unwrap();
+    let work = check.returned("The proof needs review.");
+    assert_eq!(check.file_evidence()["state"], "unchanged");
+    let moved = dir.0.join("Renamed");
+    fs::rename(&check.folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &check.folder).unwrap();
+    assert_eq!(check.file_evidence()["state"], "unavailable");
+    assert_eq!(check.goal()["continuations"], json!([work]));
+    assert_eq!(
+        stub_prompts(&check.log)
+            .iter()
+            .filter(|text| text.contains(CAME))
+            .count(),
+        1
+    );
+    check.lever.kill_and_wait();
+}
+
+#[test]
 fn goal_continuation_observes_a_live_file_once_and_never_follows_a_replacement_link() {
     let dir = TempDir::new();
     let mut check = file_check(&dir.0);

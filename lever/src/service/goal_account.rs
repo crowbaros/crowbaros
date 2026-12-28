@@ -152,6 +152,35 @@ mod tests {
     }
 
     #[test]
+    fn goal_handoff_flags_earlier_file_evidence_even_when_note_links_are_withheld() {
+        let mut page = page("Check the proofs");
+        let status = page.status.get_mut("g-0").unwrap();
+        status.earlier_evidence = true;
+        status.evidence = (1..=4)
+            .map(|turn| {
+                serde_json::from_value(json!({
+                    "kind":"file","state":"unchanged","thread":"book","turn":turn,"revision":1,
+                    "path":format!("proof-{turn}.pdf")
+                }))
+                .unwrap()
+            })
+            .collect();
+        status.evidence.push(
+            serde_json::from_value(json!({
+                "kind":"note","state":"unchanged","thread":"book","turn":1,"revision":1,
+                "note":"hidden-note","note_revision":1
+            }))
+            .unwrap(),
+        );
+        let prompt = handoff(page);
+        let data: Value = serde_json::from_str(prompt.lines().next_back().unwrap()).unwrap();
+        let summary = &data["goals"][0]["status"];
+        assert_eq!(summary["evidence"].as_array().unwrap().len(), 4);
+        assert!(!prompt.contains("hidden-note"));
+        assert_eq!(summary["earlier_evidence"], true);
+    }
+
+    #[test]
     fn goal_handoff_is_bounded_by_rows_and_never_replays_private_detail() {
         let page = page("Review before printing");
         let prompt = handoff(page.clone());

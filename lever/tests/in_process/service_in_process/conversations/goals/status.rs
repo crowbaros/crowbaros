@@ -124,6 +124,70 @@ fn working_child() -> (Book, String, Value, String) {
     (book, thread, goal, child)
 }
 
+fn note_lookup(assigned: bool) {
+    let (mut book, thread, goal, caller) = if assigned {
+        working_child()
+    } else {
+        let (book, thread, goal) = working_goal();
+        (book, thread.clone(), goal, thread)
+    };
+    let marker = "River names use the atlas index";
+    let kept = book.call(json!({"op":"keep-note","project":book.project,"draft":{"kind":"fact","text":marker}}));
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let note = &kept["note"]["note"];
+    let (auth, session) = mcp_credentials(&book.harness, &caller);
+    let mut lookup =
+        json!({"op":"mcp-call","tool":"find_notes","auth":auth,"session":session,"arguments":{"search":"atlas"}});
+    if !assigned {
+        book.harness.register_subagent("helper", None);
+        book.harness.push_event(task_helper(&caller, "working"));
+        book.svc.on_harness_readable(&mut book.log);
+        lookup["meta_session"] = json!("helper");
+    }
+    let result = book
+        .svc
+        .handle_request(33, false, true, &lookup, &mut book.log)
+        .reply
+        .unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    let found: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+    assert_eq!(found["notes"][0]["text"], marker);
+    if !assigned {
+        book.harness.push_event(task_helper(&caller, "done"));
+    }
+    book.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: caller.clone(),
+        text: marker.into(),
+    });
+    let turn = if assigned { 1 } else { 2 };
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &caller, turn);
+    let visible = book.call(book.goals(&thread));
+    let forgotten = book.call(json!({"op":"forget-note","project":book.project,"note":note,"expected_revision":1}));
+    assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    let page = book.call(book.goals(&thread));
+    let key = goal["goal"].as_str().unwrap();
+    let status = &page["status"][key];
+    assert_eq!(status["result"]["thread"], caller);
+    assert_eq!(status["result"]["turn"], turn);
+    assert!(status["result"].get("excerpt").is_none(), "{status}");
+    assert!(!page.to_string().contains(marker) && !page.to_string().contains(note.as_str().unwrap()));
+    assert_eq!(visible["status"][key]["evidence"][0]["note"], *note);
+    let evidence = &status["evidence"][0];
+    assert_eq!(evidence["thread"], caller);
+    assert_eq!(evidence["turn"], turn);
+    assert_eq!(evidence["state"], "unavailable");
+}
+
+#[test]
+fn goal_handoff_an_assigned_read_cannot_leave_a_forgotten_note_in_the_result() {
+    note_lookup(true);
+}
+
+#[test]
+fn goal_handoff_a_native_helper_read_cannot_leave_a_forgotten_note_in_the_result() {
+    note_lookup(false);
+}
+
 #[test]
 fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unavailable() {
     use crate::common::fake_root_helper::{Answer, FakeRootHelper};
