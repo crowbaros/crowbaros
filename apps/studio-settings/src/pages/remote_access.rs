@@ -245,6 +245,7 @@ impl RemoteAccessPage {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 self.pairing = None;
+                self.state.status.clear();
                 self.state.finish_unavailable(error);
                 return;
             }
@@ -278,18 +279,22 @@ impl RemoteAccessPage {
             });
         }
         if self
-            .pairing
-            .as_ref()
-            .is_some_and(|pairing| lifetime(&pairing.grant).is_none())
+            .state
+            .value()
+            .is_some_and(|old| old.status.enabled != status.enabled)
         {
-            self.expired(cx);
-        } else if let Some(pairing) = &self.pairing
-            && (!status.enabled
-                || status.machine.id != pairing.grant.machine.id
-                || status.origin.as_ref() != Some(&pairing.grant.origin))
-        {
-            self.pairing = None;
             self.state.status.clear();
+        }
+        if let Some(pairing) = &self.pairing {
+            if !status.enabled
+                || status.machine.id != pairing.grant.machine.id
+                || status.origin.as_ref() != Some(&pairing.grant.origin)
+            {
+                self.pairing = None;
+                self.state.status.clear();
+            } else if lifetime(&pairing.grant).is_none() {
+                self.expired(cx);
+            }
         }
         self.state.finish_ready(snapshot);
     }
@@ -428,17 +433,26 @@ mod tests {
     fn refresh_hides_a_grant_past_its_deadline_even_if_the_timer_has_not_run(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
-        backends.remote.enable(HTTPS_PORT).unwrap();
-        let grant = backends.remote.pair(Scopes::PAIRING).unwrap();
         let (view, cx) =
             cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
         cx.run_until_parked();
         view.update(cx, |settings, cx| {
             let page = &mut settings.pages.remote_access;
-            page.show(grant, cx);
-            page.pairing.as_mut().unwrap().grant.expires_at = 0;
-            page.receive(Snapshot::read(page.backend.as_ref()), false, cx);
-            assert!(page.pairing.is_none());
+            for refresh_while_enabled in [false, true] {
+                page.backend.enable(HTTPS_PORT).unwrap();
+                page.receive(Snapshot::read(page.backend.as_ref()), false, cx);
+                page.show(page.backend.pair(Scopes::PAIRING).unwrap(), cx);
+                page.pairing.as_mut().unwrap().grant.expires_at = 0;
+                if refresh_while_enabled {
+                    page.receive(Snapshot::read(page.backend.as_ref()), false, cx);
+                    assert!(page.pairing.is_none());
+                    assert!(page.footer_status().contains("Code expired"));
+                }
+                page.backend.disable().unwrap();
+                page.receive(Snapshot::read(page.backend.as_ref()), false, cx);
+                assert!(page.pairing.is_none());
+                assert_eq!(page.footer_status(), "Remote access is off.");
+            }
         });
     }
 
