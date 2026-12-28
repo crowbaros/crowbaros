@@ -37,6 +37,8 @@ const DEPENDENCIES: &str = "dependencies AS (
     LEFT JOIN turns assigned ON assigned.thread_id=t.child_thread AND assigned.turn_number=t.child_turn
     LEFT JOIN turn_changes c ON c.turn_id=assigned.id
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5
+      AND g.parent_thread NOT IN (SELECT value FROM json_each(?3))
+      AND NOT EXISTS(SELECT 1 FROM fleet_inbox f WHERE f.task=t.id)
       AND (g.parent_thread=?7 OR EXISTS(SELECT 1 FROM visible v WHERE v.thread=g.parent_thread AND v.turn=g.parent_turn))
       AND (t.child_thread IS NULL OR EXISTS(SELECT 1 FROM visible v
             WHERE v.thread=t.child_thread AND v.turn=t.child_turn AND v.assignment=t.id))
@@ -47,6 +49,7 @@ const DEPENDENCIES: &str = "dependencies AS (
     ORDER BY past,
              (outcome IS 'working' OR (return_turn IS NULL AND held IS NULL
                 AND arrival IS NOT 'never' AND arrival IS NOT 'on-hold')) DESC,
+             (held IS NOT NULL OR arrival IS 'on-hold') DESC,
              opened DESC,source_turn DESC,position,wait,task LIMIT ?6";
 
 fn observation(raw: &str) -> Option<String> {

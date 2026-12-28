@@ -269,6 +269,114 @@ fn goal_continuation_observes_a_live_file_once_and_never_follows_a_replacement_l
 }
 
 #[test]
+fn goal_continuation_a_directory_entry_without_safe_metadata_still_matches_the_wait() {
+    let dir = TempDir::new();
+    let mut check = Check::open(
+        &dir.0,
+        vec![set_wait_step(
+            "folder",
+            json!({"on":"file_changed","note":"Check the next change."}),
+            "SET",
+        )],
+        vec![came_turn()],
+    );
+    let private = dir.0.join("outside");
+    fs::write(&private, b"private draft").unwrap();
+    std::os::unix::fs::symlink(&private, check.folder.join("entry")).unwrap();
+    let work = check.returned("Seen it.");
+    let observed = work["observed"].as_str().unwrap();
+    assert!(observed.contains("entry"), "{observed}");
+    assert!(!observed.contains("bytes"));
+    assert!(!stub_prompts(&check.log).last().unwrap().contains("private draft"));
+    check.lever.kill_and_wait();
+}
+
+#[test]
+fn goal_continuation_a_message_after_stop_discards_old_changes_and_recovers_the_next_one() {
+    let dir = TempDir::new();
+    let mut check = file_check(&dir.0);
+    let stop = ask_lever(&mut check.person, json!({"op":"stop","thread":check.thread}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    assert_eq!(list_waits(&check.lever.person)[0]["held"], "stop");
+    let proof = check.folder.join("proof.pdf");
+    fs::write(&proof, b"while stopped").unwrap();
+    let sent = ask_lever(
+        &mut check.person,
+        json!({"op":"send","thread":check.thread,"text":"Plan a release"}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    assert_eq!(text_of(&turn_events(&mut check.person, &check.thread, 3)), "Ready.");
+    check.lever.kill_and_wait();
+    check.restart();
+    assert_eq!(check.goal()["continuations"][0]["state"], "waiting");
+    assert_eq!(list_waits(&check.lever.person).len(), 1);
+    check.lever.kill_and_wait();
+    fs::write(proof, b"next").unwrap();
+    check.restart();
+    wait_until("the file change after Stop to reach the goal", || {
+        check.goal()["continuations"][0]["state"] == "returned"
+    });
+    let row = &check.goal()["continuations"][0];
+    assert_eq!(row["return_turn"], 4);
+    assert!(row["observed"].as_str().unwrap().contains("written · 4 bytes"), "{row}");
+    assert_eq!(
+        stub_prompts(&check.log)
+            .iter()
+            .filter(|text| text.contains(CAME))
+            .count(),
+        1
+    );
+    check.lever.kill_and_wait();
+}
+
+#[test]
+fn goal_continuation_declining_private_input_holds_a_linked_file_event() {
+    let dir = TempDir::new();
+    let mut check = Check::open(
+        &dir.0,
+        vec![set_wait_step(
+            "proof",
+            json!({"on":"file_changed","path":"proof.pdf","note":"Check the proof."}),
+            "SET",
+        )],
+        vec![
+            json!({"match":"Check the account","steps":[{"kind":"mcp_call","id":"confirm",
+            "tool":"request_secret","arguments":{"label":"Account code","reason":"Confirm this check"}}]}),
+            came_turn(),
+        ],
+    );
+    let sent = ask_lever(
+        &mut check.person,
+        json!({"op":"send","thread":check.thread,"conversation":check.project,
+        "draft_key":"confirm","expected_mode":"full-access","workspace":{"type":"root","folder":check.folder},
+        "goal":{"goal":check.goal,"expected_revision":1},"text":"Check the account"}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    let request = read_until(&mut check.person, |v| {
+        matches!(v["event"].as_str(), Some("request" | "done" | "failed" | "interrupted"))
+    });
+    assert_eq!(request["kind"], "request_secret", "{request}");
+    let declined = ask_lever(
+        &mut handshake(&check.lever.person),
+        json!({"op":"answer-secret","thread":check.thread,"request":request["request"],"values":null}),
+    );
+    assert_eq!(declined["reply"], "ok", "{declined}");
+    assert_eq!(
+        turn_events(&mut check.person, &check.thread, 3).last().unwrap()["event"],
+        "done"
+    );
+    fs::write(check.folder.join("proof.pdf"), b"proof").unwrap();
+    wait_until("the declined request holds the next match", || {
+        let row = &check.goal()["continuations"][0];
+        assert!(row.get("return_turn").is_none(), "{row}");
+        row["state"] == "held"
+    });
+    assert_eq!(list_waits(&check.lever.person)[0]["held"], "goal-denied");
+    assert!(!stub_prompts(&check.log).iter().any(|text| text.contains(CAME)));
+    check.lever.kill_and_wait();
+}
+
+#[test]
 fn goal_continuation_keeps_an_uncertain_wait_return_out_of_retry() {
     let dir = TempDir::new();
     let mut check = Check::open(

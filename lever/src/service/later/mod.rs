@@ -88,14 +88,17 @@ impl Service {
                 return;
             }
         };
+        match self.store.waits_stopped_threads() {
+            Ok(threads) => self.later.stopped.extend(threads),
+            Err(err) => {
+                self.later.loaded = false;
+                store_failed(log, &err);
+                return;
+            }
+        }
         for record in waits {
             self.watch_later_wait(&record);
             self.recover_goal_file(&record, log);
-        }
-        // Restore stopped threads so a Stop outlasts restarts until the person's next message.
-        match self.store.waits_stopped_threads() {
-            Ok(threads) => self.later.stopped.extend(threads),
-            Err(err) => store_failed(log, &err),
         }
     }
 
@@ -1279,6 +1282,16 @@ impl Service {
             self.drain_machine_sources_fully();
         }
         let seq = self.waits.current_seq();
+        for record in &held {
+            match self.resume_goal_file(record, now) {
+                Ok(Some(held)) => broadcasts.extend(self.moved_waits(&[held])),
+                Ok(None) => {}
+                Err(err) => {
+                    store_failed(log, &err);
+                    return broadcasts;
+                }
+            }
+        }
         let lifted = match self.store.lift_waits(thread_id, now) {
             Ok(lifted) => lifted,
             Err(err) => {

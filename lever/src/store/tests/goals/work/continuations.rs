@@ -534,7 +534,41 @@ fn goal_continuation_releases_only_the_goals_wait_checks_when_a_branch_becomes_i
     tree.close();
 }
 
-fn decline(tree: &Tree, thread: &str, turn: u64) {
+#[test]
+fn goal_continuation_a_persons_next_instruction_precedes_an_ordered_start_for_that_goal() {
+    for next in [None, Some(0), Some(1)] {
+        let (tree, _, goals) = setup("goal-ordered-message");
+        start(&tree, &message(&goals[0], 1, "order")).unwrap();
+        let tasks = tree
+            .try_give_in_order("book", &["check", "review"], &[&[], &[1]], &TaskReport::Group)
+            .unwrap();
+        let next_message = next.map(|index| message(&goals[index], 1, "next"));
+        let queued = queue(&tree, next_message.as_ref());
+        tree.end("check", &TurnState::Done);
+        let review = &tasks[1];
+        if next == Some(1) {
+            assert_eq!(tree.start(), [review.clone()]);
+        } else {
+            assert!(tree.store.due_task(review).unwrap().is_none());
+            assert!(
+                tree.store
+                    .begin_waiting(review, &ordinary("review", "full-access"), 22, PROJECT_LIMIT)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        tree.end("book", &TurnState::Done);
+        take(&tree, &queued).unwrap();
+        if next != Some(1) {
+            assert!(tree.store.due_task(review).unwrap().is_none());
+            tree.end("book", &TurnState::Done);
+            assert_eq!(tree.start(), [review.clone()]);
+        }
+        tree.close();
+    }
+}
+
+fn decline(tree: &Tree, thread: &str, turn: u64, kind: &str, answer: &str) {
     let ask = tree
         .store
         .insert_request(
@@ -543,18 +577,18 @@ fn decline(tree: &Tree, thread: &str, turn: u64) {
                 turn_number: turn,
                 act: None,
                 subagent: None,
-                kind: "other",
+                kind,
                 title: "Publish the proof",
                 detail: None,
                 path: None,
-                answers: &[("no".into(), "No".into())],
+                answers: &[(answer.into(), "No".into())],
                 questions: &[],
             },
             10,
         )
         .unwrap();
     tree.store
-        .end_request(&ask.id, &RequestState::Answered, Some("no"), &BTreeMap::new(), 11)
+        .end_request(&ask.id, &RequestState::Answered, Some(answer), &BTreeMap::new(), 11)
         .unwrap();
 }
 
@@ -571,7 +605,7 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
                 &TaskReport::Group,
             )
             .unwrap();
-        decline(&tree, child, tree.last_turn(child));
+        decline(&tree, child, tree.last_turn(child), "request_secret", "declined");
         for name in ["book", "check", "index"] {
             tree.end(name, &TurnState::Done);
         }
@@ -626,7 +660,7 @@ fn goal_continuation_denial_holds_only_that_work_and_a_later_message_does_not_li
     let tasks = tree
         .try_give_in_order("book", &["check", "publish"], &[&[], &[1]], &TaskReport::Group)
         .unwrap();
-    decline(&tree, "book", source);
+    decline(&tree, "book", source, "other", "no");
     tree.end("check", &TurnState::Done);
     assert!(
         tree.store
@@ -699,10 +733,127 @@ fn goal_continuation_stops_after_three_failed_starts_or_twelve_automatic_turns()
         Some("goal-limit")
     );
     assert!(tree.store.begin_wait_turn(&last, "Again", 38).is_err());
+    tree.store
+        .failed_goal_wait(&last.id, Some("goal-limit"), 38)
+        .unwrap()
+        .unwrap();
+    tree.reopen();
+    let shown = work(&tree, &query, 0);
+    for reason in ["limit for automatic turns", "after three checks"] {
+        assert!(
+            shown
+                .iter()
+                .any(|row| row.state == State::Held && row.reason.contains(reason)),
+            "{reason}"
+        );
+    }
     assert!(tree.store.project_goals(&query, true).unwrap().goals[0].earlier_continuations);
     start(&tree, &message(&second, 1, "fresh")).unwrap();
     let other = set_wait(&tree, "book", "other", false);
     tree.end("book", &TurnState::Done);
     assert!(tree.store.begin_wait_turn(&other, "Start", 42).is_ok());
     tree.close();
+}
+
+#[test]
+fn goal_continuation_refusing_a_note_does_not_cancel_a_wait() {
+    let (tree, _, [first, _]) = setup("goal-note-decision");
+    let turn = start(&tree, &message(&first, 1, "first")).unwrap();
+    let ready = receive(&tree, &file_wait(&tree, "read"), 120);
+    decline(&tree, "book", turn, "keep_note", "no");
+    tree.end("book", &TurnState::Done);
+    assert!(tree.store.begin_wait_turn(&ready, "Check", 23).is_ok());
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_rechecks_the_parent_before_showing_or_opening_an_assignment() {
+    use crowbar_protocol::lever::{GoalDestination, GoalLink, OpenGoalSource};
+    let (tree, query, [goal, _]) = setup("goal-return-owner");
+    let turn = start(&tree, &message(&goal, 1, "tasks")).unwrap();
+    let tasks = tree
+        .try_give_in_order("book", &["read", "review"], &[&[], &[1]], &TaskReport::Group)
+        .unwrap();
+    for task in tasks {
+        let visit = OpenGoalSource {
+            version: GOAL_VERSION,
+            request: 1,
+            project: query.project.clone(),
+            thread: query.thread.clone(),
+            goal: goal.clone(),
+            revision: 1,
+            link: GoalLink {
+                thread: query.thread.clone(),
+                turn,
+                target: GoalDestination::Continuation {
+                    id: task,
+                    wait: false,
+                    history: false,
+                },
+            },
+        };
+        assert!(tree.store.goal_source_available(&visit, &[], &[]).unwrap());
+        assert!(!tree.store.goal_source_available(&visit, &[], &["book"]).unwrap());
+    }
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_lifting_a_thread_hold_discards_its_old_event() {
+    let (tree, query, [goal, _]) = setup("goal-new-hold");
+    start(&tree, &message(&goal, 1, "proof")).unwrap();
+    let ready = receive(&tree, &file_wait(&tree, "file"), 99);
+    tree.end("book", &TurnState::Done);
+    tree.store.hold_wait(&ready.id, "stop", 22).unwrap();
+    assert!(
+        work(&tree, &query, 0)[0]
+            .observed
+            .as_deref()
+            .unwrap()
+            .contains("99 bytes")
+    );
+    assert_eq!(tree.store.lift_waits("book", 23).unwrap().len(), 1);
+    tree.store.hold_wait(&ready.id, "goal-folder", 24).unwrap();
+    let held = work(&tree, &query, 0);
+    assert_eq!(held[0].state, State::Held);
+    assert!(held[0].observed.is_none());
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_a_stopped_source_or_follow_up_blocks_a_late_return_after_another_message() {
+    for later in [false, true] {
+        let (tree, _, [goal, other]) = setup("goal-stopped-return");
+        start(&tree, &message(&goal, 1, "monitor")).unwrap();
+        let wait = file_wait(&tree, "proof");
+        let tasks = tree
+            .try_give_in_order("book", &["check", "review"], &[&[], &[1]], &TaskReport::Group)
+            .unwrap();
+        if later {
+            tree.end("book", &TurnState::Done);
+            start(&tree, &message(&goal, 1, "second")).unwrap();
+        }
+        tree.end("book", &TurnState::Stopped);
+        tree.store.hold_waits(Some("book"), "stop", 22).unwrap();
+        start(&tree, &message(&other, 1, "different")).unwrap();
+        tree.store.lift_waits("book", 24).unwrap();
+        tree.end("book", &TurnState::Done);
+        tree.end("check", &TurnState::Done);
+        let event = receive(&tree, &wait, 40);
+        assert!(tree.store.begin_wait_turn(&event, "Too late", 25).is_err());
+        let group = tree.group_of(&tasks[0]);
+        for wake in [
+            GoalWake::Group(&group),
+            GoalWake::Assignment {
+                group: &group,
+                task: &tasks[1],
+            },
+        ] {
+            assert_eq!(
+                tree.store.goal_wake_hold("book", wake).unwrap(),
+                Some("goal-interrupted")
+            );
+        }
+        tree.close();
+    }
 }

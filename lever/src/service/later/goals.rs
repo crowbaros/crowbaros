@@ -73,13 +73,38 @@ impl super::LaterTurn {
 }
 
 impl Service {
-    fn current_goal_file(&self, record: &WaitRecord, spec: &Value, path: &str) -> Result<Value, String> {
+    fn goal_file_root(&self, record: &WaitRecord, spec: &Value) -> Result<File, String> {
         let root = self.thread_project_root(&record.thread_id)?;
         let (dir, id) = open_root(&root)?;
         if spec["goal_root"] != id {
             return Err(CHECK_FOLDER.into());
         }
-        file_state(&dir, path)
+        Ok(dir)
+    }
+
+    fn tracked_file(&self, record: &WaitRecord, spec: &Value) -> Result<Value, String> {
+        let path = spec["path"].as_str().ok_or(CHECK_FOLDER)?;
+        file_state(&self.goal_file_root(record, spec)?, path)
+    }
+
+    pub(super) fn resume_goal_file(&mut self, record: &WaitRecord, now: i64) -> Result<Option<WaitRecord>, String> {
+        if record.kind != "file_changed" || record.repeat {
+            return Ok(None);
+        }
+        let Ok(mut spec) = serde_json::from_str::<Value>(&record.spec) else {
+            return Ok(None);
+        };
+        if spec.get("goal_file").is_none() {
+            return Ok(None);
+        }
+        let Ok(state) = self.tracked_file(record, &spec) else {
+            return self.record().wait_held(&record.id, "goal-folder", now);
+        };
+        spec["goal_file"] = state;
+        let mut ready = record.clone();
+        ready.spec = spec.to_string();
+        self.record().wait_comes_next(&ready)?;
+        Ok(None)
     }
 
     pub(super) fn observe_goal_file(&self, record: &WaitRecord, event: &mut Value) -> Result<(), String> {
@@ -89,8 +114,12 @@ impl Service {
         let spec: Value = serde_json::from_str(&record.spec).map_err(|_| CHECK_FOLDER)?;
         if spec.get("goal_root").is_some() {
             let path = event["file"]["path"].as_str().ok_or(CHECK_FOLDER)?;
-            let current = self.current_goal_file(record, &spec, path)?;
-            event["file"]["observed"] = observed(&current);
+            let root = self.goal_file_root(record, &spec)?;
+            match file_state(&root, path) {
+                Ok(current) => event["file"]["observed"] = observed(&current),
+                Err(err) if spec.get("goal_file").is_some() => return Err(err),
+                Err(_) => {}
+            }
         }
         Ok(())
     }
@@ -101,7 +130,7 @@ impl Service {
             return Ok(None);
         };
         let path = spec["path"].as_str().ok_or(CHECK_FOLDER)?;
-        let current = self.current_goal_file(record, &spec, path)?;
+        let current = self.tracked_file(record, &spec)?;
         if *before == current {
             return Ok(None);
         }
@@ -126,7 +155,7 @@ impl Service {
             || record.repeat
             || record.held.is_some()
             || record.pending.is_some()
-            || record.lifted_at.is_some()
+            || self.later.stopped.contains(&record.thread_id)
         {
             return Vec::new();
         }
@@ -160,7 +189,12 @@ impl Service {
                 return false;
             }
         };
-        let reason = reason.or_else(|| (!self.is_thread_instance_runnable(&record.thread_id)).then_some("goal-access"));
+        let reason = reason.or_else(|| {
+            let meta = self.recorded().meta(&record.thread_id).ok()??;
+            self.instance_config(&meta.harness_instance)
+                .is_none()
+                .then_some("goal-access")
+        });
         reason.is_none() || !self.hold_goal_wait(record, reason, broadcasts, log)
     }
 

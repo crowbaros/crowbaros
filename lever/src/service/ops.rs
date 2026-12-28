@@ -76,6 +76,13 @@ pub(super) enum Drain<'a> {
     },
 }
 
+fn instance_unavailable(reply: Option<&ReplyFrame>) -> bool {
+    matches!(
+        reply.and_then(ReplyFrame::refusal_code),
+        Some(ErrorCode::Locked | ErrorCode::InstanceOff | ErrorCode::NotInstalled | ErrorCode::UnsupportedVersion)
+    )
+}
+
 fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
     SendDelegate::Exact {
         access: delegate.access,
@@ -1285,6 +1292,8 @@ impl Service {
             let reply = outcome.reply.as_ref();
             if reply.and_then(ReplyFrame::sent_turn).is_some() {
                 started.insert(target.parent);
+            } else if instance_unavailable(reply) {
+                self.record().keep_return(target, false);
             } else {
                 let retry = matches!(reply.and_then(ReplyFrame::refusal_code), Some(ErrorCode::StorageError));
                 self.defer_report(target, retry, log);
@@ -1329,7 +1338,9 @@ impl Service {
                     Err(outcome) => outcome,
                 },
             };
-            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
+            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none()
+                && !instance_unavailable(outcome.reply.as_ref())
+            {
                 let reason = outcome
                     .reply
                     .as_ref()

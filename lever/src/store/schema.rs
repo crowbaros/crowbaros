@@ -1140,9 +1140,9 @@ BEGIN
     SELECT NEW.id,harness_instance,mode,model,cwd,copy_id FROM threads WHERE id=NEW.thread_id;
 END;
 CREATE TRIGGER held_goal_wait AFTER UPDATE OF held ON waits
-WHEN NEW.goal_source IS NOT NULL AND NEW.held IS NOT NULL AND OLD.pending IS NOT NULL
+WHEN NEW.goal_source IS NOT NULL AND (NEW.held IS NULL OR OLD.pending IS NOT NULL)
 BEGIN
-    UPDATE goal_wakes SET receipt=OLD.pending WHERE wait_id=NEW.id;
+    UPDATE goal_wakes SET receipt=CASE WHEN NEW.held IS NOT NULL THEN OLD.pending END WHERE wait_id=NEW.id;
 END;
 CREATE TRIGGER release_goal_wait AFTER UPDATE OF goal_source ON waits
 WHEN OLD.goal_source IS NOT NULL AND NEW.goal_source IS NULL
