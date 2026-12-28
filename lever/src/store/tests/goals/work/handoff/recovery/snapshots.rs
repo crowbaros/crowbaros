@@ -276,8 +276,8 @@ fn goal_handoff_delivery_a_partial_group_distinguishes_empty_and_withheld_answer
     assert_eq!(progress.len(), 3);
     assert_eq!(progress[0].result.task.id, tasks[0]);
     assert_eq!(progress[0].result.answer.as_deref(), Some(""));
-    assert_eq!(progress[1].result.task.id, tasks[1]);
-    assert!(progress[1].result.answer.is_none());
+    assert!(progress[0].result.note.is_none());
+    withheld(&progress[1].result, &tasks[1], MARKER);
     assert!(progress[2].result.task.ended.is_none());
     assert!(!serde_json::to_string(&progress).unwrap().contains(MARKER));
     tree.close();

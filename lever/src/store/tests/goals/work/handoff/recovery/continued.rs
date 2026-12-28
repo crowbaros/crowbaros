@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn goal_handoff_relay_a_wait_only_inherits_lookups_from_the_same_child_session() {
+    for replaced in [false, true] {
+        let (tree, _, [goal, _]) = setup("goal-child-wait");
+        let mut request = message(&goal, 1, "read");
+        request.goal = None;
+        start(&tree, &request).unwrap();
+        tree.give("book", &["reader"]);
+        tree.keep_sessions();
+        let ready = set_wait(&tree, "reader", "first", false);
+        let note = fact(&tree, MARKER, 4);
+        tree.store
+            .remember_goal_notes("reader", 1, std::slice::from_ref(&note))
+            .unwrap();
+        tree.end("reader", &TurnState::Done);
+        if replaced {
+            tree.store.set_harness_session_id("reader", "another").unwrap();
+        }
+        let turn = tree.store.begin_wait_turn(&ready, "Check the crossing", 25).unwrap();
+        assert!(tree.store.goal_inputs_visible("reader", turn, &[]).unwrap());
+        tree.store.forget_note("p-book", &note.0, note.1).unwrap();
+        assert_eq!(tree.store.goal_inputs_visible("reader", turn, &[]).unwrap(), replaced);
+        tree.close();
+    }
+}
+
+#[test]
 fn goal_handoff_relay_only_wait_lookups_in_the_reused_child_session_follow_the_assignment() {
     for (replaced, forget) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
         let (tree, _, [goal, _]) = setup("goal-reused-waits");
