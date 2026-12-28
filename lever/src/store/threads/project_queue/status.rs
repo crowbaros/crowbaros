@@ -19,6 +19,21 @@ impl Store {
             None => ProjectLimitSource::Unavailable,
         };
         let limit = settings.map(|s| s.project_limit(project));
+        if !self
+            .conn
+            .prepare_cached(&format!("SELECT 1 {PROJECT_TASKS} LIMIT 1"))
+            .and_then(|mut q| q.exists([project]))
+            .map_err(failed)?
+        {
+            return Ok(ProjectQueue {
+                running: 0,
+                waiting: 0,
+                waiting_with_place: 0,
+                limit,
+                source,
+                tasks: Vec::new(),
+            });
+        }
         let ready = ready_for_place();
         let mut query = self
             .conn

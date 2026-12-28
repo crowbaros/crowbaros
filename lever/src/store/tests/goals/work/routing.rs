@@ -71,29 +71,44 @@ fn goals_without_work_need_no_assignment_or_delivery_reads() {
         },
     );
     tree.store.change_goal(&finish, true, GoalActor::Drawer, 5).unwrap();
-    READS.set(0);
-    tree.store.conn.trace_v2(
-        TraceEventCodes::SQLITE_TRACE_PROFILE,
-        Some(|event| {
-            if let TraceEvent::Profile(stmt, _) = event
-                && stmt.sql().contains("goal_group_origins")
-            {
-                READS.set(READS.get() + 1);
-            }
-        }),
-    );
-    let page = tree.store.project_goals(&query, true).unwrap();
-    tree.store.conn.trace_v2(TraceEventCodes::empty(), None);
-    assert_eq!(page.goals.len(), 2);
-    assert_eq!(page.goals[0].goal, first);
-    assert_eq!(page.goals[0].state, GoalState::Finished);
-    assert_eq!(page.goals[1].goal, second);
-    assert!(
-        page.goals
-            .iter()
-            .all(|g| g.routes.is_empty() && g.scope.is_none() && g.pending_stops.is_empty())
-    );
-    assert_eq!(READS.get(), 0);
+    for other_busy in [false, true] {
+        if other_busy {
+            tree.store
+                .conn
+                .execute_batch(
+                    "INSERT INTO projects (id,name) VALUES ('p-other','Other');
+                     UPDATE threads SET project_id='p-other',project_state='chosen' WHERE id='top';",
+                )
+                .unwrap();
+            tree.give("top", &["other"]);
+        }
+        READS.set(0);
+        tree.store.conn.trace_v2(
+            TraceEventCodes::SQLITE_TRACE_PROFILE,
+            Some(|event| {
+                if let TraceEvent::Profile(stmt, _) = event
+                    && stmt.sql().contains("goal_group_origins")
+                {
+                    READS.set(READS.get() + 1);
+                }
+            }),
+        );
+        let page = tree.store.project_goals(&query, true).unwrap();
+        tree.store.conn.trace_v2(TraceEventCodes::empty(), None);
+        assert_eq!(page.goals.len(), 2);
+        assert_eq!(page.goals[0].goal, first);
+        assert_eq!(page.goals[0].state, GoalState::Finished);
+        assert_eq!(page.goals[1].goal, second);
+        assert!(
+            page.goals
+                .iter()
+                .all(|g| g.routes.is_empty() && g.scope.is_none() && g.pending_stops.is_empty())
+        );
+        assert_eq!(READS.get(), 0);
+        let capacity = page.capacity.unwrap();
+        assert_eq!((capacity.running, capacity.waiting), (0, 0));
+        assert!(capacity.tasks.is_empty() && capacity.limit.is_some());
+    }
     tree.close();
 }
 
