@@ -580,8 +580,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   recording, including asks, identity checks and notification cards.
   Fulcrum draws the copy at the size the picture occupies on the mirror,
   up to the source resolution. Mirrors that take the same frame share
-  one image, drawn for the largest fitted picture. Each card scales it
-  to its displays and fills the unused space with black.
+  one image, drawn for the largest fitted picture. Each card averages
+  the pixels that fall together on a smaller display and fills the
+  unused space with black.
 
   To map a point back to the source, use physical pixels, measured from
   the top left. For source size `W × H` and mirror size `M × N`, take

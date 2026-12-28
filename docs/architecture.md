@@ -2171,9 +2171,11 @@ state kept inside its part.
   report their displays’ modes so one draw can serve the largest fitted
   picture the ready cards need, up to the source resolution. A change
   of mode requests a fresh copy even on an idle desktop.
-  A mirror contributes no frame
-  callbacks or pacing deadlines. Its first locked flip counts toward the
-  same bounded wait before suspend as the main display.
+  The last worker to release a copy returns its pixels and damage history
+  together. Small changes need just the changed part drawn and read back.
+  A mirror contributes no frame callbacks or pacing deadlines. Its first
+  locked flip counts toward the same bounded wait before suspend as the
+  main display.
 - **Lever's harness adapters.** `Harness`,
   `HarnessFactory`, and `HarnessKindSpec` in
   [`harness.rs`](../lever/src/harness.rs) are the one interface. Each adapter

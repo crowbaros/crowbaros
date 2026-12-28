@@ -128,21 +128,54 @@ impl Frame<'_> {
 
     /// Reads a rectangle back as premultiplied ARGB, rows from the top.
     pub fn read(&self, rect: Rect) -> Vec<u32> {
+        self.read_reusing(rect, Vec::new())
+    }
+
+    /// Reads as for [`Self::read`], reusing storage. A failed read returns black.
+    pub fn read_reusing(&self, rect: Rect, mut bytes: Vec<u32>) -> Vec<u32> {
         let (x, y, width, height) = rect;
-        let mut bytes = vec![0u32; (width.max(0) as usize) * (height.max(0) as usize)];
+        if width <= 0 || height <= 0 {
+            bytes.clear();
+            return bytes;
+        }
+        bytes.resize(width as usize * height as usize, 0);
+        if x < 0 || y < 0 || x > self.target.width - width || y > self.target.height - height {
+            bytes.fill(0);
+            return bytes;
+        }
         // Safety: the context is current, and `bytes` holds the rectangle.
         unsafe {
             let gl = self.inner.gl;
-            (gl.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
-            let mut read =
-                |format| (gl.glReadPixels)(x, y, width, height, format, GL_UNSIGNED_BYTE, bytes.as_mut_ptr().cast());
-            if self.inner.read_bgra {
-                read(GL_BGRA_EXT);
-                if (gl.glGetError)() == 0 {
-                    return bytes;
+            const GL_CONTEXT_LOST: u32 = 0x0507;
+            loop {
+                match (gl.glGetError)() {
+                    0 => break,
+                    GL_CONTEXT_LOST => {
+                        bytes.fill(0);
+                        return bytes;
+                    }
+                    _ => {}
                 }
             }
-            read(GL_RGBA);
+            (gl.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
+            let mut read = |format| {
+                (gl.glReadPixels)(x, y, width, height, format, GL_UNSIGNED_BYTE, bytes.as_mut_ptr().cast());
+                (gl.glGetError)()
+            };
+            if self.inner.read_bgra {
+                match read(GL_BGRA_EXT) {
+                    0 => return bytes,
+                    GL_CONTEXT_LOST => {
+                        bytes.fill(0);
+                        return bytes;
+                    }
+                    _ => {}
+                }
+            }
+            if read(GL_RGBA) != 0 {
+                bytes.fill(0);
+                return bytes;
+            }
         }
         for pixel in &mut bytes {
             let [red, green, blue, alpha] = pixel.to_ne_bytes();

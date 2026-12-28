@@ -17,9 +17,14 @@ use super::{
 };
 use crate::{
     State,
+    geometry::Rect,
     image::Image,
     log,
-    model::{redraw::Redraw, scene::fit},
+    model::{
+        redraw::Redraw,
+        render::Renderer,
+        scene::{Scene, fit},
+    },
 };
 
 enum Request {
@@ -30,6 +35,7 @@ enum Request {
 }
 
 struct Status {
+    spare: Option<Snapshot>,
     serial: u64,
     modes: Vec<(i32, i32)>,
     ready: bool,
@@ -82,6 +88,7 @@ impl Drop for WakeOnExit {
 
 #[derive(Default)]
 struct Demand {
+    spare: Option<Snapshot>,
     serial: u64,
     modes: Vec<(i32, i32)>,
     ready: bool,
@@ -102,6 +109,9 @@ impl Demand {
 
     fn update(&mut self, status: Status) {
         if status.serial == self.serial {
+            if status.spare.is_some() || status.modes.is_empty() {
+                self.spare = status.spare;
+            }
             self.dirty |= self.modes != status.modes;
             self.modes = status.modes;
             self.ready = status.ready;
@@ -192,6 +202,7 @@ fn run(
             }
             return Err(error.into());
         }
+        let mut spare = None;
         let flips = !fds[1].revents().is_empty();
         if !fds[0].revents().is_empty() {
             drain(&commands);
@@ -208,7 +219,7 @@ fn run(
                         }
                     }
                     Request::Frame(image, locked) => {
-                        current = Some(image);
+                        spare = current.replace(image).and_then(Arc::into_inner);
                         locked_since = locked.then_some(locked_since.unwrap_or(serial));
                     }
                     Request::Pause(ack) => {
@@ -227,7 +238,11 @@ fn run(
         if let Some(image) = &current {
             displays.present(image, serial);
         }
+        if displays.shown(serial) {
+            spare = current.take().and_then(Arc::into_inner);
+        }
         report.send(Status {
+            spare,
             serial,
             modes: displays.modes(),
             ready: displays.ready(),
@@ -283,14 +298,30 @@ pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64
         return;
     };
     let scene = scene.fitted(mode);
-    let frame = match gpu {
-        Some(gpu) => gpu.renderer.draw_to_image(state, &scene).unwrap_or_else(|error| {
-            log::warning!("could not draw mirror, blanking it: {error}");
-            Image::new(scene.size.0, scene.size.1)
-        }),
-        None => state.draw_scene(&scene),
-    };
-    let image = Arc::new(Snapshot { image: frame, source });
+    let mut snapshot = cards
+        .iter_mut()
+        .filter(|card| card.demand.due())
+        .find_map(|card| card.demand.spare.take())
+        .unwrap_or_else(|| Snapshot {
+            image: Image::new(0, 0),
+            damage: Default::default(),
+            source,
+        });
+    snapshot.source = source;
+    match gpu {
+        Some(gpu) => {
+            if let Err(error) = snapshot.draw(&mut gpu.renderer, state, &scene) {
+                log::warning!("could not draw mirror, blanking it: {error}");
+                snapshot.damage = Default::default();
+                snapshot.image = Image::new(scene.size.0, scene.size.1);
+            }
+        }
+        None => {
+            snapshot.damage = Default::default();
+            snapshot.image = state.draw_scene(&scene);
+        }
+    }
+    let image = Arc::new(snapshot);
     for card in cards.iter_mut().filter(|card| card.demand.due()) {
         card.send(Request::Frame(image.clone(), state.locked()));
         if matches!(
@@ -299,6 +330,41 @@ pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64
         ) {
             card.changed();
         }
+    }
+}
+
+impl Snapshot {
+    fn draw(&mut self, renderer: &mut Renderer, state: &State, scene: &Scene) -> io::Result<()> {
+        let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
+        let damage = self.damage.damage(state, scene, 1);
+        let area = damage.iter().fold(Rect::default(), |area, rect| area.union(rect));
+        if area.is_empty() {
+            return Ok(());
+        }
+        let area = if area.width > whole.width / 2 && area.height > whole.height / 2 {
+            whole
+        } else {
+            area
+        };
+        let target = renderer.gles().offscreen(whole.width, whole.height)?;
+        renderer.draw(state, scene, &target, &[area]);
+        let frame = renderer.gles().frame(&target);
+        let rect = (area.x, area.y, area.width, area.height);
+        if area == whole {
+            self.image = Image {
+                width: whole.width,
+                height: whole.height,
+                pixels: frame.read_reusing(rect, std::mem::take(&mut self.image.pixels)),
+            };
+        } else {
+            let pixels = frame.read(rect);
+            for (y, row) in pixels.chunks_exact(area.width as usize).enumerate() {
+                let start = (area.y as usize + y) * whole.width as usize + area.x as usize;
+                self.image.pixels[start..start + row.len()].copy_from_slice(row);
+            }
+        }
+        frame.finish();
+        Ok(())
     }
 }
 
@@ -332,6 +398,7 @@ mod tests {
         ] {
             let (card, inbox, report) = mirror();
             report.send(Status {
+                spare: None,
                 serial: 0,
                 modes,
                 ready: true,
@@ -347,6 +414,47 @@ mod tests {
     }
 
     #[test]
+    fn a_returned_mirror_buffer_tracks_its_own_pixels_across_partial_and_whole_draws() {
+        use crate::model::scene::Element;
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let source = (64, 40);
+        let output = state.add_output("HEADLESS-1", source, 60_000);
+        let mut scene = state.mirror_scene(output).unwrap();
+        let mut snapshot = Snapshot {
+            image: Image::new(0, 0),
+            damage: Default::default(),
+            source,
+        };
+        snapshot.draw(&mut renderer, &state, &scene).unwrap();
+        let pixels = snapshot.image.pixels.as_ptr();
+        for x in [-2, 1, 1, 5, 59, 64] {
+            scene.elements.push(Element::Solid {
+                rect: Rect::new(x, 9, 7, 5),
+                colour: 0xff12_3456,
+            });
+            snapshot.draw(&mut renderer, &state, &scene).unwrap();
+            assert_eq!(snapshot.image.pixels.as_ptr(), pixels);
+            assert_eq!(snapshot.image, renderer.draw_to_image(&state, &scene).unwrap());
+            scene.elements.pop();
+        }
+        scene.background = 0xff65_4321;
+        snapshot.draw(&mut renderer, &state, &scene).unwrap();
+        assert_eq!(snapshot.image.pixels.as_ptr(), pixels);
+        assert_eq!(snapshot.image, renderer.draw_to_image(&state, &scene).unwrap());
+        let scene = scene.fitted((32, 25));
+        snapshot.draw(&mut renderer, &state, &scene).unwrap();
+        assert_eq!(snapshot.image, renderer.draw_to_image(&state, &scene).unwrap());
+        state.lock("test");
+        let locked = state.mirror_scene(output).unwrap().fitted((32, 25));
+        snapshot.draw(&mut renderer, &state, &locked).unwrap();
+        assert_eq!(snapshot.image, renderer.draw_to_image(&state, &locked).unwrap());
+    }
+
+    #[test]
     fn a_mode_fallback_replaces_the_first_copy_even_on_an_idle_desktop() {
         let mut state = State::new().unwrap();
         let output = state.add_output("HEADLESS-1", (800, 600), 60_000);
@@ -354,6 +462,7 @@ mod tests {
         let (large, large_frames, large_status) = mirror();
         let mut cards = vec![small, large];
         let ready = |serial, mode| Status {
+            spare: None,
             serial,
             modes: vec![mode],
             ready: true,
@@ -391,6 +500,7 @@ mod tests {
         cards[0].changed();
         let ready = |serial| {
             report.send(Status {
+                spare: None,
                 serial,
                 modes: vec![(320, 200)],
                 ready: true,
@@ -426,6 +536,7 @@ mod tests {
         let mut cards = vec![card];
         let result = report_until_stopped(report, |status| {
             status.send(Status {
+                spare: None,
                 serial: 1,
                 modes: Vec::new(),
                 ready: false,
@@ -452,6 +563,7 @@ mod tests {
             assert!(!demand.due());
         }
         demand.update(Status {
+            spare: None,
             serial: first,
             modes: vec![(320, 200)],
             ready: true,
@@ -460,6 +572,7 @@ mod tests {
         assert!(demand.due());
         let next = demand.submit(false);
         demand.update(Status {
+            spare: None,
             serial: first,
             modes: vec![(320, 200)],
             ready: true,
@@ -467,6 +580,7 @@ mod tests {
         });
         assert!(!demand.ready && !demand.locked);
         demand.update(Status {
+            spare: None,
             serial: next,
             modes: vec![(320, 200)],
             ready: true,
@@ -477,6 +591,7 @@ mod tests {
         demand.submit(true);
         assert!(!demand.locked);
         demand.update(Status {
+            spare: None,
             serial: next,
             modes: vec![(320, 200)],
             ready: true,

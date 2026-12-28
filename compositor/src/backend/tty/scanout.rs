@@ -7,6 +7,7 @@ use super::drm::{Scanout, dumb_pair, modeset};
 use crate::{image::Image, log};
 
 pub(super) struct Snapshot {
+    pub(super) damage: crate::model::damage::DamageTracker,
     pub(super) image: Image,
     pub(super) source: (i32, i32),
 }
@@ -262,12 +263,67 @@ fn retry_busy<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     attempt()
 }
 
+fn coverage(index: i32, source: i32, target: i32) -> impl Iterator<Item = (usize, u64)> + Clone {
+    let unit = target as u64;
+    let start = index as u64 * source as u64;
+    let end = start + source as u64;
+    (start / unit..end.div_ceil(unit)).map(move |pixel| {
+        let overlap = end.min((pixel + 1) * unit) - start.max(pixel * unit);
+        (pixel as usize, overlap)
+    })
+}
+
+fn reduce(image: &Image, area: crate::geometry::Rect, line: &mut [u32], mut write_row: impl FnMut(u32, &[u32])) {
+    let (width, height) = (area.width, area.height);
+    if image.width == 2 * width && image.height == 2 * height {
+        let stride = image.width as usize;
+        for (y, pair) in image.pixels.chunks_exact(2 * stride).enumerate() {
+            let (top, bottom) = pair.split_at(stride);
+            let blocks = top.chunks_exact(2).zip(bottom.chunks_exact(2));
+            for (pixel, (a, b)) in line[area.x as usize..].iter_mut().zip(blocks) {
+                let mut sum = [2_u16; 4];
+                for sample in [a[0], a[1], b[0], b[1]] {
+                    for (total, channel) in sum.iter_mut().zip(sample.to_ne_bytes()) {
+                        *total += u16::from(channel);
+                    }
+                }
+                *pixel = u32::from_ne_bytes(sum.map(|value| (value / 4) as u8));
+            }
+            write_row(y as u32 + area.y as u32, line);
+        }
+        return;
+    }
+    let columns: Vec<_> = (0..width).map(|x| coverage(x, image.width, width)).collect();
+    let weight = image.width as u64 * image.height as u64;
+    for y in 0..height {
+        let rows = coverage(y, image.height, height);
+        for (pixel, column) in line[area.x as usize..].iter_mut().zip(&columns) {
+            let mut sum = [weight / 2; 4];
+            for (row, dy) in rows.clone() {
+                let start = row * image.width as usize;
+                for (x, dx) in column.clone() {
+                    let rgba = image.pixels[start + x].to_ne_bytes();
+                    for (total, channel) in sum.iter_mut().zip(rgba) {
+                        *total += u64::from(channel) * dx * dy;
+                    }
+                }
+            }
+            *pixel = u32::from_ne_bytes(sum.map(|value| (value / weight) as u8));
+        }
+        write_row((y + area.y) as u32, line);
+    }
+}
+
 fn write_rows(snapshot: &Snapshot, size: (i32, i32), mut write_row: impl FnMut(u32, &[u32])) {
     let area = crate::model::scene::fit(snapshot.source, size);
     let image = &snapshot.image;
     let mut line = vec![0; size.0 as usize];
     for y in (0..area.y).chain(area.y + area.height..size.1) {
         write_row(y as u32, &line);
+    }
+    if area.width < image.width || area.height < image.height {
+        reduce(image, area, &mut line, write_row);
+        return;
     }
     let columns: Vec<_> = if area.width == image.width {
         Vec::new()
@@ -346,6 +402,7 @@ mod tests {
     #[test]
     fn a_full_width_copy_writes_the_image_rows_directly_and_replaces_both_bars() {
         let snapshot = Snapshot {
+            damage: Default::default(),
             image: Image {
                 width: 3,
                 height: 2,
@@ -370,8 +427,43 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_mirror_keeps_one_pixel_strokes_in_both_directions() {
+        for edge in [2, 3] {
+            for vertical in [false, true] {
+                for position in 0..4 {
+                    let mut image = Image::new(4, 4);
+                    for offset in 0..4 {
+                        let index = if vertical {
+                            offset * 4 + position
+                        } else {
+                            position * 4 + offset
+                        };
+                        image.pixels[index] = 0xffff_ffff;
+                    }
+                    let frame = scale(
+                        &Snapshot {
+                            image,
+                            source: (4, 4),
+                            damage: Default::default(),
+                        },
+                        (edge, edge),
+                    );
+                    if edge == 2 {
+                        assert_eq!(frame.pixels.iter().filter(|&&p| p == 0x8080_8080).count(), 2);
+                    }
+                    assert!(
+                        frame.pixels.iter().any(|p| *p & 0xff != 0),
+                        "{edge}, {vertical}, {position}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_mirror_samples_the_shared_image_inside_its_own_fit() {
         let snapshot = Snapshot {
+            damage: Default::default(),
             image: Image {
                 width: 7,
                 height: 4,
@@ -383,7 +475,21 @@ mod tests {
             for height in 1..=15 {
                 let size = (width, height);
                 let area = crate::model::scene::fit(snapshot.source, size);
-                let fitted = snapshot.image.resized(area.width, area.height);
+                let mut fitted = snapshot.image.resized(area.width, area.height).into_owned();
+                if area.width < 7 || area.height < 4 {
+                    let grid = snapshot.image.resized(area.width * 7, area.height * 4);
+                    for y in 0..area.height {
+                        for x in 0..area.width {
+                            let mut sum = 0;
+                            for dy in 0..4 {
+                                for dx in 0..7 {
+                                    sum += grid.pixel(x * 7 + dx, y * 4 + dy).unwrap();
+                                }
+                            }
+                            fitted.pixels[(y * area.width + x) as usize] = (sum + 14) / 28;
+                        }
+                    }
+                }
                 let frame = scale(&snapshot, size);
                 for y in 0..height {
                     for x in 0..width {
@@ -453,6 +559,7 @@ mod tests {
         };
         let wide = scale(
             &Snapshot {
+                damage: Default::default(),
                 image: image.clone(),
                 source: (2, 1),
             },
@@ -461,6 +568,7 @@ mod tests {
         assert_eq!(wide.pixels, [0, 0, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2, 0, 0, 0, 0]);
         let tall = scale(
             &Snapshot {
+                damage: Default::default(),
                 image: Image {
                     width: 1,
                     height: 2,
@@ -476,6 +584,7 @@ mod tests {
     #[test]
     fn rounding_the_intermediate_image_does_not_move_the_bars() {
         let sample = Snapshot {
+            damage: Default::default(),
             image: Image {
                 width: 3,
                 height: 2,
