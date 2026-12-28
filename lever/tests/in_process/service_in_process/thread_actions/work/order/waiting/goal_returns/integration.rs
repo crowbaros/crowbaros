@@ -1,0 +1,210 @@
+use super::super::super::super::integration::{proposed, report};
+use super::*;
+use std::fs;
+use std::path::Path;
+
+fn assigned_copy() -> (Working, String, String, String) {
+    let (mut work, thread) = linked(&MemoryKeyring::unlocked());
+    let goal = work.text("SELECT goal FROM goal_turns WHERE thread=?1 AND turn=2", &thread);
+    fs::write(work.pair.project.join("text"), "start\nsame\nlast\n").unwrap();
+    let (child, _) = work.child_of(&thread, "map", &proposed());
+    let (_, folder) = work.copy_of(&child);
+    report(&mut work, &child, Path::new(&folder));
+    (work, thread, goal, child)
+}
+
+#[test]
+fn goal_integration_a_continued_copy_keeps_its_owning_goal() {
+    let (mut work, thread, goal, child) = assigned_copy();
+    let (copy, folder) = work.copy_of(&child);
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let assignment = with("fake", &json!({"continue_child":child}));
+    let again = receipt(&work.passes_on(&thread, "again", &assignment));
+    assert_eq!(again["tasks"][0]["child"], child, "{again}");
+    assert_eq!(again["tasks"][0]["copy"]["copy_id"], copy, "{again}");
+    work.prompt_in(&child, 2)
+        .expect("the same child continues in the same copy");
+    work.done(&child, 2);
+    let another = person(
+        &mut work.pair,
+        &json!({"op":"change-goal","version":1,"project":project,
+        "thread":thread,"key":format!("{:032x}",2),"change":{"kind":"add","turn":1,"text":"Proof the key"}}),
+    );
+    assert_eq!(another["reply"], "goal-changed", "{another}");
+    let compare = |owner: &Value| {
+        json!({"op":"integrate-copies","project":project,
+        "goal":{"goal":owner,"expected_revision":1},"action":{"type":"compare","copies":[copy]}})
+    };
+    let wrong = by_person(&mut work.pair, &compare(&another["goal"]["goal"]));
+    assert_eq!(wrong["reply"], "error", "{wrong}");
+    assert!(
+        wrong["message"].as_str().is_some_and(|reason| reason.contains("goal")),
+        "{wrong}"
+    );
+    let right = by_person(&mut work.pair, &compare(&json!(goal)));
+    assert_eq!(right["type"], "compared", "{right}");
+    assert_eq!(right["goal"]["goal"], goal, "{right}");
+    assert_eq!(right["changes"][0]["copy"], copy, "{right}");
+    assert_eq!(
+        fs::read(Path::new(&folder).join("text")).unwrap(),
+        b"from task\nsame\nlast\n"
+    );
+    assert_eq!(
+        fs::read(work.pair.project.join("text")).unwrap(),
+        b"start\nsame\nlast\n"
+    );
+}
+
+#[test]
+fn goal_integration_stop_reaches_the_active_project_check_and_preserves_the_applied_point() {
+    let (mut work, thread, goal, child) = assigned_copy();
+    let task = work.task_id(&child);
+    let session = work.turn_to(&thread);
+    let pair = &mut work.pair;
+    let mut integrate = |args| {
+        let call = tool(pair, &session, "integrate_task", args);
+        let answer = pair.response(&call);
+        assert_eq!(answer["ok"], true, "{answer}");
+        serde_json::from_str::<Value>(answer["text"].as_str().unwrap()).unwrap()
+    };
+    let changes = integrate(json!({"task":task}));
+    let selected = json!([changes["changes"][0]["id"]]);
+    let preview = integrate(json!({"task":task,"selected":selected}));
+    let saved = integrate(json!({"task":task,"selected":selected,"preview":preview["digest"]}));
+    assert_eq!(saved["state"], "applied", "{saved}");
+    assert_eq!(saved["goal"]["goal"], goal, "{saved}");
+    let project = &saved["project"];
+    let group = pair
+        ._dir
+        .0
+        .join("simulated-groups/threads")
+        .join(&thread)
+        .join("project-action");
+    fs::create_dir_all(&group).unwrap();
+    for (name, value) in [
+        ("cgroup.procs", ""),
+        ("cgroup.events", "populated 0\n"),
+        ("cgroup.kill", ""),
+    ] {
+        fs::write(group.join(name), value).unwrap();
+    }
+    let update = by_person(
+        pair,
+        &json!({"op":"update-project","project":project,"scripts":[
+        {"id":"proof","name":"Proof","command":"sleep 3 && grep -qx 'from task' text"}]}),
+    );
+    assert_eq!(update["reply"], "project-updated", "{update}");
+    let call = tool(
+        pair,
+        &session,
+        "run_project_script",
+        json!({"project":project,
+        "script_id":"proof","integration":saved["point"],"expected_revision":update["revision"]}),
+    );
+    assert_eq!(pair.begin(&call), None);
+    let deadline = Instant::now() + LIMIT;
+    let run = loop {
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert!(
+            !effects.replies.iter().any(|reply| reply.peer_id == TOOL),
+            "The check ended before Stop"
+        );
+        if let Some(event) = effects
+            .broadcasts
+            .iter()
+            .find(|event| event.message["event"] == "project-script")
+        {
+            break event.message["run_id"].clone();
+        }
+        assert!(Instant::now() < deadline, "No project check started");
+        std::thread::yield_now();
+    };
+    let stop = by_person(
+        pair,
+        &json!({"op":"change-goal","version":1,"thread":thread,"project":project,
+        "key":format!("{:032x}",2),"change":{"kind":"stop","goal":goal,"expected_revision":1}}),
+    );
+    assert_eq!(stop["goal"]["state"], "stopped", "{stop}");
+    let done = project_reply(&mut pair.service, &mut pair.log, TOOL);
+    assert_eq!(done["ok"], false, "{done}");
+    let review = by_person(
+        pair,
+        &json!({"op":"integrate-copies","project":project,
+        "action":{"type":"review","point":saved["point"]}}),
+    );
+    assert_eq!(review["receipt"]["check"]["run"], run, "{review}");
+    assert_eq!(review["receipt"]["check"]["status"], "stopped", "{review}");
+    assert_eq!(review["receipt"]["goal"]["state"], "stopped", "{review}");
+    assert_eq!(review["verified"], false, "{review}");
+    assert_eq!(review["checks"], json!([]), "{review}");
+    assert!(review["recovery"]["digest"].is_string(), "{review}");
+    assert_eq!(fs::read(pair.project.join("text")).unwrap(), b"from task\nsame\nlast\n");
+}
+
+#[test]
+fn goal_integration_an_independent_follow_up_cannot_hide_the_goal_that_produced_the_copy() {
+    let (mut work, thread) = linked(&MemoryKeyring::unlocked());
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let original = work.text("SELECT goal FROM goal_turns WHERE thread=?1 AND turn=2", &thread);
+    let another = person(
+        &mut work.pair,
+        &json!({"op":"change-goal","version":1,"project":project,
+        "thread":thread,"key":format!("{:032x}",2),"change":{"kind":"add","turn":1,"text":"Proof the key"}}),
+    );
+    assert_eq!(another["reply"], "goal-changed", "{another}");
+    fs::write(work.pair.project.join("text"), "start\nsame\nlast\n").unwrap();
+    let (middle, _) = work.child_of(&thread, "editor", &assign("fake"));
+    let (child, _) = work.child_of(&middle, "chapter", &proposed());
+    let (copy, folder) = work.copy_of(&child);
+    report(&mut work, &child, Path::new(&folder));
+    assert_eq!(work.reads(&middle, &child).0["state"], "done");
+    work.done(&middle, 1);
+    let task = work.task_id(&middle);
+    let independent = person(&mut work.pair, &json!({"op":"promote","thread":middle,"task":task}));
+    assert_eq!(independent["reply"], "ok", "{independent}");
+    let continued = person(
+        &mut work.pair,
+        &json!({"op":"send","thread":middle,"text":"Check spelling"}),
+    );
+    assert_eq!(continued["turn"], 2, "{continued}");
+    work.prompt_in(&middle, 2).unwrap();
+    let again = receipt(&work.passes_on(&middle, "spelling", &with("fake", &json!({"continue_child":child}))));
+    assert_eq!(again["tasks"][0]["copy"]["copy_id"], copy, "{again}");
+    work.prompt_in(&child, 2).unwrap();
+    work.done(&child, 2);
+    let origins = work
+        .pair
+        .db
+        .prepare(
+            "SELECT w.goal FROM tasks t
+            LEFT JOIN goal_group_origins w ON w.group_id=t.group_id
+            WHERE t.child_thread=?1 ORDER BY t.child_turn",
+        )
+        .unwrap()
+        .query_map([&child], |row| row.get::<_, Option<String>>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(origins, [Some(original), None]);
+    let compare = |owner: &Value| {
+        json!({"op":"integrate-copies","project":project,
+        "goal":{"goal":owner,"expected_revision":1},"action":{"type":"compare","copies":[copy]}})
+    };
+    let wrong = by_person(&mut work.pair, &compare(&another["goal"]["goal"]));
+    assert_eq!(
+        wrong["reply"], "error",
+        "The earlier assignment still owns this proposal: {wrong}"
+    );
+    assert!(
+        wrong["message"].as_str().is_some_and(|reason| reason.contains("goal")),
+        "{wrong}"
+    );
+    assert_eq!(
+        fs::read(Path::new(&folder).join("text")).unwrap(),
+        b"from task\nsame\nlast\n"
+    );
+    assert_eq!(
+        fs::read(work.pair.project.join("text")).unwrap(),
+        b"start\nsame\nlast\n"
+    );
+}

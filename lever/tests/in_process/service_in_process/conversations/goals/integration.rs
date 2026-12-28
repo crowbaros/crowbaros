@@ -1,0 +1,362 @@
+use super::*;
+use std::fs;
+
+struct Selection {
+    book: Book,
+    thread: String,
+    first: Value,
+    other: Value,
+    copies: Value,
+}
+
+impl Selection {
+    fn new() -> Self {
+        let mut book = Book::open();
+        let thread = book.idle();
+        let [first, other] = book.two_goals(&thread);
+        fs::write(book.folder.join("map"), "North\nMiddle\nWest\n").unwrap();
+        let made = book.call(json!({"op":"create-project-copy","project":book.project,"key":"map"}));
+        assert_eq!(made["reply"], "project-copy", "{made}");
+        let copy = &made["copy"];
+        let folder = PathBuf::from(copy["working"]["path"].as_str().unwrap());
+        fs::write(folder.join("map"), "South\nMiddle\nWest\n").unwrap();
+        Self {
+            book,
+            thread,
+            first,
+            other,
+            copies: json!([copy["id"]]),
+        }
+    }
+
+    fn request(&self, goal: &Value, action: Value) -> Value {
+        json!({"op":"integrate-copies","project":self.book.project,
+            "goal":{"goal":goal["goal"],"expected_revision":goal["revision"]},"action":action})
+    }
+
+    fn apply_request(&mut self, goal: &Value) -> Value {
+        let compare = self.request(goal, json!({"type":"compare","copies":self.copies}));
+        let view = self.book.call(compare);
+        assert_eq!(view["type"], "compared", "{view}");
+        let selected = json!([view["changes"][0]["id"]]);
+        let request = self.request(goal, json!({"type":"preview","copies":self.copies,"selected":selected}));
+        let preview = self.book.call(request);
+        assert!(preview["digest"].is_string(), "{preview}");
+        self.request(
+            goal,
+            json!({"type":"apply","copies":self.copies,"selected":selected,"preview":preview["digest"]}),
+        )
+    }
+
+    fn apply(&mut self, goal: &Value) -> Value {
+        let request = self.apply_request(goal);
+        let saved = self.book.call(request);
+        assert_eq!(saved["state"], "applied", "{saved}");
+        assert_eq!(saved["goal"]["goal"], goal["goal"], "{saved}");
+        saved["point"].clone()
+    }
+
+    fn review(&mut self, point: &Value) -> Value {
+        self.book
+            .call(json!({"op":"integrate-copies","project":self.book.project,
+            "action":{"type":"review","point":point}}))
+    }
+
+    fn recover(&mut self, point: &Value) {
+        let review = self.review(point);
+        assert!(review["recovery"]["digest"].is_string(), "{review}");
+        let saved = self
+            .book
+            .call(json!({"op":"integrate-copies","project":self.book.project,
+            "action":{"type":"recover","point":point,"preview":review["recovery"]["digest"]}}));
+        assert_eq!(saved["state"], "recovered", "{saved}");
+    }
+
+    fn page(&mut self) -> Value {
+        let page = self.book.call(self.book.goals(&self.thread));
+        assert_eq!(page["reply"], "project-goals", "{page}");
+        page
+    }
+
+    fn proof(&mut self, point: &Value) -> Value {
+        let update = json!({"op":"update-project","project":self.book.project,
+            "scripts":[{"id":"proof","name":"Proof","command":"printf ran > proof-ran"}]});
+        let saved = self.book.call_as(TERMINAL, &update);
+        assert_eq!(saved["reply"], "project-updated", "{saved}");
+        self.request(
+            &self.first,
+            json!({"type":"check","point":point,"script":"proof","revision":saved["revision"]}),
+        )
+    }
+
+    fn correction(&self) -> Value {
+        self.book.change(
+            &self.thread,
+            3,
+            json!({"kind":"correct","goal":self.first["goal"],
+            "expected_revision":1,"text":"Hold the new map for review"}),
+        )
+    }
+
+    fn edit(&mut self, text: &str) -> Vec<Value> {
+        let path = self.book.folder.join("map");
+        fs::write(&path, text).unwrap();
+        self.book.harness.push_event(HarnessEvent::FilesEdited {
+            thread_id: self.thread.clone(),
+            paths: vec![path],
+        });
+        self.book
+            .svc
+            .on_harness_readable(&mut self.book.log)
+            .broadcasts
+            .into_iter()
+            .map(|event| event.message)
+            .collect()
+    }
+}
+
+#[test]
+fn goal_integration_a_second_edit_in_the_same_turn_invalidates_the_intervening_review() {
+    let mut work = Selection::new();
+    let send = work
+        .book
+        .goal_work(&work.thread, &work.other, "work", "Update the ending");
+    let sent = work.book.call_as(TERMINAL, &send);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_project_prompt(
+        &mut work.book.svc,
+        &work.book.harness,
+        &mut work.book.log,
+        &work.thread,
+        2,
+    );
+    let first = work.edit("North\nMiddle\nEast\n");
+    assert!(first.iter().any(|event| event["event"] == "files-edited"), "{first:?}");
+    let point = work.apply(&work.first.clone());
+    let reviewed = work.review(&point);
+    assert_eq!(reviewed["current"], true, "{reviewed}");
+    assert_eq!(
+        fs::read(work.book.folder.join("map")).unwrap(),
+        b"South\nMiddle\nEast\n"
+    );
+    let repeated = work.edit("South\nMiddle\nLater\n");
+    let later = work.review(&point);
+    assert_eq!(later["current"], false, "{later}");
+    assert!(
+        repeated.iter().any(|event| event["thread"] == work.thread
+            && (event["event"] == "files-edited"
+                || event["event"] == "goals-changed" && event["project"] == work.book.project)),
+        "The drawer never heard that the same path changed again: {repeated:?}"
+    );
+}
+
+#[test]
+fn goal_integration_recovery_retention_drops_only_expired_goal_links() {
+    let mut work = Selection::new();
+    let first = work.first.clone();
+    let other = work.other.clone();
+    let expired = work.apply(&first);
+    work.recover(&expired);
+    let status = work.page();
+    let id = first["goal"].as_str().unwrap();
+    assert_eq!(status["status"][id]["integration"]["point"], expired, "{status}");
+    let mut retained = Value::Null;
+    for _ in 0..32 {
+        retained = work.apply(&other);
+        work.recover(&retained);
+    }
+    let missing = work.review(&expired);
+    assert_eq!(missing["reply"], "error", "{missing}");
+    let review = work.review(&retained);
+    assert_eq!(review["receipt"]["state"], "recovered", "{review}");
+    let page = work.page();
+    let status = &page["status"];
+    assert_eq!(
+        status[other["goal"].as_str().unwrap()]["integration"]["point"],
+        retained,
+        "{page}"
+    );
+    assert!(
+        status[id]["integration"].is_null(),
+        "An expired point is still offered for review: {page}"
+    );
+}
+
+#[test]
+fn goal_integration_a_changed_destination_refuses_the_command_without_recording_a_run() {
+    let mut work = Selection::new();
+    let point = work.apply(&work.first.clone());
+    let check = work.proof(&point);
+    thread_process(&mut work.book.svc, &mut work.book.log, &work.book.state, &work.thread);
+    fs::write(work.book.folder.join("map"), "A later edit").unwrap();
+    let refused = work.book.call_as(TERMINAL, &check);
+    assert_eq!(refused["reply"], "project-script", "{refused}");
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert!(
+        refused["diagnostic"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("No command ran")),
+        "{refused}"
+    );
+    assert!(!work.book.folder.join("proof-ran").exists());
+    let review = work.review(&point);
+    assert_eq!(review["current"], false, "{review}");
+    assert_eq!(review["verified"], false, "{review}");
+    assert!(review["receipt"]["check"].is_null(), "{review}");
+}
+
+fn correct_pending(work: &mut Selection, action: Value) {
+    let peer = 41;
+    assert_eq!(work.book.ask(peer, &action), None, "{action}");
+    let before = work.page();
+    assert_eq!(before["goals"][0]["scope"]["project_actions"], 1, "{before}");
+    let corrected = work.book.call(work.correction());
+    assert_eq!(corrected["reply"], "goal-changed", "{corrected}");
+    assert_eq!(corrected["goal"]["revision"], 2, "{corrected}");
+    let page = work.page();
+    let scope = &page["goals"][0]["scope"];
+    assert_eq!(
+        scope["project_actions"].as_u64().unwrap_or_default(),
+        0,
+        "The old revision is still underway: {page}"
+    );
+    let pending = work
+        .book
+        .svc
+        .take_peer_replies()
+        .into_iter()
+        .find(|reply| reply.peer_id == peer);
+    let refused = pending.map_or_else(
+        || project_reply(&mut work.book.svc, &mut work.book.log, peer),
+        |reply| reply.message,
+    );
+    assert_eq!(refused["reply"], "error", "{refused}");
+}
+
+#[test]
+fn goal_integration_a_correction_withdraws_an_application_still_checking_its_folders() {
+    let mut work = Selection::new();
+    let apply = work.apply_request(&work.first.clone());
+    correct_pending(&mut work, apply);
+    assert_eq!(
+        fs::read(work.book.folder.join("map")).unwrap(),
+        b"North\nMiddle\nWest\n"
+    );
+    let history = work
+        .book
+        .call(json!({"op":"integrate-copies","project":work.book.project,"action":{"type":"history"}}));
+    assert_eq!(history["receipts"], json!([]), "{history}");
+}
+
+#[test]
+fn goal_integration_a_correction_withdraws_a_check_still_checking_its_folders() {
+    let mut work = Selection::new();
+    let point = work.apply(&work.first.clone());
+    let check = work.proof(&point);
+    correct_pending(&mut work, check);
+    assert!(!work.book.folder.join("proof-ran").exists());
+    let review = work.review(&point);
+    assert!(review["receipt"]["check"].is_null(), "{review}");
+    assert_eq!(review["receipt"]["goal"]["current_revision"], 2, "{review}");
+}
+
+fn wait_for_worker(book: &Book, previous: &[i32]) {
+    let mut workers = book.svc.wait_poll_fds().into_iter().filter(|fd| !previous.contains(fd));
+    let fd = workers.next().expect("the request must have a wake descriptor");
+    assert_eq!(workers.next(), None);
+    let mut ready = [libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    assert_eq!(
+        crowbar_lever::sys::poll(&mut ready, LIMIT.as_millis() as i32).unwrap(),
+        1,
+        "The worker did not report back"
+    );
+    assert_eq!(ready[0].revents & libc::POLLNVAL, 0);
+}
+
+fn start_action(book: &mut Book, peer: u64, request: &Value) {
+    let before = book.svc.wait_poll_fds();
+    assert_eq!(book.ask(peer, request), None, "{request}");
+    wait_for_worker(book, &before);
+    let effects = book.svc.on_wake(&mut book.log);
+    assert!(
+        effects.replies.iter().all(|reply| reply.peer_id != peer),
+        "The folder check refused {request} before the worker could start: {:?}",
+        effects.replies.iter().map(|reply| &reply.message).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn goal_integration_disconnected_inspections_cannot_block_the_next_live_review() {
+    let mut work = Selection::new();
+    let point = work.apply(&work.first.clone());
+    work.recover(&point);
+    let apply = work.apply_request(&work.other.clone());
+    let inspect = work.request(&work.first, json!({"type":"inspect","point":point}));
+    let review = work.request(&work.first, json!({"type":"review","point":point}));
+    let mut db = rusqlite::Connection::open(work.book.state.0.join("recovery.db")).unwrap();
+    let journal = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let book = &mut work.book;
+    let previous = book.svc.wait_poll_fds();
+    start_action(book, 40, &apply);
+    wait_for_worker(book, &previous);
+    let permit = book.svc.on_wake(&mut book.log);
+    assert!(permit.replies.iter().all(|reply| reply.peer_id != 40));
+    for peer in 41..=43 {
+        start_action(book, peer, &inspect);
+        book.svc.on_peer_gone(peer);
+    }
+    let before = book.svc.wait_poll_fds();
+    assert_eq!(book.ask(44, &review), None);
+    wait_for_worker(book, &before);
+    let mut heard = book.svc.on_wake(&mut book.log).replies;
+    journal.rollback().unwrap();
+    let deadline = Instant::now() + LIMIT;
+    while ![40, 44]
+        .iter()
+        .all(|peer| heard.iter().any(|reply| reply.peer_id == *peer))
+    {
+        heard.extend(book.svc.on_wake(&mut book.log).replies);
+        assert!(Instant::now() < deadline, "Both live requests must finish");
+        std::thread::yield_now();
+    }
+    assert!(heard.iter().all(|reply| !(41..=43).contains(&reply.peer_id)));
+    let applied = &heard.iter().find(|reply| reply.peer_id == 40).unwrap().message;
+    assert_eq!(applied["state"], "applied", "{applied}");
+    let reviewed = &heard.iter().find(|reply| reply.peer_id == 44).unwrap().message;
+    assert_eq!(
+        reviewed["type"], "review",
+        "Disconnected inspections consumed the live review slot: {reviewed}"
+    );
+    assert_eq!(reviewed["receipt"]["point"], point, "{reviewed}");
+}
+
+#[test]
+fn goal_integration_correcting_an_application_before_authorization_drops_the_old_scope() {
+    let mut work = Selection::new();
+    let apply = work.apply_request(&work.first.clone());
+    let previous = work.book.svc.wait_poll_fds();
+    start_action(&mut work.book, 41, &apply);
+    wait_for_worker(&work.book, &previous);
+    let corrected = work.book.call(work.correction());
+    assert_eq!(corrected["reply"], "goal-changed", "{corrected}");
+    let page = work.page();
+    let refused = project_reply(&mut work.book.svc, &mut work.book.log, 41);
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert_eq!(
+        fs::read(work.book.folder.join("map")).unwrap(),
+        b"North\nMiddle\nWest\n"
+    );
+    assert_eq!(
+        page["goals"][0]["scope"]["project_actions"]
+            .as_u64()
+            .unwrap_or_default(),
+        0,
+        "The corrected goal still presents the superseded application as active: {page}"
+    );
+}

@@ -1,0 +1,116 @@
+use super::*;
+use crowbar_protocol::lever::GoalAttention;
+
+fn durability(store: &Store) -> i64 {
+    store
+        .conn
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap()
+}
+
+fn linked_store() -> (Store, ProjectGoals, String, i64) {
+    let store = store_in_temp("goal-integration-sync");
+    let query = conversation(&store, "book", MESSAGE);
+    let create = request(&query, 1, add("Check the book"));
+    let id = store
+        .change_goal(&create, true, GoalActor::Terminal, 3)
+        .unwrap()
+        .0
+        .goal
+        .goal;
+    let goal = store.integration_goal(&query.project, &id).unwrap();
+    let normal = durability(&store);
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TABLE commits(kind TEXT,level INTEGER);
+         CREATE TEMP TRIGGER record_link BEFORE INSERT ON goal_integrations
+         BEGIN
+            INSERT INTO commits SELECT 'link',synchronous FROM pragma_synchronous;
+         END;
+         CREATE TEMP TRIGGER record_revision BEFORE INSERT ON goal_revisions
+         WHEN EXISTS (SELECT 1 FROM goal_integrations WHERE goal=NEW.goal)
+         BEGIN
+            INSERT INTO commits SELECT 'revision',synchronous FROM pragma_synchronous;
+         END;",
+        )
+        .unwrap();
+    store.link_goal_application(&query.project, "i-book", &goal).unwrap();
+    assert_eq!(durability(&store), normal);
+    (store, query, id, normal)
+}
+
+fn require_full(store: &Store, kind: &str) {
+    let level: i64 = store
+        .conn
+        .query_row("SELECT level FROM commits WHERE kind=?1", [kind], |row| row.get(0))
+        .unwrap();
+    assert!(
+        level >= 2,
+        "{kind} was committed with synchronous={level} before the separate recovery journal could use it"
+    );
+}
+
+#[test]
+fn goal_integration_the_point_link_is_durable_before_authorizing_destination_writes() {
+    let (store, query, id, normal) = linked_store();
+    let goal = store.integration_goal(&query.project, &id).unwrap();
+    assert_eq!(
+        store.applied_goal(&query.project, "i-book").unwrap().as_ref(),
+        Some(&goal)
+    );
+    assert!(store.link_goal_application(&query.project, "i-book", &goal).is_err());
+    assert_eq!(durability(&store), normal);
+    require_full(&store, "link");
+}
+
+#[test]
+fn goal_integration_a_linked_revision_is_durable_before_a_check_can_record_it() {
+    let (store, query, goal, normal) = linked_store();
+    let edit = request(
+        &query,
+        2,
+        GoalChange::Edit {
+            goal,
+            expected_revision: 1,
+            text: "Check the map too".into(),
+            done_when: None,
+            stop_when: None,
+        },
+    );
+    store.change_goal(&edit, true, GoalActor::Drawer, 4).unwrap();
+    let linked = store.applied_goal(&query.project, "i-book").unwrap().unwrap();
+    assert_eq!((linked.revision, linked.current_revision), (1, 2));
+    assert_eq!(durability(&store), normal);
+    assert!(store.link_goal_application(&query.project, "i-stale", &linked).is_err());
+    assert_eq!(durability(&store), normal);
+    require_full(&store, "revision");
+}
+
+#[test]
+fn goal_integration_a_later_unsuccessful_turn_needs_attention_without_losing_the_point() {
+    for (state, reason) in [
+        (TurnState::Failed, "failed"),
+        (TurnState::Interrupted, "interrupted"),
+        (TurnState::Stopped, "stopped"),
+    ] {
+        let (tree, query, [id, _]) = setup("goal-integration-attention");
+        let goal = tree.store.integration_goal(&query.project, &id).unwrap();
+        start(&tree, &message(&id, 1, "earlier")).unwrap();
+        tree.end("book", &state);
+        tree.store
+            .link_goal_application(&query.project, "i-book", &goal)
+            .unwrap();
+        let applied = tree.store.project_goals(&query, true).unwrap();
+        assert_eq!(applied.status[&id].kind, GoalAttention::Review, "{applied:?}");
+        let later = start(&tree, &message(&id, 1, "later")).unwrap();
+        tree.end("book", &state);
+        let page = tree.store.project_goals(&query, true).unwrap();
+        let status = &page.status[&id];
+        assert_eq!(status.integration.as_ref().unwrap().point, "i-book");
+        assert_eq!(status.result.as_ref().unwrap().turn, later);
+        assert_eq!(status.kind, GoalAttention::Waiting, "{status:?}");
+        assert!(status.next.contains(reason), "{status:?}");
+        tree.close();
+    }
+}

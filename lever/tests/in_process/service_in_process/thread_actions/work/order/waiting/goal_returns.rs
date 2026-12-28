@@ -1,3 +1,5 @@
+mod integration;
+
 use super::*;
 
 fn configured(dir: &std::path::Path) -> SettingsManager {

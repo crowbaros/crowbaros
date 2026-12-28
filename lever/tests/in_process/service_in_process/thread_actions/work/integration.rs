@@ -4,13 +4,13 @@ use super::*;
 use std::fs;
 use std::path::Path;
 
-fn proposed() -> Value {
+pub(super) fn proposed() -> Value {
     let mut assignment = copying(&json!({}));
     assignment["files"] = json!(["text"]);
     assignment
 }
 
-fn report(work: &mut Working, child: &str, path: &Path) {
+pub(super) fn report(work: &mut Working, child: &str, path: &Path) {
     let file = path.join("text");
     fs::write(&file, "from task\nsame\nlast\n").unwrap();
     work.pair.harness.push_event(HarnessEvent::FilesEdited {
