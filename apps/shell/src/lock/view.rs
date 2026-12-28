@@ -162,11 +162,12 @@ impl Render for LockScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let face = self.face(window, cx);
         let (width, height) = face.geometry.display;
-        let hide_clock = self.session.read(cx).hidden() && self.model.read(cx).preferences.lock_hide_clock;
-        let screen = if self.signs_in && !hide_clock {
-            self.sign_in(&face, cx)
-        } else {
+        let wallpaper_only =
+            !self.signs_in || (self.model.read(cx).preferences.lock_hide_clock && self.session.read(cx).hidden());
+        let screen = if wallpaper_only {
             face.wallpaper.clone().layer((width, height), 0.)
+        } else {
+            self.sign_in(&face, cx)
         };
         div()
             .relative()
