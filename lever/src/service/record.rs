@@ -2561,6 +2561,10 @@ impl<'a> Recorder<'a> {
         self.journal.end_desktop_ask(self.store, id)
     }
 
+    pub(super) fn stop_desktop_asks(&self, thread: &str) -> Result<(), String> {
+        self.store.forget_root_asks_of(thread)
+    }
+
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
         self.journal.retry_stop(stop);
     }

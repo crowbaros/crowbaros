@@ -1012,7 +1012,7 @@ impl Service {
                 );
             }
         }
-        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
+        if let Err(err) = self.record().stop_desktop_asks(thread_id) {
             self.record()
                 .retry_stop(journal::PendingStop::DesktopAsks(thread_id.into()));
             let _ = log.write(
