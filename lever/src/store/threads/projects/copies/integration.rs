@@ -7,17 +7,8 @@ use std::collections::BTreeSet;
 impl Store {
     pub(crate) fn integration_later_work(&self, project: &str, source: &SelectedCopy) -> Result<bool, ProjectError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS(
-               SELECT 1 FROM turns later JOIN threads h ON h.id=later.thread_id
-               LEFT JOIN turn_changes edits ON edits.turn_id=later.id AND edits.project=?2
-               WHERE later.id>?1 AND h.project_id=?2 AND (h.copy_id=?3 OR h.cwd=?4)
-                 AND (edits.files IS NULL OR edits.incomplete
-                      OR NOT edits.project_unchanged OR edits.file_count>0)
-                 AND NOT EXISTS(
-                     SELECT 1 FROM goal_turns w
-                     WHERE w.thread=later.thread_id AND w.turn=later.turn_number
-                       AND w.assignment IS NOT NULL AND w.assignment<>?5)
-             )",
+            "SELECT NOT EXISTS(SELECT 1 FROM project_copies WHERE id=?3 AND project=?2 AND working_path=?4 AND detached_work<=?1)
+                 OR EXISTS(SELECT 1 FROM copy_work WHERE copy=?3 AND turn_id>?1 AND (assignment IS NULL OR assignment=?5))",
             params![source.through_turn, project, source.copy, source.path, source.task],
             |row| row.get(0),
         )?)
@@ -54,9 +45,9 @@ impl Store {
             |row| row.get(0),
         )?;
         let turn_watermark = self.conn.query_row(
-            "SELECT coalesce(max(t.id),0) FROM turns t JOIN threads h ON h.id=t.thread_id
-             WHERE h.project_id=?1 AND (h.copy_id=?2 OR h.cwd=?3)",
-            params![copy.project, copy.id, copy.working.path],
+            "SELECT max(detached_work,coalesce((SELECT max(turn_id) FROM copy_work WHERE copy=?1),0))
+             FROM project_copies WHERE id=?1",
+            [&copy.id],
             |row| row.get(0),
         )?;
         let mut assignment = self.conn.query_row(

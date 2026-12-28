@@ -294,6 +294,13 @@ fn after_empty_assignment(image: bool) {
 
 #[test]
 fn goal_integration_a_direct_message_to_a_helper_can_add_work_after_the_person_applies_the_chapter() {
+    for edits in [true, false] {
+        helper_leaves_copy(edits, true);
+        helper_leaves_copy(edits, false);
+    }
+}
+
+fn helper_leaves_copy(edits: bool, delete: bool) {
     let (mut work, thread, child) = chapter();
     let (copy, folder) = work.copy_of(&child);
     let helper = review_child(&mut work, &child, true);
@@ -312,55 +319,67 @@ fn goal_integration_a_direct_message_to_a_helper_can_add_work_after_the_person_a
     let receipt: IntegrationReceipt = serde_json::from_value(first["receipt"].clone()).unwrap();
     assert!(receipt.proposed_copies(&before.tasks).is_empty(), "{before:?} {first}");
     message(&mut work, &helper);
-    finish_map(&mut work, &helper, 2, &folder, true);
-    let (after, compared) = finished_copy(&mut work, &thread, &child, 2);
-    assert!(
-        compared["changes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|change| change["path"] == "map.ppm"),
-        "{compared}"
-    );
-    assert!(!work.pair.project.join("map.ppm").exists());
-    let current = inspect(&mut work.pair, &saved);
-    assert_eq!(current["current"], true, "{current}");
-    assert_eq!(current["verified"], false, "{current}");
-    assert!(current["receipt"]["check"].is_null(), "{current}");
-    let receipt: IntegrationReceipt = serde_json::from_value(current["receipt"].clone()).unwrap();
-    assert_eq!(
-        receipt.proposed_copies(&after.tasks),
-        BTreeSet::from([copy.as_str()]),
-        "{after:?} {current}"
-    );
-    let pair = &mut work.pair;
-    let deleted = pair.service.handle_request(
-        PERSON,
-        true,
-        false,
-        &json!({"op":"delete","thread":helper}),
-        &mut pair.log,
-    );
-    assert!(deleted.reply.is_none(), "{:?}", deleted.reply);
-    pair.harness.push_event(HarnessEvent::SessionDeleted {
-        thread_id: helper.clone(),
-        result: Ok(()),
-    });
-    pair.service.on_harness_readable(&mut pair.log);
-    work.rows_until(|w| w.text("SELECT count(*)||'' FROM threads WHERE id=?1", &helper) == "0");
-    let (status, compared) = finished_copy(&mut work, &thread, &child, 2);
-    assert!(
-        compared["changes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|edit| edit["path"] == "map.ppm")
-    );
-    let current = inspect(&mut work.pair, &saved);
-    let receipt: IntegrationReceipt = serde_json::from_value(current["receipt"].clone()).unwrap();
-    assert_eq!(
-        receipt.proposed_copies(&status.tasks),
-        BTreeSet::from([copy.as_str()]),
-        "{status:?} {current}"
-    );
+    finish_map(&mut work, &helper, 2, &folder, edits);
+    let check = |work: &mut Working| {
+        let (status, compared) = finished_copy(work, &thread, &child, 2);
+        assert_eq!(
+            compared["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|change| change["path"] == "map.ppm"),
+            edits,
+            "{compared}"
+        );
+        assert!(!work.pair.project.join("map.ppm").exists());
+        let current = inspect(&mut work.pair, &saved);
+        assert_eq!(current["current"], true, "{current}");
+        assert_eq!(current["verified"], false, "{current}");
+        assert!(current["receipt"]["check"].is_null(), "{current}");
+        let receipt: IntegrationReceipt = serde_json::from_value(current["receipt"].clone()).unwrap();
+        let expected = if edits {
+            BTreeSet::from([copy.as_str()])
+        } else {
+            BTreeSet::new()
+        };
+        assert_eq!(receipt.proposed_copies(&status.tasks), expected, "{status:?} {current}");
+    };
+    check(&mut work);
+    if delete {
+        let pair = &mut work.pair;
+        let deleted = pair.service.handle_request(
+            PERSON,
+            true,
+            false,
+            &json!({"op":"delete","thread":helper}),
+            &mut pair.log,
+        );
+        assert!(deleted.reply.is_none(), "{:?}", deleted.reply);
+        pair.harness.push_event(HarnessEvent::SessionDeleted {
+            thread_id: helper.clone(),
+            result: Ok(()),
+        });
+        pair.service.on_harness_readable(&mut pair.log);
+        work.rows_until(|w| w.text("SELECT count(*)||'' FROM threads WHERE id=?1", &helper) == "0");
+    } else {
+        assert_eq!(
+            work.pair
+                .db
+                .execute(
+                    "UPDATE threads SET cwd=?2 WHERE id=?1",
+                    [helper.as_str(), work.pair.project.to_str().unwrap()]
+                )
+                .unwrap(),
+            1
+        );
+    }
+    check(&mut work);
+    if edits {
+        let map = apply_by_person(&mut work, &thread, &child, &["map.ppm"]);
+        let (status, _) = finished_copy(&mut work, &thread, &child, 2);
+        let applied = inspect(&mut work.pair, &map);
+        let receipt: IntegrationReceipt = serde_json::from_value(applied["receipt"].clone()).unwrap();
+        assert!(receipt.proposed_copies(&status.tasks).is_empty(), "{applied}");
+        assert_eq!(fs::read(work.pair.project.join("map.ppm")).unwrap(), IMAGE);
+    }
 }

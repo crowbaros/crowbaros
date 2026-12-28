@@ -1102,11 +1102,14 @@ CREATE TABLE project_copies (
     source_identity TEXT NOT NULL,
     branch TEXT,
     details TEXT NOT NULL,
+    working_path TEXT GENERATED ALWAYS AS (CASE WHEN json_valid(details) THEN details->>'$.working.path' END),
+    detached_work INTEGER NOT NULL DEFAULT 0,
     setup TEXT,
     UNIQUE(project,request_key),
     UNIQUE(source_identity,branch)
 );
 CREATE INDEX copies_by_project ON project_copies(project,sequence);
+CREATE INDEX copies_by_working_path ON project_copies(project,working_path);
 CREATE TABLE project_notes (
     sequence INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -1315,6 +1318,26 @@ CREATE TABLE turn_changes (
     base TEXT,
     compared_at INTEGER
 );
+CREATE VIEW copy_work AS
+    SELECT c.id AS copy,t.id AS turn_id,h.id AS thread,w.assignment
+    FROM project_copies c JOIN threads h ON h.project_id=c.project AND (h.copy_id=c.id OR h.cwd=c.working_path)
+    JOIN turns t ON t.thread_id=h.id
+    LEFT JOIN turn_changes e ON e.turn_id=t.id AND e.project=c.project
+    LEFT JOIN goal_turns w ON w.thread=h.id AND w.turn=t.turn_number
+    WHERE e.files IS NULL OR e.incomplete OR NOT e.project_unchanged OR e.file_count>0;
+CREATE TRIGGER keep_deleted_copy_work BEFORE DELETE ON threads
+BEGIN
+    UPDATE project_copies SET detached_work=max(detached_work,coalesce((
+        SELECT max(turn_id) FROM copy_work WHERE copy=project_copies.id AND thread=OLD.id
+    ),0)) WHERE project=OLD.project_id AND (id=OLD.copy_id OR working_path=OLD.cwd);
+END;
+CREATE TRIGGER keep_moved_copy_work BEFORE UPDATE OF project_id,cwd,copy_id ON threads
+WHEN OLD.project_id IS NOT NEW.project_id OR OLD.cwd IS NOT NEW.cwd OR OLD.copy_id IS NOT NEW.copy_id
+BEGIN
+    UPDATE project_copies SET detached_work=max(detached_work,coalesce((
+        SELECT max(turn_id) FROM copy_work WHERE copy=project_copies.id AND thread=OLD.id
+    ),0)) WHERE project=OLD.project_id AND (id=OLD.copy_id OR working_path=OLD.cwd);
+END;
 CREATE TABLE recovery_points (
     turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
