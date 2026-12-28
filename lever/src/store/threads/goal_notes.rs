@@ -17,17 +17,16 @@ const NOTE_DETAILS: &str = "SELECT DISTINCT i.reader,p.id,n.source
     LEFT JOIN projects p ON p.id=n.project AND p.visibility='visible' AND p.archive_id IS NULL
     WHERE bound.id=?1";
 
+#[derive(Clone, Copy)]
 enum NoteUse {
     Input,
     Relay,
+    Link,
 }
 
 fn can_read_notes(db: &Connection, project: &str, caller: &str, unavailable: &[&str]) -> rusqlite::Result<bool> {
     Ok(!unavailable.contains(&caller)
-        && Store::agent_notes_project_on(db, caller)?.flatten().as_deref() == Some(project)
-        && !db
-            .prepare_cached("SELECT 1 FROM thread_sides WHERE child=?1 AND NOT independent")?
-            .exists([caller])?)
+        && Store::agent_notes_project_on(db, caller)?.flatten().as_deref() == Some(project))
 }
 
 fn current_note(
@@ -36,18 +35,34 @@ fn current_note(
     caller: &str,
     source: Option<&str>,
     unavailable: &[&str],
+    usage: NoteUse,
 ) -> rusqlite::Result<bool> {
     if !can_read_notes(db, project, caller, unavailable)? {
         return Ok(false);
     }
     let Some(source) = source else { return Ok(true) };
-    match NoteSource::parse(source) {
-        Some(NoteSource::Passage(thread, point)) => {
-            Ok(can_read_notes(db, project, thread, unavailable)? && has_message(db, project, thread, point)?)
-        }
-        Some(NoteSource::File(_) | NoteSource::Web(_)) => Ok(true),
-        None => Ok(false),
+    let (thread, point) = match NoteSource::parse(source) {
+        Some(NoteSource::Passage(thread, point)) => (thread, point),
+        Some(NoteSource::File(_) | NoteSource::Web(_)) => return Ok(true),
+        None => return Ok(false),
+    };
+    if !can_read_notes(db, project, thread, unavailable)? || !has_message(db, project, thread, point)? {
+        return Ok(false);
     }
+    if matches!(usage, NoteUse::Input) {
+        return Ok(true);
+    }
+    if matches!(usage, NoteUse::Relay)
+        && db
+            .prepare_cached(
+                "SELECT 1 FROM tasks WHERE child_thread=?1 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1",
+            )?
+            .exists([thread])?
+    {
+        return Ok(true);
+    }
+    db.prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?2 AND t.project=?3"))?
+        .exists([caller, thread, project])
 }
 
 pub(super) fn readable_source(
@@ -57,14 +72,7 @@ pub(super) fn readable_source(
     source: Option<&str>,
     unavailable: &[&str],
 ) -> rusqlite::Result<bool> {
-    if !current_note(db, project, caller, source, unavailable)? {
-        return Ok(false);
-    }
-    let Some(NoteSource::Passage(thread, _)) = source.and_then(NoteSource::parse) else {
-        return Ok(true);
-    };
-    db.prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?2 AND t.project=?3"))?
-        .exists([caller, thread, project])
+    current_note(db, project, caller, source, unavailable, NoteUse::Link)
 }
 
 fn failed(error: rusqlite::Error) -> String {
@@ -76,33 +84,13 @@ impl Store {
         if notes.is_empty() {
             return Ok(());
         }
-        let Some((id, project)) = self
-            .conn
-            .prepare_cached(
-                "WITH RECURSIVE owners(thread,turn) AS (
-                    VALUES (?1,?2)
-                    UNION
-                    SELECT g.parent_thread,g.parent_turn FROM owners o
-                    JOIN tasks a ON a.child_thread=o.thread AND a.child_turn=(
-                        SELECT max(child_turn) FROM tasks WHERE child_thread=o.thread AND child_turn<=o.turn)
-                    JOIN task_groups g ON g.id=a.group_id
-                    WHERE a.child_turn=o.turn OR NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=o.thread)
-                 )
-                 SELECT t.id,coalesce(t.goal_project,(
-                     SELECT c.project FROM owners o JOIN project_conversations c ON c.thread=o.thread
-                     WHERE o.thread<>t.thread_id OR (t.sent_by IS NULL AND
-                        (t.from_person OR t.origin IN ('wait','task-result','harness')))
-                 )) AS note_project FROM turns t
-                 WHERE t.thread_id=?1 AND t.turn_number=?2 AND t.state='working' AND note_project IS NOT NULL",
-            )?
-            .query_row(params![thread, turn as i64], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .optional()?
-        else {
-            return Ok(());
-        };
         let tx = self.conn.unchecked_transaction()?;
+        let project = Self::agent_notes_project_on(&tx, thread)?
+            .flatten()
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let id: i64 = tx
+            .prepare_cached("SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2 AND state='working'")?
+            .query_row(params![thread, turn as i64], |row| row.get(0))?;
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO goal_note_sources(turn_id,note,revision,project,sequence)
@@ -158,10 +146,6 @@ impl Store {
         unavailable: &[&str],
         usage: NoteUse,
     ) -> rusqlite::Result<bool> {
-        let check = match usage {
-            NoteUse::Input => current_note,
-            NoteUse::Relay => readable_source,
-        };
         let mut statement = db.prepare_cached(NOTE_DETAILS)?;
         let mut rows = statement.query([input])?;
         let mut visible = false;
@@ -171,7 +155,7 @@ impl Store {
                 return Ok(false);
             };
             let source = row.get::<_, Option<String>>(2)?;
-            if !check(db, &project, recipient, source.as_deref(), unavailable)?
+            if !current_note(db, &project, recipient, source.as_deref(), unavailable, usage)?
                 || reader != recipient && !can_read_notes(db, &project, &reader, unavailable)?
             {
                 return Ok(false);

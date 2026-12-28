@@ -483,12 +483,31 @@ fn goal_handoff_recovery_side_and_fork_handoffs_keep_instructions_without_replay
     };
     let side = SideStart {
         request: &request,
-        child: "aside",
+        child: "t-aside",
         parent_turn: turn,
         title: "A separate question",
         mode: "ask-first",
     };
-    tree.store.begin_side(&side, 24).unwrap();
+    let side_turn = tree.store.begin_side(&side, 24).unwrap();
+    assert!(tree.store.agent_history_access("t-aside", "book").unwrap().is_some());
+    assert!(tree.store.agent_history_access("book", "t-aside").unwrap().is_none());
+    tree.store
+        .remember_goal_notes("t-aside", side_turn, std::slice::from_ref(&note))
+        .unwrap();
+    assert!(tree.store.note_reader("t-aside", side_turn).unwrap().is_some());
+    assert!(tree.store.goal_inputs_visible("t-aside", side_turn, &[]).unwrap());
+    assert!(
+        !tree
+            .store
+            .goal_inputs_visible("t-aside", side_turn, &["t-aside"])
+            .unwrap()
+    );
+    let private = NoteDraft {
+        kind: NoteKind::Fact,
+        text: "Private discussion".into(),
+        source: Some(format!("crowbar-thread://t-aside#turn-{side_turn}")),
+    };
+    assert!(tree.store.add_note("p-book", private, false, 24).is_err());
     let (fork, _) = tree
         .store
         .fork_thread(
@@ -502,7 +521,8 @@ fn goal_handoff_recovery_side_and_fork_handoffs_keep_instructions_without_replay
         )
         .unwrap();
     tree.store.forget_note("p-book", &note.0, note.1).unwrap();
-    let beside = tree.store.side_history_for("aside").unwrap().unwrap();
+    assert!(!tree.store.goal_inputs_visible("t-aside", side_turn, &[]).unwrap());
+    let beside = tree.store.side_history_for("t-aside").unwrap().unwrap();
     assert!(beside.contains("Read the chapter"));
     assert!(!beside.contains(text));
     for thread in ["book", fork.as_str()] {
