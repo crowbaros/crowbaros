@@ -70,6 +70,18 @@ fn switches_column(switches: &Switches) -> Option<String> {
     (!switches.is_empty()).then(|| serde_json::json!(switches).to_string())
 }
 
+pub(super) fn task_for_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
+    let mut task = task_summary(row)?;
+    if row.get("protected_brief")? {
+        task.purpose = None;
+        task.group_purpose = None;
+        for earlier in &mut task.after {
+            earlier.purpose = None;
+        }
+    }
+    Ok(task)
+}
+
 fn thread_copy_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<crowbar_protocol::lever::ThreadCopy>>> {
     let Some(copy_id) = row.get("copy_id")? else {
         return Ok(None);

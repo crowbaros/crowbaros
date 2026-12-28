@@ -25,9 +25,9 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
     CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
-    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult,
-    LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, NoteInput,
-    OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
+    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop, IncomingAssignment,
+    IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
+    NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
     QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
     StandingChoice, Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence,
     TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary,
@@ -613,33 +613,22 @@ impl<'a> Recorded<'a> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store.goal_page_with_capacity(
             query,
-            idle,
-            Some(&self.goal_requests(confirmations)),
-            &self.turns.unavailable_history(),
-            settings,
-            |thread, turn| {
-                if self.journal.saving_assignment(thread, turn) && !self.turns.has_live_session_work(thread) {
-                    return Some(AssignmentProgress::Saving);
-                }
-                self.turns
-                    .working_prompt(thread, turn)
-                    .filter(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
-                    .map(|_| AssignmentProgress::Dispatched)
+            GoalPageOptions {
+                idle,
+                pending: Some(&self.goal_requests(confirmations)),
+                unavailable: &self.turns.unavailable_history(),
+                settings,
+                progress: |thread: &str, turn: u64| {
+                    if self.journal.saving_assignment(thread, turn) && !self.turns.has_live_session_work(thread) {
+                        return Some(AssignmentProgress::Saving);
+                    }
+                    self.turns
+                        .working_prompt(thread, turn)
+                        .filter(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
+                        .map(|_| AssignmentProgress::Dispatched)
+                },
+                handoff_limit: None,
             },
-            None,
-        )
-    }
-
-    pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
-        self.check_goal_owner(&query.project, &query.thread)?;
-        self.store.goal_page_with_capacity(
-            query,
-            false,
-            None,
-            &self.turns.unavailable_history(),
-            None,
-            |_, _| None,
-            None,
         )
     }
 
@@ -3596,7 +3585,7 @@ impl<'a> Recorder<'a> {
             let waits = self
                 .store
                 .listed_waits(Some(thread), &self.turns.unavailable_history(), |wait, input| {
-                    if super::later::wait_note(wait).is_some() {
+                    if wait_has_note(wait) {
                         inputs.push(input);
                     }
                 })?;
@@ -5101,4 +5090,10 @@ impl<'a> Recorder<'a> {
         };
         Some((placed(record, actual_turn, None), event))
     }
+}
+
+fn wait_has_note(wait: &WaitRecord) -> bool {
+    serde_json::from_str::<serde_json::Value>(&wait.spec)
+        .ok()
+        .is_some_and(|spec| spec.get("note").and_then(serde_json::Value::as_str).is_some())
 }

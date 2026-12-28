@@ -79,7 +79,7 @@ impl Store {
             .map_err(failed)?
             .query_map(params![parent, turn as i64], |row| {
                 Ok(UntoldTask {
-                    task: super::delegates::task_for_agent(row)?,
+                    task: super::task_for_agent(row)?,
                     cwd: row.get("work_folder")?,
                 })
             })

@@ -10,8 +10,8 @@ mod viewed_images;
 pub(crate) use overlap::{full_path, meeting};
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
-use super::Store;
 use super::records::*;
+use super::{NoteInput, Store};
 use crate::project::FolderFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{

@@ -5,7 +5,7 @@ mod stop;
 
 use super::super::idle_branch;
 use super::{ConversationTarget, ProjectError, Store};
-use crate::store::{AssignmentProgress, GoalRequest, GoalStop};
+use crate::store::{AssignmentProgress, GoalPageOptions, GoalRequest, GoalStop};
 use crate::sys;
 use crowbar_protocol::lever::{
     ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalChanged, GoalDestination, GoalPage,
@@ -268,6 +268,7 @@ impl Store {
             .query_row([thread], |row| row.get(0))?)
     }
 
+    #[cfg(test)]
     pub(crate) fn read_project_goals(
         &self,
         query: &ProjectGoals,
@@ -277,12 +278,14 @@ impl Store {
     ) -> Result<GoalPage, ProjectError> {
         self.goal_page_with_capacity(
             query,
-            idle,
-            Some(pending),
-            unavailable,
-            Some(&crowbar_protocol::lever::DelegationSettings::default()),
-            |_, _| None,
-            None,
+            GoalPageOptions {
+                idle,
+                pending: Some(pending),
+                unavailable,
+                settings: Some(&crowbar_protocol::lever::DelegationSettings::default()),
+                progress: |_: &str, _: u64| None,
+                handoff_limit: None,
+            },
         )
     }
 
@@ -296,25 +299,33 @@ impl Store {
     ) -> Result<GoalPage, ProjectError> {
         self.goal_page_with_capacity(
             query,
-            idle,
-            Some(pending),
-            unavailable,
-            None,
-            |_, _| None,
-            handoff_limit,
+            GoalPageOptions {
+                idle,
+                pending: Some(pending),
+                unavailable,
+                settings: None,
+                progress: |_: &str, _: u64| None,
+                handoff_limit,
+            },
         )
     }
 
-    pub(crate) fn goal_page_with_capacity(
+    pub(crate) fn goal_page_with_capacity<F>(
         &self,
         query: &ProjectGoals,
-        idle: bool,
-        pending: Option<&[GoalRequest<'_>]>,
-        unavailable: &[&str],
-        settings: Option<&crowbar_protocol::lever::DelegationSettings>,
-        progress: impl Fn(&str, u64) -> Option<AssignmentProgress>,
-        handoff_limit: Option<usize>,
-    ) -> Result<GoalPage, ProjectError> {
+        options: GoalPageOptions<'_, '_, F>,
+    ) -> Result<GoalPage, ProjectError>
+    where
+        F: for<'a> Fn(&'a str, u64) -> Option<AssignmentProgress>,
+    {
+        let GoalPageOptions {
+            idle,
+            pending,
+            unavailable,
+            settings,
+            progress,
+            handoff_limit,
+        } = options;
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
         let capacity = if query.goal.is_none() && pending.is_some() && handoff_limit.is_none() {

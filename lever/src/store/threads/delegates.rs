@@ -127,18 +127,6 @@ pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
     copy.left_out().map(short).collect()
 }
 
-pub(super) fn task_for_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
-    let mut task = task_summary(row)?;
-    if row.get("protected_brief")? {
-        task.purpose = None;
-        task.group_purpose = None;
-        for earlier in &mut task.after {
-            earlier.purpose = None;
-        }
-    }
-    Ok(task)
-}
-
 fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite::Result<TaskResult> {
     let bytes = if withhold {
         None
@@ -146,7 +134,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite
         row.get::<_, Option<Vec<u8>>>("excerpt")?
     };
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > RESULT_EXCERPT_BYTES);
-    let mut task = task_for_agent(row)?;
+    let mut task = super::task_for_agent(row)?;
     let mut answer = bytes.map(|mut bytes| {
         if task.ended.is_none() {
             let text = String::from_utf8_lossy(&bytes);

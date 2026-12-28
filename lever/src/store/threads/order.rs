@@ -477,7 +477,7 @@ impl Store {
                 });
                 Ok(PrerequisiteResult {
                     note_input: replay.delivered(answer.as_ref().is_some_and(|text| !text.is_empty())),
-                    task: super::delegates::task_for_agent(row)?,
+                    task: super::task_for_agent(row)?,
                     note: withhold.then_some(super::goal_notes::WITHHELD),
                     truncated,
                     answer,

@@ -3,6 +3,7 @@
 mod linked;
 pub(crate) use linked::{LinkedMessage, LinkedSearch};
 
+use super::NoteInput;
 use crate::attachments::PictureFile;
 use crate::harness::{GIVEN, LIMITED_ACCESS};
 use crate::observation::Observation;
@@ -19,29 +20,10 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct NoteInput(pub(super) i64);
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MessageSource {
     pub(super) turn_id: i64,
     pub(crate) input: Option<NoteInput>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NoteReplay {
-    Ordinary,
-    Withheld,
-    Current(NoteInput),
-}
-
-impl NoteReplay {
-    pub(crate) fn delivered(self, includes_text: bool) -> Option<NoteInput> {
-        match self {
-            Self::Current(input) if includes_text => Some(input),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,6 +42,15 @@ pub(crate) struct GoalRequest<'a> {
     pub link: crowbar_protocol::lever::RequestLink,
     pub helper: Option<&'a str>,
     pub target: Option<&'a crowbar_protocol::lever::GoalWork>,
+}
+
+pub(crate) struct GoalPageOptions<'pending, 'data, F> {
+    pub idle: bool,
+    pub pending: Option<&'pending [GoalRequest<'data>]>,
+    pub unavailable: &'data [&'data str],
+    pub settings: Option<&'data crowbar_protocol::lever::DelegationSettings>,
+    pub progress: F,
+    pub handoff_limit: Option<usize>,
 }
 
 #[derive(Default)]
