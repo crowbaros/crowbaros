@@ -103,6 +103,7 @@ enum Switch {
     Tint,
     Keep,
     Follow,
+    HideClock,
 }
 
 impl Controls {
@@ -616,6 +617,12 @@ fn switch_row(page: &WallpapersPage, switch: Switch, on: bool, enabled: bool, to
             "Show the desktop's wallpaper on the lock screen, now and after it changes",
             &page.lock_screen.follows,
         ),
+        Switch::HideClock => (
+            "hide-clock-with-card",
+            "Hide clock with card",
+            "Hide the time and date whenever the sign-in card is hidden",
+            &page.lock_screen.hide_clock,
+        ),
     };
     let focused = focus.is_focused(window);
     let row = div()
@@ -660,12 +667,32 @@ fn switch_row(page: &WallpapersPage, switch: Switch, on: bool, enabled: bool, to
                     cx,
                 ),
                 Switch::Follow => page.follow_desktop(!on, cx),
+                Switch::HideClock => page.edit_lock(cx, |preferences| preferences.lock_hide_clock = !on),
             }
         });
     })
 }
 
-pub(super) fn dim_slider(page: &WallpapersPage, dimmer: Dimmer, tools: &Tools<'_, '_>) -> Div {
+pub(super) fn clock_controls(page: &WallpapersPage, label: f32, tools: &Tools<'_, '_>) -> Div {
+    let state = &page.appearance.state;
+    let dim = dim_slider(page, Dimmer::Clock, tools);
+    let hide = switch_row(
+        page,
+        Switch::HideClock,
+        state.preferences().lock_hide_clock,
+        true,
+        tools,
+    );
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_x(px(COLUMN_GAP))
+        .gap_y(px(8.))
+        .child(field("Dim clock", dim, label, state.editable(), tools))
+        .child(hide.w(px(switches_width(WallpaperTarget::Lock, tools))))
+}
+
+fn dim_slider(page: &WallpapersPage, dimmer: Dimmer, tools: &Tools<'_, '_>) -> Div {
     let Tools { palette: p, window, cx } = *tools;
     let enabled = dimmer.enabled(page);
     let state = &page.appearance.state;

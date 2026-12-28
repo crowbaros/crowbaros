@@ -162,6 +162,7 @@ impl AppLook {
             lock_card_timeout: Default::default(),
             lock_card_reveal: Default::default(),
             lock_clock_dim: Default::default(),
+            lock_hide_clock: false,
             ..*saved.preferences()
         };
         Self(saved.colors().clone(), preferences)

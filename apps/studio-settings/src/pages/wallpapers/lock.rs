@@ -52,6 +52,7 @@ pub(crate) struct LockScreen {
     timeouts: [FocusHandle; CardTimeout::ALL.len()],
     reveals: [FocusHandle; CardReveal::ALL.len()],
     pub(super) clock_dim: FocusHandle,
+    pub(super) hide_clock: FocusHandle,
     pub(super) follows: FocusHandle,
     pub(super) lock_now: FocusHandle,
     bridge: Arc<dyn FulcrumBridge>,
@@ -68,6 +69,7 @@ impl LockScreen {
             timeouts: std::array::from_fn(|_| tab_focus(cx)),
             reveals: std::array::from_fn(|_| tab_focus(cx)),
             clock_dim: tab_focus(cx),
+            hide_clock: tab_focus(cx),
             follows: tab_focus(cx),
             lock_now: tab_focus(cx),
             bridge,
@@ -106,7 +108,7 @@ impl LockScreen {
     }
 
     pub(super) fn adjusting(&self, window: &Window) -> bool {
-        [&self.follows, &self.clock_dim]
+        [&self.follows, &self.clock_dim, &self.hide_clock]
             .into_iter()
             .chain(&self.timeouts)
             .chain(&self.reveals)
@@ -267,18 +269,17 @@ fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
     let (hide, show) = (timeout.name, reveal.name);
     let timeout_field = header::segments(page, timeout, CardTimeout::ALL, preferences.lock_card_timeout, tools);
     let reveal_field = header::segments(page, reveal, CardReveal::ALL, preferences.lock_card_reveal, tools);
-    let clock = header::dim_slider(page, header::Dimmer::Clock, tools);
     div()
         .flex()
         .flex_col()
         .gap(px(8.))
         .child(header::adjustments(page, tools))
-        .child(header::field("Dim clock", clock, LABEL, enabled, tools))
+        .child(header::clock_controls(page, LABEL, tools))
         .child(header::field(hide, timeout_field, LABEL, enabled, tools))
         .child(header::field(show, reveal_field, LABEL, enabled, tools))
         .child(tools.status(
             "card-reveal-hint",
-            "Enter always brings the card back.",
+            "Enter always brings the card back. Type after it appears.",
             tools.palette.muted,
         ))
 }

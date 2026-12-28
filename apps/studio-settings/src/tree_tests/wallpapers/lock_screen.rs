@@ -17,6 +17,7 @@ use crowbar_theme::{
 use gpui::{Bounds, Pixels};
 
 const FOLLOW: &str = "Follow desktop wallpaper";
+const HIDE_CLOCK: &str = "Hide clock with card";
 const UNDO: &str = "Undo the last change";
 const LAYOUTS: [&str; 4] = ["Centered", "Left", "Split", "Minimal"];
 
@@ -153,16 +154,16 @@ fn each_layout_is_saved_at_once_shown_in_the_preview_and_undone(cx: &mut TestApp
 fn hiding_and_showing_the_card_are_independent_of_the_layout_and_wallpaper(cx: &mut TestAppContext) {
     let (account, _, cx) = open(cx);
     let before = account.locks_with();
-    assert!(on(cx, Role::RadioButton, "Never"));
+    assert!(on(cx, Role::RadioButton, "30 sec"));
     assert!(on(cx, Role::RadioButton, "Both"));
-    click_control(cx, Role::RadioButton, "10 sec");
+    click_control(cx, Role::RadioButton, "30 sec");
     keypress(cx, "right");
-    focused(cx, Role::RadioButton, "30 sec");
+    focused(cx, Role::RadioButton, "1 min");
     click_control(cx, Role::RadioButton, "Keyboard");
     keypress(cx, "right");
     focused(cx, Role::RadioButton, "Mouse");
     let hidden = LockScreenAppearance {
-        card_timeout: CardTimeout::Seconds30,
+        card_timeout: CardTimeout::Minute,
         card_reveal: CardReveal::Mouse,
         ..before.clone()
     };
@@ -175,7 +176,39 @@ fn hiding_and_showing_the_card_are_independent_of_the_layout_and_wallpaper(cx: &
     assert!(assert_window_tree(cx).find(Role::RadioButton, "Mouse").is_none());
     click_control(cx, Role::Tab, "Lock Screen");
     assert!(on(cx, Role::RadioButton, "Mouse"));
-    assert!(on(cx, Role::RadioButton, "30 sec"));
+    assert!(on(cx, Role::RadioButton, "1 min"));
+}
+
+#[gpui::test]
+fn hiding_the_clock_stays_a_separate_choice_and_the_preview_keeps_the_whole_layout(cx: &mut TestAppContext) {
+    let (account, _, cx) = open(cx);
+    assert!(!on(cx, Role::Switch, HIDE_CLOCK));
+    for follows in [true, false] {
+        if !follows {
+            click_control(cx, Role::Switch, FOLLOW);
+        }
+        let before = account.locks_with();
+        assert_eq!(before.follows_desktop, follows);
+        click_control(cx, Role::Switch, HIDE_CLOCK);
+        focused(cx, Role::Switch, HIDE_CLOCK);
+        assert!(on(cx, Role::Switch, HIDE_CLOCK));
+        let hidden = LockScreenAppearance {
+            hide_clock: true,
+            ..before.clone()
+        };
+        assert_eq!(account.locks_with(), hidden);
+        assert!(part(cx, "Lock time").is_some());
+        assert!(part(cx, "Sign-in card").is_some());
+        keypress(cx, "ctrl-z");
+        assert_eq!(account.locks_with(), before);
+        assert!(!on(cx, Role::Switch, HIDE_CLOCK));
+        keypress(cx, "space");
+        assert_eq!(account.locks_with(), hidden);
+        keypress(cx, "space");
+        assert_eq!(account.locks_with(), before);
+    }
+    click_control(cx, Role::Tab, "Desktop");
+    assert!(assert_window_tree(cx).find(Role::Switch, HIDE_CLOCK).is_none());
 }
 
 #[gpui::test]
@@ -194,7 +227,11 @@ fn changing_what_shows_the_card_keeps_the_gallery_in_place(cx: &mut TestAppConte
         click_control(cx, Role::RadioButton, name);
         assert!(on(cx, Role::RadioButton, name));
         assert_eq!(first_row(cx), top, "{name}");
-        visible(cx, Role::Status, "Enter always brings the card back.");
+        visible(
+            cx,
+            Role::Status,
+            "Enter always brings the card back. Type after it appears.",
+        );
     }
 }
 
@@ -817,6 +854,7 @@ fn the_lock_screen_controls_stay_in_reach_in_small_windows_large_text_and_every_
                 (Role::RadioButton, "Both"),
                 (Role::Switch, "Tint to theme"),
                 (Role::Switch, FOLLOW),
+                (Role::Switch, HIDE_CLOCK),
                 (Role::Button, "Lock Now"),
                 (Role::Button, UNDO),
                 (Role::Tab, "Desktop"),
@@ -870,7 +908,8 @@ fn tab_reaches_every_lock_screen_control_once_and_keeps_it_in_view(cx: &mut Test
             FOLLOW,
             "Tint to theme",
             "Dim clock",
-            "Never",
+            HIDE_CLOCK,
+            "30 sec",
             "Both",
         ]
         .map(place);
