@@ -275,7 +275,15 @@ impl Store {
         pending: &[GoalRequest<'_>],
         unavailable: &[&str],
     ) -> Result<GoalPage, ProjectError> {
-        self.goal_page(query, idle, pending, unavailable, None)
+        self.goal_page_with_capacity(
+            query,
+            idle,
+            Some(pending),
+            unavailable,
+            Some(&crowbar_protocol::lever::DelegationSettings::default()),
+            |_, _| None,
+            None,
+        )
     }
 
     pub(crate) fn goal_page(
@@ -349,8 +357,13 @@ impl Store {
         rows.truncate(limit);
         let mut status = std::collections::BTreeMap::new();
         if !rows.is_empty() {
-            let mut activity =
-                status::Activity::new(&tx, &query.project, &query.thread, pending.unwrap_or_default(), unavailable)?;
+            let mut activity = status::Activity::new(
+                &tx,
+                &query.project,
+                &query.thread,
+                pending.unwrap_or_default(),
+                unavailable,
+            )?;
             let mut work = tx.prepare_cached(
                 "SELECT 1 FROM goal_turns WHERE goal=?1
                  UNION ALL SELECT 1 FROM goal_routes WHERE goal=?1
