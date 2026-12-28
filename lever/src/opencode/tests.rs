@@ -3771,81 +3771,163 @@ fn goal_shutdown_parallel_launches_that_name_children_late_only_deliver_their_ow
 #[test]
 fn goal_shutdown_a_reply_naming_a_session_cannot_choose_between_two_runs_of_it() {
     use crate::harness::LaunchEvent;
-    for (reverse, extra) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut launches = Launches::new();
-        launches.told(launch("read", "Index", None, "completed"));
-        let mut events = Vec::new();
-        let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
-        launches
-            .harness
-            .handle_child_update_notification(Some(&status("completed")), &mut events);
-        let mut replies = Vec::new();
-        for id in ["Dates", "Names"] {
-            let mut call = launch(id, id, Some("kid"), "completed");
-            replies.push(call.pop().unwrap());
-            launches.told(call);
-        }
-        let mut refused = None;
-        let mut runs = Vec::new();
-        for state in ["running", "completed", "running"] {
-            if extra && runs.len() == 1 && state == "running" {
-                let mut pages = launch("Pages", "Check pages", Some("kid"), "failed");
-                refused = pages.pop();
-                launches.told(pages);
-            }
-            events.clear();
+    for end in ["completed", "failed", "interrupted", "cancelled"] {
+        for (reverse, extra) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut launches = Launches::new();
+            launches.told(launch("read", "Index", None, "completed"));
+            let mut events = Vec::new();
+            let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
             launches
                 .harness
-                .handle_child_update_notification(Some(&status(state)), &mut events);
-            if state == "running" {
-                runs.push(observed_run(&events, "kid"));
-                assert!(
+                .handle_child_update_notification(Some(&status("completed")), &mut events);
+            let mut replies = Vec::new();
+            for id in ["Dates", "Names"] {
+                let mut call = launch(id, id, Some("kid"), "completed");
+                replies.push(call.pop().unwrap());
+                launches.told(call);
+            }
+            let mut refused = None;
+            let mut runs = Vec::new();
+            for state in ["running", end, "running"] {
+                if extra && runs.len() == 1 && state == "running" {
+                    let mut pages = launch("Pages", "Check pages", Some("kid"), "failed");
+                    refused = pages.pop();
+                    launches.told(pages);
+                }
+                events.clear();
+                launches
+                    .harness
+                    .handle_child_update_notification(Some(&status(state)), &mut events);
+                if state == "running" {
+                    runs.push(observed_run(&events, "kid"));
+                    assert!(
                     events.iter().any(
                         |e| matches!(e,HarnessEvent::Launch{event:LaunchEvent::Started{calls,..},..} if calls.len()==2+usize::from(refused.is_some()))
                     ),
                     "{events:?}"
                 );
+                }
             }
+            assert_ne!(runs[0], runs[1]);
+            if reverse {
+                replies.reverse();
+            }
+            events.clear();
+            for update in replies {
+                handle_message(
+                    &mut launches.harness,
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                    &mut events,
+                );
+            }
+            assert!(
+                events.iter().all(|e| matches!(
+                    e,
+                    HarnessEvent::Launch {
+                        event: LaunchEvent::Finished { .. },
+                        ..
+                    }
+                )),
+                "{events:?}"
+            );
+            assert_eq!(events.len(), 2);
+            if let Some(update) = refused {
+                events.clear();
+                handle_message(
+                    &mut launches.harness,
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                    &mut events,
+                );
+                assert!(
+                    events.iter().any(|e| matches!(e, HarnessEvent::LauncherRefused { .. })),
+                    "{events:?}"
+                );
+                assert!(
+                    !events.iter().any(|e| matches!(e, HarnessEvent::SubagentUpdated { .. })),
+                    "{events:?}"
+                );
+            }
+            launches.end();
         }
-        assert_ne!(runs[0], runs[1]);
-        if reverse {
-            replies.reverse();
+    }
+}
+
+#[test]
+fn goal_shutdown_an_unplaced_acceptance_expires_when_a_distinct_call_starts() {
+    use crate::harness::LaunchEvent;
+    for late in [false, true] {
+        let mut launches = Launches::new();
+        launches.told(launch("first", "Read", None, "completed"));
+        let mut events = Vec::new();
+        let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("completed")), &mut events);
+        let mut dates = launch("dates", "Dates", Some("kid"), "completed");
+        let mut names = launch("names", "Names", Some("kid"), "failed");
+        let reply = dates.pop().unwrap();
+        let failed = names.pop().unwrap();
+        launches.told(dates);
+        launches.told(names);
+        for state in ["running", "interrupted"] {
+            launches
+                .harness
+                .handle_child_update_notification(Some(&status(state)), &mut events);
         }
-        events.clear();
-        for update in replies {
+        launches.told([failed]);
+        let tell = |h: &mut AcpHarness, events: &mut Vec<HarnessEvent>| {
             handle_message(
-                &mut launches.harness,
-                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
-                &mut events,
+                h,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":reply}}),
+                events,
+            )
+        };
+        if !late {
+            events.clear();
+            tell(&mut launches.harness, &mut events);
+            assert!(
+                !events.iter().any(|event| matches!(
+                    event,
+                    HarnessEvent::SubagentUpdated { .. } | HarnessEvent::SubagentMessage { .. }
+                )),
+                "{events:?}"
             );
         }
+        assert_eq!(
+            launches.told(launch("pages", "Pages", Some("kid"), "completed")),
+            [("Pages".to_owned(), true)]
+        );
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("completed")), &mut events);
+        events.clear();
+        if late {
+            tell(&mut launches.harness, &mut events);
+        }
+        let mut chapters = launch("chapters", "Chapters", Some("kid"), "completed");
+        let confirmed = chapters.pop().unwrap();
+        launches.told(chapters);
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("running")), &mut events);
         assert!(
-            events.iter().all(|e| matches!(
-                e,
-                HarnessEvent::Launch {
-                    event: LaunchEvent::Finished { .. },
-                    ..
-                }
-            )),
+            events
+                .iter()
+                .all(|e| !matches!(e, HarnessEvent::SubagentMessage { .. })),
             "{events:?}"
         );
-        assert_eq!(events.len(), 2);
-        if let Some(update) = refused {
-            events.clear();
-            handle_message(
-                &mut launches.harness,
-                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
-                &mut events,
-            );
-            assert!(
-                events.iter().any(|e| matches!(e, HarnessEvent::LauncherRefused { .. })),
-                "{events:?}"
-            );
-            assert!(
-                !events.iter().any(|e| matches!(e, HarnessEvent::SubagentUpdated { .. })),
-                "{events:?}"
-            );
-        }
+        let starts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                HarnessEvent::Launch {
+                    event: LaunchEvent::Started { calls, .. },
+                    ..
+                } => Some(calls.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, [1], "{late}: {events:?}");
+        assert_eq!(launches.told([confirmed]), [("Chapters".to_owned(), true)]);
         launches.end();
     }
 }
