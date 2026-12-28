@@ -25,12 +25,9 @@ impl LockScreen {
         display: DisplayId,
         signs_in: bool,
         focus: FocusHandle,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window.set_cursor_hidden(session.read(cx).hidden());
-        cx.observe_in(&session, window, |screen, session, window, cx| {
-            window.set_cursor_hidden(session.read(cx).hidden());
+        cx.observe(&session, |screen, _, cx| {
             if screen.signs_in {
                 cx.notify();
             }

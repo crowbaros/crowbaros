@@ -9,7 +9,10 @@ pub(crate) use look::{follow_window, prepare};
 
 use crate::{
     compositor,
-    model::{Model, close_active_popover, lock::Session},
+    model::{
+        Model, close_active_popover,
+        lock::{CardVisibilityChanged, Session},
+    },
     notification_cards, quick_settings,
     ui::{LOCK_LAYER, layer},
     unlock::Answer,
@@ -184,7 +187,13 @@ fn open_screen(
             let caps_lock = window.capslock().on;
             session.update(cx, |session, cx| session.caps_lock_is(caps_lock, cx));
         }
-        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, window, cx))
+        window.set_cursor_hidden(session.read(cx).hidden());
+        window
+            .subscribe(&session, cx, |session, _: &CardVisibilityChanged, window, cx| {
+                window.set_cursor_hidden(session.read(cx).hidden());
+            })
+            .detach();
+        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, cx))
     })?;
     Ok(())
 }

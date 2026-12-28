@@ -22,6 +22,10 @@ pub(crate) struct Session {
     _displays: Subscription,
 }
 
+pub(crate) struct CardVisibilityChanged;
+
+impl gpui::EventEmitter<CardVisibilityChanged> for Session {}
+
 impl Session {
     pub(crate) fn new(model: Entity<Model>, displays: Subscription, cx: &App) -> Self {
         let hidden = model.read(cx).preferences.lock_card_timeout.duration().is_some();
@@ -69,6 +73,7 @@ impl Session {
     fn reveal(&mut self, cx: &mut Context<Self>) {
         if self.hidden {
             self.hidden = false;
+            cx.emit(CardVisibilityChanged);
             cx.notify();
         }
         self.restart(cx);
@@ -108,6 +113,7 @@ impl Session {
         }
         self.idle = None;
         self.hidden = true;
+        cx.emit(CardVisibilityChanged);
         cx.notify();
         None
     }
