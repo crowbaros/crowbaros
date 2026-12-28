@@ -867,6 +867,7 @@ fn an_ignored_folder_only_keeps_its_tracked_file_usable() {
     kit.write(".gitignore", "private/\n");
     kit.write("private/tracked", "tracked\n");
     kit.write("private/untracked", "untracked\n");
+    kit.write("private/deep/untracked", "untracked deeper\n");
     let mut index = repository.index().unwrap();
     index.add_path(Path::new(".gitignore")).unwrap();
     index.add_path(Path::new("private/tracked")).unwrap();
@@ -875,6 +876,7 @@ fn an_ignored_folder_only_keeps_its_tracked_file_usable() {
     let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
     assert!(!places.ignored("private/tracked", &[]).unwrap());
     assert!(places.ignored("private/untracked", &[]).unwrap());
+    assert!(places.ignored("private/deep/untracked", &[]).unwrap());
     assert!(matches!(places.look("private/untracked"), Now::Unusable));
     assert!(!places.stays_visible(
         "private/untracked",
