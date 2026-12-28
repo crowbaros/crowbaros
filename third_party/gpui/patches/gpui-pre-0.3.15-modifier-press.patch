@@ -1,0 +1,131 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1382,6 +1382,7 @@
+     }
+     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
+     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
++    fn on_modifier_press(&self, _callback: Rc<dyn Fn()>) {}
+     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
+     /// Registers the callback invoked when [`Self::visibility`] changes. Only
+     /// transitions are reported; the callback runs on the main thread outside
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2930,6 +2930,12 @@
+         self.platform_window.layer_keyboard_interactivity()
+     }
+
++    /// Observe physical modifier presses on Wayland independently of focus and lock-state updates.
++    pub fn on_modifier_press(&self, cx: &App, f: impl Fn(&mut App) + 'static) {
++        let cx = cx.to_async();
++        self.platform_window.on_modifier_press(Rc::new(move || cx.update(|cx| f(cx))));
++    }
++
+     /// Discard pending dead keys and compose sequences in the focused Wayland window.
+     pub fn reset_key_composition(&self) {
+         self.platform_window.reset_key_composition();
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -39,6 +39,7 @@
+     native_view_focused_callback: Option<Box<dyn FnMut(NativeViewId)>>,
+     key_down_before_native_view_callback: Option<Box<dyn FnMut(KeyDownEvent) -> bool>>,
+     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
++    pub(crate) modifier_press: Option<Rc<dyn Fn()>>,
+     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+     visibility: WindowVisibility,
+     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
+@@ -129,6 +130,7 @@
+             close_callback: None,
+             hit_test_window_control_callback: None,
+             input_callback: None,
++            modifier_press: None,
+             active_status_change_callback: None,
+             visibility: WindowVisibility::Visible,
+             visibility_callback: None,
+@@ -650,6 +652,10 @@
+         self.0.lock().input_callback = Some(callback)
+     }
+
++    fn on_modifier_press(&self, callback: Rc<dyn Fn()>) {
++        self.0.lock().modifier_press = Some(callback);
++    }
++
+     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
+         self.0.lock().active_status_change_callback = Some(callback)
+     }
+diff --git a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
+@@ -1026,6 +1026,15 @@
+             button: MouseButton::Left,
+             click_count: 1,
+         });
++    }
++
++    /// Simulate pressing a modifier key before the platform reports its effects.
++    pub fn simulate_modifier_press(&self) {
++        let callback = self.test_window(self.window).0.lock().modifier_press.clone();
++        if let Some(callback) = callback {
++            callback();
++        }
++        self.run_until_parked();
+     }
+
+     /// Simulate a modifiers changed event
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -53,6 +53,7 @@
+ pub(crate) struct Callbacks {
+     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+     input: Option<Box<dyn FnMut(gpui::PlatformInput) -> gpui::DispatchEventResult>>,
++    modifier_press: Option<Rc<dyn Fn()>>,
+     active_status_change: Option<Box<dyn FnMut(bool)>>,
+     visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
+     hover_status_change: Option<Box<dyn FnMut(bool)>>,
+@@ -1718,6 +1719,16 @@
+         }
+     }
+
++    pub(super) fn handle_modifier_press(&self) {
++        if self.is_blocked() {
++            return;
++        }
++        let callback = self.callbacks.borrow().modifier_press.clone();
++        if let Some(callback) = callback {
++            callback();
++        }
++    }
++
+     pub fn handle_input(&self, input: PlatformInput) {
+         if self.is_blocked() {
+             return;
+@@ -2158,6 +2169,10 @@
+
+     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
+         self.0.callbacks.borrow_mut().input = Some(callback);
++    }
++
++    fn on_modifier_press(&self, callback: Rc<dyn Fn()>) {
++        self.0.callbacks.borrow_mut().modifier_press = Some(callback);
+     }
+
+     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
+diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -2263,7 +2263,11 @@
+                 let keysym = keymap_state.key_get_one_sym(keycode);
+
+                 match key_state {
+-                    wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
++                    wl_keyboard::KeyState::Pressed if keysym.is_modifier_key() => {
++                        drop(state);
++                        focused_window.handle_modifier_press();
++                    }
++                    wl_keyboard::KeyState::Pressed => {
+                         let mut keystroke =
+                             keystroke_from_xkb(keymap_state, state.modifiers, keycode);
+                         if let Some(mut compose) = state.compose_state.take() {

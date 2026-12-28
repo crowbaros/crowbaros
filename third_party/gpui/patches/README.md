@@ -379,6 +379,14 @@ calls it as the sign-in card appears, so a dead key used to wake the card
 cannot accent the first letter of the password. Dead keys typed while the
 card is visible still compose normally.
 
+### modifier-press
+
+`Window::on_modifier_press` lets the lock screen hear a Wayland modifier
+press without treating a focus report or a key release as a press. Num Lock
+can leave GPUI's modifier state unchanged, and Caps Lock can turn off on
+release. Only the press wakes the card. The usual modifier reports still
+drive the Caps Lock indicator.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node

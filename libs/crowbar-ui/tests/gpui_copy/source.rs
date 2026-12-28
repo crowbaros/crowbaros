@@ -609,3 +609,20 @@ fn the_focused_wayland_window_can_discard_pending_key_composition() {
     assert!(reset.contains("self.clear_key_composition();"));
     assert!(reset.contains("super::composition::reset(self.compose_state.as_mut(), &mut self.pre_edit_text)"));
 }
+
+#[test]
+fn wayland_reports_only_modifier_presses_even_when_the_effective_state_does_not_change() {
+    use xkbcommon::xkb::{Keysym, keysyms};
+
+    for key in [keysyms::KEY_Shift_L, keysyms::KEY_Caps_Lock, keysyms::KEY_Num_Lock] {
+        assert!(Keysym::new(key).is_modifier_key());
+    }
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let press = between(
+        &client,
+        "wl_keyboard::KeyState::Pressed if keysym.is_modifier_key() => {",
+        "wl_keyboard::KeyState::Pressed => {",
+    );
+    assert!(press.contains("focused_window.handle_modifier_press();"));
+    assert_eq!(client.matches("handle_modifier_press()").count(), 1);
+}

@@ -187,6 +187,10 @@ fn open_screen(
             let caps_lock = window.capslock().on;
             session.update(cx, |session, cx| session.caps_lock_is(caps_lock, cx));
         }
+        let target = session.downgrade();
+        window.on_modifier_press(cx, move |cx| {
+            let _ = target.update(cx, Session::modifier_pressed);
+        });
         window.set_cursor_hidden(session.read(cx).hidden());
         window
             .subscribe(&session, cx, |session, _: &CardVisibilityChanged, window, cx| {
@@ -197,7 +201,7 @@ fn open_screen(
                 window.set_cursor_hidden(hidden);
             })
             .detach();
-        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, window, cx))
+        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, cx))
     })?;
     Ok(())
 }

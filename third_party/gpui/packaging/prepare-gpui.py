@@ -54,6 +54,7 @@ PATCHES = [
     "gpui-pre-0.3.15-layer-keyboard.patch",
     "gpui-pre-0.3.15-window-cursor.patch",
     "gpui-pre-0.3.15-key-composition.patch",
+    "gpui-pre-0.3.15-modifier-press.patch",
     "gpui-component-0.12.0-named-inputs.patch",
 ]
 MARKER = ".crowbaros-generated"

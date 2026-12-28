@@ -159,13 +159,19 @@ fn a_new_modifier_press_can_wake_but_held_keys_and_releases_do_not(cx: &mut Test
         desk.card(FIRST, false);
         desk.on(FIRST).simulate_event(event(Modifiers::default(), true));
         desk.card(FIRST, false);
-        desk.on(FIRST).simulate_event(event(Modifiers::shift(), true));
+        for modifiers in [Modifiers::shift(), Modifiers::default()] {
+            desk.on(FIRST).simulate_modifier_press();
+            desk.on(FIRST).simulate_event(event(modifiers, true));
+            desk.card(FIRST, reveal != CardReveal::Mouse);
+            desk.wait(10);
+            desk.on(FIRST).simulate_event(event(Modifiers::default(), true));
+            desk.card(FIRST, false);
+        }
+        desk.on(FIRST).simulate_modifier_press();
         desk.card(FIRST, reveal != CardReveal::Mouse);
         desk.wait(10);
-        desk.on(FIRST).simulate_event(event(Modifiers::default(), true));
-        desk.card(FIRST, false);
         desk.on(FIRST).simulate_event(event(Modifiers::default(), false));
-        desk.card(FIRST, reveal != CardReveal::Mouse);
+        desk.card(FIRST, false);
         assert!(desk.state().0.is_empty());
         desk.lock(false);
     }
