@@ -96,6 +96,7 @@ impl Kit {
                         first_turn: None,
                         assignment: None,
                         other_acts: 0,
+                        turn_watermark: 0,
                     });
                     Ok(())
                 },

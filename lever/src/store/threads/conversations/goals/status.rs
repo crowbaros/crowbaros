@@ -339,6 +339,13 @@ impl<'a> Activity<'a> {
                                 OR h.copy_id IS NOT NULL AND later_thread.cwd=h.cwd)
                            AND (later_edits.files IS NULL OR later_edits.incomplete
                                 OR NOT later_edits.project_unchanged OR later_edits.file_count>0)
+                           AND NOT EXISTS (
+                               SELECT 1 FROM goal_turns later_goal
+                               WHERE later_goal.thread=later.thread_id
+                                 AND later_goal.turn=later.turn_number
+                                 AND later_goal.assignment IS NOT NULL
+                                 AND later_goal.assignment<>t.id
+                           )
                      )
                      THEN edits.file_count END
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id

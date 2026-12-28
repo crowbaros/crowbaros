@@ -53,6 +53,7 @@ pub(crate) struct Source {
     pub(crate) first_turn: Option<String>,
     pub(crate) assignment: Option<Assignment>,
     pub(crate) other_acts: u32,
+    pub(crate) turn_watermark: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

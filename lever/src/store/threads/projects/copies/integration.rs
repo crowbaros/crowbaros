@@ -35,6 +35,12 @@ impl Store {
             [super::encode(&users)?],
             |row| row.get(0),
         )?;
+        let turn_watermark = self.conn.query_row(
+            "SELECT coalesce(max(t.id),0) FROM turns t JOIN threads h ON h.id=t.thread_id
+             WHERE h.project_id=?1 AND (h.copy_id=?2 OR h.cwd=?3)",
+            params![copy.project, copy.id, copy.working.path],
+            |row| row.get(0),
+        )?;
         let mut assignment = self.conn.query_row(
             "SELECT t.id,g.parent_thread,w.id,r.point,t.files,
                 t.state='done' AND t.limited_to='parent' AND w.state='done' AND w.stop_when IS NULL
@@ -92,6 +98,7 @@ impl Store {
             first_turn,
             assignment,
             other_acts,
+            turn_watermark,
         })
     }
 }
