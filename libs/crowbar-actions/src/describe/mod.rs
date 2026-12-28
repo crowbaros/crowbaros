@@ -15,6 +15,7 @@ mod narrow;
 mod network;
 mod packs;
 mod record;
+mod remote;
 mod settings;
 mod sound;
 mod spelling;
@@ -210,11 +211,18 @@ pub enum ActionId {
     IconPacksList,
     IconPacksInstall,
     IconPacksRemove,
+    RemoteEnable,
+    RemoteDisable,
+    RemoteStatus,
+    RemotePair,
+    RemoteDevices,
+    RemoteRevoke,
+    RemoteName,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 151;
+    pub const COUNT: usize = 158;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -369,6 +377,13 @@ impl ActionId {
         Self::ServicesEnable,
         Self::ServicesDisable,
         Self::PowerLock,
+        Self::RemoteEnable,
+        Self::RemoteDisable,
+        Self::RemoteStatus,
+        Self::RemotePair,
+        Self::RemoteDevices,
+        Self::RemoteRevoke,
+        Self::RemoteName,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -525,6 +540,13 @@ impl ActionId {
             Self::ServicesEnable => 148,
             Self::ServicesDisable => 149,
             Self::PowerLock => 150,
+            Self::RemoteEnable => 151,
+            Self::RemoteDisable => 152,
+            Self::RemoteStatus => 153,
+            Self::RemotePair => 154,
+            Self::RemoteDevices => 155,
+            Self::RemoteRevoke => 156,
+            Self::RemoteName => 157,
         }
     }
 
@@ -545,6 +567,13 @@ impl ActionId {
                 | Self::RecordPause
                 | Self::RecordResume
                 | Self::RecordDiscard
+                | Self::RemoteEnable
+                | Self::RemoteDisable
+                | Self::RemoteStatus
+                | Self::RemotePair
+                | Self::RemoteDevices
+                | Self::RemoteRevoke
+                | Self::RemoteName
         )
     }
 
@@ -589,6 +618,13 @@ impl ActionId {
             | Self::NetworkDisconnect
             | Self::NetworkForget => "network",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
+            Self::RemoteEnable
+            | Self::RemoteDisable
+            | Self::RemoteStatus
+            | Self::RemotePair
+            | Self::RemoteDevices
+            | Self::RemoteRevoke
+            | Self::RemoteName => "remote",
             Self::RecordStart
             | Self::RecordStop
             | Self::RecordStatus
@@ -752,14 +788,14 @@ impl ActionId {
             Self::AppearanceUndo | Self::SystemCopyUndo => "undo",
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
-            Self::TransferStatus | Self::RecordStatus | Self::ClockStatus => "status",
+            Self::TransferStatus | Self::RecordStatus | Self::ClockStatus | Self::RemoteStatus => "status",
             Self::RecordPause => "pause",
             Self::RecordResume => "resume",
             Self::RecordDiscard | Self::SystemCopyDiscard | Self::VendorAppsDiscard => "discard",
             Self::VendorAppsAddWebsite => "add-website",
             Self::VendorAppsNext => "next",
-            Self::ServicesEnable => "enable",
-            Self::ServicesDisable => "disable",
+            Self::ServicesEnable | Self::RemoteEnable => "enable",
+            Self::ServicesDisable | Self::RemoteDisable => "disable",
             Self::SystemCopyRun => "run",
             Self::SystemCopyChanges => "changes",
             Self::SystemCopyApplied => "applied",
@@ -768,7 +804,7 @@ impl ActionId {
                 "get"
             }
             Self::TimeZoneList => "list",
-            Self::TransferDevices => "devices",
+            Self::TransferDevices | Self::RemoteDevices => "devices",
             Self::TransferSend => "send",
             Self::IdleArtGet | Self::TimeFormatGet | Self::DefaultAppsGet => "get",
             Self::IdleArtSet
@@ -779,7 +815,9 @@ impl ActionId {
             | Self::NetworkSet => "set",
             Self::IdleArtDisable => "disable",
             Self::BluetoothScan | Self::NetworkScan => "scan",
-            Self::BluetoothPair => "pair",
+            Self::BluetoothPair | Self::RemotePair => "pair",
+            Self::RemoteRevoke => "revoke",
+            Self::RemoteName => "name",
             Self::BluetoothConnect | Self::NetworkConnect => "connect",
             Self::BluetoothDisconnect | Self::NetworkDisconnect => "disconnect",
             Self::NetworkForget => "forget",
@@ -884,6 +922,13 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
         ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),
         ActionId::DisplaysRevert => displays::describe(id, displays::Action::Revert),
+        ActionId::RemoteEnable => remote::describe(id, remote::Action::Enable),
+        ActionId::RemoteDisable => remote::describe(id, remote::Action::Disable),
+        ActionId::RemoteStatus => remote::describe(id, remote::Action::Status),
+        ActionId::RemotePair => remote::describe(id, remote::Action::Pair),
+        ActionId::RemoteDevices => remote::describe(id, remote::Action::Devices),
+        ActionId::RemoteRevoke => remote::describe(id, remote::Action::Revoke),
+        ActionId::RemoteName => remote::describe(id, remote::Action::Name),
         ActionId::RecordStart => record::describe(id, record::Action::Start),
         ActionId::RecordStop => record::describe(id, record::Action::Stop),
         ActionId::RecordStatus => record::describe(id, record::Action::Status),

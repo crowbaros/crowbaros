@@ -1536,6 +1536,7 @@ dependencies = [
  "jiff 1.1.0",
  "libc",
  "proptest",
+ "qrcode",
  "resvg",
  "rustix",
  "serde",

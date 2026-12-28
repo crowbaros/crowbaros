@@ -108,44 +108,40 @@ fn revocation_cuts_off_a_quiet_socket_and_the_socket_accepts_no_mutations() {
         .unwrap();
     let bridge = bridge::start(directory.path().join("absent"), Stream::new().unwrap()).unwrap();
 
-    thread::scope(|scope| {
-        let (checks, work) = mpsc::sync_channel(MAX_CLIENTS);
-        scope.spawn(move || authorize(auth, work));
-        let host = Host {
-            checks,
-            bridge,
-            feed: stream.feed(),
-            streams: Semaphore::new(MAX_STREAMS),
+    let host = Host {
+        auth: Authority::start(auth).unwrap(),
+        bridge,
+        feed: stream.feed(),
+        streams: Semaphore::new(MAX_STREAMS),
+    };
+    for ((connection, id), body) in [(revoked, "{}"), (malformed, r#"{"type":"send"}"#)] {
+        let listener = TcpListener::try_from(bind(0).unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            socket::serve(&host, tcp, connection, "accept".into()).await;
         };
-        for ((connection, id), body) in [(revoked, "{}"), (malformed, r#"{"type":"send"}"#)] {
-            let listener = TcpListener::try_from(bind(0).unwrap()).unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = async {
-                let (tcp, _) = listener.accept().await.unwrap();
-                socket::serve(&host, tcp, connection, "accept".into()).await;
-            };
-            let client = async {
-                let mut tcp = TcpStream::connect(address).await.unwrap();
-                let mut response = Vec::new();
-                while !response.ends_with(b"\r\n\r\n") {
-                    let mut byte = [0];
-                    tcp.read_exact(&mut byte).await.unwrap();
-                    response.push(byte[0]);
-                }
-                assert!(response.starts_with(b"HTTP/1.1 101 "));
-                let mut client = WebSocketStream::from_raw_socket(tcp, Role::Client, None).await;
-                client.send(Message::text(body)).await.unwrap();
-                if body == "{}" {
-                    let frame = client.next().await.unwrap().unwrap();
-                    assert!(matches!(
-                        decode::<Frame>(&frame.into_data()).unwrap(),
-                        Frame::Resync { .. }
-                    ));
-                    assert!(host.check(move |auth, _| auth.revoke(&id)).await.unwrap());
-                }
-                assert_eq!(client.get_mut().read(&mut [0]).await.unwrap(), 0);
-            };
-            smol::block_on(within(future::zip(server, client))).expect("WebSocket failed to close");
-        }
-    });
+        let client = async {
+            let mut tcp = TcpStream::connect(address).await.unwrap();
+            let mut response = Vec::new();
+            while !response.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                tcp.read_exact(&mut byte).await.unwrap();
+                response.push(byte[0]);
+            }
+            assert!(response.starts_with(b"HTTP/1.1 101 "));
+            let mut client = WebSocketStream::from_raw_socket(tcp, Role::Client, None).await;
+            client.send(Message::text(body)).await.unwrap();
+            if body == "{}" {
+                let frame = client.next().await.unwrap().unwrap();
+                assert!(matches!(
+                    decode::<Frame>(&frame.into_data()).unwrap(),
+                    Frame::Resync { .. }
+                ));
+                assert!(host.check(move |auth, _| auth.revoke(&id)).await.unwrap());
+            }
+            assert_eq!(client.get_mut().read(&mut [0]).await.unwrap(), 0);
+        };
+        smol::block_on(within(future::zip(server, client))).expect("WebSocket failed to close");
+    }
 }

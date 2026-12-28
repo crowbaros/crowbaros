@@ -119,6 +119,9 @@ conventions:
      `displays list` reads each connected display. `displays configure`
      sets one display's mode, place or scale. `displays keep` and
      `displays revert` end a mode's trial.
+   - [Remote access](../../lever/remote/README.md) needs no root. The
+     person alone can use `remote status`, `remote enable`, `remote disable`,
+     `remote pair`, `remote devices`, `remote revoke` and `remote name`.
    - [Screen recording](#screen-recording) needs no root. `record start`,
      `record stop`, `record status`, `record pause`, `record resume` and
      `record discard` are the person's alone.

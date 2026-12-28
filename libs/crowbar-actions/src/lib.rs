@@ -37,6 +37,7 @@ mod pending_package;
 pub mod power;
 pub mod pw_mon;
 pub mod record;
+pub mod remote;
 pub mod root_helper;
 pub mod screencopy;
 pub mod services;

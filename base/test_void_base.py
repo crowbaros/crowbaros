@@ -2170,14 +2170,14 @@ class DesktopServicesCheck(unittest.TestCase):
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = image_install_scripts()
         self.assertIn(
-            'for service in compositor shell launcher unlock identity ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
+            'for service in compositor shell launcher unlock identity ctrl-alt-del root-helper lever remote pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
             script,
         )
         self.assertRegex(script, r'\nSYSTEM_SERVICES="[^"]*\bseatd\b')
         command = next(command for name, command, *_ in boot_checks.CHECKS
                        if name == "the desktop's services stay up")
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
-                        'crowbar-unlock', 'crowbar-identity', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
+                        'crowbar-unlock', 'crowbar-identity', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-remote', 'crowbar-pipewire',
                         'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer',
                         'crowbar-recorder', 'crowbar-vendor-updates', 'crowbar-zone-suggestions'):
             self.assertIn(f'/var/service/{service}', command)
@@ -2386,6 +2386,16 @@ class LeverChecks(unittest.TestCase):
         '{"reply":"status","version":"0.1.0","harness_started":false,'
         '"harnesses":[{"id":"opencode","name":"OpenCode","kind":"opencode"}],"free_hosted_models":false}'
     )
+
+    def test_remote_access_needs_both_the_disabled_status_and_a_refused_thread(self):
+        command, ok = next((command, ok) for name, command, ok, *_ in boot_checks.CHECKS
+                           if name.startswith("remote access starts off"))
+        self.assertIn(f"{boot_checks.LEVER_CGROUP}/threads/", command)
+        self.assertEqual(command.count("crowbar remote status --json"), 2)
+        self.assertTrue(ok("off\nthread 5\n"))
+        self.assertFalse(ok("thread 5\n"))
+        for code in (0, 1, 2, 3, 4, 6):
+            self.assertFalse(ok(f"off\nthread {code}\n"))
 
     def test_lever_is_built_and_wired_into_base(self):
         self.assertEqual(image.PROGRAMS['crowbar-lever'], 'lever')

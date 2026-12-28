@@ -2,6 +2,7 @@ mod bluetooth;
 mod displays;
 mod network;
 mod record;
+mod remote;
 mod system_copy;
 
 use super::MAX_INPUT_BYTES;
@@ -88,6 +89,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::WindowsPlacementGet
         | ActionId::TransferStatus
         | ActionId::TransferDevices
+        | ActionId::RemoteStatus
+        | ActionId::RemoteDisable
+        | ActionId::RemoteDevices
         | ActionId::RecordStop
         | ActionId::RecordStatus
         | ActionId::RecordPause
@@ -705,6 +709,21 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(Value::Object(map))
         }
+        ActionId::RemoteEnable => remote::enable(flags),
+        ActionId::RemotePair => remote::pair(flags),
+        ActionId::RemoteRevoke => match flags {
+            [end, id] if end == "--" && !id.is_empty() => Ok(json!({"id":id})),
+            [id] if !id.is_empty() => Ok(json!({"id":id})),
+            _ => Err(ActionError::invalid_input(
+                "Give one device ID from crowbar remote devices.",
+            )),
+        },
+        ActionId::RemoteName => match flags {
+            [name] if !name.trim().is_empty() && !name.starts_with('-') => Ok(json!({"name":name})),
+            _ => Err(ActionError::invalid_input(
+                "Give one machine name. Put names with spaces in quotes.",
+            )),
+        },
         ActionId::RecordStart => record::start_flags(flags),
         ActionId::SystemCopyRun => system_copy::run_flags(flags),
         ActionId::SystemCopyChanges => system_copy::changes_flags(flags),

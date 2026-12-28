@@ -217,7 +217,7 @@ def clock_is_kept(out):
 
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
-                    "crowbar-unlock", "crowbar-identity", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
+                    "crowbar-unlock", "crowbar-identity", "crowbar-root-helper", "crowbar-lever", "crowbar-remote", "crowbar-pipewire",
                     "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer",
                     "crowbar-recorder", "crowbar-vendor-updates", "crowbar-zone-suggestions")
 STAYED_UP = 3
@@ -1899,7 +1899,7 @@ def crowbaros_skill_installed(out):
 
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "identity", "ctrl-alt-del", "root-helper",
-                   "lever", "pipewire", "monitor-status", "apps", "transfer", "recorder",
+                   "lever", "remote", "pipewire", "monitor-status", "apps", "transfer", "recorder",
                    "vendor-updates", "zone-suggestions")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"
@@ -2412,6 +2412,17 @@ CHECKS = [
      f"{LEVER_CGROUP}/cgroup.subtree_control {LEVER_CGROUP}/cgroup.threads "
      f"{LEVER_CGROUP}/lever {LEVER_CGROUP}/lever/cgroup.procs {LEVER_CGROUP}/threads",
      lambda out: lever_cgroup_ready(out)),
+    ("remote access starts off and refuses a Lever thread under the same account",
+     PERSON_IN_GUEST
+     + 'chpst -u "$u" env HOME="$h" /usr/local/bin/crowbar remote status --json | '
+     "python3 -c 'import json,sys; d=json.load(sys.stdin); "
+     'print("off" if d["enabled"] is False and d["origin"] is None and d["sessions"] == 0 else "unexpected")\'; '
+     f"cg={LEVER_CGROUP}/threads/t-remotecheck0; "
+     'chpst -u "$u" mkdir "$cg" || exit 1; '
+     'sh -c \'echo $$ > "$1/cgroup.procs" && exec chpst -u "$2" env HOME="$3" '
+     '/usr/local/bin/crowbar remote status --json\' _ "$cg" "$u" "$h" >/dev/null 2>&1; '
+     'echo "thread $?"; rmdir "$cg"',
+     lambda out: out.splitlines() == ["off", "thread 5"]),
     ("the agent's memory stays below the desktop's",
      f"echo \"high $(cat {LEVER_CGROUP}/memory.high)\"; "
      f"echo \"max $(cat {LEVER_CGROUP}/memory.max)\"; "

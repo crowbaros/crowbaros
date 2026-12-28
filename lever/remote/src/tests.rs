@@ -314,4 +314,4 @@ fn only_a_fresh_ticket_and_its_key_can_open_a_socket_once() {
 
 mod policy;
 
-mod host;
+pub(crate) mod host;

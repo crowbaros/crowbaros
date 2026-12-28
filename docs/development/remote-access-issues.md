@@ -28,7 +28,7 @@ proceed in parallel.
 | Lever wire contract | `crowbar-remote` connects as an ordinary local client on Lever's person socket (`/run/user/<uid>/crowbar-lever/person`) and translates a narrow, versioned remote allowlist to `crowbar_protocol::lever`. Lever's single-threaded loop stays free of HTTP, WebSocket and remote auth concerns. |
 | Agent isolation | Mirror `crowbar-recorder`: check `SO_PEERCRED` and refuse any caller inside Lever's control group on `crowbar-remote`'s local control socket, and list all `crowbar remote` actions under `person_only` in `crowbar-actions` so Lever exposes no remote-control MCP tools. |
 | Fulcrum authority | Leave Fulcrum and `crowbar-root-helper` untouched in v1. Pending root asks appear read-only as *"Waiting on desktop"*; desktop window shares remain desktop-only. |
-| Base image size | Ship `crowbar-remote` as an opt-in runit service (`disabled` by default, loopback-only when enabled). Do not bundle `tailscale` into Base; detect and drive the user's installed `tailscale` CLI. |
+| Base image size | Start only the local control socket under runit by default. Enable loopback-only access on request. Use the person’s installed `tailscale` CLI and keep it out of Base. |
 | Companion repo | Keep mobile Expo/React Native tooling in `crowbar-mobile` (`packages/contracts`, `packages/client-runtime`, `apps/mobile`), verified against golden wire fixtures exported from `crowbaros/crowbaros`. |
 | Future OS controls | Reserve `/api/v1/system/*` routes and `os:read` / `os:operate` scopes so machine status, services, Quick Settings, lock/sleep and Transfer extend the same bridge and auth model in v2. |
 

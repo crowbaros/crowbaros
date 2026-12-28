@@ -190,6 +190,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["base/launcher"],
     },
     OutsideInterface {
+        name: "tailscale",
+        spelled_by: &["lever/remote", "libs/crowbar-actions", "apps/software"],
+        started_by: &["lever/remote"],
+    },
+    OutsideInterface {
         name: "git",
         spelled_by: &[],
         started_by: &["libs/crowbar-actions"],

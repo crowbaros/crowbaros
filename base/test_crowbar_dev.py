@@ -286,7 +286,7 @@ class SystemServices(unittest.TestCase):
         for service in self.listed:
             self.assertEqual((root / self.ENABLED / service).readlink(), Path("/etc/sv") / service)
 
-    def test_remote_access_is_installed_for_the_person_but_only_runs_if_enabled(self):
+    def test_remote_control_is_available_to_the_person_without_a_network_configuration(self):
         root = self.image("remote")
         self.assertEqual(image.PROGRAMS["crowbar-remote"], "lever/remote")
         service = root / "etc/sv/crowbar-remote"
@@ -299,10 +299,8 @@ class SystemServices(unittest.TestCase):
         self.assertIn("/usr/local/bin/crowbar-launcher as-app", script)
         self.assertTrue(script.rstrip().endswith("/usr/local/bin/crowbar-remote"))
         enabled = root / self.ENABLED / "crowbar-remote"
-        self.assertFalse(os.path.lexists(enabled))
-        enabled.symlink_to("/etc/sv/crowbar-remote")
-        self.install(root)
         self.assertEqual(enabled.readlink(), Path("/etc/sv/crowbar-remote"))
+        self.assertNotIn("tailscale", script)
 
     def test_an_image_without_a_listed_services_package_is_not_built(self):
         result = self.image("lacking", self.listed - {"nanoklogd"}, check=False)

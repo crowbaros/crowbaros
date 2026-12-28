@@ -1,5 +1,6 @@
 mod packs;
 mod record;
+mod remote;
 mod system_copy;
 mod time_zone;
 mod transfer;
@@ -606,6 +607,13 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::RemoteEnable => "Remote access is on. Run crowbar remote pair to pair a device.".into(),
+        ActionId::RemoteDisable => "Remote access is off.".into(),
+        ActionId::RemoteStatus => remote::status(output),
+        ActionId::RemotePair => remote::pair(output),
+        ActionId::RemoteDevices => remote::devices(output),
+        ActionId::RemoteRevoke => "Revoked this device’s access.".into(),
+        ActionId::RemoteName => "Saved the machine name.".into(),
         ActionId::RecordStart => record::started(output),
         ActionId::RecordStop => record::saved(output),
         ActionId::RecordStatus | ActionId::RecordPause | ActionId::RecordResume => record::status(output),

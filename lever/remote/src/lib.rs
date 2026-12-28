@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 mod bridge;
+mod control;
 mod http;
 mod project;
 mod proof;
 mod server;
 mod store;
 mod stream;
+mod tailscale;
 
 pub use http::{Outcome, Request};
 
@@ -88,6 +90,8 @@ struct Upgrade {
 #[serde(deny_unknown_fields)]
 struct State {
     id: MachineId,
+    #[serde(default)]
+    settings: control::Settings,
     grants: BTreeMap<String, Grant>,
     sessions: BTreeMap<String, Binding>,
     replay: BTreeMap<String, u64>,
@@ -104,6 +108,7 @@ impl State {
     fn new() -> Result<Self, Error> {
         Ok(Self {
             id: MachineId::generate().map_err(|_| Error::Random)?,
+            settings: control::Settings::default(),
             grants: BTreeMap::new(),
             sessions: BTreeMap::new(),
             replay: BTreeMap::new(),
@@ -213,14 +218,17 @@ pub struct Auth {
     store: Store,
     state: State,
     pending_save: bool,
-    origin: String,
+    origin: Option<String>,
     name: String,
 }
 
 impl Auth {
     /// Use the public HTTPS origin configured for Tailscale Serve.
     pub fn open(directory: &Path, origin: &str, name: String) -> Result<Self, Error> {
-        let origin = http::origin(origin)?;
+        Self::load(directory, Some(http::origin(origin)?), name)
+    }
+
+    fn load(directory: &Path, origin: Option<String>, name: String) -> Result<Self, Error> {
         let (store, saved) = Store::open(directory)?;
         let state = match saved {
             Some(state) => state,
@@ -242,7 +250,7 @@ impl Auth {
     pub fn machine(&self) -> Machine {
         Machine {
             id: self.state.id.clone(),
-            name: self.name.clone(),
+            name: self.state.settings.name.clone().unwrap_or_else(|| self.name.clone()),
         }
     }
 
@@ -261,6 +269,7 @@ impl Auth {
 
     /// Issue a grant through the local person-only control path.
     pub fn pair(&mut self, scopes: Scopes, now: u64) -> Result<PairingGrant, Error> {
+        let origin = self.origin.clone().ok_or(Error::Forbidden)?;
         if scopes.is_empty() || scopes != scopes.narrow(scopes) {
             return Err(Error::Forbidden);
         }
@@ -273,7 +282,7 @@ impl Auth {
         self.commit(next)?;
         Ok(PairingGrant {
             machine: self.machine(),
-            origin: self.origin.clone(),
+            origin,
             grant: code.into(),
             scopes,
             expires_at,
@@ -318,32 +327,9 @@ impl Auth {
     }
 }
 
-/// Serve the configured HTTPS origin through the person's loopback listener.
+/// Serve local person commands. Only an enabled host starts the loopback bridge.
 pub fn run(home: &Path) -> std::io::Result<()> {
-    use crowbar_fs::config::{person_config_dir, person_state_dir};
-    use std::{io, num::NonZeroU16};
-
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Settings {
-        origin: String,
-        port: NonZeroU16,
-        name: Option<String>,
-    }
-
-    let settings = crowbar_fs::read_regular_bounded(&person_config_dir(home).join("remote.json"), 4096)
-        .map_err(|_| io::Error::other("Cannot read remote settings."))?;
-    let settings: Settings = decode(&settings)?;
-    let name = settings
-        .name
-        .unwrap_or_else(|| rustix::system::uname().nodename().to_string_lossy().into_owned());
-    let auth = Auth::open(&person_state_dir(home).join("remote"), &settings.origin, name)
-        .map_err(|_| io::Error::other("Cannot open remote settings or private state."))?;
-    let listener = server::bind(settings.port.get())?;
-    let stream = stream::Stream::new()?;
-    let feed = stream.feed();
-    let bridge = bridge::start(crowbar_protocol::lever::default_person_socket_path(), stream)?;
-    server::serve(listener, auth, bridge, feed)?.wait()
+    control::run(home)
 }
 
 #[cfg(test)]
