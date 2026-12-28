@@ -7,9 +7,27 @@ enum ResultAfterTurn {
     CheckExpired,
 }
 
-fn finish_and_review(pair: &mut Pair, sibling: &str, saved: &Value, visible: &Value, expected: ResultAfterTurn) {
+fn visible_check(visible: Value) -> Value {
     assert_eq!(visible["verified"], true, "{visible}");
-    assert!(visible["recovery"]["digest"].is_string(), "{visible}");
+    if visible["type"] == "review" {
+        assert!(visible["recovery"]["digest"].is_string(), "{visible}");
+    }
+    visible["receipt"]["check"].clone()
+}
+
+fn recorded_check(pair: &mut Pair, saved: &Value) -> Value {
+    let history = by_person(
+        pair,
+        &json!({"op":"integrate-copies","project":saved["project"],"action":{"type":"history"}}),
+    );
+    let receipt = &history["receipts"][0];
+    assert_eq!(receipt["point"], saved["point"], "{history}");
+    assert_eq!(receipt["check"]["status"], "succeeded", "{history}");
+    assert!(receipt["check"]["files"].is_string(), "{history}");
+    receipt["check"].clone()
+}
+
+fn finish_and_review(pair: &mut Pair, sibling: &str, saved: &Value, check: &Value, expected: ResultAfterTurn) {
     let (summary, events) = finish_sibling(pair, sibling);
     assert_eq!(summary["files"], 0, "{summary}");
     assert_eq!(summary["incomplete"], false, "{summary}");
@@ -33,7 +51,7 @@ fn finish_and_review(pair: &mut Pair, sibling: &str, saved: &Value, visible: &Va
     let inspected = inspect(pair, saved);
     let reviewed = review(pair, saved);
     for result in [&inspected, &reviewed] {
-        assert_eq!(result["receipt"]["check"], visible["receipt"]["check"], "{result}");
+        assert_eq!(result["receipt"]["check"], *check, "{result}");
         assert_eq!(result["receipt"]["state"], "applied", "{result}");
     }
     let current = !matches!(expected, ResultAfterTurn::Replaced);
@@ -83,7 +101,7 @@ fn replace_map(replacement: Replacement) {
     let (mut work, owner, saved, check) = ready_with_map();
     assert_eq!(fs::read(work.pair.project.join("figures/map.ppm")).unwrap(), IMAGE);
     verify(&mut work.pair, &saved, &check);
-    let visible = review(&mut work.pair, &saved);
+    let visible = visible_check(review(&mut work.pair, &saved));
     let sibling = open_sibling(&mut work, &owner, &saved);
     let pair = &mut work.pair;
     let folder = pair.project.join("figures");
@@ -102,7 +120,7 @@ fn replace_map(replacement: Replacement) {
             fs::set_permissions(&folder, parent.permissions()).unwrap();
             fs::rename(aside.join("map.ppm"), &map).unwrap();
         }
-        Replacement::None => {}
+        Replacement::None => assert_eq!(recorded_check(pair, &saved), visible),
     }
     for (path, before, replaced) in [
         (&map, original, matches!(replacement, Replacement::File)),
@@ -144,7 +162,7 @@ fn goal_integration_removing_only_a_folders_sticky_bit_expires_the_saved_check_a
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o1700)).unwrap();
     assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o7777, 0o1700);
     verify(&mut work.pair, &saved, &check);
-    let visible = review(&mut work.pair, &saved);
+    let visible = visible_check(review(&mut work.pair, &saved));
     let sibling = open_sibling(&mut work, &owner, &saved);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o7777, 0o700);
@@ -157,22 +175,38 @@ fn goal_integration_removing_only_a_folders_sticky_bit_expires_the_saved_check_a
     );
 }
 
-fn temporary_permission(check_during_turn: bool) {
+enum Publication {
+    Check,
+    CheckAndReview,
+    Review,
+    Inspection,
+}
+
+fn temporary_permission(published: Publication) {
     let (mut work, owner, saved, check) = ready_to_check("grep -qx 'from task' text && test -x dependency");
     let dependency = work.pair.project.join("dependency");
     fs::write(&dependency, "original\n").unwrap();
     let mode = |bits| fs::set_permissions(&dependency, fs::Permissions::from_mode(bits)).unwrap();
-    if !check_during_turn {
+    if matches!(published, Publication::Review | Publication::Inspection) {
         mode(0o700);
         verify(&mut work.pair, &saved, &check);
     }
     mode(0o600);
     let sibling = open_sibling(&mut work, &owner, &saved);
     mode(0o700);
-    if check_during_turn {
-        verify(&mut work.pair, &saved, &check);
-    }
-    let visible = review(&mut work.pair, &saved);
+    let visible = match published {
+        Publication::Check => {
+            let answer = work.pair.response(&check);
+            assert_eq!(answer["ok"], true, "{answer}");
+            recorded_check(&mut work.pair, &saved)
+        }
+        Publication::CheckAndReview => {
+            verify(&mut work.pair, &saved, &check);
+            visible_check(review(&mut work.pair, &saved))
+        }
+        Publication::Review => visible_check(review(&mut work.pair, &saved)),
+        Publication::Inspection => visible_check(inspect(&mut work.pair, &saved)),
+    };
     mode(0o600);
     assert_eq!(fs::metadata(&dependency).unwrap().mode() & 0o7777, 0o600);
     finish_and_review(
@@ -186,10 +220,20 @@ fn temporary_permission(check_during_turn: bool) {
 
 #[test]
 fn goal_integration_a_pass_during_a_temporary_change_expires_when_the_sibling_restores_the_file() {
-    temporary_permission(true);
+    temporary_permission(Publication::CheckAndReview);
+}
+
+#[test]
+fn goal_integration_a_check_alone_during_a_temporary_change_notifies_when_the_sibling_restores_the_file() {
+    temporary_permission(Publication::Check);
 }
 
 #[test]
 fn goal_integration_a_review_during_a_temporary_change_expires_when_the_sibling_restores_the_file() {
-    temporary_permission(false);
+    temporary_permission(Publication::Review);
+}
+
+#[test]
+fn goal_integration_an_inspection_during_a_temporary_change_expires_when_the_sibling_restores_the_file() {
+    temporary_permission(Publication::Inspection);
 }

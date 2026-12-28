@@ -197,6 +197,7 @@ pub(in crate::service::mcp_tools) struct ActiveRun {
 
 struct ActiveCheck {
     run: String,
+    destination: CopyFolder,
     thread: String,
     goal: String,
     stopping: bool,
@@ -305,6 +306,7 @@ impl RunPlan {
         }
         let check_scope = self.goal.map(|goal| ActiveCheck {
             run: script.run.run_id.clone(),
+            destination: self.destination,
             thread: goal.thread,
             goal: goal.goal,
             stopping: false,
@@ -558,6 +560,7 @@ impl Service {
             if let Some(check) = self.mcp.project_runs.remove(&peer_id).and_then(|active| active.check)
                 && self.recorded().is_goal_conversation(&check.thread)
             {
+                self.turns.published_goal_result(&check.destination);
                 effects.broadcasts.push(goal_activity(
                     run.project.clone(),
                     check.thread,

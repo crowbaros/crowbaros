@@ -95,7 +95,7 @@ fn temporary_loss_of_coverage_cannot_claim_a_deletion() {
 
 #[test]
 fn shared_coverage_still_detects_contents_access_and_presence_during_a_partial_scan() {
-    for edit in 0..8 {
+    for edit in 0..10 {
         verify(
             |_| limited(true),
             |root| {
@@ -112,7 +112,16 @@ fn shared_coverage_still_detects_contents_access_and_presence_during_a_partial_s
                     }
                     5 => fs::remove_file(file).unwrap(),
                     6 => fs::write(folder.join("new"), "added").unwrap(),
-                    _ => fs::create_dir(folder.join("new")).unwrap(),
+                    7 => fs::create_dir(folder.join("new")).unwrap(),
+                    8 => {
+                        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+                        fs::set_permissions(folder, fs::Permissions::from_mode(mode ^ 0o1000)).unwrap();
+                    }
+                    _ => {
+                        let other = folder.join("other");
+                        fs::copy(&file, &other).unwrap();
+                        fs::rename(other, file).unwrap();
+                    }
                 }
                 limited(true);
             },

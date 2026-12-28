@@ -191,48 +191,36 @@ pub(crate) struct ProjectFiles {
 impl ProjectFiles {
     fn covered(&self) -> Option<String> {
         let snapshot = &self.snapshot;
-        snapshot.covers_project().then(|| {
-            fingerprint((
-                &self.head,
-                &self.files,
-                &snapshot.modes,
-                &snapshot.folders,
-                &snapshot.groups,
-            ))
-        })
+        snapshot
+            .covers_project()
+            .then(|| fingerprint((&self.head, &self.files, &snapshot.entries)))
     }
 
     fn differs(&self, other: &Self) -> bool {
         let (start, end) = (&self.snapshot, &other.snapshot);
         self.head != other.head
-            || start.groups.keys().chain(end.groups.keys()).any(|path| {
+            || start.entries.keys().chain(end.entries.keys()).any(|path| {
                 start.observed(path)
                     && end.observed(path)
                     && (self.files.get(path) != other.files.get(path)
-                        || start.modes.get(path) != end.modes.get(path)
-                        || start.folders.get(path) != end.folders.get(path)
-                        || start.groups.get(path) != end.groups.get(path))
+                        || start.entries.get(path) != end.entries.get(path))
             })
     }
 }
 
 fn project_files(destination: &CopyFolder, registered: &[String]) -> Option<ProjectFiles> {
-    let before = compare::head(destination).ok()?;
-    let mut snapshot = history::capture(&scope(destination), registered, LOOK_LIMITS);
-    if compare::head(destination).ok()? != before {
+    let mut snapshot = history::capture_project(&scope(destination), registered, LOOK_LIMITS);
+    let [head] = snapshot.git_heads.as_deref()? else {
         return None;
-    }
+    };
+    let head = fingerprint(head);
     drop(snapshot.take_large());
     let files = std::mem::take(&mut snapshot.files)
         .into_iter()
         .filter(|(_, file)| !matches!(file, history::Contents::WatcherProbe(_)))
         .map(|(path, file)| (path, file.digest()))
         .collect();
-    Some(ProjectFiles {
-        head: before,
-        files,
-        snapshot,
-    })
+    Some(ProjectFiles { head, files, snapshot })
 }
 
 fn original(point: &str) -> String {

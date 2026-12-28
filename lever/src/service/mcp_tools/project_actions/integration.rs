@@ -226,6 +226,11 @@ impl Running {
             return respond(refused(reason), bridge);
         }
         goals::attach(service, &mut result);
+        if let IntegrationResult::Inspection { receipt, .. } | IntegrationResult::Review { receipt, .. } = &result
+            && receipt.goal.is_some()
+        {
+            service.turns.published_goal_result(&receipt.destination);
+        }
         let reply = if let Some((thread, _)) = self.pending.caller.thread() {
             let Ok(value) = serde_json::to_value(&result) else {
                 return respond(refused(PERSON), true);

@@ -8178,7 +8178,8 @@ Skipped hard links, ignored files and excluded names such as `BUILD`,
 read those inputs to verify a check. A scan that runs out of time or
 reaches a size or entry limit also leaves coverage incomplete. Lever
 compares what it could verify at both ends of the check, including
-contents, permissions, groups and which files and folders were present.
+contents, file and folder identity, groups and all permission bits.
+These checks do not expand the permissions Lever can restore.
 An observed change invalidates a pass. A shorter scan alone leaves a
 successful command marked **check passed with incomplete file coverage**.
 After Lever has decided the outcome, Stop can no longer change it. Read
@@ -8301,9 +8302,13 @@ While Lever has goal results on record, another reported edit to the
 same file in the same turn also sends this notice. At the end of a turn,
 Lever sends it if the comparison finds changes or cannot rule them out,
 even when the harness reported no edits and the turn had no goal.
-This includes changes to file permissions, groups, folders, the Git
-branch, commit or index, and gaps in coverage. A complete comparison
-that finds the same project leaves visible checks alone.
+This includes replacements with identical contents, changes to
+permissions or groups, folder changes, the Git branch, commit or index,
+and gaps in coverage. A complete comparison that finds the same project
+leaves visible checks alone unless Lever published a goal check,
+inspection or review of that folder during the turn. The turn could
+have restored an earlier version after that result. Browsing project
+history alone does not trigger the notice.
 Lever also sends it after applying or recovering files, including when
 a write may have stopped partway. A review or recovery preview can also
 finish an interrupted file swap. Lever sends the notice if that changes

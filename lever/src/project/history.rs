@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use similar::TextDiff;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -112,10 +112,19 @@ impl Contents {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ObservedEntry {
+    inode: u64,
+    created: Option<u128>,
+    mode: u32,
+    group: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct Snapshot {
     ancestors: Vec<Folder>,
-    git_heads: Option<Vec<Option<String>>>,
+    pub(super) git_heads: Option<Vec<Option<String>>>,
+    pub(super) entries: BTreeMap<PathBuf, ObservedEntry>,
     pub(crate) files: BTreeMap<PathBuf, Contents>,
     pub(crate) modes: BTreeMap<PathBuf, u32>,
     pub(crate) folders: BTreeMap<PathBuf, u32>,
@@ -132,6 +141,32 @@ pub(crate) struct Snapshot {
 pub(crate) type Large = HashMap<[u8; 32], Vec<u8>>;
 
 impl Snapshot {
+    fn record_entry(&mut self, path: &Path, metadata: &Metadata) {
+        let modes = if metadata.is_dir() {
+            &mut self.folders
+        } else {
+            &mut self.modes
+        };
+        modes.insert(path.to_owned(), metadata.mode() & 0o777);
+        let group = group_id(metadata);
+        self.groups.insert(path.to_owned(), group);
+        if self.git_heads.is_some() {
+            self.entries.insert(
+                path.to_owned(),
+                ObservedEntry {
+                    inode: metadata.ino(),
+                    created: metadata
+                        .created()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|time| time.as_nanos()),
+                    mode: metadata.mode(),
+                    group,
+                },
+            );
+        }
+    }
+
     pub(crate) fn take_large(&mut self) -> Large {
         std::mem::take(&mut self.large)
     }
@@ -243,11 +278,11 @@ pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) 
     scan(scope, registered, limits, false)
 }
 
-pub(crate) fn capture_turn(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+pub(crate) fn capture_project(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
     scan(scope, registered, limits, true)
 }
 
-fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_git: bool) -> Snapshot {
+fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_project: bool) -> Snapshot {
     #[cfg(test)]
     let limits = NEXT_LIMITS.take().unwrap_or(limits);
     let deadline = Instant::now() + limits.capture;
@@ -273,7 +308,7 @@ fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_git: boo
         base,
         snapshot: Snapshot {
             ancestors,
-            git_heads: track_git.then(Vec::new),
+            git_heads: track_project.then(Vec::new),
             ..Snapshot::default()
         },
         ignores: Ignores::default(),
@@ -381,8 +416,7 @@ impl Scan<'_> {
     fn visit(&mut self, dir: &File, path: &Path, depth: usize) -> Result<(), ProjectError> {
         let before = dir.metadata()?;
         self.ignores.read(dir, path)?;
-        self.snapshot.folders.insert(self.relative(path), before.mode() & 0o777);
-        self.snapshot.groups.insert(self.relative(path), group_id(&before));
+        self.snapshot.record_entry(&self.relative(path), &before);
         for entry in Dir::read_from(dir)? {
             let entry = entry?;
             let name = OsStr::from_bytes(entry.file_name().to_bytes());
@@ -463,8 +497,7 @@ impl Scan<'_> {
                 let contents = self.read_file(&file, len, full, meta.uid())?;
                 unchanged(&file, &meta)?;
                 let relative = self.relative(full);
-                self.snapshot.modes.insert(relative.clone(), meta.mode() & 0o777);
-                self.snapshot.groups.insert(relative.clone(), group_id(&meta));
+                self.snapshot.record_entry(&relative, &meta);
                 self.snapshot.files.insert(relative, contents);
             }
             _ => return Ok(false),
@@ -554,9 +587,7 @@ pub(crate) fn compare(before: &Snapshot, after: &Snapshot, limits: TimeLimits) -
             && after.covers_project()
             && before.git_heads.is_some()
             && before.git_heads == after.git_heads
-            && before.modes == after.modes
-            && before.folders == after.folders
-            && before.groups == after.groups,
+            && before.entries == after.entries,
     };
     let mut path_bytes = 0;
     let mut remaining = MAX_DIFFS;

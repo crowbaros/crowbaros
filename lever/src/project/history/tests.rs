@@ -25,7 +25,7 @@ fn folder(path: &Path) -> Folder {
 }
 
 fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
-    super::capture_turn(scope, registered, UNHURRIED)
+    super::capture_project(scope, registered, UNHURRIED)
 }
 
 fn compare(before: Snapshot, after: Snapshot) -> Comparison {

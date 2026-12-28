@@ -3424,6 +3424,7 @@ impl Service {
             turn,
             target,
             result,
+            result_published,
         } = finished;
         if !target.compared {
             return Vec::new();
@@ -3469,7 +3470,7 @@ impl Service {
         }
         let overlaps = self.record().file_events(&thread, turn, summary.is_some(), log);
         std::iter::once(changes_event(&thread, turn, summary))
-            .chain(changed.then(|| super::wire::files_edited(Some(thread), None)))
+            .chain((changed || result_published).then(|| super::wire::files_edited(Some(thread), None)))
             .chain(
                 beside
                     .into_iter()
@@ -4639,6 +4640,7 @@ mod tests {
                 turn: 2,
                 target,
                 result: Some((comparison, unix_now())),
+                result_published: false,
             };
             let notices = service.record_changes(finished, &mut log);
             assert!(

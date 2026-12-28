@@ -3,6 +3,7 @@ use crate::project::recovery::{Ending, Keeper, KeeperNotice, Start};
 use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
 use crate::sys::WakePipe;
+use crowbar_protocol::lever::CopyFolder;
 use std::collections::{BTreeSet, HashMap};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -73,6 +74,7 @@ impl Phase {
 struct Capture {
     turn: u64,
     target: ChangeTarget,
+    result_published: bool,
     /// The recovery point to keep, and when the turn began.
     point: Option<(String, i64)>,
     phase: Phase,
@@ -111,6 +113,23 @@ pub(super) struct Finished {
     pub(super) turn: u64,
     pub(super) target: ChangeTarget,
     pub(super) result: Option<(Comparison, i64)>,
+    pub(super) result_published: bool,
+}
+
+impl super::TurnTracker {
+    pub(in crate::service) fn published_goal_result(&mut self, destination: &CopyFolder) {
+        for capture in self.changes.active.values_mut() {
+            if capture
+                .target
+                .scope
+                .folders
+                .iter()
+                .any(|folder| folder.is(&destination.path, &destination.identity))
+            {
+                capture.result_published = true;
+            }
+        }
+    }
 }
 
 impl History {
@@ -194,7 +213,7 @@ impl History {
         {
             let scope = target.scope.clone();
             Worker::start(&self.workers, move || {
-                let mut snapshot = history::capture_turn(&scope, &identities, TIME_LIMITS);
+                let mut snapshot = history::capture_project(&scope, &identities, TIME_LIMITS);
                 let large = snapshot.take_large();
                 (snapshot, large)
             })
@@ -208,6 +227,7 @@ impl History {
             Capture {
                 turn,
                 target,
+                result_published: false,
                 point,
                 phase,
             },
@@ -232,7 +252,7 @@ impl History {
         {
             let scope = capture.target.scope.clone();
             if let Some(worker) = Worker::start(&self.workers, move || {
-                let mut after = history::capture_turn(&scope, &identities, TIME_LIMITS);
+                let mut after = history::capture_project(&scope, &identities, TIME_LIMITS);
                 let compared_at = unix_now();
                 let mut comparison = history::compare(&before, &after, TIME_LIMITS);
                 let ending = Ending::new(&before, &mut after);
@@ -261,6 +281,7 @@ impl History {
             turn,
             target: capture.target,
             result: None,
+            result_published: capture.result_published,
         })
     }
 
@@ -300,6 +321,7 @@ impl History {
                             turn: capture.turn,
                             target: capture.target.clone(),
                             result,
+                            result_published: capture.result_published,
                         });
                         return false;
                     }
@@ -328,6 +350,7 @@ impl History {
                     turn: capture.turn,
                     target: capture.target,
                     result,
+                    result_published: capture.result_published,
                 })
             })
             .collect();
