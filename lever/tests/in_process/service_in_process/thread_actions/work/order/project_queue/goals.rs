@@ -1,0 +1,313 @@
+use super::*;
+
+struct Conversation {
+    project: String,
+    thread: String,
+    goals: [Value; 2],
+}
+
+impl Conversation {
+    fn open(plan: &mut Plan) -> Self {
+        plan.open(0);
+        let project = plan
+            .working
+            .text("SELECT project_id FROM threads WHERE id=?1", &plan.working.parent);
+        let pair = &mut plan.working.pair;
+        let send = json!({"op":"send","project":project,"conversation":project,"draft_key":format!("{:032x}", 1),
+            "text":"Check references and draft two endings.","cwd":pair.project,"mode":FULL,"instance":"fake"});
+        let sent = by_person(pair, &send);
+        let thread = sent["thread"].as_str().unwrap_or_else(|| panic!("{sent}")).to_owned();
+        plan.working.opens(&thread, 1, MODEL);
+        let goals = [(2, "Check references"), (3, "Draft endings")].map(|(key, text)| {
+            let add = json!({"op":"change-goal","version":1,"project":project,"thread":thread,
+                "key":format!("{key:032x}"),"change":{"kind":"add","turn":1,"text":text,
+                    "stop_when":"The manuscript changes"}});
+            let saved = person(&mut plan.working.pair, &add);
+            assert_eq!(saved["reply"], "goal-changed", "{saved}");
+            saved["goal"]["goal"].clone()
+        });
+        Self { project, thread, goals }
+    }
+
+    fn status(&self, plan: &mut Plan) -> Value {
+        let request = json!({"op":"project-goals","version":1,"project":self.project,"thread":self.thread});
+        let pair = &mut plan.working.pair;
+        let page = person(pair, &request);
+        assert_eq!(page["reply"], "project-goals", "{page}");
+        assert_eq!(page, by_person(pair, &request));
+        page
+    }
+
+    fn delegate(&self, plan: &mut Plan, goal: usize, revision: u64, key: &str) -> Value {
+        let args = json!({"key":key,"goal":{"goal":self.goals[goal],"expected_revision":revision},
+            "assignments":[step("fake",key,&[])]});
+        plan.working.calls_tool(&self.thread, "delegate", args)
+    }
+
+    fn admit(&self, plan: &mut Plan, goal: usize, revision: u64, key: &str) -> String {
+        let reply = self.delegate(plan, goal, revision, key);
+        let given = receipt(&reply);
+        let task = &given["tasks"][0];
+        assert_eq!(task["project_limit"], 1, "{given}");
+        assert!(task.get("child").is_none());
+        task["task"].as_str().unwrap().to_owned()
+    }
+}
+
+fn other_project(plan: &mut Plan) -> String {
+    let pair = &mut plan.working.pair;
+    let art = pair._dir.0.join("Art");
+    let opened = by_person(pair, &json!({"op":"open-project","path":art,"create":true}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    let book = std::mem::replace(&mut pair.project, art);
+    pair.harness.take_calls();
+    offer_model(pair, "fake", MODEL);
+    let send = json!({"op":"send","project":opened["project"],"text":"Check the cover.",
+        "cwd":pair.project,"mode":FULL,"instance":"fake"});
+    let sent = by_person(pair, &send);
+    let parent = sent["thread"].as_str().unwrap_or_else(|| panic!("{sent}"));
+    pair.project = book;
+    plan.working.opens(parent, 1, MODEL);
+    let member = give_to(&mut plan.working, parent, "cover");
+    let child = member["child"].as_str().unwrap_or_else(|| panic!("{member}"));
+    plan.working.opens(child, 1, MODEL);
+    assert_eq!(
+        capacity(&mut plan.working, parent)["project"],
+        json!({"limit":3,"active":1,"queued":0})
+    );
+    child.to_owned()
+}
+
+fn finish_next(plan: &mut Plan, book: &Conversation, id: &str, left: usize) {
+    let next = format!("assignment {id} takes the project place with {left} left");
+    plan.until(&next, |plan| {
+        let working = &plan.working;
+        let state = working.text("SELECT state FROM tasks WHERE id=?1", id);
+        if state != "starting" {
+            assert_eq!(
+                state,
+                "working",
+                "{next}: {}",
+                working.text("SELECT error FROM tasks WHERE id=?1", id)
+            );
+            return true;
+        }
+        let running = working.text(
+            "SELECT group_concat(t.id) FROM tasks t JOIN meta b ON b.key='task_project:'||t.group_id
+             WHERE b.value=?1 AND t.ended_at IS NULL AND t.child_thread IS NOT NULL",
+            &book.project,
+        );
+        assert!(running.is_empty(), "{next}: {running} went first");
+        false
+    });
+    let child = child_of(&plan.working, id);
+    plan.working.opens(&child, 1, MODEL);
+    let status = book.status(plan);
+    let queue = &status["capacity"];
+    assert_eq!(queue["running"], 1, "{status}");
+    assert_eq!(queue["waiting"], left, "{status}");
+    assert_eq!(queue["tasks"][0]["task"], id);
+    assert!(queue["tasks"][0].get("waiting_for").is_none());
+    plan.working.finishes(&child, 1);
+    plan.until("the assignment releases its place", |plan| {
+        plan.working.task_of(&child) == "done"
+    });
+    let calls = plan.working.pair.harness.calls();
+    let starts = calls.iter().filter(|call| {
+        matches!(call,
+        RecordedCall::SendPrompt { thread_id, turn:1, .. } if thread_id == &child)
+    });
+    assert_eq!(starts.count(), 1);
+}
+
+#[test]
+fn two_goals_and_an_independent_parent_drain_in_order_while_messages_and_another_project_proceed() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let first = book.admit(&mut plan, 0, 1, "references");
+    let parent = plan.working.pair.target.clone();
+    let middle = give_to(&mut plan.working, &parent, "index");
+    let index = middle["task"].as_str().unwrap();
+    let second = book.admit(&mut plan, 1, 1, "endings");
+    let last = book.admit(&mut plan, 0, 1, "footnotes");
+    assert_eq!(book.admit(&mut plan, 0, 1, "references"), first);
+    refused(
+        &book.delegate(&mut plan, 1, 1, "extra"),
+        "This parent has 0 of 3 places free.",
+    );
+    assert_eq!(plan.working.pair.count("tasks"), 5);
+    let page = book.status(&mut plan);
+    let queue = &page["capacity"];
+    assert_eq!(queue["source"], "project");
+    assert_eq!(queue["limit"], 1);
+    assert_eq!(queue["running"], 1);
+    assert_eq!(queue["waiting"], 4);
+    assert_eq!(queue["tasks"][0]["task"], plan.ids[0]);
+    assert_eq!(page["goals"][0]["stop_when"], "The manuscript changes");
+    let order = [first.as_str(), index, &second, &last];
+    for (i, id) in order.iter().enumerate() {
+        let row = &queue["tasks"][i + 1];
+        assert_eq!(row["task"], *id);
+        assert_eq!(row["position"], i + 1);
+        assert!(row["waiting_for"].as_str().unwrap().contains("place in this project"));
+        assert!(row.get("brief").is_none());
+        assert!(child_of(&plan.working, id).is_empty());
+    }
+    assert_eq!(queue["tasks"][1]["goal"], book.goals[0]);
+    assert_eq!(queue["tasks"][2]["parent"], parent);
+    assert!(queue["tasks"][2].get("goal").is_none());
+    assert_eq!(queue["tasks"][3]["goal"], book.goals[1]);
+    plan.working.finishes(&book.thread, 1);
+    let question = "How many endings did I ask for?";
+    let send = json!({"op":"send","thread":book.thread,"conversation":book.project,"draft_key":format!("{:032x}",4),
+        "expected_mode":FULL,"workspace":{"type":"root","folder":plan.working.pair.project},"text":question});
+    let sent = by_person(&mut plan.working.pair, &send);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert!(plan.working.prompt_in(&book.thread, 2).unwrap().contains(question));
+    plan.working.finishes(&book.thread, 2);
+    assert_eq!(plan.working.turn_state(&book.thread, 2), "done");
+    let cover = other_project(&mut plan);
+    assert_eq!(book.status(&mut plan)["capacity"], *queue);
+    plan.ends(0, "Index started.", TurnOutcome::Done);
+    for (i, id) in order.iter().enumerate() {
+        finish_next(&mut plan, &book, id, order.len() - i - 1);
+    }
+    let empty = book.status(&mut plan);
+    assert_eq!(empty["capacity"]["running"], 0);
+    assert_eq!(empty["capacity"]["waiting"], 0);
+    assert_eq!(empty["capacity"]["tasks"], json!([]));
+    assert_eq!(plan.working.task_of(&cover), "working");
+    plan.working.finishes(&cover, 1);
+    assert_eq!(plan.working.pair.count("tasks"), 6);
+}
+
+#[test]
+fn a_stop_and_a_lost_correction_receipt_survive_restart_without_releasing_obsolete_briefs() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let first = book.admit(&mut plan, 0, 1, "references");
+    let second = book.admit(&mut plan, 1, 1, "endings");
+    let parent = plan.working.pair.target.clone();
+    let kept = give_to(&mut plan.working, &parent, "index");
+    let index = kept["task"].as_str().unwrap();
+    let change = |key, change: Value| {
+        json!({
+            "op":"change-goal","version":1,"project":book.project,"thread":book.thread,
+            "key":format!("{key:032x}"),"change":change
+        })
+    };
+    let stop = change(4, json!({"kind":"stop","goal":book.goals[0],"expected_revision":1}));
+    let correct = change(
+        5,
+        json!({"kind":"correct","goal":book.goals[1],"expected_revision":1,
+        "text":"Keep the second ending and restore the last sentence"}),
+    );
+    let stopped = by_person(&mut plan.working.pair, &stop);
+    assert_eq!(stopped["goal"]["state"], "stopped", "{stopped}");
+    let after = book.status(&mut plan);
+    assert_eq!(after["capacity"]["waiting"], 2);
+    assert_eq!(after["capacity"]["tasks"][1]["task"], second);
+    let pair = &mut plan.working.pair;
+    let lost = pair
+        .service
+        .handle_request(PERSON, false, false, &correct, &mut pair.log);
+    assert!(lost.broadcasts.iter().any(|b| b.message["event"] == "goals-changed"));
+    pair.service.on_peer_gone(PERSON);
+    assert_eq!(book.delegate(&mut plan, 1, 1, "stale")["ok"], false);
+    let replacement = book.admit(&mut plan, 1, 2, "revision");
+    let status = book.status(&mut plan);
+    let before = &status["capacity"];
+    assert_eq!(before["running"], 1);
+    assert_eq!(before["waiting"], 2);
+    assert_eq!(before["tasks"][1]["task"], index);
+    assert_eq!(before["tasks"][2]["task"], replacement);
+    assert_eq!(before["tasks"][2]["revision"], 2);
+    plan.working.finishes(&book.thread, 1);
+    assert_eq!(plan.working.turn_state(&book.thread, 1), "done");
+    let mut plan = restart_limited(plan);
+    for change in [&stop, &correct] {
+        let pair = &mut plan.working.pair;
+        let replay = pair.service.handle_request(PERSON, true, false, change, &mut pair.log);
+        assert!(replay.broadcasts.is_empty());
+        let saved = replay.reply.unwrap();
+        assert_eq!(saved["replayed"], true, "{saved}");
+        assert_eq!(saved["goal"]["revision"], 2);
+    }
+    assert_eq!(give_to(&mut plan.working, &parent, "index")["task"], index);
+    finish_next(&mut plan, &book, index, 1);
+    finish_next(&mut plan, &book, &replacement, 0);
+    let after = book.status(&mut plan);
+    assert_eq!(after["capacity"]["source"], "default");
+    assert_eq!(after["capacity"]["limit"], 1);
+    assert_eq!(after["capacity"]["tasks"], json!([]));
+    assert_eq!(after["goals"][0]["state"], "stopped");
+    assert_eq!(after["goals"][1]["revision"], 2);
+    assert_eq!(plan.working.pair.count("tasks"), 5);
+    for stale in [first, second] {
+        assert_eq!(
+            plan.working.text("SELECT state FROM tasks WHERE id=?1", &stale),
+            "stopped"
+        );
+        assert!(child_of(&plan.working, &stale).is_empty());
+    }
+}
+
+fn restart_limited(plan: Plan) -> Plan {
+    plan.restart(|store, harness, fulcrum, dir, log| {
+        let mut service = serve_fleet(HarnessKind::OpenCode, store, harness, fulcrum, dir, log);
+        let set = json!({"op":"set-delegation","expected":{},"delegation":{"per_project":1}});
+        let saved = service.handle_request(PERSON, true, false, &set, log).reply.unwrap();
+        assert_eq!(saved["reply"], "ok", "{saved}");
+        service
+    })
+}
+
+#[test]
+fn an_interrupted_goal_cannot_spend_a_place_that_frees_up_after_restart() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let task = book.admit(&mut plan, 0, 1, "references");
+    let mut plan = restart_limited(plan);
+    plan.until("the interrupted source holds its assignment", |plan| {
+        plan.working.text("SELECT state FROM tasks WHERE id=?1", &task) == "failed"
+    });
+    let error = plan.working.text("SELECT error FROM tasks WHERE id=?1", &task);
+    assert!(error.contains("Work was interrupted"), "{error}");
+    assert!(child_of(&plan.working, &task).is_empty());
+    assert_eq!(book.status(&mut plan)["capacity"]["tasks"], json!([]));
+}
+
+#[test]
+fn room_for_a_goal_does_not_restore_lost_access_an_old_folder_or_a_disallowed_harness() {
+    for change in [
+        "Access or the harness changed",
+        "folder changed",
+        "does not allow delegation",
+    ] {
+        let mut plan = limited(&[assign("fake")]);
+        let book = Conversation::open(&mut plan);
+        let task = book.admit(&mut plan, 0, 1, "references");
+        match change {
+            "Access or the harness changed" => plan.working.reports(&book.thread, &book.thread, "ask-first"),
+            "folder changed" => {
+                let folder = &plan.working.pair.project;
+                std::fs::rename(folder, folder.with_extension("original")).unwrap();
+                std::fs::create_dir(folder).unwrap();
+            }
+            _ => {
+                let pair = &mut plan.working.pair;
+                let limit = json!({"op":"set-project-delegation","expected":[],
+                    "projects":[{"folder":pair.project,"allowed":["codex"]}]});
+                assert_eq!(by_person(pair, &limit)["reply"], "ok");
+            }
+        }
+        settings(&mut plan.working, json!({"per_project":2}));
+        plan.until("the changed assignment ends without starting", |plan| {
+            plan.working.text("SELECT state FROM tasks WHERE id=?1", &task) == "failed"
+        });
+        let error = plan.working.text("SELECT error FROM tasks WHERE id=?1", &task);
+        assert!(error.contains(change), "{error}");
+        assert!(child_of(&plan.working, &task).is_empty());
+        assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 1);
+    }
+}

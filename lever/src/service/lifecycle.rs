@@ -102,6 +102,15 @@ impl Service {
             Ok(mut page) => {
                 self.check_held_report_folder(Some(&query.thread), "", log);
                 page.session_jobs = self.session_wait(&query.thread).is_some();
+                if query.goal.is_none() {
+                    match self
+                        .recorded()
+                        .project_queue(&query.project, self.delegation_settings())
+                    {
+                        Ok(queue) => page.capacity = Some(Box::new(queue)),
+                        Err(error) => return goal_refused(error, log),
+                    }
+                }
                 RequestOutcome {
                     reply: Some(WireReply::ProjectGoals(page).into()),
                     ..Default::default()

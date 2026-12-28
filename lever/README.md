@@ -2994,6 +2994,12 @@ Both show the current wording and original message. Use **History** or
 `--goal-history GOAL` for earlier revisions. You can say when the
 work is done and where to stop.
 
+**Project delegates** shows how many assignments are running and
+waiting across all goals and other parents in the project. Check the
+[project limit](#waiting-for-a-project-place), where it comes from and
+each task's reason for waiting. A queue position counts only tasks that
+are ready to start. You can still send a message when every place is in use.
+
 Ask in ordinary language. On a harness that lets Lever verify the
 main session, the Agent can answer a quick question in place, record
 two goals from one request and assign work to each. It can ask one
@@ -4654,6 +4660,12 @@ copy, cannot request new copies of a removed project. A new thread in
 that folder stays outside the removed project. When a missing folder
 returns, Lever can verify it even before the project list refreshes.
 Lowering the project limit leaves work in progress alone.
+
+Work for a [goal](#project-goals) joins this same queue. A refusal never
+joins it. The goal keeps the revision that authorized each assignment.
+Editing the wording preserves its place in line. Correcting or stopping
+one goal cancels its pending starts, leaving the other goals and
+independent parents in order. Resuming the goal starts nothing.
 
 A delegate waiting only for its own delegates frees its project place so
 they can start. It needs a place again to answer with their results. Lever
@@ -7023,7 +7035,7 @@ for a read.
 ```
 
 ```json
-{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}],"status":{"g-01a2b3c4d5e6":{"kind":"waiting","next":"No work underway. Send a message for this goal.","requests":[]}}}
+{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"capacity":{"running":0,"waiting":0,"limit":8,"source":"default","tasks":[]},"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}],"status":{"g-01a2b3c4d5e6":{"kind":"waiting","next":"No work underway. Send a message for this goal.","requests":[]}}}
 ```
 
 Omit `goal` for current revisions in creation order. To inspect earlier
@@ -7043,6 +7055,24 @@ For a change made by the Agent, `actor` is `agent` and `changed_turn`
 names the person's request for that change. A link such as
 `crowbar-thread://t-01a2b3c4d5e6#goal-g-01a2b3c4d5e6` identifies the
 goal in its owning conversation.
+
+Current pages include `capacity` for the whole project. History omits it.
+`running` counts occupied places. `waiting` counts all admitted assignments
+without a place, including those waiting for prerequisites or their own
+delegates. Refusals and queued conversation messages count toward neither.
+`source` is `project` for a project setting, `default` for the default in
+Lever Settings or `unavailable` when the settings cannot be read. Only the
+first two include `limit`. There is no cost estimate.
+
+`tasks` lists up to 32 assignments for goals and 32 other assignments in
+saved group and member order. Both counts include omitted rows. Each row
+names the `task` and `parent`, with `purpose` when given and `goal` and
+`revision` when assigned to a goal. A waiting task includes `waiting_for`.
+Only ready starts have a one-based `position` in the shared queue.
+The list leaves out briefs. A group still counts against the project
+that admitted it if its parent moves. Only work whose parent and
+origin are still visible in the project has a row. Attached Side
+threads stay private. Use [tasks](#tasks) in the parent for details.
 
 `routes` lists up to eight recent local destinations. A history entry
 shows just its revision. A correction receipt shows earlier work.

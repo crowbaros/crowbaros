@@ -600,6 +600,16 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn project_queue(
+        &self,
+        project: &str,
+        settings: Option<&crowbar_protocol::lever::DelegationSettings>,
+    ) -> Result<crowbar_protocol::lever::ProjectQueue, ProjectError> {
+        self.store
+            .project_queue(project, settings, &self.turns.unavailable_history())
+            .map_err(ProjectError::Storage)
+    }
+
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
         self.store.draft_settled(key)
     }
@@ -1435,6 +1445,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
         self.store.due_task(task)
+    }
+
+    pub(super) fn waiting_goal_current(&self, waiting: &WaitingTask) -> Result<bool, String> {
+        self.store.waiting_goal_current(waiting)
     }
 
     pub(super) fn prerequisite_results(&self, task: &str) -> Result<Vec<PrerequisiteResult>, String> {

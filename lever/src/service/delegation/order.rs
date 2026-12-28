@@ -382,6 +382,13 @@ impl Service {
         if self.start_waits(&waiting).map_err(NoStart::Unsaved)? || self.project_revision() != check.folders.revision {
             return Err(NoStart::Waits);
         }
+        if !self
+            .recorded()
+            .waiting_goal_current(&waiting)
+            .map_err(NoStart::Unsaved)?
+        {
+            return Err(refused("This goal no longer owns the assignment. Check the project’s goals.").into());
+        }
         if let Some(project) = waiting.project.as_deref() {
             let record = self.recorded();
             if record

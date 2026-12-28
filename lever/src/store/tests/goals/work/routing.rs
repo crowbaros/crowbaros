@@ -1,3 +1,5 @@
+mod capacity;
+
 use super::*;
 use crate::project::ProjectError;
 use crate::store::{DelegateGroup, DelegatePlan};

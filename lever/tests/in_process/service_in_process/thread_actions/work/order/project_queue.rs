@@ -1,6 +1,7 @@
 use super::*;
 
 mod copies;
+mod goals;
 mod recovery;
 
 #[test]

@@ -190,11 +190,18 @@ impl Details<'_> {
 
     fn task(&self, task: &GoalTask, window: &mut Window, cx: &mut Context<AgentSurface>) -> Div {
         let p = self.p;
-        let label = format!(
-            "{} · {}",
-            task.state.as_str(),
-            task.purpose.as_deref().unwrap_or("Task")
-        );
+        let assigned = self
+            .goals
+            .capacity
+            .as_ref()
+            .and_then(|q| q.for_goal(Some(&self.goal.goal)).find(|a| a.task == task.id));
+        let label = || {
+            format!(
+                "{} · {}",
+                task.state.as_str(),
+                task.purpose.as_deref().unwrap_or("Task")
+            )
+        };
         let mut body = div().w_full().min_w_0().flex_none().flex().flex_col().gap(px(3.));
         if let Some(child) = &task.child {
             let link = GoalLink {
@@ -202,13 +209,17 @@ impl Details<'_> {
                 turn: child.turn,
                 target: GoalDestination::Task { id: task.id.clone() },
             };
-            body = body.child(self.link(link, label, window, cx)).child(line(
-                format!("{} · Turn {}", child.thread, child.turn),
-                p.muted,
-                p,
-            ));
+            let mut open = self.link(link, assigned.map_or_else(label, |a| a.label()), window, cx);
+            if let Some(row) = assigned {
+                open = open.child(self.surface.visible_control(format!("goal-capacity-task:{}", row.task)));
+            }
+            body = body
+                .child(open)
+                .child(line(format!("{} · Turn {}", child.thread, child.turn), p.muted, p));
+        } else if let Some(row) = assigned {
+            body = body.child(capacity::assignment(self.surface, row, p));
         } else {
-            body = body.child(line(label, p.text, p));
+            body = body.child(line(label(), p.text, p));
         }
         body = body
             .child(line(format!("Task {} · Group {}", task.id, task.group), p.muted, p))
@@ -216,7 +227,9 @@ impl Details<'_> {
         if let Some(copy) = &task.copy {
             body = body.child(line(format!("Copy {copy}"), p.muted, p));
         }
-        if let Some(reason) = &task.waiting {
+        if assigned.is_none()
+            && let Some(reason) = &task.waiting
+        {
             body = body.child(line(reason.clone(), p.text, p));
         }
         if let Some(choice) = Choice::for_goal(&self.controller.state, task, self.surface.desktop(cx)) {

@@ -3261,8 +3261,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   are gone. A check in that destination uses the ordinary project action
   path and records its own outcome. Applying an edit authorizes no further act.
 - **Project places are shared by parents.** Count attached assignments under
-  the originating thread's project, including work in copies. A delegate
-  waiting only for its own delegates yields its project place. Keep parent
+  the originating thread's project, including work in copies. All goals and
+  ordinary parents share this queue. A conversation turn needs no place.
+  Both clients read the current limit, its source, counts and wait reasons
+  from the same records that govern starts. A refusal takes no place or
+  position. A delegate waiting only for its own delegates yields its
+  project place. Keep parent
   and branch places for the whole assignment. A fresh task can
   [wait for a project place](../lever/README.md#waiting-for-a-project-place)
   only after the ordinary checks and approval. Bind the group to its
@@ -3274,7 +3278,10 @@ from what [Lever supports today](../lever/README.md#delegate).
   project binding. Work held for a decision, message or unlock reserves no
   project place. [The store](../lever/src/store/threads/project_queue.rs)
   checks the binding and room in the transaction that starts or resumes
-  work. Check the originating parent's project again just before sending
+  work. For a goal, check the owning conversation and the revision that
+  authorized the work. An edit keeps the assignment, while a correction
+  or Stop prevents a late start even after the goal reopens. Check the
+  goal and the originating parent's project again just before sending
   the first prompt, including on an automatic retry. Returning saved results
   starts no assignment. Withdrawing a pending start ends the task, so no late
   check can create its child. Removing a project from the list keeps its

@@ -323,7 +323,7 @@ impl Store {
             .collect()
     }
 
-    fn assigned_task(&self, task: &str) -> Result<(String, TaskSummary), String> {
+    pub(super) fn assigned_task(&self, task: &str) -> Result<(String, TaskSummary), String> {
         self.conn
             .query_row(
                 &format!(
@@ -372,6 +372,9 @@ impl Store {
             let Some(waiting) = self.due_task(task)? else {
                 return Ok(None);
             };
+            if !self.waiting_goal_current(&waiting)? {
+                return Ok(None);
+            }
             self.check_goal_wake(
                 &waiting.parent,
                 crate::store::GoalWake::Assignment {

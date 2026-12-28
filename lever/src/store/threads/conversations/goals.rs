@@ -360,6 +360,7 @@ impl Store {
             session_jobs: false,
             unmatched_helpers,
             status,
+            capacity: None,
             goals: rows.into_iter().map(|(_, goal)| goal).collect(),
             next,
         })

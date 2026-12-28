@@ -5,7 +5,8 @@ use crate::commands::pending_stop_notice;
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
     ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalContinuationState, GoalRevision, GoalState,
-    GoalStatus, GoalWork, LaunchThread, ProjectGoals, goal_link, message_link, order_goals, unmatched_helper_notice,
+    GoalStatus, GoalWork, LaunchThread, ProjectAssignment, ProjectGoals, ProjectQueue, goal_link, message_link,
+    order_goals, unmatched_helper_notice,
 };
 
 #[derive(Debug, PartialEq)]
@@ -216,7 +217,14 @@ fn link(thread: &str, turn: u64) -> String {
     .unwrap_or_default()
 }
 
-fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalStatus>) {
+fn assignment(task: &ProjectAssignment) {
+    if task.purpose.is_some() {
+        print!("{}  ", plain(&task.task));
+    }
+    println!("{}", plain(&task.label()));
+}
+
+fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalStatus>, queue: Option<&ProjectQueue>) {
     println!(
         "\n{}  {}  Revision {}",
         goal.state.label(),
@@ -225,9 +233,16 @@ fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalSt
     );
     println!("{}", plain(&goal.text));
     if let Some(status) = status {
-        status::show(status);
+        status::show(status, queue, &goal.goal);
     }
     if current {
+        if let Some(queue) = queue {
+            for task in queue.for_goal(Some(&goal.goal)) {
+                if !status.is_some_and(|s| s.tasks.iter().any(|detail| detail.id == task.task)) {
+                    assignment(task);
+                }
+            }
+        }
         println!(
             "History  --goal-history {}  {}",
             plain(&goal.goal),
@@ -326,6 +341,7 @@ fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalSt
 
 fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
     let mut goals = Vec::new();
+    let mut capacity = None;
     let mut status = std::collections::BTreeMap::new();
     loop {
         let reply = lever.request(&ClientRequest::ProjectGoals(query.clone()))?;
@@ -348,6 +364,19 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
                 plain(&page.thread),
                 if page.idle { "Idle" } else { "Busy" }
             );
+            if let Some(queue) = &page.capacity {
+                println!("{}", queue.summary());
+                for task in queue.for_goal(None) {
+                    assignment(task);
+                }
+                if queue.omitted() > 0 {
+                    println!(
+                        "{} more in the project. Check tasks in their parent threads.",
+                        queue.omitted()
+                    );
+                }
+            }
+            capacity = page.capacity;
             if let Some(source) = page.latest {
                 println!(
                     "Latest turn you started  Turn {}  {}{}",
@@ -377,13 +406,13 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
             status.extend(page.status);
         } else {
             for goal in &page.goals {
-                show(&page.thread, goal, false, None);
+                show(&page.thread, goal, false, None, None);
             }
         }
         if page.next.is_none() {
             order_goals(&mut goals, &status);
             for goal in &goals {
-                show(&page.thread, goal, true, status.get(&goal.goal));
+                show(&page.thread, goal, true, status.get(&goal.goal), capacity.as_deref());
             }
             return Ok(Ended::Done);
         }
@@ -475,7 +504,7 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
             if saved.replayed {
                 eprintln!("Already saved. This is the original receipt. Use --status for current goals.");
             }
-            show(&row.thread, &saved.goal, false, None);
+            show(&row.thread, &saved.goal, false, None, None);
             for source in &saved.pending_stops {
                 println!("{}", pending_stop_notice(source));
             }

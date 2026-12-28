@@ -219,6 +219,14 @@ wire_word! {
 }
 
 wire_word! {
+    ProjectLimitSource {
+        Project => "project",
+        Default => "default",
+        Unavailable => "unavailable",
+    }
+}
+
+wire_word! {
     /// What only the person can do to let a task start whose prerequisites
     /// have succeeded: the `needs` of a task.
     StartNeed {
