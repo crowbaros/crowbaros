@@ -516,3 +516,42 @@ fn task_workspace_regression_the_chosen_minimized_window_is_identified(cx: &mut 
         assert_eq!(label.contains("Minimized"), minimized, "{label}");
     }
 }
+
+#[gpui::test]
+fn a_goal_visits_only_the_loaded_assignment_and_its_current_workspace(cx: &mut TestAppContext) {
+    use crate::drawer::workspace::{Action, Choice};
+    use crowbar_protocol::lever::GoalTask;
+
+    let (model, _view, win, _peer) = parent_surface(cx, true, short_parent());
+    model.read_with(win, |m, _| {
+        let task = json!({"thread":"parent","id":"right","group":"versions","turn":2,"state":"done",
+            "child":{"thread":"two","turn":1}});
+        let choice = |data: &Value, snapshot: &Snapshot| {
+            let task: GoalTask = serde_json::from_value(data.clone()).unwrap();
+            Choice::for_goal(m.agent.state(), &task, snapshot)
+        };
+        let mut current = desktop();
+        let visit = choice(&task, &current).unwrap();
+        assert!(matches!(&visit.action, Action::Visit(window) if window == "0x2"));
+        for (field, value) in [
+            ("thread", json!("other")),
+            ("id", json!("left")),
+            ("group", json!("other")),
+            ("turn", json!(1)),
+            ("child", json!({"thread":"one","turn":1})),
+            ("child", json!({"thread":"two","turn":2})),
+            ("child", Value::Null),
+        ] {
+            let mut stale = task.clone();
+            stale[field] = value;
+            assert!(choice(&stale, &current).is_none());
+        }
+        current.clients.clear();
+        assert!(choice(&task, &current).is_none());
+        assert!(visit.requests(&current).is_none());
+        current.visiting = Some("two".into());
+        assert!(matches!(choice(&task, &current).unwrap().action, Action::Return));
+        current.locked = true;
+        assert!(choice(&task, &current).is_none());
+    });
+}

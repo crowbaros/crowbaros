@@ -559,6 +559,7 @@ impl Service {
             let _ = self.store.forget_root_ask(&id);
             return mcp_error(&err);
         }
+        self.desktop_ask_changed(thread_id, turn);
         RequestOutcome {
             reply: None,
             subscribe: None,
@@ -584,6 +585,8 @@ impl Service {
                     // Delete persisted ask once running so a restart cannot re-prompt or re-run it.
                     if let Some(ask) = self.root_asks.asks.get_mut(&id) {
                         ask.running = true;
+                        let (thread, turn) = (ask.record.thread_id.clone(), ask.record.turn);
+                        self.desktop_ask_changed(&thread, turn);
                         if let Err(err) = self.store.forget_root_ask(&id) {
                             let _ = log.write(Event::Error, &format!("could not forget a running act as root: {err}"));
                         }
@@ -601,6 +604,7 @@ impl Service {
                     &format!("could not forget an answered act as root: {err}"),
                 );
             }
+            self.desktop_ask_changed(&ask.record.thread_id, ask.record.turn);
             match ask.in_turn {
                 Some(in_turn) => {
                     let (ok, text) = outcome_text(&ask.record.title, &outcome);
@@ -661,6 +665,7 @@ impl Service {
                     continue;
                 }
                 let _ = self.store.forget_root_ask(&id);
+                self.desktop_ask_changed(&thread_id, turn);
                 let outcome = RootOutcome::Failed {
                     message: err,
                     output: String::new(),

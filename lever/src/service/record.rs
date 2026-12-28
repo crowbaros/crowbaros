@@ -39,7 +39,7 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
-    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, LaunchThread, LaunchWorkspace,
+    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, GoalWork, LaunchThread, LaunchWorkspace,
     ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies, SetProjectStart,
 };
 use crowbar_protocol::lever::{
@@ -512,9 +512,59 @@ impl<'a> Recorded<'a> {
         }
     }
 
-    pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
+    pub(super) fn project_goals(
+        &self,
+        query: &ProjectGoals,
+        idle: bool,
+        confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+    ) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store.project_goals(query, idle)
+        self.store.read_project_goals(
+            query,
+            idle,
+            &self.goal_requests(confirmations),
+            &self.turns.unavailable_history(),
+        )
+    }
+
+    pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
+        self.check_goal_owner(&query.project, &query.thread)?;
+        self.store
+            .goal_page(query, false, None, &self.turns.unavailable_history())
+    }
+
+    fn goal_requests(
+        &self,
+        confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+    ) -> Vec<crate::store::GoalRequest<'_>> {
+        let targets = confirmations.collect::<HashMap<_, _>>();
+        self.request_links(None)
+            .map(|(link, _, helper)| {
+                let target = if !link.share
+                    && helper.is_none()
+                    && let Some(waiting) = self.waiting_request(&link.request)
+                    && let super::turns::RequestTarget::Bridge(peer) = waiting.target
+                {
+                    targets.get(&peer).copied()
+                } else {
+                    None
+                };
+                crate::store::GoalRequest { link, helper, target }
+            })
+            .collect()
+    }
+
+    pub(super) fn goal_source_available(
+        &self,
+        query: &crowbar_protocol::lever::OpenGoalSource,
+        confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+    ) -> Result<bool, ProjectError> {
+        self.check_goal_owner(&query.project, &query.thread)?;
+        self.store.goal_source_available(
+            query,
+            &self.goal_requests(confirmations),
+            &self.turns.unavailable_history(),
+        )
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
@@ -1871,27 +1921,52 @@ impl<'a> Recorded<'a> {
         }
     }
 
-    pub(super) fn pending_requests(&self, thread: &str) -> Vec<PendingRequest> {
-        let requests = self
-            .turns
-            .waiting_requests()
-            .filter(|w| w.thread_id == thread)
-            .map(|w| (w.turn, &w.record.id, false, w.record.title.as_str()));
-        let shares = self
-            .turns
-            .shares()
-            .waiting_shares()
-            .filter(|w| w.thread_id == thread && !w.resolving)
-            .map(|w| (w.turn, &w.id, true, w.record.label.as_deref().unwrap_or(&w.kind)));
-        let mut pending: Vec<_> = requests
+    fn request_links<'r>(
+        &'r self,
+        filter: Option<&'r str>,
+    ) -> impl Iterator<Item = (RequestLink, &'r str, Option<&'r str>)> {
+        let requests = self.turns.waiting_requests().map(|w| {
+            (
+                w.thread_id.as_str(),
+                w.turn,
+                &w.record.id,
+                false,
+                w.record.title.as_str(),
+                w.record.subagent.as_deref(),
+            )
+        });
+        let shares = self.turns.shares().waiting_shares().filter(|w| !w.resolving).map(|w| {
+            (
+                w.thread_id.as_str(),
+                w.turn,
+                &w.id,
+                true,
+                w.record.label.as_deref().unwrap_or(&w.kind),
+                w.subagent_id.as_deref(),
+            )
+        });
+        requests
             .chain(shares)
-            .map(|(turn, id, share, title)| PendingRequest {
-                link: RequestLink {
-                    thread: thread.to_owned(),
-                    turn,
-                    request: id.clone(),
-                    share,
-                },
+            .filter(move |(thread, ..)| filter.is_none_or(|id| id == *thread))
+            .map(|(thread, turn, id, share, title, helper)| {
+                (
+                    RequestLink {
+                        thread: thread.to_owned(),
+                        turn,
+                        request: id.clone(),
+                        share,
+                    },
+                    title,
+                    helper,
+                )
+            })
+    }
+
+    pub(super) fn pending_requests(&self, thread: &str) -> Vec<PendingRequest> {
+        let mut pending: Vec<_> = self
+            .request_links(Some(thread))
+            .map(|(link, title, _)| PendingRequest {
+                link,
                 title: title
                     .lines()
                     .next()
@@ -2090,10 +2165,18 @@ impl<'a> Recorder<'a> {
         agent_turn: Option<u64>,
     ) -> Result<(GoalChanged, crate::store::GoalStop), ProjectError> {
         Recorded::new(self.store, self.journal, self.turns).check_goal_owner(&request.project, &request.thread)?;
-        let (saved, stop) = match agent_turn {
+        let (mut saved, stop) = match agent_turn {
             Some(turn) => self.store.route_goal(request, turn, unix_now())?,
             None => self.store.change_goal(request, idle, actor, unix_now())?,
         };
+        if !saved.goal.routes.is_empty() {
+            let unavailable = self.turns.unavailable_history();
+            for route in &mut saved.goal.routes {
+                if let Some(target) = &route.destination {
+                    route.unavailable |= unavailable.contains(&target.thread.as_str());
+                }
+            }
+        }
         for (_, group) in &stop.groups {
             self.journal.forget_group_return(group);
         }
@@ -2449,6 +2532,21 @@ impl<'a> Recorder<'a> {
     pub(super) fn rows_above(&mut self, broadcasts: &[Broadcast], log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
         let mut checked = BTreeSet::new();
+        let mut owners = BTreeSet::new();
+        for (thread, turn) in self.turns.take_goal_work_changes() {
+            match self.store.goal_owner(&thread, turn) {
+                Ok(Some(owner)) => {
+                    owners.insert(owner);
+                }
+                Ok(None) => {}
+                Err(err) => store_failed(log, &err),
+            }
+        }
+        events.extend(
+            owners
+                .into_iter()
+                .map(|(project, thread)| super::wire::goals_changed(project, thread)),
+        );
         for broadcast in broadcasts {
             if let EventFrame::Event(event) = &broadcast.message
                 && let WireEvent::Task { thread, task } = event.as_ref()
@@ -4190,8 +4288,8 @@ impl<'a> Recorder<'a> {
             detail: detail.as_deref(),
             ..*patch
         };
-        match self.store.upsert_act(&patch, unix_now()) {
-            Ok((turn, act)) => {
+        match self.store.record_act(&patch, unix_now()) {
+            Ok((turn, act, check_changed)) => {
                 if crate::mcp::private_tool_detail(&act.kind, &act.title) {
                     self.discard_live_act_output_for_call(patch.thread_id, turn, patch.harness_call_id);
                 }
@@ -4200,6 +4298,9 @@ impl<'a> Recorder<'a> {
                         .bind_command(patch.thread_id, turn, None, patch.harness_call_id, &act.id);
                 }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
+                if check_changed {
+                    self.turns.goal_work_changed(patch.thread_id, turn);
+                }
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
                     message: act_event(patch.thread_id, turn, &act),
@@ -4652,8 +4753,12 @@ impl<'a> Recorder<'a> {
             detail,
             replace_detail: true,
         };
-        let saved = self.store.upsert_act(&patch, unix_now());
-        let (actual_turn, record) = saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
+        let saved = self.store.record_act(&patch, unix_now());
+        let (actual_turn, record, check_changed) =
+            saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
+        if check_changed {
+            self.turns.goal_work_changed(thread_id, actual_turn);
+        }
         let event = Broadcast {
             thread_id: thread_id.to_string(),
             message: act_event(thread_id, actual_turn, &record),

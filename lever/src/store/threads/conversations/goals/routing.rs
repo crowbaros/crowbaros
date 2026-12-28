@@ -237,6 +237,7 @@ impl Store {
                         sent,
                         uncertain,
                         independent: r.get("independent")?,
+                        unavailable: false,
                         review: (sent || uncertain) && r.get("review")?,
                     })
                 },

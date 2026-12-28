@@ -1,0 +1,239 @@
+use super::*;
+use crate::agent::controller::GoalPlace;
+use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
+use crate::drawer::workspace::{Action, Choice};
+use crowbar_protocol::lever::{GoalStatus, GoalTask};
+
+pub(super) struct Details<'a> {
+    pub(super) surface: &'a AgentSurface,
+    pub(super) goals: &'a GoalsPanel,
+    pub(super) goal: &'a GoalRevision,
+    pub(super) controller: &'a AgentRenderSnapshot,
+    pub(super) p: Palette,
+    pub(super) restore: Option<(u64, &'a GoalPlace)>,
+}
+
+impl Details<'_> {
+    pub(super) fn link(
+        &self,
+        link: GoalLink,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<AgentSurface>,
+    ) -> Stateful<Div> {
+        let place = GoalPlace {
+            target: self.goal.into(),
+            history: self.goals.history.is_some(),
+            link,
+            offset: 0,
+            selection: None,
+        };
+        let id = place.control();
+        let scroll = self.surface.project_review_scroll();
+        let button = relation(&id, label, true, self.p)
+            .aria_description(format!("{} · Turn {}", place.link.thread, place.link.turn))
+            .child(self.surface.visible_control(id.clone()));
+        let handle = window
+            .use_keyed_state(("goal-link", gpui::hash(&id)), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let (button, focus) = track_picker_focus_with(button, Some(&handle), window, cx);
+        if let Some((session, saved)) = self.restore
+            && saved.link == place.link
+            && saved.target.id == place.target.id
+        {
+            let offset = px(saved.offset as f32);
+            let previous = window.focused(cx);
+            cx.defer_in(window, move |surface, w, cx| {
+                if previous.as_ref().is_some_and(|focus| !focus.is_focused(w))
+                    || !handle.is_rendered(w)
+                    || surface
+                        .goals_panel(cx)
+                        .and_then(|panel| panel.restored.as_ref())
+                        .is_none_or(|(key, _)| *key != session)
+                {
+                    return;
+                }
+                let scroll = surface.project_review_scroll();
+                scroll.set_offset(point(px(0.), offset.clamp(-scroll.max_offset().y, px(0.))));
+                w.focus(&handle, cx);
+                cx.notify();
+            });
+        }
+        activate_button(
+            button.when(focus.reveal, |button| button.child(reveal_picker_row(&[scroll]))),
+            move |surface, w, cx| {
+                let mut place = place.clone();
+                place.offset = f32::from(surface.project_review_scroll().offset().y).round() as i32;
+                surface.action(ThreadAction::Goal(GoalAction::Follow(Box::new(place))), w, cx);
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn source(&self, window: &mut Window, cx: &mut Context<AgentSurface>) -> Stateful<Div> {
+        self.link(
+            GoalLink {
+                thread: self.goals.thread.clone(),
+                turn: self.goal.turn,
+                target: GoalDestination::Source,
+            },
+            format!("Source · Message {}", self.goal.turn),
+            window,
+            cx,
+        )
+        .aria_keyshortcuts("I")
+    }
+
+    pub(super) fn work(&self, status: &GoalStatus, window: &mut Window, cx: &mut Context<AgentSurface>) -> Div {
+        let p = self.p;
+        let muted = |text: String| line(text, p.muted, p);
+        let mut body = div().w_full().min_w_0().flex_none().flex().flex_col().gap(px(4.));
+        for (index, link) in status.requests.iter().enumerate() {
+            let kind = if link.share { "Share request" } else { "Request" };
+            let label = format!("{kind} {} · Turn {}", index + 1, link.turn);
+            body = body
+                .child(self.link(GoalLink::for_request(link), label, window, cx))
+                .child(muted(format!("{} · {}", link.thread, link.request)));
+        }
+        for ask in &status.desktop_asks {
+            let label = format!("Desktop ask · Turn {}", ask.turn);
+            body = body
+                .child(self.link(GoalLink::for_desktop_ask(ask), label, window, cx))
+                .child(muted(format!("{} · {}", ask.thread, ask.id)));
+        }
+        if let Some(result) = &status.result {
+            let link = GoalLink {
+                thread: result.thread.clone(),
+                turn: result.turn,
+                target: GoalDestination::Result {
+                    reply: result.has_answer(),
+                },
+            };
+            let label = format!("Result · Turn {} · Revision {}", result.turn, result.revision);
+            body = body
+                .child(self.link(link, label, window, cx))
+                .child(line(result.summary().to_owned(), p.text, p))
+                .child(muted(format!("{} · {}", result.thread, result.state.as_str())));
+            if let Some(task) = &result.task {
+                body = body.child(muted(format!("From task {task}")));
+            }
+        } else {
+            body = body.child(muted("No result saved.".into()));
+        }
+        if let Some(changes) = &status.changes {
+            let link = GoalLink {
+                thread: changes.thread.clone(),
+                turn: changes.turn,
+                target: GoalDestination::Changes,
+            };
+            body = body
+                .child(self.link(link, changes.label(), window, cx))
+                .child(muted(format!("{} · Turn {}", changes.thread, changes.turn)));
+        }
+        if let Some(check) = &status.check {
+            let link = GoalLink {
+                thread: check.thread.clone(),
+                turn: check.turn,
+                target: GoalDestination::Check { id: check.id.clone() },
+            };
+            body = body
+                .child(self.link(link, check.label().into(), window, cx))
+                .child(muted(format!("{} · Turn {} · {}", check.thread, check.turn, check.id)));
+        }
+        if let Some(wait) = &status.wait {
+            let link = GoalLink {
+                thread: wait.thread.clone(),
+                turn: wait.turn,
+                target: GoalDestination::Wait { id: wait.id.clone() },
+            };
+            let label = if wait.held { "Wait on hold" } else { "Active wait" };
+            body = body
+                .child(self.link(link, format!("{label} · {}", wait.what), window, cx))
+                .child(muted(format!("{} · Turn {} · {}", wait.thread, wait.turn, wait.id)));
+        }
+        if let Some(scope) = self.goal.scope.as_ref() {
+            for turn in [scope.turn, scope.waiting_turn].into_iter().flatten() {
+                let link = GoalLink {
+                    thread: self.goals.thread.clone(),
+                    turn,
+                    target: GoalDestination::Work,
+                };
+                body = body.child(self.link(link, format!("Work · Turn {turn}"), window, cx));
+            }
+        }
+        for task in &status.tasks {
+            body = body.child(self.task(task, window, cx));
+        }
+        if status.more_tasks {
+            body = body.child(muted("More tasks in the project conversation.".into()));
+        }
+        body
+    }
+
+    fn task(&self, task: &GoalTask, window: &mut Window, cx: &mut Context<AgentSurface>) -> Div {
+        let p = self.p;
+        let label = format!(
+            "{} · {}",
+            task.state.as_str(),
+            task.purpose.as_deref().unwrap_or("Task")
+        );
+        let mut body = div().w_full().min_w_0().flex_none().flex().flex_col().gap(px(3.));
+        if let Some(child) = &task.child {
+            let link = GoalLink {
+                thread: child.thread.clone(),
+                turn: child.turn,
+                target: GoalDestination::Task { id: task.id.clone() },
+            };
+            body = body.child(self.link(link, label, window, cx)).child(line(
+                format!("{} · Turn {}", child.thread, child.turn),
+                p.muted,
+                p,
+            ));
+        } else {
+            body = body.child(line(label, p.text, p));
+        }
+        body = body
+            .child(line(format!("Task {} · Group {}", task.id, task.group), p.muted, p))
+            .child(line(format!("From {} · Turn {}", task.thread, task.turn), p.muted, p));
+        if let Some(copy) = &task.copy {
+            body = body.child(line(format!("Copy {copy}"), p.muted, p));
+        }
+        if let Some(reason) = &task.waiting {
+            body = body.child(line(reason.clone(), p.text, p));
+        }
+        if let Some(choice) = Choice::for_goal(&self.controller.state, task, self.surface.desktop(cx)) {
+            let hint = self.surface.workspace_return_hint(choice.home);
+            let label = if matches!(choice.action, Action::Return) {
+                format!("Back to workspace {}", choice.home)
+            } else {
+                "Visit workspace".into()
+            };
+            let id = format!("goal-workspace:{}", task.id);
+            let control = relation(&id, label, true, p)
+                .child(self.surface.visible_control(id))
+                .when_some(hint.clone(), StatefulInteractiveElement::aria_description);
+            let button = reveal_on_focus(control, &[self.surface.project_review_scroll()], window, cx);
+            let goal = GoalTarget::from(self.goal);
+            let task = task.clone();
+            body = body.child(activate_button(
+                button,
+                move |surface, _, cx| {
+                    if surface.goals_panel(cx).is_some_and(|panel| {
+                        panel.current().is_some_and(|row| goal.matches(row))
+                            && panel.status.get(&goal.id).is_some_and(|s| s.tasks.contains(&task))
+                    }) {
+                        surface.use_task_workspace(&choice, cx);
+                    }
+                },
+                cx,
+            ));
+            if let Some(hint) = hint {
+                body = body.child(line(hint, p.muted, p));
+            }
+        }
+        body
+    }
+}

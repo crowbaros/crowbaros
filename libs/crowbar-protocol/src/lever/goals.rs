@@ -1,9 +1,15 @@
+mod links;
+mod status;
+pub use links::*;
+pub use status::*;
+
 use super::delegate::DelegateAccess;
 use super::harness::full_mode_name;
 use super::serde_helpers::{is_false, is_zero};
 use super::thread::TaskChild;
 use super::words::{GoalActor, GoalChangeKind, GoalState, TaskState};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Version of the project goal operations on the two client sockets.
 pub const GOAL_VERSION: u8 = 1;
@@ -110,11 +116,16 @@ pub struct GoalRoute {
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub unavailable: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub review: bool,
 }
 
 impl GoalRoute {
     pub fn link(&self) -> Option<String> {
+        if self.unavailable {
+            return None;
+        }
         let target = self.destination.as_ref()?;
         super::message_link(
             &target.thread,
@@ -154,6 +165,9 @@ impl GoalRoute {
         }
         if self.independent {
             line.push_str(" · Independent");
+        }
+        if self.unavailable {
+            line.push_str(" · Unavailable");
         }
         if self.review {
             line.push_str(" · Review before relying on this work");
@@ -257,6 +271,8 @@ pub struct GoalPage {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unmatched_helpers: u32,
     pub goals: Vec<GoalRevision>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub status: BTreeMap<String, GoalStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
 }

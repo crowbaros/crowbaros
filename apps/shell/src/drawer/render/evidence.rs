@@ -5,6 +5,7 @@ use chrono::TimeZone;
 use crowbar_actions::time_format::{self, TimeFormat};
 use crowbar_protocol::lever::{
     DelegateEvidence, EvidenceSource, RESULT_EXCERPT_BYTES, TaskState, access_label, full_mode_name, is_known_mode,
+    is_test_command,
 };
 
 fn when(at: i64, format: TimeFormat) -> String {
@@ -242,16 +243,6 @@ fn work_summary(turn: &agent::Turn) -> String {
     .map(|(n, label)| format!("{n} {label}{}", if n == 1 { "" } else { "s" }))
     .collect::<Vec<_>>()
     .join(" · ")
-}
-
-fn is_test_command(title: &str) -> bool {
-    let mut words = title.split_ascii_whitespace();
-    match words.next() {
-        Some("cargo" | "go" | "npm" | "pnpm" | "bun" | "yarn") => words.next() == Some("test"),
-        Some("python" | "python3") => words.next() == Some("-m") && matches!(words.next(), Some("pytest" | "unittest")),
-        Some("pytest" | "jest" | "vitest") => true,
-        _ => false,
-    }
 }
 
 fn row() -> Div {

@@ -7,7 +7,7 @@ mod notes;
 pub(crate) use drafts::{
     DraftArchive, DraftPlace, DraftWorkspace, LinkedDraft, LinkedSubmission, RecheckDraft, Submission,
 };
-pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalTarget, GoalWords, StagedGoal};
+pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, StagedGoal};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;

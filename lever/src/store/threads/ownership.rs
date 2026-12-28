@@ -8,6 +8,20 @@ fn failed(error: rusqlite::Error) -> String {
 }
 
 impl Store {
+    pub(crate) fn goal_owner(&self, thread: &str, turn: u64) -> Result<Option<(String, String)>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT g.project,g.thread FROM goal_turns w JOIN project_goals g ON g.id=w.goal
+             WHERE w.thread=?1 AND w.turn=?2",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_row(params![thread, turn as i64], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .optional()
+            })
+            .map_err(failed)
+    }
+
     pub(crate) fn check_goal_work(&self, project: &str, thread: &str, work: &GoalWork) -> Result<(), ProjectError> {
         let open = self
             .conn

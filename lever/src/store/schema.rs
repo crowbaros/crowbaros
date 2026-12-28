@@ -578,8 +578,10 @@ CREATE TABLE acts (
     detail TEXT,
     seq INTEGER NOT NULL,
     at INTEGER,
+    test_command INTEGER NOT NULL DEFAULT 0,
     UNIQUE(thread_id, turn_number, harness_call_id)
 );
+CREATE INDEX test_commands ON acts(thread_id,turn_number) WHERE test_command;
 CREATE TABLE thoughts (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -1069,6 +1071,7 @@ CREATE TABLE goal_turns (
     revision INTEGER NOT NULL,
     assignment TEXT REFERENCES tasks(id) ON DELETE CASCADE,
     dispatch_attempted INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_attempted IN (0,1)),
+    completed INTEGER UNIQUE,
     instance TEXT,
     copy_id TEXT,
     UNIQUE(thread,turn),
@@ -1081,6 +1084,12 @@ CREATE TRIGGER goal_destination AFTER INSERT ON goal_turns
 BEGIN
     UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id FROM threads t
         WHERE t.id=NEW.thread AND goal_turns.id=NEW.id;
+END;
+CREATE TRIGGER goal_completion AFTER UPDATE OF ended_at ON turns
+WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
+BEGIN
+    UPDATE goal_turns SET completed=(SELECT coalesce(max(completed),0)+1 FROM goal_turns)
+        WHERE thread=NEW.thread_id AND turn=NEW.turn_number;
 END;
 CREATE TRIGGER goal_assignment_dispatch AFTER UPDATE OF prompted,started_from ON turns
 WHEN NEW.origin='assignment' AND (NEW.prompted OR NEW.started_from IS NOT NULL)

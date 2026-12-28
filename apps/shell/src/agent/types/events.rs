@@ -75,6 +75,12 @@ pub(crate) struct DelegateTargetsKey {
     pub(crate) parent_mode: Option<String>,
 }
 
+pub(crate) fn next_history_request() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+    NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryDelivery {
     Disconnected,
@@ -697,6 +703,7 @@ pub(crate) enum AgentCommand {
     RestoreThread(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
     ProjectGoals(crowbar_protocol::lever::ProjectGoals),
+    OpenGoalSource(Box<crowbar_protocol::lever::OpenGoalSource>),
     ChangeGoal(Box<crowbar_protocol::lever::ChangeGoal>),
     Notes(NotesCommand),
     RememberThread(ThreadSource),

@@ -910,6 +910,10 @@ impl Store {
     /// (`ToolCallUpdate`), lookup matches the most recent act with that
     /// `harness_call_id` on the thread so post-turn updates find their act.
     pub fn upsert_act(&self, patch: &ActPatch<'_>, now: i64) -> Result<(u64, ActRecord), String> {
+        self.record_act(patch, now).map(|(turn, act, _)| (turn, act))
+    }
+
+    pub(crate) fn record_act(&self, patch: &ActPatch<'_>, now: i64) -> Result<(u64, ActRecord, bool), String> {
         let existing: Option<ExistingAct> = if patch.is_new {
             self.conn
                 .query_row(
@@ -955,6 +959,10 @@ impl Store {
                 .map_err(|e| format!("could not query act: {e}"))?
         };
 
+        let previous_check = existing
+            .as_ref()
+            .filter(|a| test_command(&a.2, &a.3))
+            .map(|a| a.4.clone());
         let personal = super::withhold_act_detail(
             patch.kind,
             patch.title,
@@ -985,8 +993,15 @@ impl Store {
             };
             self.conn
                 .execute(
-                    "UPDATE acts SET kind = ?1, title = ?2, state = ?3, detail = ?4 WHERE id = ?5",
-                    params![new_kind, new_title, new_state.as_str(), new_detail, id],
+                    "UPDATE acts SET kind = ?1, title = ?2, state = ?3, detail = ?4, test_command=?6 WHERE id = ?5",
+                    params![
+                        new_kind,
+                        new_title,
+                        new_state.as_str(),
+                        new_detail,
+                        id,
+                        test_command(&new_kind, &new_title)
+                    ],
                 )
                 .map_err(|e| format!("could not update act: {e}"))?;
             let viewed_images = self.viewed_images_with_thumbnails(patch.thread_id, ActOwner::Turn, &id)?;
@@ -1014,8 +1029,8 @@ impl Store {
             let at = self.turn_answer_bytes(patch.thread_id, patch.turn_number)?;
             self.conn
                     .execute(
-                        "INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        "INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at, test_command) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                         params![
                             id,
                             patch.thread_id,
@@ -1026,7 +1041,8 @@ impl Store {
                             new_state.as_str(),
                             new_detail,
                             seq,
-                            at as i64
+                            at as i64,
+                            test_command(&new_kind, &new_title)
                         ],
                     )
                     .map_err(|e| format!("could not insert act: {e}"))?;
@@ -1047,7 +1063,9 @@ impl Store {
         };
 
         self.touch_thread(patch.thread_id, now)?;
-        Ok((recorded_turn, record))
+        let check = test_command(&record.kind, &record.title).then_some(&record.state);
+        let check_changed = previous_check.as_ref() != check;
+        Ok((recorded_turn, record, check_changed))
     }
 
     pub(super) fn turn_answer_bytes(&self, thread_id: &str, turn_number: u64) -> Result<u64, String> {

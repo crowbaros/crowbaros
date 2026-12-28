@@ -127,7 +127,14 @@ fn project_replies(svc: &mut Service, log: &mut Log, count: usize) -> Vec<PeerRe
     replies
 }
 
-fn read_catalog(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &str, model: &str, effort: &str) {
+pub(super) fn read_catalog(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    cwd: &str,
+    model: &str,
+    effort: &str,
+) {
     let idle = svc.wait_poll_fds().len();
     let mut catalog = one_model_catalog(model);
     catalog.modes = vec!["ask-first".into(), "plan".into()];

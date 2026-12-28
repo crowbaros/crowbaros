@@ -1352,7 +1352,7 @@ impl Render for AgentSurface {
             .when(
                 in_thread && (state.task_parent().is_some() || state.in_side()),
                 |main| {
-                    main.child(self.related_identity(&controller, column, p, cx))
+                    main.child(self.related_identity(&controller, column, p, window, cx))
                         .children(self.child_ownership(&controller, column, p, cx))
                 },
             )

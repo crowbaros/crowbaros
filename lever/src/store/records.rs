@@ -26,6 +26,12 @@ pub(crate) enum GoalTurn {
     Closed,
 }
 
+pub(crate) struct GoalRequest<'a> {
+    pub link: crowbar_protocol::lever::RequestLink,
+    pub helper: Option<&'a str>,
+    pub target: Option<&'a crowbar_protocol::lever::GoalWork>,
+}
+
 #[derive(Default)]
 pub(crate) struct GoalStop {
     pub turns: Vec<TaskChild>,
@@ -1541,6 +1547,10 @@ pub struct ActRecord {
     /// act read from a harness's own history can have none.
     pub at: Option<u64>,
     pub seq: Option<u64>,
+}
+
+pub(super) fn test_command(kind: &str, title: &str) -> bool {
+    matches!(kind, "command" | "execute") && crowbar_protocol::lever::is_test_command(title)
 }
 
 /// Fields carried when creating or updating an act in Lever's record.

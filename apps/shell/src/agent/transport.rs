@@ -498,6 +498,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::RestoreThread(_) => "lifecycle",
                 AgentCommand::UpdateProject(_) => "update-project",
                 AgentCommand::ProjectGoals(_) => "project-goals",
+                AgentCommand::OpenGoalSource(_) => "open-goal-source",
                 AgentCommand::ChangeGoal(_) => "change-goal",
                 AgentCommand::Notes(_) => "notes",
                 AgentCommand::AddProjectFolder { .. } => "add-project-folder",
@@ -817,6 +818,7 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::UpdateProject(change) => ClientRequest::UpdateProject(change),
                 AgentCommand::ProjectGoals(query) => ClientRequest::ProjectGoals(query),
+                AgentCommand::OpenGoalSource(query) => ClientRequest::OpenGoalSource(query),
                 AgentCommand::ChangeGoal(change) => ClientRequest::ChangeGoal(change),
                 AgentCommand::Notes(command) => command.into(),
                 AgentCommand::MakeProject {

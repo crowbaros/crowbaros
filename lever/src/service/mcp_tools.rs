@@ -67,6 +67,7 @@ impl Confirmation {
 }
 
 struct AllowedWork {
+    inherited_goal: bool,
     goal: Option<crowbar_protocol::lever::GoalWork>,
     text: String,
     members: Vec<Proposed>,
@@ -800,6 +801,7 @@ impl Service {
                 }
                 let work = proposal.map(|proposal| AllowedWork {
                     goal: proposal.request.goal.clone(),
+                    inherited_goal: proposal.request.inherited_goal,
                     text: proposal.work.clone(),
                     members: proposal.members.clone(),
                     elsewhere: elsewhere.map(|elsewhere| elsewhere.members),

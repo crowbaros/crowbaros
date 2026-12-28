@@ -1,9 +1,11 @@
 use super::{AgentSurface, ThreadAction};
 use crate::agent::AgentIntent;
-use crate::agent::controller::{GoalAction, GoalPasteErrors, GoalTarget, GoalWords, GoalsPanel, PasteFailure};
+use crate::agent::controller::{
+    GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords, GoalsPanel, PasteFailure,
+};
 use crate::composer::Composer;
 use crate::theme::Palette;
-use crowbar_protocol::lever::{GoalState, MAX_GOAL_BYTES};
+use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalState, MAX_GOAL_BYTES};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -15,6 +17,7 @@ const FIELDS: [(&str, &str); 3] = [
 
 pub(super) struct GoalForm {
     pub(super) fields: [Entity<Composer>; 3],
+    pub(super) restored: Cell<Option<u64>>,
     pub(super) placed: Rc<Cell<Option<(usize, Pixels)>>>,
     _changed: [Subscription; 3],
 }
@@ -34,6 +37,7 @@ impl GoalForm {
                 .each_ref()
                 .map(|field| cx.observe(field, |this, _, cx| this.goal_field_changed(cx))),
             fields,
+            restored: Cell::default(),
             placed: Rc::default(),
         }
     }
@@ -104,6 +108,14 @@ impl GoalForm {
 }
 
 fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
+    if matches!(key, "home" | "end") {
+        let row = if key == "home" {
+            panel.rows.first()?
+        } else {
+            panel.rows.last()?
+        };
+        return Some(GoalAction::Select(GoalTarget::from(row)));
+    }
     if matches!(key, "up" | "down") {
         return Some(GoalAction::Step { up: key == "up" });
     }
@@ -113,7 +125,7 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
     if !panel.ready && !panel.reading() && key == "enter" {
         return Some(GoalAction::Reload);
     }
-    if !panel.can_change() {
+    if !(panel.can_change() || key == "s" && panel.can_stop()) {
         return None;
     }
     if key == "d" {
@@ -137,6 +149,40 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
         "r" if panel.idle && current.state == GoalState::Finished => Some(GoalAction::Reopen(target)),
         _ => None,
     }
+}
+
+fn read_link(panel: &GoalsPanel, key: &str, offset: Pixels) -> Option<GoalAction> {
+    let row = panel.current()?;
+    if !panel.ready || panel.retry || panel.saving() || !matches!(key, "o" | "i") {
+        return None;
+    }
+    let status = panel.status.get(&row.goal).filter(|_| key == "o");
+    let link = if let Some(request) = status.and_then(|s| s.requests.first()) {
+        GoalLink::for_request(request)
+    } else if let Some(ask) = status.and_then(|s| s.desktop_asks.first()) {
+        GoalLink::for_desktop_ask(ask)
+    } else if let Some(result) = status.and_then(|s| s.result.as_ref()) {
+        GoalLink {
+            thread: result.thread.clone(),
+            turn: result.turn,
+            target: GoalDestination::Result {
+                reply: result.has_answer(),
+            },
+        }
+    } else {
+        GoalLink {
+            thread: panel.thread.clone(),
+            turn: row.turn,
+            target: GoalDestination::Source,
+        }
+    };
+    Some(GoalAction::Follow(Box::new(GoalPlace {
+        target: row.into(),
+        history: panel.history.is_some(),
+        link,
+        offset: f32::from(offset).round() as i32,
+        selection: None,
+    })))
 }
 
 impl AgentSurface {
@@ -190,7 +236,10 @@ impl AgentSurface {
             } else {
                 return false;
             }
-        } else if plain && let Some(action) = list_key(panel, key) {
+        } else if plain
+            && let Some(action) =
+                read_link(panel, key, self.project_review_scroll().offset().y).or_else(|| list_key(panel, key))
+        {
             action
         } else {
             return false;

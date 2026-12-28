@@ -485,6 +485,7 @@ pub enum ClientRequest {
     ListProjects(super::ListProjects),
     UpdateProject(super::UpdateProject),
     ProjectGoals(super::ProjectGoals),
+    OpenGoalSource(Box<super::OpenGoalSource>),
     ChangeGoal(Box<super::ChangeGoal>),
     ProjectNotes(super::FindNotes),
     KeepNote(super::KeepNote),

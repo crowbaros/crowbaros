@@ -1,9 +1,11 @@
+mod details;
+
 use super::*;
 use crate::agent::controller::{GoalAction, GoalEdit, GoalTarget, GoalsPanel};
 use crate::drawer::focus::{reveal_chosen_row, reveal_on_focus};
 use crate::drawer::render::forks::relation;
 use crate::drawer::render::notes::{field_box, line};
-use crowbar_protocol::lever::{ForkMessage, ForkPoint, GoalRevision, GoalState, unmatched_helper_notice};
+use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalRevision, GoalState, unmatched_helper_notice};
 
 const SESSION_JOBS: &str = "Scheduled jobs continue. Stop thread ends them.";
 
@@ -38,9 +40,11 @@ pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
     } else if goals.edit.is_some() {
         &["Tab next", "Ctrl+Enter save", "Alt+C cancel draft", "Esc back"]
     } else if goals.history.is_some() {
-        &["↑↓ revision", "PgUp/Dn read", "Esc back"]
+        &["↑↓ revision", "I source", "PgUp/Dn read", "Esc back"]
     } else if goals.latest.is_none() {
         &["Esc close"]
+    } else if goals.current().is_some_and(|row| goals.status.contains_key(&row.goal)) {
+        &["↑↓ move", "O open", "I source", "Tab links", "H history", "Esc close"]
     } else {
         match goals.current().map(|row| &row.state) {
             None => &["N new", "Esc close"],
@@ -128,8 +132,13 @@ fn revision_actions(
     if let Some(row) = goals.current() {
         let target = GoalTarget::from(row);
         let mut control = |id: &'static str, name: &'static str, shortcut: &'static str, action, enabled| {
+            let available = if matches!(action, GoalAction::Stop(_)) {
+                goals.can_stop()
+            } else {
+                ready
+            };
             surface
-                .button(id, name, ThreadAction::Goal(action), ready && enabled, p, cx)
+                .button(id, name, ThreadAction::Goal(action), available && enabled, p, cx)
                 .aria_keyshortcuts(shortcut)
                 .aria_description(format!("{} · Revision {}", row.text, row.revision))
         };
@@ -210,19 +219,31 @@ fn revision_actions(
 }
 
 fn row(
-    surface: &AgentSurface,
-    goals: &GoalsPanel,
+    details: details::Details<'_>,
     index: usize,
     on: bool,
-    p: Palette,
     window: &mut Window,
     cx: &mut Context<AgentSurface>,
 ) -> Stateful<Div> {
-    let goal = &goals.rows[index];
+    let details::Details {
+        surface,
+        goals,
+        goal,
+        p,
+        ..
+    } = details;
     let select = GoalAction::Select(GoalTarget::from(goal));
     let id = select.control();
     let scroll = surface.project_review_scroll();
-    let mut label = format!("{} · Revision {}", goal.state.label(), goal.revision);
+    let long = goal.text.contains('\n') || goal.text.chars().nth(88).is_some();
+    let activity = goals.status.get(&goal.goal);
+    let state = activity.map_or_else(|| goal.state.label(), |s| s.kind.label());
+    let count = activity.map_or(0, crowbar_protocol::lever::GoalStatus::request_count);
+    let mut label = if count > 1 {
+        format!("{state} · Revision {} · {count} requests", goal.revision)
+    } else {
+        format!("{state} · Revision {}", goal.revision)
+    };
     if !goal.pending_stops.is_empty() {
         label.push_str(" · Stop pending");
     }
@@ -251,14 +272,29 @@ fn row(
                 .text_size(p.interface.px(style::BODY))
                 .line_height(p.interface.line(20.))
                 .text_color(rgb(p.text))
-                .when(!on, |row| row.line_clamp(2))
+                .when(!on || long, |row| row.line_clamp(2))
                 .child(goal.text.clone()),
         );
+    if let Some(activity) = activity {
+        let next = line(activity.next.clone(), p.muted, p).when(!on, |line| line.line_clamp(2));
+        item = item.child(
+            next.id(SharedString::from(format!("goal-next:{}", goal.goal)))
+                .role(Role::Label)
+                .aria_label(activity.next.clone()),
+        );
+    }
     if !on {
         return item
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::mix(p.elevated(), p.text, 0.04))))
             .on_click(cx.listener(move |this, _, w, cx| this.action(ThreadAction::Goal(select.clone()), w, cx)));
+    }
+    item = item.child(details.source(window, cx));
+    if let Some(activity) = activity {
+        item = item.child(details.work(activity, window, cx));
+    }
+    if long {
+        item = item.child(line(goal.text.clone(), p.text, p));
     }
     if goals.history.is_none() {
         for thread in &goal.pending_stops {
@@ -296,40 +332,6 @@ fn row(
             item = item.child(line(format!("{name}  {text}"), p.text, p));
         }
     }
-    let mut link = |id: String, label: String, thread: String, turn: u64| {
-        let target = GoalTarget::from(goal);
-        let owner = goals.thread.clone();
-        let enabled = surface.thread_link_enabled(&thread, true, cx);
-        let label = if enabled.is_none() {
-            format!("{label} · Unavailable")
-        } else {
-            label
-        };
-        let button = relation(&id, label, enabled == Some(true), p).child(surface.visible_control(id));
-        let container = div().min_w_0().w_full().ml(px(-6.));
-        if enabled != Some(true) {
-            return container.child(button);
-        }
-        let button = activate_button(
-            reveal_on_focus(button, &[scroll], window, cx),
-            move |this, w, cx| {
-                if this.thread_link_enabled(&thread, true, cx) == Some(true)
-                    && this.goals_panel(cx).is_some_and(|panel| {
-                        panel.thread == owner && panel.ready && panel.current().is_some_and(|row| target.matches(row))
-                    })
-                {
-                    let point = ForkPoint {
-                        turn,
-                        message: ForkMessage::Message,
-                    };
-                    this.action(ThreadAction::CancelMakeProject, w, cx);
-                    this.open_thread_link(thread.clone(), Some(point), w, cx);
-                }
-            },
-            cx,
-        );
-        container.child(button)
-    };
     if goals.history.is_none() && goal.routes.is_empty() && goal.scope.is_none() && goal.state == GoalState::Open {
         item = item.child(line("No message or assignment sent for this goal.", p.muted, p));
     }
@@ -342,13 +344,28 @@ fn row(
                 .role(Role::Label)
                 .aria_label(text),
         );
-        if let Some(child) = &route.destination {
+        if let Some(child) = &route.destination
+            && !route.independent
+            && !route.unavailable
+        {
             let label = if route.task.is_some() {
                 format!("Open assignment {} · Turn {}", at + 1, child.turn)
             } else {
                 format!("Open message · Turn {}", child.turn)
             };
-            item = item.child(link(id, label, child.thread.clone(), child.turn));
+            item = item.child(details.link(
+                GoalLink {
+                    thread: child.thread.clone(),
+                    turn: child.turn,
+                    target: GoalDestination::Route {
+                        index: at,
+                        history: goals.history.is_some(),
+                    },
+                },
+                label,
+                window,
+                cx,
+            ));
         }
     }
     if goal.earlier_routes {
@@ -359,21 +376,19 @@ fn row(
         ));
     }
     if let Some(turn) = goal.changed_turn.filter(|n| *n != goal.turn) {
-        item = item.child(link(
-            format!("goal-request:{}:{}", goal.goal, goal.revision),
+        item = item.child(details.link(
+            GoalLink {
+                thread: goals.thread.clone(),
+                turn,
+                target: GoalDestination::Instruction,
+            },
             format!("Requested in turn {turn}"),
-            goals.thread.clone(),
-            turn,
+            window,
+            cx,
         ));
     }
-    let source = link(
-        format!("goal-source:{}:{}", goal.goal, goal.revision),
-        format!("Source · Message {}", goal.turn),
-        goals.thread.clone(),
-        goal.turn,
-    );
     item.bg(rgb(style::popover_row_focus(p)))
-        .child(source)
+        .child(line(format!("Original message · Turn {}", goal.turn), p.muted, p))
         .child(line(goal.source.clone(), p.text, p))
         .child(line(attribution(goal), p.muted, p))
         .child(line(goal.goal.clone(), p.muted, p))
@@ -560,6 +575,29 @@ fn retry_wording(goals: &GoalsPanel, p: Palette) -> Option<Stateful<Div>> {
     Some(body)
 }
 
+fn another_page(
+    surface: &AgentSurface,
+    goals: &GoalsPanel,
+    index: usize,
+    previous: bool,
+    p: Palette,
+    window: &mut Window,
+    cx: &mut Context<AgentSurface>,
+) -> Stateful<Div> {
+    let (id, label) = if previous {
+        ("goals-previous", format!("Show earlier · {} above", index + 1))
+    } else {
+        ("goals-next", format!("Show more · {} below", goals.rows.len() - index))
+    };
+    let button = relation(id, label, true, p).child(surface.visible_control(id.into()));
+    let target = GoalTarget::from(&goals.rows[index]);
+    activate_button(
+        reveal_on_focus(button, &[surface.project_review_scroll()], window, cx),
+        move |surface, w, cx| surface.action(ThreadAction::Goal(GoalAction::Select(target.clone())), w, cx),
+        cx,
+    )
+}
+
 pub(super) fn panel(
     surface: &AgentSurface,
     controller: &AgentRenderSnapshot,
@@ -661,8 +699,29 @@ pub(super) fn panel(
             list = list.child(status("goals-empty", hint, p));
         }
         let selected = goals.selected();
-        for index in 0..goals.rows.len() {
-            list = list.child(row(surface, goals, index, selected == Some(index), p, window, cx));
+        const PAGE: usize = 20;
+        let start = selected.unwrap_or_default() / PAGE * PAGE;
+        let end = (start + PAGE).min(goals.rows.len());
+        if start > 0 {
+            list = list.child(another_page(surface, goals, start - 1, true, p, window, cx));
+        }
+        let restore = goals.restored.as_ref().and_then(|(session, place)| {
+            let first = surface.goal_form().restored.replace(Some(*session)) != Some(*session);
+            first.then_some((*session, place.as_ref()))
+        });
+        for index in start..end {
+            let details = details::Details {
+                surface,
+                goals,
+                goal: &goals.rows[index],
+                controller,
+                p,
+                restore,
+            };
+            list = list.child(row(details, index, selected == Some(index), window, cx));
+        }
+        if end < goals.rows.len() {
+            list = list.child(another_page(surface, goals, end, false, p, window, cx));
         }
         parts.push(surface.scrolling_form(list, p).into_any_element());
         if !history {

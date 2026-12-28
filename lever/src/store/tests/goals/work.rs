@@ -6,6 +6,7 @@ use crowbar_protocol::lever::{DelegateAccess, GoalWork, QueuedState, RecoveryAct
 mod ordering;
 mod routing;
 mod scope;
+mod status;
 
 fn setup(name: &str) -> (Tree, ProjectGoals, [String; 2]) {
     let tree = Tree::new(name);

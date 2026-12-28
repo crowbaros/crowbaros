@@ -2565,8 +2565,8 @@ impl Store {
     ) -> Result<(), String> {
         let (sql, owner) = match owner {
             ActOwner::Turn(turn) => (
-                "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at, test_command)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 SqlValue::Integer(turn),
             ),
             ActOwner::Subagent(id) => (
@@ -2575,6 +2575,14 @@ impl Store {
                 SqlValue::Text(id.to_owned()),
             ),
         };
+        if acts.is_empty() {
+            return Ok(());
+        }
+        let mut insert = self
+            .conn
+            .prepare_cached(sql)
+            .map_err(|e| format!("could not prepare imported acts: {e}"))?;
+        let columns = insert.parameter_count();
         for act in acts {
             *seq += 1;
             let title = super::strip_base64_png_payloads(&act.title);
@@ -2583,22 +2591,21 @@ impl Store {
                     .as_deref()
                     .filter(|_| !crate::mcp::private_tool_detail(&act.kind, &title)),
             );
-            self.conn
-                .execute(
-                    sql,
-                    params![
-                        format!("act-{}", sys::random_hex(6)),
-                        thread_id,
-                        owner,
-                        act.harness_call_id,
-                        act.kind,
-                        title.as_ref(),
-                        act.state,
-                        detail,
-                        *seq,
-                        act.at.map(|at| place_in_kept(answer, kept, at) as i64),
-                    ],
-                )
+            let values = params![
+                format!("act-{}", sys::random_hex(6)),
+                thread_id,
+                owner,
+                act.harness_call_id,
+                act.kind,
+                title.as_ref(),
+                act.state,
+                detail,
+                *seq,
+                act.at.map(|at| place_in_kept(answer, kept, at) as i64),
+                test_command(&act.kind, &title),
+            ];
+            insert
+                .execute(&values[..columns])
                 .map_err(|e| format!("could not insert imported act: {e}"))?;
         }
         Ok(())

@@ -155,6 +155,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Notified { .. }
         | ClientRequest::SearchHistory(_)
         | ClientRequest::OpenHistory { .. }
+        | ClientRequest::OpenGoalSource(_)
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::SideParent { .. }
         | ClientRequest::AskSide(_)
@@ -206,6 +207,19 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             project: Some("p-1".into()),
             cursor: Some(crowbar_protocol::lever::HistoryCursor { record: 2, part: 1 }),
         }),
+        ClientRequest::OpenGoalSource(Box::new(crowbar_protocol::lever::OpenGoalSource {
+            version: 1,
+            request: 3,
+            project: "p-book".into(),
+            thread: thread(),
+            goal: "g-book".into(),
+            revision: 1,
+            link: crowbar_protocol::lever::GoalLink {
+                thread: thread(),
+                turn: 2,
+                target: crowbar_protocol::lever::GoalDestination::Source,
+            },
+        })),
         ClientRequest::OpenHistory {
             request: 2,
             link: crowbar_protocol::lever::HistoryLink {

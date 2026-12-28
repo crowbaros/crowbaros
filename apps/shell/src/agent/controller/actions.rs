@@ -813,6 +813,40 @@ impl AgentController {
                 }
             }
             ThreadAction::BackFromVisit => {
+                let nested = self.history_return();
+                let read = match &mut self.in_hand.before_visit {
+                    Some(Visit::Goals {
+                        origin: (ThreadAction::OpenConversation { thread, project }, _),
+                        returning,
+                        ..
+                    }) => Some((
+                        returning,
+                        crowbar_protocol::lever::HistoryLink {
+                            thread: thread.clone(),
+                            project: Some(project.clone()),
+                            position: None,
+                            point: None,
+                        },
+                    )),
+                    Some(Visit::Search {
+                        previous: Some(_),
+                        returning,
+                        ..
+                    }) => nested.map(|link| (returning, link)),
+                    _ => None,
+                };
+                if let Some((returning, link)) = read {
+                    if !self.state.connected() || self.project.is_open() || self.project.saving {
+                        return false;
+                    }
+                    let request = crate::agent::types::next_history_request();
+                    *returning = Some(request);
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenHistory {
+                        request,
+                        link,
+                    }));
+                    return false;
+                }
                 let Some((previous, place)) = self.in_hand.before_visit.as_ref().map(Visit::origin).cloned() else {
                     return false;
                 };
@@ -1990,6 +2024,12 @@ impl AgentController {
         effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);
     }
 
+    pub(super) fn show_visited_thread(&mut self, source: ThreadSource, effects: &mut Vec<AgentEffect>) {
+        let before_list = self.in_hand.before_list.take();
+        self.show_thread(source, true, effects);
+        self.in_hand.before_list = before_list;
+    }
+
     pub(super) fn show_thread(&mut self, source: ThreadSource, resumed: bool, effects: &mut Vec<AgentEffect>) {
         self.composer.put_away_blank(&self.state);
         self.asks.put_away(&mut self.composer.drafts);
@@ -2038,7 +2078,7 @@ impl AgentController {
         effects.push(AgentEffect::ScrollToBottom);
     }
 
-    fn read_turn(
+    pub(super) fn read_turn(
         &mut self,
         thread: String,
         turn: u64,
@@ -2148,7 +2188,6 @@ impl AgentController {
         effects: &mut Vec<AgentEffect>,
     ) {
         let list = self.state.list_view();
-        let before_list = self.in_hand.before_list.take();
         let previous = if list {
             ThreadAction::List
         } else {
@@ -2157,19 +2196,22 @@ impl AgentController {
         let place = self.in_hand.place(&self.state);
         let request = self.asks.place(&self.state);
         let unsaved_input = self.composer.unsaved_input(&self.state);
-        let activity = match self.in_hand.before_visit.take() {
-            Some(Visit::Activity(origin)) => Some(Box::new(origin)),
-            _ => None,
-        };
+        let keep = self.visiting_goal();
+        let prior_visit = self
+            .in_hand
+            .before_visit
+            .take()
+            .filter(|visit| keep || matches!(visit, Visit::Activity(_)))
+            .map(Box::new);
         self.project.close();
-        self.show_thread(ThreadSource::History(link.clone()), true, effects);
+        self.show_visited_thread(ThreadSource::History(link.clone()), effects);
         self.asks.restore_place(request.as_ref(), &self.state, source);
-        self.in_hand.before_list = before_list;
         self.in_hand.before_visit = Some(Visit::Search {
             origin: (previous, place),
-            activity,
+            previous: prior_visit,
             request,
             unsaved_input,
+            returning: None,
         });
         if let Some(point) = link.point {
             self.read_turn(link.thread, point.turn, Some(point.message), effects);
@@ -2178,14 +2220,25 @@ impl AgentController {
         }
     }
 
-    pub(crate) fn history_return(&self) -> Option<crowbar_protocol::lever::HistoryLink> {
-        let (previous, _) = self.in_hand.before_visit.as_ref()?.origin();
-        let ThreadAction::Open(thread) = self.previous_destination(previous)? else {
+    pub(super) fn search_origin(&self) -> Option<ThreadSource> {
+        let Visit::Search {
+            origin: (previous, _), ..
+        } = self.in_hand.before_visit.as_ref()?
+        else {
             return None;
         };
-        let row = self.state.threads().iter().find(|row| row.thread == thread)?;
+        match self.previous_destination(previous)? {
+            ThreadAction::Open(thread) => Some(ThreadSource::Returned(thread)),
+            ThreadAction::OpenConversation { thread, project } => Some(ThreadSource::Project { thread, project }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn history_return(&self) -> Option<crowbar_protocol::lever::HistoryLink> {
+        let origin = self.search_origin()?;
+        let row = self.state.threads().iter().find(|row| row.thread == origin.thread())?;
         Some(crowbar_protocol::lever::HistoryLink {
-            thread,
+            thread: row.thread.clone(),
             project: row.project.clone(),
             position: None,
             point: None,

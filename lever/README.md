@@ -2996,6 +2996,13 @@ giving a new brief. If the Agent took a request to the wrong goal,
 correct it there and select the intended goal for the new message.
 **Edit** changes wording while the work continues.
 
+Read what needs you first, then results to review, work underway and
+the reasons for waits. Finished and stopped goals stay in the list.
+Each goal has one entry even when several groups work on it. The
+drawer and terminal use the same saved records and pending requests
+with every harness offline. In the drawer press `O` for a request or
+result, `I` for the original instruction and `Alt+Left` to return.
+
 Each goal stays open across replies. When the conversation is idle,
 you can mark it finished or reopen it. [Goal operations](#project-goals-and-change-goal)
 send no prompts and leave project notes alone. Archiving
@@ -6972,7 +6979,7 @@ for a read.
 ```
 
 ```json
-{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}]}
+{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}],"status":{"g-01a2b3c4d5e6":{"kind":"waiting","next":"No work underway. Send a message for this goal.","requests":[]}}}
 ```
 
 Omit `goal` for current revisions in creation order. To inspect earlier
@@ -7007,7 +7014,61 @@ last possible handoff before a failed start. Deleting the child removes
 the link but keeps the delivery record. Check `sent` and `uncertain`
 before acting. `review` flags sent or possibly sent work
 that a correction superseded. `independent` puts the child outside
-the goal's control. Reread the list for current destinations.
+the goal's control. On the list and in history, `unavailable` keeps
+the receipt visible without offering a link to a thread Lever can
+no longer open. Reread the list for current destinations.
+
+For current goals, `status` maps the IDs on the page to the next step
+in `next` and a `kind`. Collect all pages before sorting by `decision`,
+`review`, `underway`, `waiting`, `finished`, then `stopped`. Preserve
+creation order for ties. Older replies can omit status. These readings
+leave the saved state and revision history unchanged.
+
+- Each entry in `requests` identifies one pending request by thread,
+  turn, request ID and `share` (false when omitted). An assignment
+  waiting for approval can name its goal even before a child starts.
+  Editing the wording withdraws a proposal made for a specific
+  revision. A proposal that inherits its goal from the person's
+  message stays with that message until a correction or Stop.
+  Open the owner for the question. `desktop_asks` gives only an ID
+  and the turn that asked. Check each ask on the desktop, where only
+  the person can answer.
+- `result` names the turn, state and goal revision, with a task ID
+  and short answer excerpt when available. Lever records completion order
+  even when several turns end in the same second. `answered` keeps the link
+  to a saved answer even when the preview is empty. `changes` gives a
+  saved file count and whether the comparison was incomplete. `check`
+  names the most recently started test command Lever recognizes across
+  the goal. A foreground check with no final report has an unknown
+  outcome when the turn ends. A stopped
+  turn shows that check as stopped. The command’s state makes no claim
+  about coverage or integration.
+- `wait` gives an event and its source. `tasks` holds up to eight
+  assignments, active ones first, with group and parent IDs, a child
+  turn and copy when available, and a reason for a delayed start.
+  `more_tasks` points to further work in the conversation.
+
+Only the surface can use `open-goal-source`. Supply the conversation,
+goal ID and revision, and the exact thread, turn and target to visit.
+
+```json
+{"op":"open-goal-source","version":1,"request":7,"project":"p-book","thread":"t-01a2b3c4d5e6","goal":"g-01a2b3c4d5e6","revision":1,"link":{"thread":"t-01a2b3c4d5e6","turn":1,"target":{"kind":"source"}}}
+```
+
+- Use `source` for the original message and `instruction` for the
+  request recorded in `changed_turn`. Both can refer to a past revision.
+- For `route`, give the zero-based `index` in `routes` and set `history`
+  to true only for a revision from the history page. Lever checks the
+  destination against that list and the assignment's current owner.
+- Use `work`, `changes` or `result` for current evidence. For a result,
+  set `reply` to true if `answered` is true or an excerpt is present.
+- For `task`, `request`, `desktop-ask`, `check` or `wait`, supply the
+  record's `id`. For a request also supply `share`.
+
+Lever checks the revision and destination on each read. The
+`history-source` reply echoes the numeric `request` and includes a
+saved thread snapshot or a null `source` for an unavailable link.
+Reading neither answers a request nor starts the harness.
 
 ```json
 {"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000001","change":{"kind":"add","turn":1,"text":"Check references"}}

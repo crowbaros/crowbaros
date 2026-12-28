@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod goals;
+
 use super::{
     AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectPanel, QuoteTarget, RootOp, ThreadAction, Undo,
     Visit, draft_key,
@@ -38,6 +40,9 @@ impl AgentController {
     }
 
     fn reset_ephemeral_drawer_ui(&mut self) {
+        if let Some(Visit::Goals { returning, .. } | Visit::Search { returning, .. }) = &mut self.in_hand.before_visit {
+            *returning = None;
+        }
         self.asks.drawer_reset(&mut self.composer.drafts);
         self.composer.current_draft.clear();
         self.in_hand.clear_results();
@@ -128,7 +133,7 @@ impl AgentController {
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         if let AgentEvent::History(delivery) = event {
-            return vec![AgentEffect::History(delivery)];
+            return self.history_delivery(delivery);
         }
         let event = match event {
             AgentEvent::Guidance(guidance) => {
@@ -683,30 +688,30 @@ impl AgentController {
         effects: &mut Vec<AgentEffect>,
     ) {
         let destination = source
-            .zip(self.history_return())
-            .filter(|(s, link)| link.thread == s.thread);
+            .zip(self.search_origin())
+            .filter(|(s, origin)| origin.thread() == s.thread);
         let Some(Visit::Search {
             origin: (_, place),
-            activity,
+            previous,
             request,
             ..
         }) = self.in_hand.before_visit.as_mut()
         else {
             return;
         };
-        let Some((source, link)) = destination else {
+        let Some((source, origin)) = destination else {
             self.apply_action(ThreadAction::List, effects);
             self.in_hand.before_list = None;
             return;
         };
-        let activity = activity.take();
+        let previous = previous.take();
         let request = request.take();
         if let Some(place) = *place {
             self.in_hand.remember(source.thread.clone(), place);
         }
         self.project.close();
-        self.show_thread(ThreadSource::Returned(link.thread), true, effects);
-        self.in_hand.before_visit = activity.map(|origin| Visit::Activity(*origin));
+        self.show_visited_thread(origin, effects);
+        self.in_hand.before_visit = previous.map(|visit| *visit);
         self.asks.restore_place(request.as_ref(), &self.state, &source);
         effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
         effects.extend(self.update_event(AgentEvent::Resumed(*source)));
@@ -1171,10 +1176,10 @@ impl AgentController {
         let goal_work = matches!(
             event,
             AgentEvent::Queued { .. }
+                | AgentEvent::TurnChanges { .. }
                 | AgentEvent::Task { .. }
                 | AgentEvent::TaskParent { .. }
                 | AgentEvent::Subagent { .. }
-                | AgentEvent::Act { .. }
         );
         let place_changed = self.drawer_up
             && self.slash_menu.last_menu_kind == Some(crate::agent::slash::MenuKind::Targets)
@@ -1248,6 +1253,7 @@ impl AgentController {
             self.send(&mut effects);
         }
         if history && self.state.connected() {
+            self.goal_detail(&mut effects);
             if changed {
                 self.in_hand.restore_history(&self.state, &mut effects);
             }
@@ -2032,6 +2038,7 @@ impl AgentController {
                 let changed = self.state.set_ask_threads(threads);
                 self.tell_thread_titles(None, &mut effects);
                 if changed {
+                    self.project.check_goals(&self.state, true, &mut effects);
                     self.in_hand.live_revision += 1;
                     effects.push(AgentEffect::SyncMarkOverlay);
                     effects.push(AgentEffect::NotifyMarkOverlay);

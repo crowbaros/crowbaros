@@ -344,6 +344,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
         | ClientRequest::ProjectGoals(_)
+        | ClientRequest::OpenGoalSource(_)
         | ClientRequest::ChangeGoal(_)
         | ClientRequest::ProjectNotes(_)
         | ClientRequest::KeepNote(_)
@@ -1278,13 +1279,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 Err(_) => return refused("Check the project choices and action definitions."),
             }
         }
-        "project-goals" | "change-goal" => {
+        "project-goals" | "change-goal" | "open-goal-source" => {
             if value["version"].as_u64() != Some(crowbar_protocol::lever::GOAL_VERSION.into()) {
                 return refused("Check the version of the goal request.");
             }
             if op == "change-goal" {
                 operation_key(&value["key"], "Expected a goal key of 32 hexadecimal digits.")?;
-            } else {
+            } else if op == "project-goals" {
                 request_key(value)?;
             }
             let valid = |name: &str| {
@@ -1298,6 +1299,14 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
             let number = |n: u64| (1..=i64::MAX as u64).contains(&n);
             match serde_json::from_value(value.clone()) {
+                Ok(ClientRequest::OpenGoalSource(query))
+                    if valid("goal")
+                        && number(query.revision)
+                        && number(query.link.turn)
+                        && crate::project::copies::valid_id(&query.link.thread) =>
+                {
+                    ClientRequest::OpenGoalSource(query)
+                }
                 Ok(ClientRequest::ProjectGoals(query))
                     if query.after.is_none_or(number)
                         && query.source_turn.is_none_or(number)
@@ -2607,6 +2616,19 @@ mod tests {
                 trusted_setup: None,
                 icon: None,
             }),
+            ClientRequest::OpenGoalSource(Box::new(crowbar_protocol::lever::OpenGoalSource {
+                version: GOAL_VERSION,
+                request: 1,
+                project: "p-book".into(),
+                thread: thread(),
+                goal: "g-map".into(),
+                revision: 1,
+                link: crowbar_protocol::lever::GoalLink {
+                    thread: thread(),
+                    turn: 2,
+                    target: crowbar_protocol::lever::GoalDestination::Source,
+                },
+            })),
             ClientRequest::ProjectGoals(ProjectGoals {
                 version: GOAL_VERSION,
                 project: "p-book".into(),

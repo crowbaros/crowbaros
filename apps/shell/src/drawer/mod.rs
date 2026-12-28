@@ -619,7 +619,10 @@ impl AgentSurface {
 
     fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.model.read(cx).agent;
-        if matches!(agent.project().panel, agent::controller::ProjectPanel::Run(_)) {
+        if matches!(
+            agent.project().panel,
+            agent::controller::ProjectPanel::Run(_) | agent::controller::ProjectPanel::Goals(_)
+        ) {
             self.focus_composer(window, cx);
             cx.defer_in(window, |_, _, cx| cx.notify());
         } else if self.project_folder_input.work_place_focused {
@@ -1635,6 +1638,7 @@ impl AgentSurface {
                 | ThreadAction::Side { .. }
                 | ThreadAction::AddToConversation { .. }
                 | ThreadAction::OpenRequest(_)
+                | ThreadAction::Goal(GoalAction::Follow(_))
                 | ThreadAction::BackFromVisit
                 | ThreadAction::BackFromList
                 | ThreadAction::Fork { .. }
@@ -1986,6 +1990,10 @@ impl AgentSurface {
                     .and_then(LinkedView::composer)
                     .and_then(|peer| peer.draft(&linked.drafts))
                     .map_or_default(|draft| draft.text.clone());
+                let goal_selection = project
+                    .goals()
+                    .and_then(|goals| goals.restored.as_ref())
+                    .and_then(|(_, place)| place.selection);
                 let fields = project
                     .goals()
                     .filter(|goals| goals.editing())
@@ -2014,6 +2022,12 @@ impl AgentSurface {
                 self.linked_input()
                     .update(cx, |input, cx| input.begin_note(message, cx));
                 self.goal_form().placed.take();
+                if let Some((draft, selection)) = goal_selection
+                    && gpui::hash(&self.input.read(cx).text()) == draft
+                {
+                    self.input
+                        .update(cx, |input, cx| input.restore_selection(selection, cx));
+                }
                 if let Some((words, paste_errors)) = fields {
                     self.goal_form().fill(words, paste_errors, cx);
                 } else {
@@ -2049,7 +2063,11 @@ impl AgentSurface {
         }
     }
 
-    pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn action(&mut self, mut action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        if let ThreadAction::Goal(GoalAction::Follow(place)) = &mut action {
+            let input = self.input.read(cx);
+            place.selection = Some((gpui::hash(&input.text()), input.selection()));
+        }
         if let ThreadAction::Goal(GoalAction::Save(words)) = &action
             && (!self.goal_form().can_save(cx) || self.goal_form().words(cx) != *words)
         {
@@ -2145,14 +2163,13 @@ impl AgentSurface {
             let place = self.model.read(cx).agent.list_place();
             self.navigation_mut().restore_position(place);
         }
-        if returning {
+        if returning && !self.model.read(cx).agent.visiting_history() {
             self.finish_search_return(window, cx);
         }
     }
 
     fn finish_search_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.model.read(cx).agent.visiting_history()
-            && let Some((draft, selection)) = self.navigation_mut().return_to_search(window, cx)
+        if let Some((draft, selection)) = self.navigation_mut().return_to_search(window, cx)
             && self.input.read(cx).text() == draft
         {
             self.input

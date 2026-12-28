@@ -415,6 +415,13 @@ work on that goal and flags what was sent for review. It never repeats
 an action. The person can follow links to the goal and the messages and
 assignments that carried it out.
 
+Each goal has one place in the project conversation. The drawer and
+terminal put decisions first, then results to review, work underway
+and waits with their reasons. Finished and stopped goals stay in reach.
+The person can go from a goal to the original message, a request or
+the work behind a result and return to the same place and draft.
+The saved record is available even with every harness offline.
+
 A person can send work for one goal. The whole turn, the tasks it
 gives out and their attached work belong to that goal. The drawer and
 terminal show what **Stop goal** will reach. Stopping the references

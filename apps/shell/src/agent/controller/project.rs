@@ -203,6 +203,20 @@ impl ProjectFormState {
         goals.act(action, key, &mut self.goal_drafts, effects)
     }
 
+    pub(super) fn restore_goals(
+        &mut self,
+        state: &AgentState,
+        place: Box<super::GoalPlace>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let Some((project, thread)) = goal_conversation(state, self) else {
+            return;
+        };
+        self.goal_sequence = self.goal_sequence.wrapping_add(1);
+        let panel = GoalsPanel::restore(project.into(), thread.into(), place, self.goal_sequence, effects);
+        self.open(ProjectPanel::Goals(Box::new(panel)), effects);
+    }
+
     pub(super) fn goal_save_pending(&self, request: &str) -> bool {
         self.goal_drafts.waiting_for(request) || self.goals().is_some_and(|panel| panel.waiting_for(request))
     }

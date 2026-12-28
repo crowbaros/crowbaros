@@ -1794,6 +1794,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "read-changes"
                     | "search-history"
                     | "open-history"
+                    | "open-goal-source"
                     | "set-project-start"
                     | "list-projects"
                     | "update-project"
@@ -2610,6 +2611,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let status = lab.run(&["project", "Book", "--status"], "");
     assert_eq!(status.status, 0, "{status:?}");
     assert!(status.out.contains("Check references"));
+    assert!(
+        status.out.contains("No work underway. Send a message for this goal."),
+        "{status:?}"
+    );
     let add = lab.run(
         &[
             "project",

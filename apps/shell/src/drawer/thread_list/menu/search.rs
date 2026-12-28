@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use crate::agent::types::next_history_request as next_request;
 use crate::agent::types::{AgentCommand, HistoryDelivery, ThreadSummary};
 use crate::drawer::focus::{DecisionButton, ListedWork, StopTarget};
 use crowbar_protocol::lever::{
@@ -6,16 +7,10 @@ use crowbar_protocol::lever::{
 };
 use crowbar_ui::{TextInput, TextInputEvent};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 mod panel;
 
 const NAMES: usize = 10;
-
-pub(super) fn next_request() -> u64 {
-    static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-    NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
@@ -77,6 +72,7 @@ impl SearchHit {
 }
 
 struct Visit {
+    active: bool,
     menu: ThreadMenu,
     link: HistoryLink,
     draft: String,
@@ -86,10 +82,11 @@ struct Visit {
 
 impl Visit {
     fn is_current(&self, state: &agent::AgentState) -> bool {
-        match state.thread() {
-            Some(thread) => thread == self.link.thread,
-            None => state.list_view(),
-        }
+        self.active
+            && match state.thread() {
+                Some(thread) => thread == self.link.thread,
+                None => state.list_view(),
+            }
     }
 }
 
@@ -718,9 +715,15 @@ impl Navigation {
         let state = agent.state();
         let open = self.search_open();
         let Some(search) = &mut self.search else { return };
-        if !open && (!agent.visiting_history() || search.visit.is_none()) {
-            self.search = None;
-            return;
+        if !open {
+            let active = agent.visiting_history();
+            if search.visit.is_none() || (!active && !agent.history_behind_goals()) {
+                self.search = None;
+                return;
+            }
+            if let Some(visit) = &mut search.visit {
+                visit.active = active;
+            }
         }
         if search
             .project
@@ -853,7 +856,11 @@ impl Navigation {
                 let (_, link) = search.opening.take()?;
                 if !open {
                     let visit = search.visit.as_ref()?;
-                    if !visit.is_current(state) || !agent.visiting_history() || !agent.can_open_from_launcher() {
+                    if !visit.is_current(state)
+                        || !agent.visiting_history()
+                        || !agent.drawer_up()
+                        || !agent.can_open_from_launcher()
+                    {
                         return None;
                     }
                     let Some(current) = agent.history_return().filter(|target| target.thread == link.thread) else {
@@ -883,8 +890,11 @@ impl Navigation {
                     return None;
                 }
                 let menu = self.thread_menu.take()?;
-                search.suspended = None;
+                if !agent.visiting_goal() {
+                    search.suspended = None;
+                }
                 search.visit = Some(Visit {
+                    active: true,
                     hit,
                     menu,
                     link: link.clone(),
@@ -907,12 +917,12 @@ impl Navigation {
         visit
             .hit
             .as_ref()
-            .filter(|_| state.thread() == Some(&visit.link.thread))
+            .filter(|_| visit.active && state.thread() == Some(&visit.link.thread))
     }
 
     pub(in crate::drawer) fn history_to_load(&self, state: &agent::AgentState) -> Option<&HistoryLink> {
-        let link = &self.search.as_ref()?.visit.as_ref()?.link;
-        state.needs_history(link).then_some(link)
+        let visit = self.search.as_ref()?.visit.as_ref()?;
+        (visit.active && state.needs_history(&visit.link)).then_some(&visit.link)
     }
 
     pub(in crate::drawer) fn visiting_search(&self, state: &agent::AgentState) -> bool {

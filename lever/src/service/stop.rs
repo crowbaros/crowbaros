@@ -111,27 +111,22 @@ impl Service {
         stop: crate::store::GoalStop,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        use crowbar_protocol::lever::{Event, GoalChangeKind};
+        use crowbar_protocol::lever::GoalChangeKind;
         if saved.replayed {
             return Vec::new();
         }
-        let mut broadcasts = if matches!(saved.goal.change, GoalChangeKind::Stop | GoalChangeKind::Correct) {
+        let stopping = matches!(saved.goal.change, GoalChangeKind::Stop | GoalChangeKind::Correct);
+        if stopping {
             self.cancel_goal_checks(&saved.thread, &saved.goal.goal);
-            let mut events = self.withdraw_goal_assignments(&saved.thread, &saved.goal.goal, log);
-            events.extend(self.stop_goal(stop, log));
-            events
-        } else {
-            Vec::new()
-        };
-        broadcasts.push(Broadcast {
-            thread_id: super::wire::PROJECTS_SUBSCRIPTION.to_owned(),
-            message: Event::GoalsChanged {
-                version: saved.version,
-                project: saved.project.clone(),
-                thread: saved.thread.clone(),
-            }
-            .into(),
-        });
+        }
+        let mut broadcasts = Vec::new();
+        if stopping || saved.goal.change == GoalChangeKind::Edit {
+            broadcasts.extend(self.withdraw_goal_assignments(&saved.thread, &saved.goal, log));
+        }
+        if stopping {
+            broadcasts.extend(self.stop_goal(stop, log));
+        }
+        broadcasts.push(super::wire::goals_changed(saved.project.clone(), saved.thread.clone()));
         broadcasts
     }
 

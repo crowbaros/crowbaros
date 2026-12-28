@@ -193,6 +193,18 @@ pub(super) fn store_failed(log: &mut Log, err: &str) {
     let _ = log.write(Event::Error, &format!("storage: {err}"));
 }
 
+pub(super) fn goals_changed(project: String, thread: String) -> Broadcast {
+    Broadcast {
+        thread_id: PROJECTS_SUBSCRIPTION.to_owned(),
+        message: wire::Event::GoalsChanged {
+            version: wire::GOAL_VERSION,
+            project,
+            thread,
+        }
+        .into(),
+    }
+}
+
 pub(super) fn notes_changed(project: String) -> Broadcast {
     Broadcast {
         thread_id: PROJECTS_SUBSCRIPTION.to_string(),

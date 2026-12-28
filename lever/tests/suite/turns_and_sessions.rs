@@ -991,6 +991,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "make-project",
                 "models",
                 "move-to-project",
+                "open-goal-source",
                 "open-history",
                 "promote",
                 "project-capability-status",
@@ -1920,6 +1921,18 @@ fn lever_speaks_every_message_documented_in_readme() {
     status["project"] = opened["project"].clone();
     let goals = ask_lever(&mut person, status);
     assert_eq!(goals["goals"], json!([saved["goal"]]), "{goals}");
+    let mut visit = example("open-goal-source");
+    visit["project"] = opened["project"].clone();
+    visit["thread"] = json!(source);
+    visit["link"]["thread"] = json!(source);
+    visit["goal"] = saved["goal"]["goal"].clone();
+    let denied = ask_lever(&mut person, visit.clone());
+    assert_eq!(denied["code"], "unsupported", "{denied}");
+    let opened_source = ask_lever(&mut drawer, visit.clone());
+    assert_eq!(opened_source["reply"], "history-source", "{opened_source}");
+    assert_eq!(opened_source["request"], visit["request"]);
+    assert_eq!(opened_source["source"]["thread"], source);
+    assert_eq!(opened_source["source"]["turns"][0]["message"], "Correct the ending");
     let changed = read_until(&mut watcher, |v| v["event"] == "goals-changed");
     assert_eq!(changed["project"], opened["project"]);
     assert_eq!(changed["thread"], source);

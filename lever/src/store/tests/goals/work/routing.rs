@@ -430,7 +430,7 @@ fn the_agent_keeps_a_persons_message_waiting_on_an_attached_child_until_the_pers
 }
 
 #[test]
-fn promotion_before_the_prompt_preserves_the_receipt_even_after_the_child_is_deleted() {
+fn goal_status_promotion_before_the_prompt_preserves_the_receipt_even_after_the_child_is_deleted() {
     let (tree, query, [goal, _]) = setup("goal-early-promotion");
     unscoped(&tree);
     let group = for_goal(&tree, &goal, 1);
@@ -451,6 +451,19 @@ fn promotion_before_the_prompt_preserves_the_receipt_even_after_the_child_is_del
     let route = &page.goals[0].routes[0];
     assert!(route.sent && route.independent && !route.uncertain);
     assert_eq!(route.link().as_deref(), Some("crowbar-thread://t-early#turn-1"));
+    for (archived, excluded) in [(true, false), (false, true), (false, false)] {
+        tree.store.archive_thread("t-early", archived).unwrap();
+        for history in [false, true] {
+            let mut read = query.clone();
+            read.goal = history.then(|| goal.clone());
+            let unavailable = if excluded { &["t-early"][..] } else { &[] };
+            let page = tree.store.read_project_goals(&read, false, &[], unavailable).unwrap();
+            let route = &page.goals[0].routes[0];
+            assert!(route.sent && route.independent && !route.uncertain);
+            assert_eq!(route.link().is_some(), !archived && !excluded);
+            assert_eq!(route.label().contains("Unavailable"), archived || excluded);
+        }
+    }
     tree.store.delete_thread("t-early", 20).unwrap();
     let (saved, _) = tree
         .store
@@ -458,6 +471,32 @@ fn promotion_before_the_prompt_preserves_the_receipt_even_after_the_child_is_del
         .unwrap();
     let route = &saved.goal.routes[0];
     assert!(route.sent && route.review && route.link().is_none());
+    tree.close();
+}
+
+#[test]
+fn goal_status_correction_rechecks_assignment_links_on_save_and_replay() {
+    let (tree, query, [goal, _]) = setup("goal-correction-links");
+    start(&tree, &message(&goal, 1, "check")).unwrap();
+    let task = tree.give("book", &["t-index"]).remove(0);
+    tree.store.prompt_sent("t-index", 1).unwrap();
+    tree.end("t-index", &TurnState::Done);
+    tree.end("book", &TurnState::Done);
+    let change = correct(&query, &goal, 1);
+    for archived in [true, false] {
+        tree.store.archive_thread("t-index", archived).unwrap();
+        let (saved, _) = tree.store.change_goal(&change, false, GoalActor::Terminal, 21).unwrap();
+        assert_eq!(saved.replayed, !archived);
+        let route = saved
+            .goal
+            .routes
+            .iter()
+            .find(|r| r.task.as_ref() == Some(&task))
+            .unwrap();
+        assert!(route.sent && route.review);
+        assert_eq!(route.link().is_some(), !archived);
+        assert_eq!(route.label().contains("Unavailable"), archived);
+    }
     tree.close();
 }
 
