@@ -53,7 +53,9 @@ pub struct RemoteNameArgs {
 }
 
 fn unexpected() -> ActionError {
-    ActionError::io("Could not read the remote access reply. Check crowbar remote status before trying again.")
+    ActionError::io(
+        "Could not read the remote access reply. Check Studio Settings or run crowbar remote status before trying again.",
+    )
 }
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(35);
@@ -232,6 +234,26 @@ mod tests {
             let error = client.join().unwrap().unwrap_err();
             assert_eq!(error.kind, ErrorKind::PermissionDenied);
             assert!(error.message.contains("Studio Settings"));
+        });
+    }
+
+    #[test]
+    fn a_missing_reply_offers_a_status_check_from_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| exchange(&path, current_euid(), &Request::Disable));
+            let (mut stream, _) = listener.accept().unwrap();
+            frames::state_version(&mut stream, VERSION, MAX_FRAME).unwrap();
+            assert_eq!(
+                frames::read_frame::<Request>(&mut stream, MAX_FRAME).unwrap(),
+                Request::Disable
+            );
+            drop(stream);
+            let error = client.join().unwrap().unwrap_err();
+            assert!(error.message.contains("Studio Settings"));
+            assert!(error.message.contains("crowbar remote status"));
         });
     }
 
