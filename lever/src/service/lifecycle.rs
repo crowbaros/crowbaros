@@ -100,10 +100,13 @@ impl Service {
             .conversation_idle(&query.thread)
             .and_then(|idle| self.recorded().project_goals(&query, idle))
         {
-            Ok(page) => RequestOutcome {
-                reply: Some(WireReply::ProjectGoals(page).into()),
-                ..Default::default()
-            },
+            Ok(mut page) => {
+                page.session_jobs = self.session_wait(&query.thread).is_some();
+                RequestOutcome {
+                    reply: Some(WireReply::ProjectGoals(page).into()),
+                    ..Default::default()
+                }
+            }
             Err(error) => goal_refused(error, log),
         }
     }
@@ -114,14 +117,21 @@ impl Service {
         } else {
             GoalActor::Drawer
         };
-        let saved = match self
-            .conversation_idle(&request.thread)
-            .and_then(|idle| self.record().change_goal(request, idle, actor))
-        {
+        let idle = match request.change {
+            crowbar_protocol::lever::GoalChange::Finish { .. } | crowbar_protocol::lever::GoalChange::Reopen { .. } => {
+                self.conversation_idle(&request.thread)
+            }
+            _ => Ok(false),
+        };
+        let (saved, stop) = match idle.and_then(|idle| self.record().change_goal(request, idle, actor)) {
             Ok(saved) => saved,
             Err(error) => return goal_refused(error, log),
         };
-        let mut broadcasts = Vec::new();
+        let mut broadcasts = if !saved.replayed && saved.goal.change == crowbar_protocol::lever::GoalChangeKind::Stop {
+            self.stop_goal(stop, log)
+        } else {
+            Vec::new()
+        };
         if !saved.replayed {
             broadcasts.push(Broadcast {
                 thread_id: PROJECTS_SUBSCRIPTION.to_owned(),
@@ -218,7 +228,7 @@ impl Service {
             if archived {
                 self.cancel_checks(Some(thread), None);
                 broadcasts.extend(self.stop_attached(&children, log));
-                self.turns.stop_pending_steers(thread);
+                self.turns.stop_pending_steers(thread, None);
                 broadcasts.extend(self.drop_stopped_queue(thread, log));
                 broadcasts.extend(self.end_title_runs_for(thread, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));

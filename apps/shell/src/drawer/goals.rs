@@ -127,7 +127,11 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
     match key {
         "enter" if current.state == GoalState::Open => Some(GoalAction::Edit(target)),
         "h" => Some(GoalAction::History(target)),
-        "f" if panel.idle && current.state == GoalState::Open => Some(GoalAction::Finish(target)),
+        "s" if current.state == GoalState::Open => Some(GoalAction::Stop(target)),
+        "r" if current.state == GoalState::Stopped => Some(GoalAction::ResumeWork(target)),
+        "f" if panel.idle && current.state == GoalState::Open && current.scope.is_none() => {
+            Some(GoalAction::Finish(target))
+        }
         "r" if panel.idle && current.state == GoalState::Finished => Some(GoalAction::Reopen(target)),
         _ => None,
     }

@@ -33,6 +33,11 @@ pub(super) const HOLD_RETURNS: &str = "on_hold=1,delivery=CASE delivery WHEN 're
 const TO_TELL: &str = "t.ended_at IS NOT NULL AND t.read_turn IS NULL AND t.notice_turn IS NULL AND t.state<>'refused'
     AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival NOT IN ('arrived','never'))";
 
+const SAME_ORIGIN: &str = "(SELECT goal FROM goal_turns WHERE thread=?1 AND turn=g.parent_turn)
+    IS (SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?2)
+    AND NOT EXISTS (SELECT 1 FROM goal_turns w JOIN goal_revisions r ON r.goal=w.goal AND r.revision>w.revision
+        WHERE w.thread=?1 AND w.turn IN (g.parent_turn,?2) AND r.state IN ('stopped','finished'))";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Arrival {
     Arrived,
@@ -62,15 +67,15 @@ pub(crate) struct ResultRead {
 }
 
 impl Store {
-    pub(crate) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
+    pub(crate) fn untold_tasks(&self, parent: &str, turn: u64) -> Result<Vec<UntoldTask>, String> {
         let failed = |e| format!("could not read results to announce: {e}");
         self.conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON t.group_id=g.id
-                 WHERE g.parent_thread=?1 AND {TO_TELL} ORDER BY g.seq,t.position"
+                 WHERE g.parent_thread=?1 AND {SAME_ORIGIN} AND {TO_TELL} ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?
-            .query_map([parent], |row| {
+            .query_map(params![parent, turn as i64], |row| {
                 Ok(UntoldTask {
                     task: task_summary(row)?,
                     cwd: row.get("work_folder")?,
@@ -82,16 +87,32 @@ impl Store {
     }
 
     pub(crate) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<RunningTasks, String> {
+        self.count_running_tasks(parent, group, None)
+    }
+
+    pub(crate) fn running_for_notice(&self, parent: &str, turn: u64) -> Result<RunningTasks, String> {
+        self.count_running_tasks(parent, None, Some(turn))
+    }
+
+    fn count_running_tasks(
+        &self,
+        parent: &str,
+        group: Option<&str>,
+        turn: Option<u64>,
+    ) -> Result<RunningTasks, String> {
         self.conn
             .query_row(
-                "SELECT count(*) FILTER (WHERE w.task IS NULL AND f.task IS NULL),
+                &format!(
+                    "SELECT count(*) FILTER (WHERE w.task IS NULL AND f.task IS NULL),
                         count(*) FILTER (WHERE w.task IS NOT NULL AND f.task IS NULL), count(f.task)
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id
                  LEFT JOIN waiting_tasks w ON w.task=t.id LEFT JOIN fleet_outbox f ON f.task=t.id
-                 WHERE g.parent_thread=?1 AND (?2 IS NULL OR g.id=?2) AND t.ended_at IS NULL
+                 WHERE g.parent_thread=?1 AND (?2 IS NULL OR ({SAME_ORIGIN}))
+                   AND (?3 IS NULL OR g.id=?3) AND t.ended_at IS NULL
                    AND (t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival<>'never')
-                        OR f.task IS NOT NULL AND t.stop_scope IS NOT NULL AND NOT (f.summary->>'$.independent'))",
-                params![parent, group],
+                        OR f.task IS NOT NULL AND t.stop_scope IS NOT NULL AND NOT (f.summary->>'$.independent'))"
+                ),
+                params![parent, turn.map(|turn| turn as i64), group],
                 |row| {
                     Ok(RunningTasks {
                         working: row.get::<_, i64>(0)? as usize,
@@ -174,7 +195,7 @@ impl Store {
     pub(super) fn stopped_by_parent(&self, group: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE task_groups SET heard_turn=(SELECT max(turn_number) FROM turns WHERE thread_id=parent_thread)
+                "UPDATE task_groups SET heard_turn=(SELECT turn_number FROM thread_activity WHERE thread_id=parent_thread)
                  WHERE id=?1",
                 [group],
             )
@@ -197,13 +218,15 @@ impl Store {
             let read: Option<(String, bool)> = self
                 .conn
                 .query_row(
-                    "UPDATE tasks SET read_turn=?3 WHERE id=?2 AND ended_at IS NOT NULL
+                    &format!(
+                        "UPDATE tasks SET read_turn=?2 WHERE id=?3 AND ended_at IS NOT NULL
                        AND return_turn IS NULL AND read_turn IS NULL
-                       AND group_id IN (SELECT g.id FROM task_groups g WHERE g.parent_thread=?1
+                       AND group_id IN (SELECT g.id FROM task_groups g WHERE g.parent_thread=?1 AND {SAME_ORIGIN}
                          AND NOT EXISTS (SELECT 1 FROM tasks w WHERE w.id=g.within_task AND w.ended_at IS NULL
-                           AND w.child_turn<>?3))
-                     RETURNING group_id,state='interrupted'",
-                    params![parent, task, turn as i64],
+                           AND w.child_turn<>?2))
+                     RETURNING group_id,state='interrupted'"
+                    ),
+                    params![parent, turn as i64, task],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()

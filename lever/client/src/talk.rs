@@ -141,6 +141,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        goal: None,
         conversation: None,
         request: None,
         draft_key: None,
@@ -164,7 +165,7 @@ fn build_send_request(
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
-        delegate,
+        delegate: delegate.map(Box::new),
     }
 }
 
@@ -283,6 +284,7 @@ fn after_delivery(
         &begun,
         WatchStart {
             turn: active_turn,
+            waiting_turn: None,
             answer,
             typing: Typing::Waits,
             waiting: Vec::new(),
@@ -435,6 +437,7 @@ fn still_waits(thread: &str, why: &str) {
 
 struct WatchStart {
     turn: Option<u64>,
+    waiting_turn: Option<u64>,
     answer: Answer,
     typing: Typing,
     waiting: Vec<(u64, RequestWire)>,
@@ -513,6 +516,7 @@ fn watch(
 ) -> Result<Option<Ended>> {
     let WatchStart {
         mut turn,
+        mut waiting_turn,
         mut answer,
         mut typing,
         waiting,
@@ -551,7 +555,7 @@ fn watch(
     }
     let mut ended: Option<Ended> = None;
     // Preserve the initial turn's outcome even if the harness starts a follow-up turn after it.
-    let own = turn;
+    let own = waiting_turn.or(turn);
     let mut own_end: Option<Ended> = None;
     loop {
         if discarding.is_none()
@@ -886,7 +890,6 @@ fn watch(
             }
             continue;
         }
-        // Follow a newly started turn when only watching requests or when the harness wakes a follow-up turn after ours ended.
         if let Event::Message {
             turn: msg_turn,
             text,
@@ -896,9 +899,17 @@ fn watch(
             ..
         } = &event
         {
-            if (only_requests || sender.is_some() || origin.as_ref().is_some_and(starts_unasked))
-                && (turn.is_none() || ended.is_some())
+            let overlaps = matches!(origin, Some(TurnOrigin::Harness))
+                && turn.is_some_and(|number| number < *msg_turn)
+                && ended.is_none()
+                && waiting_turn.is_none();
+            if overlaps
+                || (only_requests || sender.is_some() || origin.as_ref().is_some_and(starts_unasked))
+                    && (turn.is_none() || ended.is_some())
             {
+                if overlaps {
+                    waiting_turn = turn;
+                }
                 answer.end()?;
                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), sender.as_ref(), text)))?;
                 if let Some(delegate) = delegate {
@@ -913,7 +924,8 @@ fn watch(
             }
             continue;
         }
-        let end = match event {
+        let ends = |number| Some(number) == waiting_turn || Some(number) == turn && ended.is_none();
+        let (finished, end) = match event {
             Event::Text {
                 turn: ev_turn, text, ..
             } if Some(ev_turn) == turn => {
@@ -932,14 +944,14 @@ fn watch(
                 answer.steer_from(steer.sender.as_ref(), &steer.text)?;
                 continue;
             }
-            Event::Done { turn: ev_turn, .. } if Some(ev_turn) == turn && ended.is_none() => {
+            Event::Done { turn: ev_turn, .. } if ends(ev_turn) => {
                 answer.end()?;
-                Ended::Done
+                (ev_turn, Ended::Done)
             }
-            Event::Stopped { turn: ev_turn, .. } if Some(ev_turn) == turn && ended.is_none() => {
+            Event::Stopped { turn: ev_turn, .. } if ends(ev_turn) => {
                 answer.end()?;
                 eprintln!("Stopped.");
-                Ended::Stopped
+                (ev_turn, Ended::Stopped)
             }
             Event::Failed {
                 turn: ev_turn,
@@ -947,7 +959,7 @@ fn watch(
                 failure,
                 retry,
                 ..
-            } if Some(ev_turn) == turn && ended.is_none() => {
+            } if ends(ev_turn) => {
                 answer.end()?;
                 eprintln!(
                     "crowbar-agent: The Agent gave no answer: {}",
@@ -960,27 +972,36 @@ fn watch(
                     Some(&message),
                     retry.as_ref(),
                 );
-                Ended::Failed
+                (ev_turn, Ended::Failed)
             }
             Event::Interrupted {
                 turn: ev_turn,
                 failure,
                 retry,
                 ..
-            } if Some(ev_turn) == turn && ended.is_none() => {
+            } if ends(ev_turn) => {
                 answer.end()?;
                 match failure.as_ref().and_then(TurnFailure::reason) {
                     Some(reason) => eprintln!("Interrupted. {}", plain(&reason)),
                     None => eprintln!("Interrupted."),
                 }
                 activity.unanswered(thread, &TurnState::Interrupted, failure.as_ref(), None, retry.as_ref());
-                Ended::Failed
+                (ev_turn, Ended::Failed)
             }
             _ => continue,
         };
         *last = end;
-        if own.is_some() && turn == own {
+        if Some(finished) == own {
             own_end.get_or_insert(end);
+        }
+        if Some(finished) == waiting_turn {
+            waiting_turn = None;
+            continue;
+        }
+        if let Some(prompt) = waiting_turn.take() {
+            turn = Some(prompt);
+            answer.write(&format!("[Turn {prompt}]\n"))?;
+            continue;
         }
         // Active turn stopped, so escalate to a thread-wide stop if an older turn's subagent still runs.
         if stopping && !thread_stopped && activity.working_on(thread) {
@@ -1001,6 +1022,7 @@ fn watch(
 struct Resumed {
     /// The turn that is still working, if one is.
     working: Option<u64>,
+    waiting_turn: Option<u64>,
     /// The answer as far as it was written.
     answer: Answer,
     /// How its newest turn ended, if it has.
@@ -1023,7 +1045,7 @@ fn resumed_timeline<'a>(
 ) -> Vec<ResumedItem<'a>> {
     let mut items = Vec::with_capacity(turns.len() + moves.len() + usize::from(pending_move.is_some()));
     let mut placed = HashSet::new();
-    let mut stopped_working = false;
+    let mut working = false;
     for turn in turns {
         for (idx, moved) in moves.iter().enumerate() {
             if moved.turn == turn.turn {
@@ -1032,12 +1054,9 @@ fn resumed_timeline<'a>(
             }
         }
         items.push(ResumedItem::Turn(turn));
-        if turn.state == TurnState::Working {
-            stopped_working = true;
-            break;
-        }
+        working |= turn.state == TurnState::Working;
     }
-    if !stopped_working {
+    if !working {
         for (idx, moved) in moves.iter().enumerate() {
             if !placed.contains(&idx) {
                 items.push(ResumedItem::Move(moved));
@@ -1186,6 +1205,14 @@ fn resume(
             }
         }
     }
+    let mut active = resumed
+        .turns
+        .iter()
+        .rev()
+        .filter(|turn| turn.state == TurnState::Working);
+    let working = active.next().map(|turn| turn.turn);
+    let waiting_turn = active.next().map(|turn| turn.turn);
+    let latest = resumed.turns.last().map(|turn| turn.turn);
     for item in resumed_timeline(&resumed.turns, &resumed.moves, resumed.pending_move.as_ref()) {
         match item {
             ResumedItem::Move(moved) => show_move(&mut answer, moved)?,
@@ -1230,7 +1257,8 @@ fn resume(
                     activity.show_queued(&mut answer, queued, thread)?;
                 }
                 match &turn.state {
-                    TurnState::Working => break,
+                    TurnState::Working if Some(turn.turn) == latest => {}
+                    TurnState::Working => answer.end()?,
                     TurnState::Stopped => {
                         answer.end()?;
                         eprintln!("(stopped)");
@@ -1252,7 +1280,11 @@ fn resume(
             }
         }
     }
-    if let Some(turn) = resumed.turns.last() {
+    if let Some(prompt) = working.filter(|turn| Some(*turn) != latest) {
+        answer.write(&format!("[Turn {prompt}]\n"))?;
+    }
+    let newest = resumed.current();
+    if let Some(turn) = newest {
         activity.unanswered(
             thread,
             &turn.state,
@@ -1261,13 +1293,10 @@ fn resume(
             turn.retry.as_ref(),
         );
     }
-    let newest = resumed.turns.last().map(|turn| &turn.state);
-    let working = resumed
-        .turns
-        .last()
-        .filter(|_| newest == Some(&TurnState::Working))
-        .map(|turn| turn.turn);
-    let last = if matches!(newest, Some(TurnState::Failed | TurnState::Interrupted)) {
+    let last = if matches!(
+        newest.map(|turn| &turn.state),
+        Some(TurnState::Failed | TurnState::Interrupted)
+    ) {
         Ended::Failed
     } else {
         Ended::Done
@@ -1285,6 +1314,7 @@ fn resume(
         .collect();
     Ok(Some(Resumed {
         working,
+        waiting_turn,
         answer,
         last,
         waiting,
@@ -1346,11 +1376,7 @@ fn retry_in(
         refused(&reply);
         return Ok(Ended::Failed);
     };
-    let Some((turn, offer)) = record
-        .turns
-        .last()
-        .and_then(|turn| Some((turn.turn, turn.retry.clone()?)))
-    else {
+    let Some((turn, offer)) = record.current().and_then(|turn| Some((turn.turn, turn.retry.clone()?))) else {
         return Ok(nothing_to_retry());
     };
     if let Some(destination) = project.as_mut()
@@ -1458,6 +1484,7 @@ fn follow(
         thread,
         WatchStart {
             turn: stood.working,
+            waiting_turn: stood.waiting_turn,
             answer: stood.answer,
             typing,
             waiting: stood.waiting,
@@ -1558,6 +1585,7 @@ fn lines(
                                     &tid,
                                     WatchStart {
                                         turn: Some(msg_turn),
+                                        waiting_turn: None,
                                         answer,
                                         typing: Typing::UntilItEnds,
                                         waiting: Vec::new(),
@@ -1651,6 +1679,7 @@ fn lines(
                                     &asked,
                                     WatchStart {
                                         turn: None,
+                                        waiting_turn: None,
                                         answer,
                                         typing: Typing::UntilItEnds,
                                         waiting: vec![(req_turn, request)],
@@ -2007,6 +2036,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 request: None,
                 draft_key: None,
@@ -2046,6 +2076,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 request: None,
                 draft_key: None,
@@ -2065,9 +2096,9 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                delegate: Some(SendDelegate::Named {
+                delegate: Some(Box::new(SendDelegate::Named {
                     name: "codex/gpt-5.4/high".into(),
-                }),
+                })),
             }
         );
     }
@@ -2127,6 +2158,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 request: None,
                 draft_key: None,
@@ -2231,6 +2263,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 request: None,
                 draft_key: None,
@@ -2250,9 +2283,9 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                delegate: Some(SendDelegate::Named {
+                delegate: Some(Box::new(SendDelegate::Named {
                     name: "codex/gpt-5.4/high".into(),
-                }),
+                })),
             }]
         );
 

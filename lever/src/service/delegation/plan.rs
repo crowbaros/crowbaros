@@ -348,7 +348,7 @@ impl Service {
         if matches!(&request.fleet, Some(crate::store::FleetGroup::Outgoing(_))) {
             return self.plan_outgoing(request, parent, &check.folders, result);
         }
-        if request.fleet.is_some() && !self.allows_machine_turns(&request.thread) {
+        if request.fleet.is_some() && !self.allows_paired_work(&request.thread) {
             return Err(refused("The destination thread stopped. Start no new work there."));
         }
         let mut proposed = self.propose(requester, parent, request, Some(&check.proposed))?;

@@ -806,7 +806,22 @@ impl AgentSurface {
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
         let linked = proj.linked.view.as_deref();
-        let stop = (linked.is_none() && state.can_stop()).then(|| self.stop_control(state, true, p, cx));
+        let thread_work = step == ProjectStep::Goals
+            && available
+            && state.configured()
+            && proj.goals().is_some_and(|goals| {
+                (goals.session_jobs || goals.unmatched_helpers > 0)
+                    && goals.can_change()
+                    && !goals.editing()
+                    && agent::controller::goal_conversation(state, proj) == Some((&goals.project, &goals.thread))
+            });
+        let stop = (linked.is_none() && (state.can_stop() || thread_work)).then(|| {
+            if step == ProjectStep::Goals {
+                self.stop_button(state, Some("Stop thread"), "Stop thread", AgentIntent::StopTurn, p, cx)
+            } else {
+                self.stop_control(state, true, p, cx)
+            }
+        });
         let card_width = (column - 2. * style::GUTTER).min(520.);
         let link_notice = matches!(proj.panel, ProjectPanel::ArchivedThread { .. })
             .then(|| self.link_notice(card_width, p, cx))

@@ -1,3 +1,5 @@
+mod goals;
+
 use super::*;
 use crowbar_lever::harness::Failure;
 use crowbar_protocol::lever::{RecoveryAction, RecoveryState, TaskSummary};

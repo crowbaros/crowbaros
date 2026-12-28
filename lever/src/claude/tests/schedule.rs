@@ -1,6 +1,6 @@
 use super::{heard, idle_claude, init, lifecycle, send};
 use crate::claude::ClaudeHarness;
-use crate::harness::{Harness, HarnessEvent};
+use crate::harness::{Harness, HarnessEvent, OwnTurnSource};
 use jiff::Timestamp;
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -146,7 +146,22 @@ fn a_late_or_unrelated_notice_cannot_relabel_a_subagent_turn() {
     start["wakeup_source"] = json!("schedule_wakeup");
     start["session_id"] = json!("other");
     heard(&mut h, start);
-    assert!(matches!(heard(&mut h,init()).as_slice(), [HarnessEvent::OwnTurnBegan{message,..}] if message.is_empty()));
+    assert!(matches!(
+        heard(&mut h, init()).as_slice(),
+        [HarnessEvent::OwnTurnBegan { message, source: OwnTurnSource::Callback, .. }] if message.is_empty()
+    ));
+}
+
+#[test]
+fn an_owned_scheduled_delivery_identifies_the_turn_even_without_a_pending_job() {
+    let mut h = idle_claude();
+    delivering(&mut h, "scheduled", "Check the index");
+    assert!(h.session_wait().is_none());
+    assert!(matches!(
+        heard(&mut h, init()).as_slice(),
+        [HarnessEvent::OwnTurnBegan { message, source: OwnTurnSource::Scheduled, .. }]
+            if message == "Claude Code started a scheduled turn"
+    ));
 }
 
 #[test]
@@ -443,7 +458,7 @@ fn only_a_matching_wakeup_submission_can_end_the_replacement() {
     assert_eq!(h.session_wait(), current);
     heard(&mut h, notice("early-again", now - 1000));
     heard(&mut h, hook("early-again", "UserPromptSubmit", "Current", Value::Null));
-    assert!(h.schedule.heading().is_empty());
+    assert!(h.schedule.heading().is_none());
     heard(&mut h, notice("right", now));
     heard(
         &mut h,

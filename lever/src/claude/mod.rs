@@ -259,7 +259,13 @@ enum PendingControl {
         read: u64,
         typed: bool,
     },
-    Interrupt,
+    Interrupt {
+        cancel_queued: bool,
+        prompt: Option<String>,
+    },
+    CancelPrompt {
+        uuid: String,
+    },
     CancelAsyncMessage {
         steer_id: u64,
         uuid: String,
@@ -268,6 +274,8 @@ enum PendingControl {
     MoveToBackground {
         call_id: String,
         task_id: String,
+        turn: Option<u64>,
+        stop: bool,
     },
 }
 
@@ -328,6 +336,29 @@ struct PendingSteer {
     hurried: bool,
 }
 
+#[derive(Default)]
+struct PendingPrompt {
+    behind_report: Option<(u64, String)>,
+    request: Option<crate::harness::BackgroundRequest>,
+    stopping: bool,
+    cancel_sent: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunState {
+    Working,
+    Stopping,
+    Ended,
+}
+
+struct SubagentOwner {
+    thread: String,
+    retired_turn: Option<u64>,
+    native_task: String,
+    run: Option<String>,
+    state: RunState,
+}
+
 #[derive(Debug, Clone)]
 struct PendingSubagentLaunch {
     title: Option<String>,
@@ -381,6 +412,7 @@ pub(crate) struct ClaudeHarness {
     action_permissions: Vec<ActionPermission>,
 
     active_turn: Option<(u64, String)>,
+    pending_prompt: PendingPrompt,
     prompt_uuid: Option<String>,
     prompt_taken: bool,
     prompt_hurried: bool,
@@ -413,10 +445,9 @@ pub(crate) struct ClaudeHarness {
     thread_subagent_ids: HashMap<String, HashSet<String>>,
     pending_subagent_launches: HashMap<String, PendingSubagentLaunch>,
     launcher_to_task: HashMap<String, String>,
-    task_to_thread: HashMap<String, String>,
+    task_to_thread: HashMap<String, SubagentOwner>,
     task_titles: HashMap<String, String>,
-    prompted_subagents: HashMap<String, String>,
-    stopped_subagent_tasks: HashSet<String>,
+    latest_subagents: HashMap<String, String>,
     subagent_stream_saw_text: HashMap<String, bool>,
     tool_owner_subagent: HashMap<String, String>,
     buffered_child_messages: HashMap<String, Vec<Value>>,
@@ -491,6 +522,7 @@ impl ClaudeHarness {
                 .as_ref()
                 .map_or_default(|m| m.action_permissions.clone()),
             active_turn: None,
+            pending_prompt: PendingPrompt::default(),
             prompt_uuid: None,
             prompt_taken: false,
             prompt_hurried: false,
@@ -522,8 +554,7 @@ impl ClaudeHarness {
             launcher_to_task: HashMap::new(),
             task_to_thread: HashMap::new(),
             task_titles: HashMap::new(),
-            prompted_subagents: HashMap::new(),
-            stopped_subagent_tasks: HashSet::new(),
+            latest_subagents: HashMap::new(),
             subagent_stream_saw_text: HashMap::new(),
             tool_owner_subagent: HashMap::new(),
             buffered_child_messages: HashMap::new(),
@@ -830,11 +861,13 @@ impl Harness for ClaudeHarness {
     }
 
     fn begin_background_request(&mut self, request: crate::harness::BackgroundRequest) {
-        self.caller.begin_background_request(request);
+        if !self.prompt_taken && self.active_turn.as_ref().is_some_and(|(turn, _)| *turn == request.turn) {
+            self.pending_prompt.request = Some(request);
+        }
     }
 
     fn revoke_background_request(&mut self, turn: Option<u64>) {
-        self.caller.revoke_background_request(turn);
+        self.revoke_background_access(turn);
     }
 
     fn reporting_request(&self) -> Option<&crate::harness::BackgroundRequest> {
@@ -848,8 +881,29 @@ impl Harness for ClaudeHarness {
         self.active_turn.is_none() && self.own_turn == OwnTurn::Working
     }
 
+    fn own_turn_recorded(&mut self, turn: u64) {
+        if self.runs_own_turn() {
+            self.caller.own_turn_recorded(turn);
+        }
+    }
+
+    fn starting_own_turn(&self) -> bool {
+        self.active_turn.is_none()
+            && (self.own_turn == OwnTurn::Starting
+                || self.caller.submitted_report()
+                || self.schedule.delivering()
+                || self.caller.report_announced().is_some())
+    }
+
+    fn own_turn_announced(&self) -> Option<std::time::Instant> {
+        if self.own_turn == OwnTurn::Starting || self.caller.submitted_report() || self.schedule.delivering() {
+            return None;
+        }
+        self.caller.report_announced()
+    }
+
     fn abandon_own_turn(&mut self, session_id: &str) {
-        self.cancel_session(session_id);
+        self.cancel_prompt(session_id, None);
         self.drop_own_turn();
     }
 
@@ -880,8 +934,8 @@ impl Harness for ClaudeHarness {
         None
     }
 
-    fn retired_turn_of(&self, _child_session_id: &str) -> Option<u64> {
-        None
+    fn retired_turn_of(&self, child_session_id: &str) -> Option<u64> {
+        self.task_to_thread.get(child_session_id)?.retired_turn
     }
 
     fn session_current_model(&self, session_id: &str) -> Option<&str> {
@@ -1059,6 +1113,7 @@ impl Harness for ClaudeHarness {
         self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));
+        self.pending_prompt = PendingPrompt::default();
         self.prompt_taken = false;
         self.prompt_hurried = false;
         let switched = self.typed_switch(thread_id, session_id, text);
@@ -1141,17 +1196,38 @@ impl Harness for ClaudeHarness {
         self.send_json(&line);
     }
 
-    fn cancel_session(&mut self, session_id: &str) {
-        if !self.task_to_thread.contains_key(session_id) {
-            self.stop_requested = true;
-            self.interrupt();
-            self.stop_moved_tasks(None);
+    fn cancel_prompt(&mut self, _session_id: &str, turn: Option<u64>) {
+        if let Some(turn) = turn {
+            let pending = self
+                .pending_prompt
+                .behind_report
+                .as_ref()
+                .is_some_and(|(id, _)| *id == turn);
+            if !pending && self.active_turn.as_ref().is_none_or(|(id, _)| *id != turn) {
+                return;
+            }
+            if !self.prompt_taken && (pending || self.caller.expects_report() || self.schedule.delivering()) {
+                self.withdraw_prompt();
+                return;
+            }
+        } else if !self.runs_own_turn() {
             return;
         }
-        if self.transport.is_some() {
-            self.stopped_subagent_tasks.insert(session_id.to_string());
+        self.stop_main_run(false);
+    }
+
+    fn cancel_session(&mut self, session_id: &str) {
+        let Some(owner) = self.task_to_thread.get_mut(session_id) else {
+            self.revoke_background_request(None);
+            self.stop_main_run(true);
+            self.stop_moved_tasks(None);
+            return;
+        };
+        if owner.state == RunState::Working {
+            owner.state = RunState::Stopping;
+            let native_task = owner.native_task.clone();
             self.caller.retire_subagent(session_id);
-            self.stop_task(session_id);
+            self.stop_task(&native_task);
         }
     }
 
@@ -1482,8 +1558,8 @@ impl Harness for ClaudeHarness {
             .extend(ids);
     }
 
-    fn remember_subagent_ids(&mut self, thread_id: &str, ids: Vec<String>) {
-        for id in ids {
+    fn remember_subagents(&mut self, thread_id: &str, sessions: HashMap<String, Option<u64>>) {
+        for id in sessions.into_keys() {
             if !id.is_empty() {
                 self.thread_subagent_ids
                     .entry(thread_id.to_string())

@@ -125,7 +125,7 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
             })
             .unwrap()
     };
-    let refresh = |d: &mut Drawer<'_>, revision: u64, finished: bool| {
+    let refresh = |d: &mut Drawer<'_>, revision: u64, state: &str, change: &str| {
         let query = d
             .commands
             .try_iter()
@@ -135,16 +135,16 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
             })
             .unwrap();
         let mut result = page(&query, revision);
-        if finished {
-            result["goals"][1]["state"] = json!("finished");
-            result["goals"][1]["change"] = json!("finish");
-        }
+        result["goals"][1]["state"] = json!(state);
+        result["goals"][1]["change"] = json!(change);
         deliver(&d.view, d.win, result);
     };
     d.keys("down");
-    for (key, revision, expected) in [
-        ("f", 1, "Finish · g-key · Revision 1"),
-        ("r", 2, "Reopen · g-key · Revision 2"),
+    for (key, revision, expected, state, change) in [
+        ("f", 1, "Finish · g-key · Revision 1", "finished", "finish"),
+        ("r", 2, "Reopen · g-key · Revision 2", "open", "reopen"),
+        ("s", 3, "Stop · g-key · Revision 3", "stopped", "stop"),
+        ("r", 4, "Resume · g-key · Revision 4", "open", "resume"),
     ] {
         d.keys(key);
         let original = request(&d);
@@ -152,7 +152,7 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
         deliver_event(&d.view, d.win, failure(&original.key, "project-changed"));
         d.keys("ctrl-shift-g");
         assert!(!has(d.win, Role::Label, expected));
-        refresh(&mut d, revision + 1, key == "f");
+        refresh(&mut d, revision + 1, state, change);
         d.keys("up");
         assert!(has(d.win, Role::Label, expected));
         assert!(has(d.win, Role::Label, "Current wording  Use the south key"));
@@ -165,12 +165,265 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
         assert_eq!(request(&d), original);
         let after = json!({"reply":"goal-changed","version":1,"key":original.key,"project":"one",
             "thread":"t-1","replayed":true,"goal":{"goal":"g-key","revision":revision + 1,
-            "state":if key == "f" {"finished"} else {"open"},"turn":2,"source":ORIGINAL,
-            "text":"Use the south key","actor":"drawer","change":if key == "f" {"finish"} else {"reopen"},
+            "state":state,"turn":2,"source":ORIGINAL,
+            "text":"Use the south key","actor":"drawer","change":change,
             "changed":3}});
         deliver(&d.view, d.win, after);
-        refresh(&mut d, revision + 1, key == "f");
+        refresh(&mut d, revision + 1, state, change);
     }
+}
+
+#[gpui::test]
+fn goals_identify_the_thread_stop_separately_from_the_selected_goal(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"message","thread":"t-1","turn":3,"text":"Check the map"}),
+    );
+    d.receive(1);
+    assert!(has(d.win, Role::Button, "Stop goal"));
+    assert!(has(d.win, Role::Button, "Stop thread"));
+    for id in ["stop", "goal-stop"] {
+        let bounds = control_bounds(&d.view, d.win, id).unwrap();
+        assert!(bounds.left() >= px(0.) && bounds.right() <= px(360.) && bounds.bottom() <= px(720.));
+    }
+    d.click("stop");
+    let sent: Vec<_> = d.commands.try_iter().collect();
+    assert!(matches!(sent.as_slice(), [AgentCommand::Stop { thread, turn: Some(3) }] if thread == "t-1"));
+}
+
+#[gpui::test]
+fn goal_review_drawer_names_the_session_jobs_that_keep_running(cx: &mut TestAppContext) {
+    let d = Drawer::open(cx);
+    let warning = "Scheduled jobs continue. Stop thread ends them.";
+    assert!(!has(d.win, Role::Status, warning));
+    for active in [true, false, true] {
+        deliver(
+            &d.view,
+            d.win,
+            json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1"}),
+        );
+        let query = d
+            .commands
+            .try_iter()
+            .find_map(|command| match command {
+                AgentCommand::ProjectGoals(query) => Some(query),
+                _ => None,
+            })
+            .unwrap();
+        let mut result = page(&query, 1);
+        if active {
+            result["session_jobs"] = json!(true);
+        }
+        deliver(&d.view, d.win, result);
+        assert_eq!(has(d.win, Role::Status, warning), active);
+        assert_eq!(has(d.win, Role::Button, "Stop thread"), active);
+        assert!(has(d.win, Role::Button, "Stop goal"));
+        d.no_save();
+    }
+    deliver_event(&d.view, d.win, AgentEvent::Disconnected);
+    assert!(!has(d.win, Role::Status, warning));
+    assert!(!has(d.win, Role::Button, "Stop thread"));
+}
+
+#[gpui::test]
+fn goal_review_drawer_can_stop_unmatched_helpers_alongside_a_live_turn(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let notice = "1 helper has no confirmed goal. Stop thread includes it.";
+    assert!(!has(d.win, Role::Status, notice));
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"message","thread":"t-1","turn":3,"text":"Check names"}),
+    );
+    let query = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut result = page(&query, 1);
+    result["idle"] = json!(false);
+    result["unmatched_helpers"] = json!(1);
+    deliver(&d.view, d.win, result);
+    assert!(has(d.win, Role::Status, notice));
+    assert!(has(d.win, Role::Button, "Stop goal"));
+    assert!(has(d.win, Role::Button, "Stop thread"));
+    crate::drawer::render::tests::focus_button(d.win, "Stop thread");
+    d.keys("enter");
+    let sent: Vec<_> = d.commands.try_iter().collect();
+    assert!(
+        matches!(sent.as_slice(),[AgentCommand::Stop{thread,turn:None}] if thread=="t-1"),
+        "{sent:?}"
+    );
+    deliver_event(&d.view, d.win, AgentEvent::Disconnected);
+    assert!(!has(d.win, Role::Status, notice));
+}
+
+#[gpui::test]
+fn goal_review_drawer_can_stop_the_thread_when_only_scheduled_jobs_remain(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let warning = "Scheduled jobs continue. Stop thread ends them.";
+    let wait = json!({"wait":"w-session","thread":"t-1","on":"session","what":"Check the map"});
+    for keyboard in [false, true] {
+        assert!(!has(d.win, Role::Button, "Stop thread"));
+        deliver(&d.view, d.win, json!({"event":"wait","state":"waiting","wait":wait}));
+        let query = d
+            .commands
+            .try_iter()
+            .find_map(|command| match command {
+                AgentCommand::ProjectGoals(query) => Some(query),
+                _ => None,
+            })
+            .unwrap();
+        let mut result = page(&query, 1);
+        result["idle"] = json!(false);
+        result["session_jobs"] = json!(true);
+        deliver(&d.view, d.win, result);
+        assert!(has(d.win, Role::Status, warning));
+        assert!(has(d.win, Role::Button, "Stop goal"));
+        assert!(has(d.win, Role::Button, "Stop thread"));
+        let bounds = control_bounds(&d.view, d.win, "stop").unwrap();
+        assert!(bounds.left() >= px(0.) && bounds.right() <= px(360.) && bounds.bottom() <= px(720.));
+        if keyboard {
+            crate::drawer::render::tests::focus_button(d.win, "Stop thread");
+            d.keys("enter");
+        } else {
+            d.click("stop");
+        }
+        let sent: Vec<_> = d.commands.try_iter().collect();
+        assert!(
+            matches!(sent.as_slice(), [AgentCommand::Stop { thread, turn: None }] if thread == "t-1"),
+            "{sent:?}"
+        );
+        deliver(
+            &d.view,
+            d.win,
+            json!({"event":"wait","state":"ended","why":"ended","wait":wait}),
+        );
+        d.receive(1);
+        assert!(!has(d.win, Role::Status, warning));
+        assert!(!has(d.win, Role::Button, "Stop thread"));
+        assert!(has(d.win, Role::Button, "Stop goal"));
+    }
+    d.keys("s");
+    assert!(matches!(d.change(), GoalChange::Stop {goal, expected_revision: 1} if goal == "g-map"));
+}
+
+#[gpui::test]
+fn stop_and_resume_show_the_selected_work_while_busy_and_reject_stale_controls(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("down");
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1"}),
+    );
+    let query = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut result = page(&query, 2);
+    result["idle"] = json!(false);
+    result["goals"][0]["scope"] =
+        json!({"queued":3,"groups":0,"working":0,"starting":0,"waits":0,"reports":0,"background":0});
+    result["goals"][1]["scope"] =
+        json!({"turn":4,"queued":1,"groups":2,"working":3,"starting":1,"waits":2,"reports":1,"background":1});
+    deliver(&d.view, d.win, result);
+    assert!(has(
+        d.win,
+        Role::Status,
+        "Stop scope · Turn 4 · 1 queued message · 2 task groups · 3 attached tasks · 1 waiting to start · 2 waits · 1 background job · 1 pending report\nOther work continues. Actions may already have taken effect."
+    ));
+    assert!(has(d.win, Role::Button, "Stop goal"));
+    for (id, revision) in [("g-map", 1), ("g-key", 1)] {
+        d.intent(AgentIntent::Action(ThreadAction::Goal(GoalAction::Stop(GoalTarget {
+            id: id.into(),
+            revision,
+        }))));
+        d.no_save();
+    }
+    d.keys("f r");
+    d.no_save();
+    d.click("goal-stop");
+    let stopped = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ChangeGoal(change) => Some(change),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        stopped.change,
+        GoalChange::Stop {
+            goal: "g-key".into(),
+            expected_revision: 2
+        }
+    );
+    d.keys("s r");
+    d.no_save();
+    let goal = json!({"goal":"g-key","revision":3,"state":"stopped","turn":2,"source":ORIGINAL,
+        "text":"Use the south key","actor":"drawer","change":"stop","changed":3});
+    deliver(
+        &d.view,
+        d.win,
+        json!({"reply":"goal-changed","version":1,"key":stopped.key,"project":"one",
+        "thread":"t-1","replayed":false,"goal":goal}),
+    );
+    let query = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut result = page(&query, 3);
+    result["idle"] = json!(false);
+    result["goals"][1] = goal;
+    result["goals"][1]["pending_stops"] = json!(["t-reader", "t-index"]);
+    deliver(&d.view, d.win, result);
+    for thread in ["t-reader", "t-index"] {
+        assert!(has(
+            d.win,
+            Role::Status,
+            &format!(
+                "Stop is pending on another machine. Run crowbar-agent tasks {thread} and use fleet sync for each task marked “Stop requested”."
+            )
+        ));
+    }
+    assert!(has(d.win, Role::Button, "Resume goal"));
+    assert!(has(
+        d.win,
+        Role::Status,
+        "Resume allows new work. Nothing restarts. Earlier waits and reports stay held. Check what already took effect."
+    ));
+    d.keys("s f enter");
+    d.no_save();
+    d.keys("r");
+    assert_eq!(
+        d.change(),
+        GoalChange::Resume {
+            goal: "g-key".into(),
+            expected_revision: 3
+        }
+    );
+    d.keys("escape");
+    d.win
+        .update(|w, cx| assert!(d.view.read(cx).input.focus_handle(cx).is_focused(w)));
+    assert_eq!(
+        d.view
+            .read_with(d.win, |v, cx| v.model.read(cx).agent.current_draft().to_owned()),
+        "Conversation draft"
+    );
 }
 
 #[test]
@@ -390,4 +643,54 @@ fn each_unresolved_field_survives_panel_close_until_its_own_successful_edit(cx: 
         matches!(d.change(), GoalChange::Add { done_when: Some(done), stop_when: Some(stop), .. }
         if done == "Every square" && stop == "Before printing")
     );
+}
+
+#[gpui::test]
+fn goal_ordering_drawer_stop_thread_targets_the_continuing_message_after_a_report(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    for event in [
+        json!({"event":"message","thread":"t-1","turn":3,"text":"Check the map"}),
+        json!({"event":"message","thread":"t-1","turn":4,"text":"","origin":"harness"}),
+        json!({"event":"done","thread":"t-1","turn":4}),
+        json!({"event":"text","thread":"t-1","turn":3,"text":"Comparing."}),
+    ] {
+        deliver(&d.view, d.win, event);
+    }
+    d.receive(1);
+    assert!(has(d.win, Role::Button, "Stop thread"));
+    d.click("stop");
+    let sent: Vec<_> = d.commands.try_iter().collect();
+    assert!(
+        matches!(sent.as_slice(),[AgentCommand::Stop{thread,turn:Some(3)}] if thread=="t-1"),
+        "{sent:?}"
+    );
+}
+
+#[gpui::test]
+fn goal_ordering_drawer_names_both_turns_under_one_stop(cx: &mut TestAppContext) {
+    let d = Drawer::open(cx);
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1"}),
+    );
+    let query = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut result = page(&query, 1);
+    result["idle"] = json!(false);
+    result["goals"][0]["scope"] = json!({"turn":4,"waiting_turn":3,"queued":0,"groups":0,
+        "working":0,"starting":0,"waits":0,"reports":0,"background":0});
+    deliver(&d.view, d.win, result);
+    assert!(has(
+        d.win,
+        Role::Status,
+        "Stop scope · Turn 4 · Turn 3 waiting\nOther work continues. Actions may already have taken effect."
+    ));
+    assert!(has(d.win, Role::Button, "Stop goal"));
 }

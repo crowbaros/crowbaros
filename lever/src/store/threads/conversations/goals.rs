@@ -1,5 +1,8 @@
+mod stop;
+
 use super::super::idle_branch;
 use super::{ConversationTarget, ProjectError, Store};
+use crate::store::GoalStop;
 use crate::sys;
 use crowbar_protocol::lever::{
     ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalChanged, GoalPage, GoalRevision, GoalSource,
@@ -11,7 +14,7 @@ use sha2::{Digest, Sha256};
 const PAGE: usize = 32;
 const UNAVAILABLE: ProjectError =
     ProjectError::Changed("The project conversation is unavailable. Reopen the project to check its goals.");
-const STALE: ProjectError = ProjectError::Refused("This goal changed. Check its latest revision before editing it.");
+const STALE: ProjectError = ProjectError::Refused("This goal changed. Check its latest revision and try again.");
 const KEY_USED: ProjectError = ProjectError::Refused("That key was already used. Check the project’s goals.");
 const SELECT: &str = "SELECT g.id,g.turn,substr(t.message,1,257),r.revision,r.text,r.done_when,r.stop_when,
                r.state,r.actor,r.action,r.changed,g.sequence
@@ -40,6 +43,8 @@ fn revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRevision> {
         actor: GoalActor::from(row.get::<_, String>(8)?),
         change: GoalChangeKind::from(row.get::<_, String>(9)?),
         changed: row.get(10)?,
+        scope: None,
+        pending_stops: Vec::new(),
     })
 }
 
@@ -125,6 +130,8 @@ fn change(
                     actor,
                     change: GoalChangeKind::Add,
                     changed: now,
+                    scope: None,
+                    pending_stops: Vec::new(),
                 };
                 conn.execute(
                     "INSERT INTO project_goals(id,project,thread,turn) VALUES(?1,?2,?3,?4)",
@@ -138,6 +145,14 @@ fn change(
                 ..
             }
             | GoalChange::Finish {
+                goal,
+                expected_revision,
+            }
+            | GoalChange::Stop {
+                goal,
+                expected_revision,
+            }
+            | GoalChange::Resume {
                 goal,
                 expected_revision,
             }
@@ -166,6 +181,14 @@ fn change(
             current.stop_when = condition(stop_when.as_deref(), current.stop_when)?;
             current.change = GoalChangeKind::Edit;
         }
+        GoalChange::Stop { .. } if current.state == GoalState::Open => {
+            current.state = GoalState::Stopped;
+            current.change = GoalChangeKind::Stop;
+        }
+        GoalChange::Resume { .. } if current.state == GoalState::Stopped => {
+            current.state = GoalState::Open;
+            current.change = GoalChangeKind::Resume;
+        }
         GoalChange::Finish { .. } | GoalChange::Reopen { .. } if !idle => {
             return Err(ProjectError::Refused(
                 "Wait for the conversation to be idle before finishing or reopening a goal.",
@@ -181,7 +204,7 @@ fn change(
         }
         _ => {
             return Err(ProjectError::Refused(
-                "Check whether this goal is open or finished first.",
+                "Check whether this goal is open, stopped or finished first.",
             ));
         }
     }
@@ -202,6 +225,17 @@ impl Store {
             Err(e @ ProjectError::Storage(_)) => Err(e),
             _ => Err(UNAVAILABLE),
         }
+    }
+
+    fn unmatched_helpers(&self, thread: &str) -> Result<u32, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT count(*) FROM subagents s WHERE s.thread_id=?1 AND s.owner_turn IS NULL
+             AND (s.state='working' OR EXISTS (
+                 SELECT 1 FROM subagent_acts a WHERE a.subagent_id=s.id AND a.state='background'))",
+            )?
+            .query_row([thread], |row| row.get(0))?)
     }
 
     pub(crate) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
@@ -230,6 +264,15 @@ impl Store {
         }
         let next = (rows.len() > PAGE).then(|| rows[PAGE - 1].0);
         rows.truncate(PAGE);
+        if query.goal.is_none() {
+            for (_, goal) in &mut rows {
+                goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
+                if goal.state == GoalState::Open {
+                    goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
+                }
+            }
+        }
+        let unmatched_helpers = self.unmatched_helpers(&query.thread)?;
         let latest = goal_source(&tx, &query.thread, None)?;
         let source = match query.source_turn {
             Some(turn) => goal_source(&tx, &query.thread, Some(turn))?,
@@ -245,6 +288,8 @@ impl Store {
             latest,
             source,
             idle,
+            session_jobs: false,
+            unmatched_helpers,
             goals: rows.into_iter().map(|(_, goal)| goal).collect(),
             next,
         })
@@ -256,7 +301,7 @@ impl Store {
         idle: bool,
         actor: GoalActor,
         now: i64,
-    ) -> Result<GoalChanged, ProjectError> {
+    ) -> Result<(GoalChanged, GoalStop), ProjectError> {
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let idle = self.goal_idle(&request.project, &request.thread, idle)?;
         let key = Sha256::digest(request.key.as_bytes());
@@ -277,6 +322,11 @@ impl Store {
                 .ok_or(KEY_USED)?
         } else {
             let entry = change(&tx, request, idle, actor, now)?;
+            if entry.change == GoalChangeKind::Finish && self.goal_scope(&entry.goal, entry.revision)?.is_some() {
+                return Err(ProjectError::Refused(
+                    "This goal still has work attached. Check its tasks, waits and reports first.",
+                ));
+            }
             tx.execute(
                 "INSERT INTO goal_revisions(goal,revision,text,done_when,stop_when,state,actor,action,changed,key_hash,digest)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -285,14 +335,26 @@ impl Store {
             )?;
             entry
         };
+        let stop = if !replayed && goal.change == GoalChangeKind::Stop {
+            self.stop_goal_work(&goal.goal, goal.revision, now)?
+        } else {
+            GoalStop::default()
+        };
+        let unmatched_helpers = self.unmatched_helpers(&request.thread)?;
+        let pending_stops = self.pending_goal_stops(&goal.goal)?;
         tx.commit()?;
-        Ok(GoalChanged {
-            version: GOAL_VERSION,
-            project: request.project.clone(),
-            thread: request.thread.clone(),
-            key: request.key.clone(),
-            goal,
-            replayed,
-        })
+        Ok((
+            GoalChanged {
+                pending_stops,
+                unmatched_helpers,
+                version: GOAL_VERSION,
+                project: request.project.clone(),
+                thread: request.thread.clone(),
+                key: request.key.clone(),
+                goal,
+                replayed,
+            },
+            stop,
+        ))
     }
 }

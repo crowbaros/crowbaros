@@ -152,8 +152,14 @@ impl Secrets {
     }
 
     pub(super) fn stop(&mut self, thread: Option<&str>) {
+        self.stop_turn(thread, None);
+    }
+
+    pub(super) fn stop_turn(&mut self, thread: Option<&str>, turn: Option<u64>) {
         for entry in &mut self.active {
-            if thread.is_none_or(|thread| entry.origin.thread == thread) {
+            if thread.is_none_or(|thread| entry.origin.thread == thread)
+                && turn.is_none_or(|turn| entry.origin.turn == turn)
+            {
                 entry.files.clear();
                 entry.retry = None;
             }

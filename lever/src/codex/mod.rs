@@ -170,7 +170,7 @@ struct Protocol {
     cursors: HashSet<String>,
     child_turns: HashMap<String, HelperTurn>,
     unclaimed_turns: HashMap<String, HelperTurn>,
-    ended_helpers: HashSet<String>,
+    ended_helpers: HashMap<String, Option<u64>>,
     instructions: GivenInstructions,
     configured_instructions: Option<String>,
     instruction_change: Option<String>,
@@ -186,9 +186,45 @@ enum AnswerEnd {
     QuestionLine,
 }
 
+#[derive(Clone, Copy)]
+enum PendingHelper {
+    Direct(u64),
+    Inherited(u64),
+    Unverified(u64),
+}
+
+impl PendingHelper {
+    fn id(self) -> u64 {
+        match self {
+            Self::Direct(id) | Self::Inherited(id) | Self::Unverified(id) => id,
+        }
+    }
+}
+
 struct HelperSession {
     parent: String,
+    turn: Option<u64>,
+    input: Option<HelperInput>,
+    pending: Option<PendingHelper>,
     answer_end: AnswerEnd,
+}
+
+impl HelperSession {
+    fn launch(&self) -> crate::harness::SubagentLaunch {
+        crate::harness::SubagentLaunch {
+            turn: self.turn,
+            pending: self.pending.map(PendingHelper::id),
+            ..Default::default()
+        }
+    }
+}
+
+struct HelperInput {
+    sender: String,
+    turn: u64,
+    pending: Option<u64>,
+    call: String,
+    consumed: bool,
 }
 
 struct HelperTurn {
@@ -197,6 +233,7 @@ struct HelperTurn {
     stopping: bool,
     offline: failure::Offline,
     ended: Option<HelperEnd>,
+    early_answer: String,
 }
 
 type HelperEnd = (&'static str, Option<String>);
@@ -217,6 +254,7 @@ impl HelperTurn {
             stopping: false,
             offline: failure::Offline::default(),
             ended: None,
+            early_answer: String::new(),
         }
     }
 }
@@ -586,8 +624,65 @@ impl Protocol {
         self.events.push(event);
     }
 
+    fn assign_helpers(&mut self, pending: u64, owner: Option<u64>, parent: Option<u64>) {
+        if parent == Some(pending) {
+            return;
+        }
+        let owner = owner.or_else(|| {
+            self.children.values().find_map(|helper| match helper.pending {
+                Some(PendingHelper::Direct(id)) if id == pending => helper.turn,
+                _ => None,
+            })
+        });
+        if owner.is_none() && parent.is_none() {
+            for helper in self.children.values_mut() {
+                if matches!(helper.pending, Some(PendingHelper::Direct(id)) if id == pending) {
+                    helper.pending = Some(PendingHelper::Unverified(pending));
+                }
+            }
+            return;
+        }
+        for (sid, helper) in &mut self.children {
+            if let Some(input) = helper.input.as_mut().filter(|i| i.pending == Some(pending)) {
+                input.pending = parent;
+                input.turn = owner.unwrap_or(input.turn);
+            }
+            if helper.pending.map(PendingHelper::id) == Some(pending) {
+                helper.pending = parent.map(PendingHelper::Inherited);
+                helper.turn = owner.or(helper.turn);
+                if let Some(ended) = self.ended_helpers.get_mut(sid) {
+                    *ended = helper.turn;
+                }
+                if let Some(turn) = self.child_turns.get_mut(sid) {
+                    turn.parent_turn = helper.turn;
+                }
+            }
+        }
+        self.events.push(Event::SubagentOwner {
+            thread_id: self.thread.clone(),
+            pending,
+            parent,
+            turn: owner,
+        });
+    }
+
+    fn report_early_helpers(&mut self) {
+        let pending: HashSet<_> = self
+            .children
+            .values()
+            .filter_map(|helper| match helper.pending {
+                Some(PendingHelper::Direct(id)) => Some(id),
+                _ => None,
+            })
+            .collect();
+        for id in pending {
+            self.assign_helpers(id, None, None);
+        }
+    }
+
     fn finish(&mut self, outcome: TurnOutcome) {
         let Some(turn) = self.turn.take() else { return };
+        self.report_early_helpers();
         self.pending.retain(|_, task| {
             if let Pending::Steer(steer, _) = task {
                 self.events.push(Event::SteerUncertain { steer: *steer });
@@ -1389,7 +1484,14 @@ impl Harness for Codex {
         false
     }
     fn remember_tool_ids(&mut self, _: &str, _: Vec<String>) {}
-    fn remember_subagent_ids(&mut self, _: &str, _: Vec<String>) {}
+    fn remember_subagents(&mut self, _: &str, sessions: HashMap<String, Option<u64>>) {
+        let p = &mut self.protocol;
+        for (sid, turn) in sessions {
+            if !p.children.contains_key(&sid) {
+                p.ended_helpers.insert(sid, turn);
+            }
+        }
+    }
 }
 
 impl Protocol {

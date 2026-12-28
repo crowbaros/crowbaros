@@ -744,7 +744,7 @@ pub struct Service {
     stop_timeout: Duration,
     wake_quiet: Duration,
     /// Lever is applying a batch of what a harness sent.
-    in_harness_batch: bool,
+    in_harness_batch: Option<BTreeSet<String>>,
     turns: TurnTracker,
     discovery: DiscoveryCoordinator,
     catalog: CatalogState,
@@ -874,7 +874,7 @@ impl Service {
             idle_timeout,
             stop_timeout,
             wake_quiet,
-            in_harness_batch: false,
+            in_harness_batch: None,
             turns: TurnTracker::default(),
             discovery,
             catalog,
@@ -899,6 +899,7 @@ impl Service {
         for delegate in service.store.attached_delegates().unwrap_or_default() {
             service.turns.remember_delegate(delegate);
         }
+        service.rearm_queues_after_goal_stop();
         service
     }
 
@@ -1001,7 +1002,17 @@ impl Service {
     /// Withdraws every act as root of `thread_id`: the root helper cancels
     /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
     fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
-        for (record, peer, running) in self.root_asks.withdraw_thread(thread_id) {
+        self.withdraw_root_asks_for(thread_id, None, why, log);
+        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not forget a thread's acts as root: {err}"),
+            );
+        }
+    }
+
+    fn withdraw_root_asks_for(&mut self, thread_id: &str, turn: Option<u64>, why: &str, log: &mut Log) {
+        for (record, peer, running) in self.root_asks.withdraw_thread(thread_id, turn) {
             if let Err(err) = self.store.forget_root_ask(&record.id) {
                 let _ = log.write(
                     Event::Error,
@@ -1023,13 +1034,6 @@ impl Service {
                     subscribe: None,
                 });
             }
-        }
-        // Also purge unstarted DB rows queued for an unavailable root helper so they do not run after Stop.
-        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
-            let _ = log.write(
-                Event::Error,
-                &format!("could not forget a thread's acts as root: {err}"),
-            );
         }
     }
 
@@ -1080,6 +1084,59 @@ impl Service {
     /// Whether a thread's history is being read from its harness.
     fn loading_history(&self, thread_id: &str) -> bool {
         self.discovery.is_loading_history(thread_id)
+    }
+
+    /// Whether a thread is busy: a turn works on it, or the harness has yet
+    /// to answer a change Lever asked of its session. A subagent that works
+    /// on does not make it busy: the person may send a message, or change
+    /// the Model, mode, or effort, as the harness takes each in the session
+    /// its subagents came from. A turn the harness began itself is taken over
+    /// by the next message.
+    fn thread_busy(&self, thread_id: &str) -> bool {
+        self.turns.has_working_turn(thread_id)
+            || self.starting_own_turn(thread_id)
+            || self.session_change_pending(thread_id)
+    }
+
+    fn starting_own_turn(&self, thread_id: &str) -> bool {
+        self.own_turn_wait(thread_id) != Some(Duration::ZERO)
+    }
+
+    fn own_turn_wait(&self, thread: &str) -> Option<Duration> {
+        let Some(harness) = self
+            .harnesses
+            .harness(&HarnessKey::Thread(thread.to_owned()))
+            .filter(|h| h.starting_own_turn())
+        else {
+            return Some(Duration::ZERO);
+        };
+        Some(self.wake_quiet.saturating_sub(harness.own_turn_announced()?.elapsed()))
+    }
+
+    /// Whether the harness has yet to answer a change Lever asked of a
+    /// thread's session, or the thread is being deleted or waiting on
+    /// outliving subagents/requests/steers before detaching a pre-move session.
+    fn session_change_pending(&self, thread_id: &str) -> bool {
+        self.recorded().task_pending(thread_id) || self.session_changes(thread_id)
+    }
+
+    fn giver_changes(&self, thread_id: &str) -> bool {
+        self.recorded().stop_pending(Some(thread_id)) || self.session_changes(thread_id)
+    }
+
+    fn session_changes(&self, thread_id: &str) -> bool {
+        self.turns.deleting(thread_id)
+            || self.catalog.has_pending_set_model(thread_id)
+            || self.catalog.has_mode_in_flight(thread_id)
+            || self.discovery.is_loading_history(thread_id)
+            || (!self.turns.has_working_turn(thread_id)
+                && self.turns.session_reset_pending(thread_id)
+                && self.turns.has_live_session_work(thread_id))
+    }
+
+    fn rearm_queued_for_thread(&mut self, thread_id: &str) {
+        self.turns.clear_drain_stuck(thread_id);
+        self.turns.want_drain(thread_id.to_string());
     }
 
     fn has_harness_image_work_for_thread(&self, thread_id: &str) -> bool {
@@ -1993,13 +2050,29 @@ impl Service {
         stopped_quiet
     }
 
+    fn stop_wait(&self, thread: &str, turn: u64, asked: Option<Instant>) -> Option<Duration> {
+        let remaining = self.stop_timeout.saturating_sub(asked?.elapsed());
+        if !remaining.is_zero() || self.turns.stop_deadline_ends_harness(thread, turn) {
+            return Some(remaining);
+        }
+        if self.turns.has_unstopped_work(thread)
+            || self
+                .harnesses
+                .harness(&HarnessKey::Thread(thread.to_owned()))
+                .is_some_and(Harness::scheduling)
+        {
+            return None;
+        }
+        self.own_turn_wait(thread)
+    }
+
     /// The turns that were asked to stop and have not within the time a
     /// harness has to.
     fn turns_overdue_to_stop(&self) -> Vec<(String, u64)> {
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(_, t)| t.stop_asked.is_some_and(|asked| asked.elapsed() >= self.stop_timeout))
+            .filter(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked) == Some(Duration::ZERO))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2038,7 +2111,7 @@ impl Service {
         let mut overdue_subagent_threads: Vec<String> = self
             .turns
             .working_subagents()
-            .filter(|s| s.stop_asked.is_some_and(|asked| asked.elapsed() >= self.stop_timeout))
+            .filter(|s| self.stop_wait(&s.thread_id, s.turn, s.stop_asked) == Some(Duration::ZERO))
             .map(|s| s.thread_id.clone())
             .collect();
         overdue_subagent_threads.sort();
@@ -2066,10 +2139,17 @@ impl Service {
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(_, t)| t.stop_asked)
-            .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
-            .chain(self.turns.moved_command_stops())
-            .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
+            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked))
+            .chain(
+                self.turns
+                    .working_subagents()
+                    .filter_map(|s| self.stop_wait(&s.thread_id, s.turn, s.stop_asked)),
+            )
+            .chain(
+                self.turns
+                    .moved_command_stops()
+                    .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed())),
+            )
             .chain(self.catalog.min_change_wait(self.stop_timeout))
             .chain(
                 self.harnesses

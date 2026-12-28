@@ -22,9 +22,14 @@ struct Book {
 
 impl Book {
     fn open() -> Self {
+        Self::with_stop_timeout(DEFAULT_STOP_TIMEOUT)
+    }
+
+    fn with_stop_timeout(stop_timeout: Duration) -> Self {
         let dir = TempDir::new();
         let state = TempDir::new();
-        let (mut svc, harness, mut log, database) = build_service(&state, full_capabilities(), None);
+        let (mut svc, harness, mut log, database) =
+            build_with_stop_timeout(&state, full_capabilities(), None, fake_config(), stop_timeout);
         let folder = dir.0.join("Book");
         let open = json!({"op":"open-project","path":folder,"create":true});
         assert!(

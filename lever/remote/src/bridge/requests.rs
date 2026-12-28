@@ -68,6 +68,7 @@ impl Session<'_> {
             }
         };
         Some(Local::Send {
+            goal: None,
             conversation: None,
             draft_key: None,
             request: None,

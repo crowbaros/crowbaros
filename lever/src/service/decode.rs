@@ -102,7 +102,7 @@ pub(super) struct SendRequest {
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
-    pub(super) delegate: Option<SendDelegate>,
+    pub(super) delegate: Option<Box<SendDelegate>>,
     pub(super) resolved_delegate: Option<TurnDelegate>,
     pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
     pub(super) pre_saved_documents: Vec<DocumentAttachmentWire>,
@@ -115,6 +115,7 @@ impl SendRequest {
         catalog_folder: Option<crate::project::FolderFingerprint>,
     ) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            goal: None,
             conversation: None,
             draft_key: None,
             request: None,
@@ -145,6 +146,7 @@ impl SendRequest {
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            goal: None,
             conversation: None,
             draft_key: None,
             request: None,
@@ -219,6 +221,7 @@ impl SendRequest {
 impl From<SendRequest> for ClientRequest {
     fn from(request: SendRequest) -> Self {
         Self::Send {
+            goal: request.conversation.as_ref().and_then(|send| send.goal.clone()),
             conversation: request.conversation.map(|send| send.project),
             draft_key: request.draft_key,
             request: None,
@@ -1031,9 +1034,36 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             let project = optional_filled(value, "conversation", "Expected the project ID for the conversation.")?;
             let mut request = ClientRequest::from(send(value, project.as_deref())?);
             if let ClientRequest::Send {
-                request, conversation, ..
+                request,
+                conversation,
+                goal,
+                thread,
+                retry,
+                draft_key,
+                expected_mode,
+                workspace,
+                ..
             } = &mut request
             {
+                if let Some(raw) = value.get("goal") {
+                    let Ok(work) = serde_json::from_value::<crowbar_protocol::lever::GoalWork>(raw.clone()) else {
+                        return refused("Choose one goal and its current revision.");
+                    };
+                    if !crate::project::copies::valid_id(&work.goal)
+                        || !(1..=i64::MAX as u64).contains(&work.expected_revision)
+                        || project.is_none()
+                        || thread.is_none()
+                        || draft_key.is_none()
+                        || expected_mode.is_none()
+                        || workspace.is_none()
+                        || retry.is_some()
+                    {
+                        return refused(
+                            "Send goal work in its conversation with the current revision, access, folder and message key.",
+                        );
+                    }
+                    *goal = Some(Box::new(work));
+                }
                 *conversation = project;
                 *request = key;
             }
@@ -1289,6 +1319,14 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                             expected_revision,
                         }
                         | GoalChange::Reopen {
+                            goal,
+                            expected_revision,
+                        }
+                        | GoalChange::Stop {
+                            goal,
+                            expected_revision,
+                        }
+                        | GoalChange::Resume {
                             goal,
                             expected_revision,
                         } => crate::project::copies::valid_id(goal) && number(*expected_revision),
@@ -1825,7 +1863,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
     let retry = send_retry(value, continuing)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
-    let delegate = send_delegate(value)?;
+    let delegate = send_delegate(value)?.map(Box::new);
     let text = match value.get("text").and_then(Value::as_str) {
         text if retry.is_some() => text.unwrap_or_default(),
         Some(s) if !s.trim().is_empty() || (delegate.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
@@ -2331,6 +2369,7 @@ mod tests {
                 offset: 0,
             },
             ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 draft_key: None,
                 request: some("send-1"),
@@ -2372,12 +2411,12 @@ mod tests {
                     path: "/tmp/notes.pdf".into(),
                     name: some("notes.pdf"),
                 }],
-                delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
+                delegate: Some(Box::new(crowbar_protocol::lever::SendDelegate::Exact {
                     access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                     instance: "claude-code".into(),
                     model: "claude-opus-4-6".into(),
                     effort: "high".into(),
-                }),
+                })),
             },
             ClientRequest::ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy {
                 thread: "t-one".into(),
@@ -2396,6 +2435,7 @@ mod tests {
             }),
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 draft_key: Some("a".repeat(32)),
                 request: None,
@@ -2614,6 +2654,42 @@ mod tests {
                 goal: "g-map".into(),
                 expected_revision: 4,
             }),
+            change_goal(GoalChange::Stop {
+                goal: "g-map".into(),
+                expected_revision: 5,
+            }),
+            change_goal(GoalChange::Resume {
+                goal: "g-map".into(),
+                expected_revision: 6,
+            }),
+            ClientRequest::Send {
+                goal: Some(Box::new(crowbar_protocol::lever::GoalWork {
+                    goal: "g-map".into(),
+                    expected_revision: 7,
+                })),
+                conversation: some("p-book"),
+                draft_key: some("check-map"),
+                request: None,
+                expected_mode: some("ask-first"),
+                expected_start: None,
+                project: None,
+                thread: Some(thread()),
+                retry: None,
+                text: "Check the legend".into(),
+                cwd: None,
+                workspace: Some(crowbar_protocol::lever::LaunchWorkspace::Root {
+                    folder: some("/work/Book"),
+                }),
+                instance: None,
+                mode: None,
+                model: None,
+                effort: None,
+                switches: Default::default(),
+                shares: Vec::new(),
+                images: Vec::new(),
+                documents: Vec::new(),
+                delegate: None,
+            },
             ClientRequest::ProjectNotes(crowbar_protocol::lever::FindNotes {
                 project: "p-book".into(),
                 search: some("sqlite"),

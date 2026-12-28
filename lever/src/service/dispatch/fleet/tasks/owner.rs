@@ -183,7 +183,7 @@ impl Service {
     }
 
     fn fleet_offers(&self, thread: &str, folders: &FolderRules, result: &ProjectResult) -> Offers {
-        if !self.project_settings_current(folders.revision) || !self.allows_machine_turns(thread) {
+        if !self.project_settings_current(folders.revision) || !self.allows_paired_work(thread) {
             return Offers::default();
         }
         let query = TargetsQuery {

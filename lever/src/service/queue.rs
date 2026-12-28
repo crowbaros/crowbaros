@@ -17,6 +17,7 @@ use crowbar_protocol::lever::{
 use std::time::{Duration, Instant};
 
 pub(super) struct QueuedMessage<'a> {
+    pub(super) return_from: Option<u64>,
     pub(super) conversation: Option<&'a crate::store::ConversationSend>,
     pub(super) peer_id: Option<u64>,
     pub(super) catalog_folder: Option<QueuedFolder>,
@@ -61,7 +62,12 @@ impl Service {
     /// The person's turn a message sent now could be steered into, with its
     /// session: one whose prompt the harness is working on, that the person
     /// has not asked to stop, on a session Lever is changing nothing of.
-    pub(super) fn steerable_turn(&self, thread_id: &str) -> Option<(u64, String)> {
+    pub(super) fn steerable_turn(&self, thread_id: &str, from_person: bool) -> Option<(u64, String)> {
+        self.steerable_prompt(thread_id)
+            .filter(|(turn, _)| self.recorded().accepts_steer(thread_id, *turn, from_person))
+    }
+
+    pub(super) fn steerable_prompt(&self, thread_id: &str) -> Option<(u64, String)> {
         let active = self.turns.working_turn(thread_id)?;
         if active.stop_asked.is_some()
             || self.session_change_pending(thread_id)
@@ -195,6 +201,7 @@ impl Service {
             .thread_harness(thread_id)
             .is_some_and(crate::harness::Harness::requires_steer_confirmation);
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
+            return_from: None,
             conversation: request.conversation.as_ref(),
             thread_id,
             catalog_folder,
@@ -331,7 +338,13 @@ impl Service {
     /// changing nothing of its session.
     pub(super) fn queueable_turn(&self, thread_id: &str) -> bool {
         self.turns.working_turn(thread_id).is_some_and(|active| {
-            active.stop_asked.is_none() && !matches!(active.dispatch, TurnDispatch::HarnessStarted { .. })
+            active.stop_asked.is_none()
+                && match &active.dispatch {
+                    TurnDispatch::HarnessStarted { waiting, .. } => {
+                        waiting.as_ref().is_some_and(|prompt| prompt.stop_asked.is_none())
+                    }
+                    _ => true,
+                }
         }) && !self.session_change_pending(thread_id)
     }
 
@@ -444,6 +457,7 @@ impl Service {
         };
         let effects = self.queue(
             QueuedMessage {
+                return_from: None,
                 conversation: request.conversation.as_ref(),
                 peer_id: Some(client.peer_id),
                 catalog_folder,
@@ -526,7 +540,7 @@ impl Service {
             && let Some(mut delivery) = self.turns.take_delivery(id)
         {
             if let Ok(Some(meta)) = self.recorded().meta(&pending.thread_id)
-                && meta.latest_turn == Some(pending.turn)
+                && meta.current_turn == Some(pending.turn)
                 && delivery.permit.accepts_queue(self, &meta, &pending.queued)
             {
                 match delivery.check.poll(self, &mut delivery.permit) {
@@ -679,6 +693,7 @@ impl Service {
     /// answers `peer_id` with `queued`.
     pub(super) fn queue(&mut self, msg: QueuedMessage<'_>, log: &mut Log) -> Effects {
         let QueuedMessage {
+            return_from,
             conversation,
             peer_id,
             catalog_folder,
@@ -710,6 +725,7 @@ impl Service {
             .flatten();
         let delegate_json = delegate.as_ref().and_then(|target| serde_json::to_string(target).ok());
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
+            return_from,
             conversation,
             thread_id,
             catalog_folder,

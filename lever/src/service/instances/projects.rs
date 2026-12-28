@@ -1312,7 +1312,7 @@ impl Service {
             }
             if let Some((Some(peer), ProjectCheck::Assign(check))) = &pending.request
                 && thread.is_none_or(|id| id == check.request.thread)
-                && turn.is_none_or(|n| n == check.request.turn)
+                && turn.is_none_or(|n| n == check.request.turn && !check.request.is_from_peer())
             {
                 if let Some(incoming) = &check.incoming {
                     let _ = incoming.reply.send(crowbar_protocol::lever::FleetReport::Stale {});

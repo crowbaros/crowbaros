@@ -4,9 +4,7 @@ use crowbar_protocol::lever::{
     Switches,
 };
 
-use super::super::types::{
-    CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, TurnState,
-};
+use super::super::types::{CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, Turn};
 use super::{AgentState, ModePick, SettingPick};
 use std::collections::BTreeMap;
 
@@ -677,10 +675,8 @@ impl AgentState {
 
     /// The thread's mode, Model, and effort cannot change now.
     pub(crate) fn mode_locked(&self) -> bool {
-        let turn_works = match self.turns.last() {
-            Some(turn) => matches!(turn.state, TurnState::Working),
-            None => self.thread_mark == Mark::Working,
-        };
+        let turn_works =
+            Turn::working_in(&self.turns).is_some() || self.turns.is_empty() && self.thread_mark == Mark::Working;
         !self.connected
             || self.no_harness
             || self.sending.waits_from(self.thread.as_deref())

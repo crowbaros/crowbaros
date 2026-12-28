@@ -1,3 +1,4 @@
+mod goals;
 mod lifecycle;
 mod nested;
 

@@ -231,7 +231,11 @@ impl AcpDialect for OpenCodeAcpDialect {
                 } else {
                     None
                 };
-                ChildUpdateBody::Status { state, error }
+                ChildUpdateBody::Status {
+                    created: obj.get("status").and_then(Value::as_str) == Some("created"),
+                    state,
+                    error,
+                }
             }
             Some("update") => match obj.get("update") {
                 Some(update) => ChildUpdateBody::Update(update),
@@ -263,6 +267,14 @@ impl AcpDialect for OpenCodeAcpDialect {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         Some((id.to_string(), title))
+    }
+
+    fn child_parent<'a>(&self, val: &'a Value) -> Option<&'a str> {
+        let meta = val.get("_meta")?.get("opencode/child-session")?;
+        meta.get("parentID")
+            .or_else(|| meta.get("parentSessionId"))?
+            .as_str()
+            .filter(|id| !id.is_empty())
     }
 
     fn strip_child_title_prefix(&self, title: &str, child_title: Option<&str>) -> String {

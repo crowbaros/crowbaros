@@ -150,6 +150,27 @@ fn a_question_answered_elsewhere_disappears_before_a_late_answer_can_be_forwarde
 }
 
 #[test]
+fn a_remote_message_to_the_thread_does_not_choose_a_goal() {
+    scripted(
+        |peer| {
+            assert!(
+                matches!(request(peer),ClientRequest::Send {goal:None,conversation:None,thread:Some(thread),text,..} if thread=="a" && text=="Keep this draft")
+            );
+            send(peer, json!({"reply":"ok"}));
+        },
+        |session| {
+            let reply = session
+                .dispatch(Request::Send {
+                    target: wire::Target::Thread { thread: "a".into() },
+                    text: "Keep this draft".into(),
+                })
+                .unwrap();
+            assert_eq!(reply, wire::Reply::Ok {});
+        },
+    );
+}
+
+#[test]
 fn an_archive_that_finishes_later_does_not_answer_the_next_request() {
     scripted(
         |peer| {

@@ -97,7 +97,15 @@ impl GoalDrafts {
         panel.error = draft.error;
         let target = panel.edit.as_ref().and_then(|edit| edit.target.clone()).or_else(|| {
             match &panel.pending.as_ref()?.change {
-                GoalChange::Finish {
+                GoalChange::Stop {
+                    goal,
+                    expected_revision,
+                }
+                | GoalChange::Resume {
+                    goal,
+                    expected_revision,
+                }
+                | GoalChange::Finish {
                     goal,
                     expected_revision,
                 }

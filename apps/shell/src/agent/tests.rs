@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod generated_image;
+mod ordering;
 mod video;
 mod viewed_image;
 
@@ -680,6 +681,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     state.set_model_for_test(Some("stub/stub-1".into()));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,
@@ -1725,6 +1727,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                current_turn: None,
                 needs_history: false,
                 suggestion: None,
                 parent: None,
@@ -1941,6 +1944,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                current_turn: None,
                 needs_history: false,
                 suggestion: None,
                 parent: None,
@@ -2501,6 +2505,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                current_turn: None,
                 needs_history: false,
                 suggestion: None,
                 parent: None,
@@ -2807,6 +2812,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,
@@ -4715,6 +4721,7 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,
@@ -4804,6 +4811,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         AgentEvent::Connected {
             status: st,
             resumed: Some(Box::new(ResumedThread {
+                current_turn: None,
                 needs_history: false,
                 suggestion: None,
                 parent: None,
@@ -4887,6 +4895,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
     let epoch_before = state.catalog_epoch();
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,
@@ -5218,6 +5227,7 @@ fn queued_recovery_keeps_the_new_composer_selected() {
     state.select_thread(None);
     assert!(!state.apply(
         AgentEvent::Recovered(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,
@@ -7471,6 +7481,7 @@ fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_id
     state.push_thread_for_test(summary("t-1", "/tmp", false));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,
@@ -7607,6 +7618,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,
@@ -7974,6 +7986,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            current_turn: None,
             needs_history: false,
             suggestion: None,
             parent: None,

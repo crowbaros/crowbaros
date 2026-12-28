@@ -25,6 +25,11 @@ use crowbar_protocol::lever::{
     TurnState,
 };
 
+enum SubagentActSource<'a> {
+    Session(Option<&'a str>),
+    Recorded(u64, String),
+}
+
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         if matches!(
@@ -272,18 +277,142 @@ impl Service {
                 title,
                 state,
                 error,
-                from_launcher,
-            } => self.handle_subagent_updated(
-                &thread_id,
-                &harness_subagent_id,
-                super::subagents::SubagentUpdate {
-                    title: title.as_deref(),
-                    state: state.map(SubagentState::from),
-                    error: error.as_deref(),
-                    from_launcher,
-                },
-                log,
-            ),
+                launch,
+            } => {
+                let launch = match launch {
+                    Some(mut launch) if launch.run.is_some() => {
+                        let Some(owner) = launch.run.and_then(|run| self.turns.run_owner(&thread_id, run)) else {
+                            return Effects::default();
+                        };
+                        launch.turn = Some(owner.turn());
+                        launch.pending = owner.pending();
+                        Some(launch)
+                    }
+                    other => other,
+                };
+
+                self.handle_subagent_updated(
+                    &thread_id,
+                    &harness_subagent_id,
+                    super::subagents::SubagentUpdate {
+                        title: title.as_deref(),
+                        state: state.map(SubagentState::from),
+                        error: error.as_deref(),
+                        launch,
+                    },
+                    log,
+                )
+            }
+            HarnessEvent::Launch { thread_id, event } => {
+                if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
+                    return Effects::default();
+                }
+                let mut changes = Effects::default();
+                for (pending, owner) in self.turns.launch_event(&thread_id, event) {
+                    changes.extend(self.identify_launch(&thread_id, pending, owner.pending(), Some(owner.turn()), log));
+                }
+                changes
+            }
+            HarnessEvent::SubagentOwner {
+                thread_id,
+                pending,
+                parent,
+                turn,
+            } => {
+                if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
+                    return Effects::default();
+                }
+                self.identify_launch(&thread_id, pending, parent, turn, log)
+            }
+            HarnessEvent::LaunchedPrompt {
+                thread_id,
+                run,
+                harness_subagent_id,
+                text,
+            } => {
+                if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
+                    return Effects::default();
+                }
+                let Some((turn, id)) = self.turns.launched_subagent(&thread_id, &harness_subagent_id, run) else {
+                    return Effects::default();
+                };
+                let mut broadcasts = self.record().flush_subagent_text(&thread_id, turn, &id, None, log);
+                broadcasts.extend(
+                    self.record()
+                        .subagent_text(&thread_id, turn, &id, ("prompt", &text, true), log),
+                );
+                Effects {
+                    broadcasts,
+                    replies: Vec::new(),
+                }
+            }
+            HarnessEvent::LauncherRefused {
+                thread_id,
+                call,
+                run,
+                parent,
+                refused,
+                harness_call_id,
+                detail,
+            } => {
+                if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
+                    return Effects::default();
+                }
+                let Some(source) = self.turns.call_owner(&thread_id, call) else {
+                    return Effects::default();
+                };
+                let turn = source.turn();
+                if let Some((session, title)) = refused
+                    && self
+                        .recorded()
+                        .working_subagent_of_session(&thread_id, &session)
+                        .is_none()
+                    && self
+                        .recorded()
+                        .subagent_turn(&thread_id, &session)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|prior| prior != turn)
+                {
+                    return self.handle_subagent_updated(
+                        &thread_id,
+                        &session,
+                        super::subagents::SubagentUpdate {
+                            title: title.as_deref(),
+                            state: Some(SubagentState::Failed),
+                            error: detail.as_deref(),
+                            launch: Some(crate::harness::SubagentLaunch {
+                                turn: Some(turn),
+                                pending: source.pending(),
+                                ..Default::default()
+                            }),
+                        },
+                        log,
+                    );
+                }
+                let fields = super::shares::ShareActFields {
+                    kind: Some("other"),
+                    title: Some("Subagent"),
+                    state: Some(&ActState::Failed),
+                    detail: detail.as_deref(),
+                };
+                if let Some(parent) = parent {
+                    let Some((turn, id)) = self.recorded().launched_subagent(&thread_id, &parent, turn, run) else {
+                        return Effects::default();
+                    };
+                    self.on_subagent_act(
+                        &thread_id,
+                        &parent,
+                        SubagentActSource::Recorded(turn, id),
+                        &harness_call_id,
+                        fields,
+                        log,
+                    )
+                } else {
+                    let previous = (self.turns.working_turn_number(&thread_id) != Some(turn)).then_some(turn);
+                    self.on_act(&thread_id, &harness_call_id, false, previous, fields, log)
+                }
+            }
             HarnessEvent::SubagentMessage {
                 thread_id,
                 harness_subagent_id,
@@ -310,7 +439,7 @@ impl Service {
             } => self.on_subagent_act(
                 &thread_id,
                 &harness_subagent_id,
-                subagent_title.as_deref(),
+                SubagentActSource::Session(subagent_title.as_deref()),
                 &harness_call_id,
                 super::shares::ShareActFields {
                     kind: kind.as_deref(),
@@ -338,6 +467,7 @@ impl Service {
                 &thread_id,
                 &harness_call_id,
                 is_new,
+                None,
                 super::shares::ShareActFields {
                     kind: kind.as_deref(),
                     title: title.as_deref(),
@@ -414,28 +544,13 @@ impl Service {
             HarnessEvent::OwnTurnBegan {
                 thread_id,
                 message,
-                report,
+                source,
             } => {
-                let mut broadcasts = Vec::new();
-                self.turn_for_session_message(&thread_id, true, &message, &mut broadcasts, log);
-                if let Some((source, reference)) = report
-                    && let Some(turn) = self.turns.harness_turn(&thread_id)
-                    && key.thread_id() == Some(&thread_id)
-                    && source < turn
-                {
-                    if let Err(err) = self.record().bind_turn_reference(&thread_id, turn, &reference) {
-                        store_failed(log, &err);
-                        self.request_kill_for_thread(&thread_id, "could not save the turn reference");
-                    } else if let Some(active) = self.turns.working_turn_mut(&thread_id)
-                        && let TurnDispatch::HarnessStarted { report_from, .. } = &mut active.dispatch
-                    {
-                        *report_from = Some(source);
-                    }
+                let mut effects = Effects::default();
+                if key.thread_id() == Some(&thread_id) {
+                    self.turn_for_session_message(&thread_id, true, &message, source, &mut effects.broadcasts, log);
                 }
-                Effects {
-                    broadcasts,
-                    replies: Vec::new(),
-                }
+                effects
             }
             HarnessEvent::OwnTurnFinished { thread_id, outcome } => match self.turns.harness_turn(&thread_id) {
                 Some(turn) => {
@@ -1125,8 +1240,8 @@ impl Service {
         if let Some(t) = turn {
             let still_waiting = self
                 .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel));
+                .working_prompt(thread_id, t)
+                .is_some_and(|active| matches!(active.dispatch, TurnDispatch::WaitingForModel));
             if !still_waiting {
                 if self.revert_stopped_model_switch(thread_id, t, model, log) {
                     effects.broadcasts.extend(self.mirror_switches(thread_id, false, log));
@@ -1165,11 +1280,11 @@ impl Service {
         if let Some(t) = turn {
             if self
                 .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel))
+                .working_prompt(thread_id, t)
+                .is_some_and(|active| matches!(active.dispatch, TurnDispatch::WaitingForModel))
             {
                 effects.broadcasts.extend(self.mirror_choices(thread_id, log));
-                effects.broadcasts.extend(self.continue_turn(thread_id, log));
+                effects.broadcasts.extend(self.continue_after_setting(thread_id, log));
             }
         } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id) {
             self.update_last_pick(Some(&item.instance_id), Some(model), Some(None), log);
@@ -1233,11 +1348,7 @@ impl Service {
     fn on_model_set_failed(&mut self, thread_id: &str, turn: Option<u64>, message: &str, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         if let Some(t) = turn {
-            if self
-                .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.turn == t)
-            {
+            if self.turns.working_prompt(thread_id, t).is_some() {
                 effects
                     .broadcasts
                     .extend(self.fail_turn(thread_id, t, message.to_owned(), log));
@@ -1408,14 +1519,14 @@ impl Service {
     }
 
     fn on_mode_set(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Effects {
-        if turn.is_some()
+        if let Some(turn) = turn
             && self
                 .turns
-                .working_turn(thread_id)
-                .is_some_and(|a| Some(a.turn) == turn && matches!(a.dispatch, TurnDispatch::WaitingForMode))
+                .working_prompt(thread_id, turn)
+                .is_some_and(|a| matches!(a.dispatch, TurnDispatch::WaitingForMode))
         {
             return Effects {
-                broadcasts: self.continue_turn(thread_id, log),
+                broadcasts: self.continue_after_setting(thread_id, log),
                 replies: Vec::new(),
             };
         }
@@ -1439,15 +1550,14 @@ impl Service {
 
     fn on_choice_set(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
         self.catalog.forget_pending_effort(thread_id);
-        if self.turns.working_turn(thread_id).is_some_and(|a| {
-            a.turn == turn
-                && matches!(
-                    a.dispatch,
-                    TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches
-                )
+        if self.turns.working_prompt(thread_id, turn).is_some_and(|a| {
+            matches!(
+                a.dispatch,
+                TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches
+            )
         }) {
             return Effects {
-                broadcasts: self.continue_turn(thread_id, log),
+                broadcasts: self.continue_after_setting(thread_id, log),
                 replies: Vec::new(),
             };
         }
@@ -1692,7 +1802,7 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut broadcasts = Vec::new();
-        let Some((turn, sub)) = self.ensure_subagent(thread_id, harness_subagent_id, title, &mut broadcasts, log)
+        let Some((turn, sub)) = self.ensure_subagent(thread_id, harness_subagent_id, title, None, &mut broadcasts, log)
         else {
             return Effects::default();
         };
@@ -1716,7 +1826,7 @@ impl Service {
         &mut self,
         thread_id: &str,
         harness_subagent_id: &str,
-        subagent_title: Option<&str>,
+        source: SubagentActSource<'_>,
         harness_call_id: &str,
         fields: super::shares::ShareActFields<'_>,
         log: &mut Log,
@@ -1728,12 +1838,23 @@ impl Service {
             detail: _,
         } = fields;
         let mut broadcasts = Vec::new();
-        let Some((turn, sub)) =
-            self.ensure_subagent(thread_id, harness_subagent_id, subagent_title, &mut broadcasts, log)
-        else {
-            return Effects::default();
+        let (turn, sub_id) = match source {
+            SubagentActSource::Recorded(turn, id) => (turn, id),
+            SubagentActSource::Session(subagent_title) => {
+                let Some((turn, sub)) = self.ensure_subagent(
+                    thread_id,
+                    harness_subagent_id,
+                    subagent_title,
+                    Some(harness_call_id),
+                    &mut broadcasts,
+                    log,
+                ) else {
+                    return Effects::default();
+                };
+                (turn, sub.id)
+            }
         };
-        self.observe_command(thread_id, turn, Some(&sub.id), harness_call_id, fields);
+        self.observe_command(thread_id, turn, Some(&sub_id), harness_call_id, fields);
         if matches!(
             state,
             Some(ActState::Done | ActState::Failed | ActState::Stopped | ActState::Background)
@@ -1742,14 +1863,14 @@ impl Service {
         }
         let target = super::shares::ShareActTarget {
             thread_id,
-            scope_id: &sub.id,
+            scope_id: &sub_id,
             turn,
             harness_call_id,
             is_new: false,
         };
         let image = title.is_some_and(|t| crate::mcp::image_tool_act(kind.unwrap_or("other"), t))
-            && !self.recorded().has_subagent_act(&sub.id, harness_call_id);
-        let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub.id));
+            && !self.recorded().has_subagent_act(&sub_id, harness_call_id);
+        let call_key = (thread_id.to_string(), format!("{sub_id}:{harness_call_id}"));
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
             self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
@@ -1767,7 +1888,7 @@ impl Service {
         }
         let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(target, fields);
         let patch = SubagentActPatch {
-            subagent_id: &sub.id,
+            subagent_id: &sub_id,
             thread_id,
             harness_call_id,
             kind,
@@ -1776,10 +1897,8 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let moved = state.is_some_and(|state| {
-            self.turns
-                .note_moved_command(thread_id, turn, Some(&sub.id), harness_call_id, state)
-        });
+        let moved =
+            state.is_some_and(|state| self.track_command(thread_id, turn, Some(&sub_id), harness_call_id, state));
         if let Some((act, event)) = self.record().subagent_harness_act(&patch, turn, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);
@@ -1848,9 +1967,7 @@ impl Service {
             } else {
                 continue;
             };
-            let moved = self
-                .turns
-                .note_moved_command(&thread, turn, subagent.as_deref(), &change.call, &change.state);
+            let moved = self.track_command(&thread, turn, subagent.as_deref(), &change.call, &change.state);
             let patch = ActPatch {
                 thread_id: &thread,
                 turn_number: turn,
@@ -1906,6 +2023,7 @@ impl Service {
         thread_id: &str,
         harness_call_id: &str,
         is_new: bool,
+        launch_turn: Option<u64>,
         fields: super::shares::ShareActFields<'_>,
         log: &mut Log,
     ) -> Effects {
@@ -1917,10 +2035,20 @@ impl Service {
         } = fields;
         // Only a new act (`is_new`) wakes an idle post-subagent thread; updates go to the existing turn.
         let mut broadcasts = Vec::new();
-        let background = if is_new {
+        let background = if launch_turn.is_some() {
+            launch_turn
+        } else if is_new {
             None
         } else {
-            self.turns.command_turn(thread_id, harness_call_id, None)
+            self.turns.command_turn(thread_id, harness_call_id, None).or_else(|| {
+                if state == Some(&ActState::Background) {
+                    self.recorded()
+                        .act_of_call(thread_id, None, harness_call_id)
+                        .map(|act| act.turn)
+                } else {
+                    None
+                }
+            })
         };
         let turn = if let Some(turn) = background {
             turn
@@ -1992,10 +2120,7 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let moved = state.is_some_and(|state| {
-            self.turns
-                .note_moved_command(thread_id, turn, None, harness_call_id, state)
-        });
+        let moved = state.is_some_and(|state| self.track_command(thread_id, turn, None, harness_call_id, state));
         if let Some((act, event)) = self.record().harness_act(&patch, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);
@@ -2039,7 +2164,10 @@ impl Service {
             .working_turn(thread_id)
             .is_none_or(|active| active.turn != turn)
         {
-            return Effects::default();
+            return Effects {
+                broadcasts: self.finish_waiting_prompt(thread_id, turn, outcome, log),
+                replies: Vec::new(),
+            };
         }
         if matches!(outcome, TurnOutcome::Stopped) && self.limited_slot(thread_id).is_some() {
             self.request_kill_for_thread(thread_id, "after its read-only turn stopped");

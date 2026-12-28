@@ -29,8 +29,8 @@ use crate::store::{
     NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate,
     PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead,
     RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
-    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
+    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
     ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
@@ -93,7 +93,7 @@ pub(super) struct RecordedGroup {
     pub(super) broadcasts: Vec<Broadcast>,
 }
 
-fn task_event(thread: String, task: TaskSummary) -> Broadcast {
+pub(super) fn task_event(thread: String, task: TaskSummary) -> Broadcast {
     Broadcast {
         thread_id: thread.clone(),
         message: WireEvent::Task {
@@ -457,6 +457,34 @@ impl<'a> Recorded<'a> {
             return Ok(());
         }
         Err(ProjectError::Changed("Reopen the project to check its conversation."))
+    }
+
+    pub(super) fn check_goal_work(
+        &self,
+        project: &str,
+        thread: &str,
+        work: &crowbar_protocol::lever::GoalWork,
+    ) -> Result<(), ProjectError> {
+        self.check_goal_owner(project, thread)?;
+        self.store.check_goal_work(project, thread, work)
+    }
+
+    pub(super) fn goal_turn(&self, thread: &str, turn: u64) -> Result<crate::store::GoalTurn, String> {
+        self.store.goal_turn(thread, turn)
+    }
+
+    pub(super) fn goal_closed(&self, thread: &str, turn: u64) -> bool {
+        matches!(self.goal_turn(thread, turn), Ok(crate::store::GoalTurn::Closed))
+    }
+
+    pub(super) fn accepts_steer(&self, thread: &str, turn: u64, from_person: bool) -> bool {
+        match self.goal_turn(thread, turn) {
+            Ok(crate::store::GoalTurn::Unscoped) => true,
+            Ok(crate::store::GoalTurn::Open) if from_person => {
+                self.store.working_goal_assignment(thread, turn).unwrap_or(false)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
@@ -825,6 +853,18 @@ impl<'a> Recorded<'a> {
             .map_or_else(|| self.turns.stop_held(thread), |active| active.stop_asked.is_some())
     }
 
+    pub(super) fn stop_held(&self, thread: &str) -> bool {
+        self.turns.stop_held(thread)
+    }
+
+    pub(super) fn stop_holds_paired_work(&self, thread: &str) -> bool {
+        self.stop_held(thread)
+            || self
+                .turns
+                .working_turn(thread)
+                .is_some_and(|active| active.stop_asked.is_some() && !self.goal_closed(thread, active.turn))
+    }
+
     pub(super) fn stop_holds_results(&self, thread: &str) -> bool {
         self.stop_stands(thread) && !self.turns.stop_held_for_assignment(thread)
     }
@@ -832,11 +872,23 @@ impl<'a> Recorded<'a> {
     /// Whether a Stop of a thread caught `turn`: it holds until the
     /// person's next message, or that turn works and was asked to stop.
     pub(super) fn stop_caught(&self, thread_id: &str, turn: u64) -> bool {
-        self.turns.stop_held(thread_id)
+        self.turns.stop_held(thread_id) || self.turn_stopping(thread_id, turn)
+    }
+
+    pub(super) fn turn_stopping(&self, thread_id: &str, turn: u64) -> bool {
+        self.goal_closed(thread_id, turn)
             || self
                 .turns
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
+    }
+
+    pub(super) fn session_turn(&self, thread: &str) -> Option<u64> {
+        self.turns.session_turn(thread)
+    }
+
+    pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
+        self.turns.launch_pending(thread, id)
     }
 
     /// Whether the person asked to stop a subagent that works.
@@ -861,8 +913,28 @@ impl<'a> Recorded<'a> {
                 Some(session) => self
                     .turns
                     .working_subagent_of_session(thread_id, session)
-                    .is_some_and(|sub| sub.stop_asked.is_some() || stopped_turn == Some(sub.turn)),
+                    .is_some_and(|sub| {
+                        sub.stop_asked.is_some()
+                            || stopped_turn == Some(sub.turn) && !self.launch_pending(thread_id, &sub.subagent_id)
+                    }),
             }
+    }
+
+    pub(super) fn can_approve_helper(&self, thread: &str, id: &str) -> bool {
+        self.turns.senders_allow(thread, id, |turn| {
+            !self.stop_caught(thread, turn)
+                && matches!(self.turn_state(thread,turn),Ok(Some(state)) if state!=TurnState::Stopped)
+                && matches!(
+                    self.goal_turn(thread, turn),
+                    Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
+                )
+        })
+    }
+
+    pub(super) fn waiting_for_launcher(&self, thread: &str, id: &str) -> Option<&'static str> {
+        self.launch_pending(thread, id).then_some(
+            "Lever is waiting for the harness to identify the turn that sent this subagent. Try again when it does.",
+        )
     }
 
     /// The turn a tool call is made in, with Lever's ID for the subagent
@@ -879,11 +951,14 @@ impl<'a> Recorded<'a> {
         stopped: &str,
     ) -> Result<(u64, Option<String>), String> {
         if is_subagent {
-            return session
+            let sub = session
                 .and_then(|sid| self.turns.working_subagent_of_session(thread_id, sid))
                 .filter(|sub| sub.stop_asked.is_none())
-                .map(|sub| (sub.turn, Some(sub.subagent_id.clone())))
-                .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string());
+                .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string())?;
+            if let Some(reason) = self.waiting_for_launcher(thread_id, &sub.subagent_id) {
+                return Err(reason.into());
+            }
+            return Ok((sub.turn, Some(sub.subagent_id.clone())));
         }
         let Some(active) = self.turns.working_turn(thread_id) else {
             return Err("Could not identify an active turn for this tool call.".to_string());
@@ -966,7 +1041,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
-        if self.turns.stop_held(thread_id) {
+        if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
             return Some(Instant::now());
         }
         if let Some(active) = self.turns.working_turn(thread_id) {
@@ -978,37 +1053,67 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn turn_stopped(&self, thread: &str, turn: u64) -> bool {
+        matches!(self.turn_state(thread, turn), Ok(Some(TurnState::Stopped)))
+    }
+
+    pub(super) fn stop_for_launch(&self, thread: &str, turn: u64) -> Option<Instant> {
+        (self.turns.launch_stopped(thread, turn) || self.stop_caught(thread, turn) || self.turn_stopped(thread, turn))
+            .then(Instant::now)
+    }
+
+    pub(super) fn stopped_launch(&self, thread_id: &str, child: &str, turn: u64) -> bool {
+        !self.turns.may_resume_subagent(thread_id, child) && self.turn_stopped(thread_id, turn)
+    }
+
     pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {
+        if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
+            return Some(Instant::now());
+        }
         if let Some(launcher) = self.working_subagent_of_session(thread_id, session) {
+            if launcher.turn != turn {
+                return self.stop_over_new_subagent(thread_id, turn);
+            }
             return launcher.stop_asked;
         }
-        if self.turns.may_resume_subagent(thread_id, child) {
+        let original = self.subagent_turn(thread_id, session).ok().flatten();
+        if original.is_some_and(|parent| parent > turn)
+            || original != Some(turn) && self.turns.may_resume_subagent(thread_id, child)
+        {
             return self.stop_over_new_subagent(thread_id, turn);
-        }
-        if self.turns.stop_held(thread_id) {
-            return Some(Instant::now());
         }
         if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
             return stopped.then(Instant::now);
         }
-        if let Ok(Some((_, SubagentState::Stopped, _))) = self.subagent_summary(thread_id, session) {
+        if let Ok(Some(SubagentSummary {
+            state: SubagentState::Stopped,
+            ..
+        })) = self.subagent_summary(thread_id, session)
+        {
             return Some(Instant::now());
         }
-        if let Ok(Some(original)) = self.subagent_turn(thread_id, session) {
-            return (self.stop_caught(thread_id, original)
-                || self.turn_state(thread_id, original).ok().flatten() == Some(TurnState::Stopped))
-            .then(Instant::now);
+        if let Some(original) = original {
+            return (self.stop_caught(thread_id, original) || self.turn_stopped(thread_id, original))
+                .then(Instant::now);
         }
         self.stop_over_new_subagent(thread_id, turn)
     }
 
-    /// What the store holds of the subagent in a harness session: its
-    /// title, how it stands, and its error.
-    pub(super) fn subagent_summary(
+    pub(super) fn launched_subagent(
         &self,
-        thread_id: &str,
+        thread: &str,
         session: &str,
-    ) -> Result<Option<(String, SubagentState, Option<String>)>, String> {
+        turn: u64,
+        run: Option<u64>,
+    ) -> Option<(u64, String)> {
+        if let Some(run) = run {
+            return self.turns.launched_subagent(thread, session, run);
+        }
+        let id = self.store.subagent_at_turn(thread, session, turn).ok()??;
+        Some((turn, id))
+    }
+
+    pub(super) fn subagent_summary(&self, thread_id: &str, session: &str) -> Result<Option<SubagentSummary>, String> {
         self.store.subagent_summary(thread_id, session)
     }
 
@@ -1270,8 +1375,8 @@ impl<'a> Recorded<'a> {
         self.store.group_results(target)
     }
 
-    pub(super) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
-        self.store.untold_tasks(parent)
+    pub(super) fn untold_tasks(&self, parent: &str, turn: u64) -> Result<Vec<UntoldTask>, String> {
+        self.store.untold_tasks(parent, turn)
     }
 
     pub(super) fn has_alternative(&self, child: &str) -> Result<bool, String> {
@@ -1296,6 +1401,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<RunningTasks, String> {
         self.store.tasks_still_running(parent, group)
+    }
+
+    pub(super) fn running_for_notice(&self, parent: &str, turn: u64) -> Result<RunningTasks, String> {
+        self.store.running_for_notice(parent, turn)
     }
 
     pub(super) fn return_waits_for_work(&self, parent: &str) -> bool {
@@ -1579,8 +1688,8 @@ impl<'a> Recorded<'a> {
         self.store.check_session_resume(instance, key, session)
     }
 
-    pub(super) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, u64), String> {
-        let (recent, live) = self.store.resume_starts(thread, count)?;
+    pub(super) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, u64, Option<u64>), String> {
+        let (recent, live, current) = self.store.resume_starts(thread, count)?;
         let first = self
             .turns
             .shares()
@@ -1588,9 +1697,10 @@ impl<'a> Recorded<'a> {
             .filter(|s| s.thread_id == thread)
             .map(|s| s.turn)
             .chain(live)
+            .chain(current)
             .chain(self.turns.first_command_turn(thread))
             .fold(recent, u64::min);
-        Ok((recent, first))
+        Ok((recent, first, current))
     }
 
     pub(super) fn earlier_tasks(&self, thread: &str, before: u64) -> Result<Vec<TaskSummary>, String> {
@@ -1818,10 +1928,13 @@ impl<'a> Recorded<'a> {
 
     /// The IDs a harness gave a thread's acts, and those it gave the
     /// sessions of its subagents, each where the store could be read.
-    pub(super) fn harness_ids(&self, thread_id: &str) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    pub(super) fn harness_ids(
+        &self,
+        thread_id: &str,
+    ) -> (Option<Vec<String>>, Option<crate::harness::SubagentSessions>) {
         (
             self.store.harness_call_ids(thread_id).ok(),
-            self.store.subagent_harness_session_ids(thread_id).ok(),
+            self.store.subagent_sessions(thread_id).ok(),
         )
     }
 
@@ -1856,6 +1969,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::store::QueuedFolder>, String> {
         self.store.queued_folder(id)
+    }
+
+    pub(super) fn queued_goal_access_changed(&self, thread: &str, id: &str) -> Result<bool, String> {
+        self.store.queued_goal_access_changed(thread, id)
     }
 
     pub(super) fn queued_threads(&self) -> Result<Vec<String>, String> {
@@ -1941,13 +2058,17 @@ impl<'a> Recorded<'a> {
 
 impl<'a> Recorder<'a> {
     pub(super) fn change_goal(
-        &self,
+        &mut self,
         request: &ChangeGoal,
         idle: bool,
         actor: GoalActor,
-    ) -> Result<GoalChanged, ProjectError> {
+    ) -> Result<(GoalChanged, crate::store::GoalStop), ProjectError> {
         Recorded::new(self.store, self.journal, self.turns).check_goal_owner(&request.project, &request.thread)?;
-        self.store.change_goal(request, idle, actor, unix_now())
+        let (saved, stop) = self.store.change_goal(request, idle, actor, unix_now())?;
+        for (_, group) in &stop.groups {
+            self.journal.forget_group_return(group);
+        }
+        Ok((saved, stop))
     }
 
     pub(super) fn save_session_instructions(
@@ -2881,6 +3002,7 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         afresh: bool,
         message: &str,
+        source: Option<u64>,
         now: i64,
         log: &mut Log,
     ) -> Result<u64, ()> {
@@ -2900,11 +3022,15 @@ impl<'a> Recorder<'a> {
         if self.turns.has_open_task(thread_id) {
             self.turns.check_row_of(thread_id);
         }
+        let waiting = self.turns.working_turn(thread_id).map(|turn| turn.turn);
         match reopened {
             Some(turn) => Ok(turn),
-            None => self.store.begin_harness_turn(thread_id, message, now).map_err(|err| {
-                store_failed(log, &err);
-            }),
+            None => self
+                .store
+                .begin_harness_turn_from(thread_id, message, source, waiting, now)
+                .map_err(|err| {
+                    store_failed(log, &err);
+                }),
         }
     }
 
@@ -3029,8 +3155,8 @@ impl<'a> Recorder<'a> {
     }
 
     /// Keeps a wait that outlasts its turn.
-    pub(super) fn wait_kept(&mut self, wait: &WaitRecord) -> Result<(), String> {
-        self.store.insert_wait(wait)
+    pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64) -> Result<(), String> {
+        self.store.insert_wait_on(wait, Some(turn))
     }
 
     /// Ends a wait, and says whether the record still had it.
@@ -3893,6 +4019,24 @@ impl<'a> Recorder<'a> {
         self.turns.note_subagent_thread(thread_id.to_string());
     }
 
+    pub(super) fn remember_launch(&mut self, thread: &str, session: &str, id: &str, run: u64) {
+        self.turns.remember_launch(thread, session, id, run);
+    }
+
+    pub(super) fn identify_launch(
+        &mut self,
+        thread: &str,
+        pending: u64,
+        parent: Option<u64>,
+        owner: Option<u64>,
+    ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
+        let records = self.store.identify_launch(thread, pending, parent, owner)?;
+        for (session, turn, record) in &records {
+            self.turns.identify_helper(thread, session, &record.id, *turn, parent);
+        }
+        Ok(records)
+    }
+
     /// Tracks a subagent that works, so its thread stays working after the
     /// turn that began it ends.
     pub(super) fn subagent_works(&mut self, subagent: WorkingSubagent) {
@@ -3920,6 +4064,7 @@ impl<'a> Recorder<'a> {
         self.turns.note_subagent_end(
             patch.thread_id,
             patch.harness_session_id,
+            &record.id,
             turn,
             record.state == SubagentState::Stopped || (stop_asked && patch.turn_number == turn),
             launcher,
@@ -3938,6 +4083,11 @@ impl<'a> Recorder<'a> {
         now: i64,
     ) -> Result<(u64, SubagentRecord, bool), String> {
         let (turn, mut record) = self.store.upsert_subagent(patch, now)?;
+        if let crate::store::SubagentOrigin::Pending(run) = patch.origin
+            && !self.turns.is_working_subagent(&record.id)
+        {
+            self.turns.await_launcher(patch.thread_id, &record.id, run);
+        }
         let ended_unsaved = self.journal.overlay_subagent(&mut record);
         Ok((turn, record, ended_unsaved))
     }

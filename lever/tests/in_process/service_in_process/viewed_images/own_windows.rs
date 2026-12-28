@@ -128,7 +128,7 @@ impl Viewing {
             title: Some("Helper".into()),
             state: Some(state.into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         };
         let helped = [helper(self, "working"), helper(self, "done")];
         self.tell(helped);
@@ -366,7 +366,7 @@ fn a_subagents_capture_shows_on_its_own_act() {
         title: Some("Helper".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     }];
     viewing.tell(working);
     let arguments = json!({"id":OWN,"fresh":true});
@@ -415,7 +415,7 @@ fn a_subagents_capture_shows_on_its_own_act() {
         title: None,
         state: Some("done".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     }];
     viewing.tell(done);
     let act = viewing.next_with_pictures();
@@ -554,7 +554,7 @@ fn silent_acts_of_two_agents_each_show_their_own_capture_in_any_order() {
                 title: Some("Helper".into()),
                 state: Some("working".into()),
                 error: None,
-                from_launcher: false,
+                launch: None,
             }];
             viewing.tell(working);
             let arguments = json!({"id":OWN,"fresh":true});
@@ -598,7 +598,7 @@ fn an_act_that_failed_to_capture_costs_no_other_agents_act_its_picture() {
         title: Some("Helper".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     };
     let working = [helper(&viewing, "working")];
     viewing.tell(working);
@@ -630,7 +630,7 @@ fn a_subagents_last_act_can_come_after_its_end_and_a_harness_that_exits_leaves_n
             title: Some("Helper".into()),
             state: Some(state.into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         };
         let working = [helper(&viewing, "working")];
         viewing.tell(working);

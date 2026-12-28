@@ -239,6 +239,7 @@ fn a_thread_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
     assert_eq!(rec.turns[0].requests[0].subagent, None);
 
     let patch = SubagentPatch {
+        origin: crate::store::SubagentOrigin::Launch,
         thread_id: "t-book",
         turn_number: 1,
         harness_session_id: "ses-child",
@@ -899,6 +900,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
     let (_, sub) = store
         .upsert_subagent(
             &SubagentPatch {
+                origin: crate::store::SubagentOrigin::Launch,
                 thread_id: tid,
                 turn_number: turn,
                 harness_session_id: "hs-1",
@@ -1700,6 +1702,7 @@ fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_pa
     let (_, sub) = store
         .upsert_subagent(
             &SubagentPatch {
+                origin: crate::store::SubagentOrigin::Launch,
                 thread_id: "t-s",
                 turn_number: turn,
                 harness_session_id: "ses-child",
@@ -2351,6 +2354,7 @@ fn peer_group_discovery_and_ignored_sessions_survive_source_instance_removal() {
     store
         .upsert_subagent(
             &SubagentPatch {
+                origin: crate::store::SubagentOrigin::Launch,
                 thread_id: "t-a1",
                 turn_number: t1,
                 harness_session_id: "ses-sub-a",
@@ -3548,6 +3552,7 @@ fn private_tool_details_are_visible_for_confirmation_but_absent_from_the_record(
     let (_, sub) = store
         .upsert_subagent(
             &SubagentPatch {
+                origin: crate::store::SubagentOrigin::Launch,
                 thread_id: thread,
                 turn_number: turn,
                 harness_session_id: "child",
@@ -3821,6 +3826,7 @@ fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
     let (_, sub) = store
         .upsert_subagent(
             &SubagentPatch {
+                origin: crate::store::SubagentOrigin::Launch,
                 thread_id: tid,
                 turn_number: turn,
                 harness_session_id: "hs-1",

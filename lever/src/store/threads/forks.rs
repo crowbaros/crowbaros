@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 pub(super) const LAST_REPLY: &str = "(SELECT turn_number FROM turns
     WHERE thread_id=t.id AND state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>''
-    AND trim(answer,char(9,10,13,32))<>'' ORDER BY turn_number DESC LIMIT 1)";
+    AND trim(answer,char(9,10,13,32))<>'' ORDER BY coalesce(resume_after,turn_number) DESC,turn_number LIMIT 1)";
 
 fn invalid(message: &str) -> ProjectError {
     ProjectError::Invalid(message.into())

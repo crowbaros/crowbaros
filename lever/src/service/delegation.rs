@@ -523,7 +523,7 @@ impl Service {
         let source = &request.source;
         let parent = self.side_source(request)?;
         let parent_turn = parent
-            .latest_turn
+            .current_turn
             .ok_or_else(|| refused("Send the parent a message before asking in Side."))?;
         result
             .folder()
@@ -668,6 +668,14 @@ impl Service {
                 subscribe: None,
                 broadcasts: Vec::new(),
             });
+        }
+        if !request.is_from_peer()
+            && record.goal_turn(&request.thread, request.turn).map_err(storage)? == crate::store::GoalTurn::Closed
+        {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "This goal revision is closed. No more tasks can start for it.",
+            ));
         }
         match self.prepares_the_same(request).map_err(storage)? {
             Some(true) if !prepared => {

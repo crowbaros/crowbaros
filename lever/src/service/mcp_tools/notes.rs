@@ -73,7 +73,7 @@ impl Service {
         call: &McpCall<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let Some((session, turn, None)) = self.request_caller(thread, call) else {
+        let Ok((session, turn, None)) = self.request_caller(thread, call) else {
             return refusal(RESTRICTED);
         };
         if !self.recorded().may_suggest_note(thread, turn) {

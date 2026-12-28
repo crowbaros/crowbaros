@@ -1107,7 +1107,7 @@ fn a_native_helper_keeps_its_threads_place_and_a_row_waits_for_delegates_only_on
         title: Some("Count".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: true,
+        launch: Some(Default::default()),
     });
     working.finishes(&bottom, 2);
     let query = json!({"op":"delegate-targets","thread":top});

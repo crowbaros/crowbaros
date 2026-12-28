@@ -1145,6 +1145,39 @@ fn a_subagent_that_starts_and_asks_while_its_thread_is_deleted_goes_nowhere() {
 }
 
 #[test]
+fn goal_shutdown_a_hung_current_prompt_has_a_deadline_beside_an_older_helper() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"First","steps":[
+                {"kind":"subagent_start","id":"ses_worker","title":"Review","prompt":"Check text"},
+                {"kind":"text","text":"Handed off."}
+            ],"after":[{"kind":"subagent_stall","subagent":"ses_worker"}]},
+            {"match":"Next","steps":[{"kind":"text","text":"Checking."}],"stall":true,"ignore_cancel":true}
+        ]}),
+    );
+    let mut lever = Stub::new(&script)
+        .lever_args(&["--stop-timeout-ms", "300"])
+        .start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut control = handshake(&lever.person);
+    let (thread, first) = send(&mut peer, None, "First");
+    assert_eq!(turn_events(&mut peer, &thread, first).last().unwrap()["event"], "done");
+    let (_, second) = send(&mut peer, Some(&thread), "Next");
+    read_until(&mut peer, |event| event["event"] == "text" && event["turn"] == second);
+    let reply = ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":second}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    assert_eq!(
+        turn_events(&mut peer, &thread, second).last().unwrap()["event"],
+        "stopped"
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn a_stop_of_a_turn_the_harness_began_spares_an_older_turns_subagent_and_the_harness() {
     let dir = TempDir::new();
     let uid = my_uid();
@@ -1953,6 +1986,9 @@ fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_ne
 #[derive(Clone, Copy, Debug)]
 enum FirstRun {
     Direct,
+    Stopped,
+    NestedStopped,
+    Restarted,
     Nested,
     NestedEndingLate,
 }
@@ -1960,7 +1996,14 @@ enum FirstRun {
 #[test]
 fn a_resumed_launcher_can_ask_and_launch_children_before_or_after_its_report() {
     for finished in [false, true] {
-        for first in [FirstRun::Direct, FirstRun::Nested, FirstRun::NestedEndingLate] {
+        for first in [
+            FirstRun::Direct,
+            FirstRun::Stopped,
+            FirstRun::NestedStopped,
+            FirstRun::Restarted,
+            FirstRun::Nested,
+            FirstRun::NestedEndingLate,
+        ] {
             check_resumed_launcher(first, finished);
         }
     }
@@ -1980,7 +2023,11 @@ fn check_resumed_launcher(first: FirstRun, finished: bool) {
     } else {
         ends.push(json!({"kind":"subagent_stall","subagent":"ses_outer"}));
     }
-    if !matches!(first, FirstRun::Direct) {
+    let stopped = matches!(first, FirstRun::Stopped | FirstRun::NestedStopped | FirstRun::Restarted);
+    if matches!(
+        first,
+        FirstRun::Nested | FirstRun::NestedStopped | FirstRun::NestedEndingLate
+    ) {
         initial[0]["launched_by"] = json!("ses_first");
         initial.insert(
             0,
@@ -2005,7 +2052,7 @@ fn check_resumed_launcher(first: FirstRun, finished: bool) {
     let script = write_script(
         &dir.0,
         &json!({"turns":[
-            {"match":"Start", "steps":initial, "after":ends},
+            {"match":"Start", "steps":initial, "after":ends, "stall": stopped},
             {"match":"Resume", "steps":steps}
         ]}),
     );
@@ -2014,13 +2061,37 @@ fn check_resumed_launcher(first: FirstRun, finished: bool) {
     let mut peer = handshake(&lever.person);
     let mut control = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Start");
-    assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    if stopped {
+        read_until(&mut peer, |f| {
+            f["event"] == "subagent" && f["state"] == "working" && f["title"] == "Outer"
+        });
+    } else {
+        assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    }
     assert_eq!(
         ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":turn}))["reply"],
         "ok"
     );
-    for _ in &ends {
-        read_until(&mut peer, |f| f["event"] == "subagent" && f["state"] == "stopped");
+    let mut parent_done = !stopped;
+    let mut children = ends.len();
+    if !parent_done || children != 0 {
+        read_until(&mut peer, |f| {
+            parent_done |= f["event"] == "stopped" && f["turn"] == turn;
+            if f["event"] == "subagent" && f["state"] == "stopped" {
+                children -= 1;
+            }
+            parent_done && children == 0
+        });
+    }
+    if matches!(first, FirstRun::Restarted) {
+        drop(peer);
+        drop(control);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+        lever = stub.start(&dir.0, my_uid());
+        peer = handshake(&lever.person);
+        control = handshake(&lever.person);
+        assert_eq!(resume(&mut peer, &thread)["turns"][0]["state"], "stopped");
     }
     send(&mut peer, Some(&thread), "Resume");
     if matches!(first, FirstRun::NestedEndingLate) {
@@ -2378,6 +2449,1822 @@ fn a_mode_set_while_a_subagent_works_is_the_sessions_before_the_harness_goes_on(
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn launch_history(turns: Vec<Value>) -> Value {
+    let dir = TempDir::new();
+    let script = write_script(&dir.0, &json!({"turns":turns}));
+    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut thread = None;
+    for step in turns {
+        let (id, turn) = send(&mut peer, thread.as_deref(), step["match"].as_str().unwrap());
+        turn_events(&mut peer, &id, turn);
+        thread = Some(id);
+    }
+    let record = resume(&mut peer, &thread.unwrap());
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    record["turns"].clone()
+}
+
+fn ask_again(id: &str, prompt: &str) -> Value {
+    json!({"kind":"act","id":id,"title":"subagent","tool_kind":"think","status":"in_progress",
+           "raw_input":{"description":"Check","agent":"general","prompt":prompt,"sessionID":"ses_check"}})
+}
+
+#[test]
+fn goal_shutdown_a_launch_in_a_harness_turn_keeps_its_origin_when_the_reply_is_late() {
+    for state in ["completed", "failed"] {
+        let dir = TempDir::new();
+        let script = write_script(
+            &dir.0,
+            &json!({"modes":true,"turns":[
+                {"match":"Plan","steps":[{"kind":"text","text":"Ready."}]},
+                {"match":"Read","steps":[
+                  {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read the index"},
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  {"kind":"text","text":"Read."}
+                ], "after":[
+                  {"kind":"text","text":"Checking the dates."},ask_again("dates","Check dates")
+                ]},
+                {"match":"Names","steps":[
+                    {"kind":"act_update","id":"dates","status":state,"content":"Reply"},
+                    {"kind":"text","text":"Names checked."}
+                ],"after": [{"kind":"subagent_stall","subagent":"ses_check"}]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script)
+            .lever_args(&["--wake-quiet-ms", "200"])
+            .start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let mut control = handshake(&lever.person);
+        let folder = dir.0.join("book");
+        std::fs::create_dir(&folder).unwrap();
+        let project = ask_lever(&mut control, json!({"op":"open-project","path":folder}))["project"].clone();
+        let sent = ask_lever(
+            &mut peer,
+            json!({"op":"send","conversation":project,"project":project,"draft_key":"start","instance":"opencode","mode":"ask-first","cwd":folder,"text":"Plan"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let thread = sent["thread"].as_str().unwrap();
+        turn_events(&mut peer, thread, 1);
+        let [dates, names] = [(1, "Dates"), (2, "Names")].map(|(key, title)| {
+            let saved = ask_lever(
+                &mut control,
+                json!({"op":"change-goal","project":project,"thread":thread,"version":1,
+                "key":format!("{key:032x}"),"change":{"kind":"add","turn":1,"text":title}}),
+            );
+            assert_eq!(saved["reply"], "goal-changed", "{saved}");
+            saved["goal"]["goal"].clone()
+        });
+        let send_for = |peer: &mut UnixStream, goal: &Value, text: &str| {
+            let sent = ask_lever(
+                peer,
+                json!({"op":"send","thread":thread,"conversation":project,
+                "draft_key":text,"workspace":{"type":"root","folder":folder},"expected_mode":"ask-first",
+                "text":text,"goal":{"goal":goal,"expected_revision":1}}),
+            );
+            assert_eq!(sent["reply"], "sent", "{sent}");
+        };
+        send_for(&mut peer, &dates, "Read");
+        read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == 3);
+        send_for(&mut peer, &names, "Names");
+        turn_events(&mut peer, thread, 4);
+        let r = resume(&mut control, thread);
+        let turns = &r["turns"];
+        assert_eq!(turns[2]["origin"], "harness", "{r}");
+        assert_eq!(turns[2]["answer"], "Checking the dates.", "{r}");
+        assert!(
+            turns[3]["subagents"][0].is_null() && turns[3]["acts"][0].is_null(),
+            "{r}"
+        );
+        assert_eq!(turns[1]["subagents"][0]["state"], "done", "{r}");
+        let helper = &turns[2]["subagents"][0];
+        if state == "completed" {
+            assert_eq!(helper["state"], "working", "{r}");
+            assert_eq!(helper["messages"][0]["text"], "Check dates", "{r}");
+            let stop = |peer: &mut UnixStream, goal: &Value, key: u8| {
+                let saved = ask_lever(
+                    peer,
+                    json!({"op":"change-goal","project":project,"thread":thread,"version":1,
+                    "key":format!("{key:032x}"),"change":{"kind":"stop","goal":goal,"expected_revision":1}}),
+                );
+                assert_eq!(saved["reply"], "goal-changed", "{saved}");
+            };
+            stop(&mut control, &names, 3);
+            let page = ask_lever(
+                &mut control,
+                json!({"op":"project-goals","project":project,"thread":thread,"version":1}),
+            );
+            assert_eq!(page["goals"][0]["scope"]["background"], 1, "{page}");
+            stop(&mut control, &dates, 4);
+            read_until(&mut peer, |v| {
+                v["event"] == "subagent" && v["subagent"] == helper["subagent"] && v["state"] == "stopped"
+            });
+        } else {
+            assert_eq!(helper["state"], "failed", "{r}");
+        }
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_the_first_request_belongs_to_the_launch_before_its_status() {
+    for kind in ["subagent_ask", "subagent_act"] {
+        let early = json!({"kind":kind,"subagent":"ses_dates","id":"read","tool_kind":"read","title":"Read index","raw_input":{"path":"/tmp/example"},"wait_for_answer":false,"status":"completed"});
+        let turns = launch_history(vec![
+            json!({"match":"Dates","steps":[
+                {"kind":"subagent_start","id":"ses_dates","title":"Dates","prompt":"Check dates","call":"dates","hold_launcher":true},
+                {"kind":"text","text":"Waiting for dates."}
+            ]}),
+            json!({"match":"Names","steps":[
+                early,
+                {"kind":"subagent_end","subagent":"ses_dates","status":"created"},
+                {"kind":"act_update","id":"dates","status":"completed","raw_output":{"metadata":{"sessionID":"ses_dates","status":"running"}}},
+                {"kind":"subagent_end","subagent":"ses_dates","status":"completed"},
+                {"kind":"text","text":"Names checked."}
+            ]}),
+        ]);
+        let helper = &turns[0]["subagents"][0];
+        assert_eq!(helper["state"], "done", "{kind}: {turns}");
+        assert_eq!(helper["acts"][0]["title"], "Read index", "{kind}: {turns}");
+        assert!(turns[1]["subagents"][0].is_null(), "{kind}: {turns}");
+        if kind == "subagent_ask" {
+            assert_eq!(turns[0]["requests"][0]["subagent"], helper["subagent"], "{turns}");
+            assert!(turns[1]["requests"][0].is_null(), "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_messages_from_a_new_helper_belong_to_the_call_that_started_it() {
+    for with_text in [true, false] {
+        let dir = TempDir::new();
+        let mut after = vec![];
+        if with_text {
+            after.push(json!({"kind":"text","text":"Checking."}));
+        }
+        after.extend([
+            json!({"kind":"subagent_start","id":"ses_dates","title":"Dates","prompt":"Check dates","call":"dates","hold_launcher":true}),
+            json!({"kind":"subagent_end","subagent":"ses_index","status":"completed"})
+        ]);
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"Read","steps":[
+                    {"kind":"subagent_start","id":"ses_index","title":"Index","prompt":"Read"},
+                    {"kind":"text","text":"Read."}
+                ],"after":after},
+                {"match":"Names","steps":[
+                    {"kind":"subagent_end","subagent":"ses_dates","status":"created"},
+                    {"kind":"subagent_text","subagent":"ses_dates","text":"Date found."},
+                    {"kind":"subagent_end","subagent":"ses_dates","status":"completed"},
+                    {"kind":"act_update","id":"dates","status":"completed","raw_output":{"metadata":{"sessionID":"ses_dates","status":"running"}}},
+                    {"kind":"text","text":"Names checked."}
+                ]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script)
+            .lever_args(&["--wake-quiet-ms", "200"])
+            .start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "Read");
+        read_until(&mut peer, |v| {
+            v["event"] == "subagent" && v["title"] == "Index" && v["state"] == "done"
+        });
+        if with_text {
+            read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first + 1);
+        }
+        let (_, names) = send(&mut peer, Some(&thread), "Names");
+        turn_events(&mut peer, &thread, names);
+        let r = resume(&mut peer, &thread);
+        let turns = r["turns"].as_array().unwrap();
+        assert!(turns.last().unwrap()["subagents"][0].is_null(), "{r}");
+        let index = &turns[0]["subagents"][0]["subagent"];
+        assert!(index.is_string(), "{r}");
+        let dates: Vec<_> = turns
+            .iter()
+            .flat_map(|t| t["subagents"].as_array().unwrap())
+            .filter(|s| s["subagent"] != *index)
+            .collect();
+        assert_eq!(dates.len(), 1, "{r}");
+        assert_eq!(dates[0]["state"], "done", "{r}");
+        assert_eq!(r["working"], false, "{r}");
+        assert_eq!(dates[0]["messages"][0]["text"], "Date found.", "{r}");
+        assert_eq!(dates[0]["messages"][1]["text"], "Check dates", "{r}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_a_nested_launch_keeps_the_report_that_started_the_sender() {
+    for state in ["completed", "failed"] {
+        let dir = TempDir::new();
+        let mut inner = ask_again("inner", "Check the day");
+        inner["kind"] = json!("subagent_act");
+        inner["subagent"] = json!("ses_check");
+        inner["raw_input"]["sessionID"] = json!("ses_day");
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"Read","steps":[
+                    {"kind":"subagent_start","id":"ses_check","title":"Index","prompt":"Read"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"subagent_start","id":"ses_day","title":"Day","prompt":"Read a page"},
+                    {"kind":"subagent_end","subagent":"ses_day","status":"completed"},
+                    {"kind":"text","text":"Read."}
+                ],"after":[
+                    {"kind":"text","text":"Checking."},ask_again("dates","Check dates"),
+                    {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+                    inner,
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"act_update","id":"dates","status":"completed","content":"Sent"}
+                ]},
+                {"match":"Names","steps":[
+                    ask_again("names","Check names"),
+                    {"kind":"act_update","id":"names","status":"completed","content":"Sent"},
+                    {"kind":"subagent_act","subagent":"ses_check","id":"inner","update":true,"title":"subagent","tool_kind":"think","status":state,"content":"Reply"},
+                    {"kind":"text","text":"Names checked."}
+                ]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script)
+            .lever_args(&["--wake-quiet-ms", "200"])
+            .start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "Read");
+        read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first + 1);
+        let (_, names) = send(&mut peer, Some(&thread), "Names");
+        turn_events(&mut peer, &thread, names);
+        let r = resume(&mut peer, &thread);
+        let turns = &r["turns"];
+        let current = &turns[2]["subagents"];
+        assert_eq!(current.as_array().unwrap().len(), 1, "{r}");
+        assert_eq!(current[0]["messages"][0]["text"], "Check names", "{r}");
+        assert!(current[0]["acts"][0].is_null(), "{r}");
+        let old = &turns[1]["subagents"];
+        assert_eq!(old[0]["state"], "done", "{r}");
+        assert_eq!(
+            old[1]["state"],
+            if state == "completed" { "working" } else { "failed" },
+            "{r}"
+        );
+        if state == "completed" {
+            assert_eq!(old[1]["messages"][0]["text"], "Check the day", "{r}");
+        }
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_a_new_turn_cannot_release_a_stopped_turns_unreported_launch() {
+    for reuse in [false, true] {
+        let dir = TempDir::new();
+        let child = if reuse { "ses_old" } else { "ses_dates" };
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"Plan","steps":[
+                    {"kind":"subagent_start","id":"ses_old","title":"Reader","prompt":"Read"},
+                    {"kind":"subagent_end","subagent":"ses_old","status":"completed"},
+                    {"kind":"text","text":"Ready."}
+                ]},
+                {"match":"Dates","stall":true,"steps":[
+                    {"kind":"subagent_start","id":child,"title":"Dates","prompt":"Check dates","call":"dates","hold_launcher":true},
+                    {"kind":"text","text":"Checking dates."}
+                ]},
+                {"match":"Names","steps":[
+                    {"kind":"subagent_end","subagent":child,"status":"created"},
+                    {"kind":"subagent_end","subagent":child,"status":"interrupted"},
+                    {"kind":"text","text":"Names checked."}
+                ]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, plan) = send(&mut peer, None, "Plan");
+        turn_events(&mut peer, &thread, plan);
+        let (_, dates) = send(&mut peer, Some(&thread), "Dates");
+        read_until(&mut peer, |v| v["event"] == "text" && v["turn"] == dates);
+        write_frame(&mut peer, &json!({"op":"stop","thread":thread,"turn":dates})).unwrap();
+        assert_eq!(
+            turn_events(&mut peer, &thread, dates).last().unwrap()["event"],
+            "stopped"
+        );
+        let (_, names) = send(&mut peer, Some(&thread), "Names");
+        turn_events(&mut peer, &thread, names);
+        let turns = &resume(&mut peer, &thread)["turns"];
+        assert_eq!(turns[0]["subagents"][0]["state"], "done", "{turns}");
+        assert_eq!(turns[1]["subagents"][0]["state"], "stopped", "{turns}");
+        assert_eq!(turns[2]["state"], "done", "{turns}");
+        assert!(turns[2]["subagents"][0].is_null(), "{turns}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_a_refused_reuse_follows_its_parent_when_confirmed() {
+    let mut inner = ask_again("child", "Check the page");
+    inner["kind"] = json!("subagent_act");
+    inner["subagent"] = json!("ses_check");
+    inner["raw_input"]["sessionID"] = json!("ses_inner");
+    let turns = launch_history(vec![
+        json!({"match":"Plan","steps":[
+            {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+            {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+            {"kind":"subagent_start","id":"ses_inner","title":"Pages","prompt":"Read pages"},
+            {"kind":"subagent_end","subagent":"ses_inner","status":"completed"},
+            {"kind":"text","text":"Ready."}
+        ]}),
+        json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+        json!({"match":"Names","steps":[
+            ask_again("names","Check names"),
+            {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+            inner,
+            {"kind":"subagent_act","subagent":"ses_check","id":"child","title":"subagent","tool_kind":"think","status":"failed","update":true,"content":"Refused"},
+            {"kind":"act_update","id":"names","status":"failed","content":"Refused"},
+            {"kind":"act_update","id":"dates","status":"completed","content":"ok"},
+            {"kind":"text","text":"Names checked."}
+        ]}),
+    ]);
+    assert_eq!(turns[0]["subagents"][1]["state"], "done", "{turns}");
+    assert_eq!(turns[1]["subagents"][0]["state"], "working", "{turns}");
+    assert_eq!(turns[1]["subagents"][1]["state"], "failed", "{turns}");
+    assert!(turns[2]["subagents"][0].is_null(), "{turns}");
+}
+
+#[test]
+fn goal_shutdown_a_stopped_sender_can_finish_before_its_nested_launch_is_confirmed() {
+    let dir = TempDir::new();
+    let mut old = ask_again("old", "Read the notes");
+    old["raw_input"]["sessionID"] = json!("ses_nested");
+    let mut inner = ask_again("inner", "Read the page");
+    inner["raw_input"]["sessionID"] = json!("ses_nested");
+    inner["kind"] = json!("subagent_act");
+    inner["subagent"] = json!("ses_check");
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"Read","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                {"kind":"subagent_start","id":"ses_nested","title":"Details","prompt":"Read details"},
+                {"kind":"subagent_end","subagent":"ses_nested","status":"completed"},
+                {"kind":"text","text":"Read."}
+            ]},
+            {"match":"Dates","steps":[ask_again("dates","Check dates"),old,{"kind":"text","text":"Waiting."}]},
+            {"match":"Names","steps":[ask_again("names","Check names"),
+                {"kind":"subagent_end","subagent":"ses_check","status":"running"},{"kind":"text","text":"Checking."}]},
+            {"match":"Pages","steps":[
+                inner,{"kind":"subagent_end","subagent":"ses_nested","status":"running"},
+                {"kind":"act_update","id":"old","status":"failed","content":"Refused"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"interrupted"},
+                {"kind":"act_update","id":"names","status":"failed","content":"Refused"},
+                {"kind":"act_update","id":"dates","status":"completed","content":"ok"},
+                {"kind":"subagent_end","subagent":"ses_nested","status":"interrupted"},
+                {"kind":"text","text":"Pages checked."}
+            ]}
+        ]}),
+    );
+    let mut lever = Stub::new(&script)
+        .lever_args(&["--stop-timeout-ms", "10000"])
+        .start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, one) = send(&mut peer, None, "Read");
+    turn_events(&mut peer, &thread, one);
+    for text in ["Dates", "Names"] {
+        let (_, next) = send(&mut peer, Some(&thread), text);
+        turn_events(&mut peer, &thread, next);
+    }
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"stop","thread":thread}))["reply"],
+        "ok"
+    );
+    let (_, next) = send(&mut peer, Some(&thread), "Pages");
+    turn_events(&mut peer, &thread, next);
+    let r = resume(&mut peer, &thread);
+    let turns = &r["turns"];
+    assert_eq!(turns[3]["state"], "done", "{r}");
+    assert_eq!(turns[1]["subagents"][0]["state"], "stopped", "{r}");
+    assert_eq!(turns[1]["subagents"][1]["state"], "stopped", "{r}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn goal_shutdown_an_early_nested_launch_stays_with_the_accepted_parent() {
+    for (ok, fail, owner) in [("dates", "names", 1), ("names", "dates", 2)] {
+        for parent_first in [true, false] {
+            let status = json!({"kind":"subagent_end","subagent":"ses_check","status":"running"});
+            let nested = json!({"kind":"subagent_start","id":"ses_nested","title":"Nested","prompt":"Read details","launched_by":"ses_check"});
+            let [first, second] = if parent_first {
+                [status, nested]
+            } else {
+                [nested, status]
+            };
+            let turns = launch_history(vec![
+                json!({"match":"Read","steps":[
+                  {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  {"kind":"text","text":"Read."}
+                ]}),
+                json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+                json!({"match":"Names","steps":[
+                  ask_again("names","Check names"),first,second,
+                  {"kind":"act_update","id":fail,"status":"failed","content":"Refused"},
+                  {"kind":"act_update","id":ok,"status":"completed","content":"ok"},
+                  {"kind":"text","text":"Next."}
+                ]}),
+            ]);
+            assert_eq!(turns[0]["subagents"].as_array().unwrap().len(), 1, "{turns}");
+            assert_eq!(turns[owner]["subagents"][1]["title"], "Nested", "{turns}");
+            assert_eq!(turns[owner]["subagents"][1]["state"], "working", "{turns}");
+            assert_eq!(
+                turns[owner]["subagents"][1]["messages"][0]["text"], "Read details",
+                "{turns}"
+            );
+            assert!(turns[3 - owner]["subagents"][0].is_null(), "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_two_competing_launches_stay_with_the_sender_of_the_accepted_branch() {
+    for (ok, fail, owner) in [("dates", "names", 1), ("names", "dates", 2)] {
+        let rejected = json!({"kind":"act_update","id":fail,"status":"failed","content":"Refused"});
+        let accepted = json!({"kind":"act_update","id":ok,"status":"completed","content":"ok"});
+        let earlier_call = json!({"kind":"act_update","id":"old","status":"failed","content":"Refused"});
+        for [first, second, third] in [
+            [&earlier_call, &rejected, &accepted],
+            [&earlier_call, &accepted, &rejected],
+            [&rejected, &earlier_call, &accepted],
+            [&rejected, &accepted, &earlier_call],
+            [&accepted, &earlier_call, &rejected],
+            [&accepted, &rejected, &earlier_call],
+        ] {
+            let mut earlier = ask_again("old", "Keep checking");
+            earlier["raw_input"]["sessionID"] = json!("ses_nested");
+            let mut nested = ask_again("inner", "Check the page");
+            nested["raw_input"]["sessionID"] = json!("ses_nested");
+            nested["kind"] = json!("subagent_act");
+            nested["subagent"] = json!("ses_check");
+            let activity = [
+                nested,
+                json!({"kind":"subagent_end","subagent":"ses_nested","status":"running"}),
+                json!({"kind":"subagent_text","subagent":"ses_nested","text":"Verified."}),
+            ];
+            for at in 0..=3 {
+                let mut sequence = vec![
+                    ask_again("names", "Check names"),
+                    json!({"kind":"subagent_end","subagent":"ses_check","status":"running"}),
+                    first.clone(),
+                    second.clone(),
+                    third.clone(),
+                    json!({"kind":"text","text":"Next."}),
+                ];
+                sequence.splice(2 + at..2 + at, activity.clone());
+                let turns = launch_history(vec![
+                    json!({"match":"Read","steps":[
+                      {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                      {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                      {"kind":"subagent_start","id":"ses_nested","title":"Details","prompt":"Read details"},
+                      {"kind":"subagent_end","subagent":"ses_nested","status":"completed"},
+                      {"kind":"text","text":"Read."}
+                    ]}),
+                    json!({"match":"Dates","steps":[ask_again("dates","Check dates"),earlier,{"kind":"text","text":"Waiting."}]}),
+                    json!({"match":"Names","steps":sequence}),
+                ]);
+                let early_refusal = [first, second, third][..at].contains(&&earlier_call);
+                assert_eq!(turns[0]["subagents"].as_array().unwrap().len(), 2, "{turns}");
+                let mut live = Vec::new();
+                let mut failed = Vec::new();
+                for turn in [1, 2] {
+                    for helper in turns[turn]["subagents"].as_array().unwrap() {
+                        match helper["state"].as_str() {
+                            Some("working") => live.push((turn, helper)),
+                            Some("failed") => failed.push((turn, helper["error"].as_str())),
+                            _ => panic!("unexpected helper state: {turns}"),
+                        }
+                    }
+                }
+                assert_eq!(
+                    failed,
+                    if early_refusal {
+                        vec![(1, Some("Refused"))]
+                    } else {
+                        vec![]
+                    },
+                    "{turns}"
+                );
+                assert_eq!(live.len(), 2, "{turns}");
+                assert_eq!(live[0].0, owner, "{turns}");
+                assert_eq!(live[0].1["messages"][0]["text"], format!("Check {ok}"), "{turns}");
+                assert_eq!(live[1].0, owner, "{turns}");
+                assert_eq!(live[1].1["messages"][0]["text"], "Verified.", "{turns}");
+            }
+        }
+    }
+}
+
+fn finished_inner_launch(reuse: bool, same_turn: bool) -> Value {
+    let direct = |id, text| {
+        let mut call = ask_again(id, text);
+        call["raw_input"]["sessionID"] = json!("ses_nested");
+        call
+    };
+    let mut inner = direct("inner", "Read a date");
+    inner["kind"] = json!("subagent_act");
+    inner["subagent"] = json!("ses_check");
+    let mut turns = vec![
+        json!({"match":"Read","steps":[
+            {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+            {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+            {"kind":"subagent_start","id":"ses_nested","title":"Details","prompt":"Read details"},
+            {"kind":"subagent_end","subagent":"ses_nested","status":"completed"},
+            {"kind":"text","text":"Read."}
+        ]}),
+        json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+        json!({"match":"Names","steps":[
+           ask_again("names","Check names"),{"kind":"subagent_end","subagent":"ses_check","status":"running"},
+           inner,{"kind":"text","text":"Checking."}
+        ]}),
+    ];
+    let mut steps = vec![
+        direct("other", "Check details"),
+        json!({"kind":"subagent_end","subagent":"ses_nested","status":"running"}),
+        json!({"kind":"subagent_text","subagent":"ses_nested","text":"Verified."}),
+        json!({"kind":"act_update","id":"other","status":"failed","content":"Refused"}),
+        json!({"kind":"subagent_act","subagent":"ses_nested","id":"note","title":"subagent","tool_kind":"think","status":"in_progress","raw_input":{"description":"Read the note","agent":"general","prompt":"Read the note"}}),
+        json!({"kind":"subagent_end","subagent":"ses_nested","status":"completed"}),
+    ];
+    if reuse {
+        steps.push(direct("fresh", "Read a page"));
+        steps.push(json!({"kind":"act_update","id":"fresh","status":"completed","content":"ok"}));
+    }
+    steps.extend([
+        json!({"kind":"subagent_act","subagent":"ses_nested","id":"note","update":true,"title":"subagent","tool_kind":"think","status":"failed","content":"Refused"}),
+        json!({"kind":"subagent_act","subagent":"ses_check","id":"inner","update":true,"title":"subagent","tool_kind":"think","status":"completed"}),
+        json!({"kind":"act_update","id":"names","status":"failed","content":"Refused"}),
+        json!({"kind":"act_update","id":"dates","status":"completed","content":"ok"}),
+        json!({"kind":"text","text":"Next."})
+    ]);
+    if same_turn {
+        let current = turns[2]["steps"].as_array_mut().unwrap();
+        current.pop();
+        current.extend(steps);
+    } else {
+        turns.push(json!({"match":"Pages","steps":steps}));
+    }
+    launch_history(turns)
+}
+
+#[test]
+fn goal_shutdown_a_delayed_nested_prompt_keeps_its_own_run() {
+    let turns = finished_inner_launch(false, false);
+    let earlier = &turns[1]["subagents"][1];
+    assert_eq!(earlier["state"], "done", "{turns}");
+    assert_eq!(earlier["messages"][0]["text"], "Verified.", "{turns}");
+    assert_eq!(earlier["messages"][1]["text"], "Read a date", "{turns}");
+    assert_eq!(earlier["acts"][0]["state"], "failed", "{turns}");
+}
+
+#[test]
+fn goal_shutdown_a_fresh_run_cannot_be_claimed_by_a_delayed_signal() {
+    for same in [true, false] {
+        let turns = finished_inner_launch(true, same);
+        let earlier = &turns[1]["subagents"][1];
+        let fresh = &turns[if same { 2 } else { 3 }]["subagents"][0];
+        assert_eq!(earlier["state"], "done", "{turns}");
+        assert_eq!(fresh["state"], "working", "{turns}");
+        assert_ne!(earlier["subagent"], fresh["subagent"], "{turns}");
+        assert_eq!(earlier["messages"][0]["text"], "Verified.", "{turns}");
+        assert_eq!(earlier["messages"][1]["text"], "Read a date", "{turns}");
+        assert_eq!(earlier["acts"][0]["state"], "failed", "{turns}");
+        assert!(fresh["acts"][0].is_null(), "{turns}");
+        assert_eq!(fresh["messages"][0]["text"], "Read a page", "{turns}");
+        assert_eq!(fresh["messages"].as_array().unwrap().len(), 1, "{turns}");
+    }
+}
+
+#[test]
+fn goal_shutdown_the_stopped_prompt_catches_only_its_confirmed_nested_work() {
+    for (fail, ok, index, expected) in [("dates", "names", 2, "stopped"), ("names", "dates", 1, "interrupted")] {
+        let refused = json!({"kind":"act_update","id":"old","status":"failed","content":"Refused"});
+        let waiting = json!({"kind":"text","text":""});
+        for (before, after) in [(&refused, &waiting), (&waiting, &refused)] {
+            for confirmed in [false, true] {
+                let evidence = if confirmed {
+                    accepted_inner("ses_check", "inner")
+                } else {
+                    waiting.clone()
+                };
+                let dir = TempDir::new();
+                let gate = dir.0.join("finish");
+                let mut old = ask_again("old", "Read the notes");
+                old["raw_input"]["sessionID"] = json!("ses_nested");
+                let mut inner = ask_again("inner", "Read the page");
+                inner["raw_input"]["sessionID"] = json!("ses_nested");
+                inner["kind"] = json!("subagent_act");
+                inner["subagent"] = json!("ses_check");
+                let script = write_script(
+                    &dir.0,
+                    &json!({"turns":[
+                        {"match":"Read","steps":[
+                            {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                            {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                            {"kind":"subagent_start","id":"ses_nested","title":"Details","prompt":"Read details"},
+                            {"kind":"subagent_end","subagent":"ses_nested","status":"completed"},
+                            {"kind":"text","text":"Read."}
+                        ]},
+                        {"match":"Dates","steps":[ask_again("dates","Check dates"),old,{"kind":"text","text":"Waiting."}]},
+                        {"match":"Names","ignore_cancel":true,"steps":[
+                            ask_again("names","Check names"),{"kind":"subagent_end","subagent":"ses_check","status":"running"},
+                            inner,{"kind":"subagent_end","subagent":"ses_nested","status":"running"},
+                            before,
+                            {"kind":"text","text":"Checking."},
+                            {"kind":"await_file","path":gate},
+                            {"kind":"act_update","id":fail,"status":"failed","content":"Refused"},
+                            {"kind":"act_update","id":ok,"status":"completed","content":"ok"},
+                            after,evidence,
+                            {"kind":"subagent_end","subagent":"ses_nested","status":"interrupted"},
+                            {"kind":"subagent_end","subagent":"ses_check","status":"interrupted"}
+                        ]}
+                    ]}),
+                );
+                let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+                let mut peer = handshake(&lever.person);
+                let mut control = handshake(&lever.person);
+                let (thread, one) = send(&mut peer, None, "Read");
+                turn_events(&mut peer, &thread, one);
+                let (_, two) = send(&mut peer, Some(&thread), "Dates");
+                turn_events(&mut peer, &thread, two);
+                let (_, three) = send(&mut peer, Some(&thread), "Names");
+                read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Checking.");
+                assert_eq!(
+                    ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":three}))["reply"],
+                    "ok"
+                );
+                std::fs::write(gate, b"").unwrap();
+                turn_events(&mut peer, &thread, three);
+                let record = resume(&mut control, &thread);
+                let helpers = &record["turns"][index]["subagents"];
+                assert_eq!(helpers[0]["state"], expected, "{record}");
+                let nested = if confirmed { expected } else { "interrupted" };
+                assert_eq!(helpers[1]["state"], nested, "{confirmed} {record}");
+                if confirmed {
+                    assert_eq!(helpers[1]["messages"][0]["text"], "Read the page", "{record}");
+                } else {
+                    assert!(helpers[1]["messages"].as_array().unwrap().is_empty(), "{record}");
+                }
+                lever.signal(libc::SIGTERM);
+                assert_eq!(lever.wait().code(), Some(0));
+            }
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_parallel_launches_that_name_helpers_late_keep_their_own_results() {
+    for reverse in [false, true] {
+        let mut replies = [
+            json!({"kind":"act_update","id":"dates","status":"completed","raw_output":{"metadata":{"sessionID":"ses_dates","status":"running"}}}),
+            json!({"kind":"act_update","id":"names","status":"completed","raw_output":{"metadata":{"sessionID":"ses_names","status":"running"}}}),
+        ];
+        if reverse {
+            replies.reverse();
+        }
+        let turns = launch_history(vec![
+            json!({"match":"Dates","steps":[
+                {"kind":"subagent_start","id":"ses_dates","title":"Check","prompt":"Check dates","call":"dates","hold_launcher":true},
+                {"kind":"text","text":"Checking."}
+            ]}),
+            json!({"match":"Names","steps":[
+                {"kind":"subagent_start","id":"ses_names","title":"Check","prompt":"Check names","call":"names","hold_launcher":true},
+                {"kind":"subagent_end","subagent":"ses_dates","status":"created"},
+                {"kind":"subagent_end","subagent":"ses_names","status":"created"},
+                {"kind":"subagent_text","subagent":"ses_dates","text":"Date found."},
+                {"kind":"subagent_text","subagent":"ses_names","text":"Name found."},
+                {"kind":"subagent_end","subagent":"ses_names","status":"completed"},
+                {"kind":"subagent_end","subagent":"ses_dates","status":"completed"},
+                replies[0],replies[1],
+                {"kind":"text","text":"Checked."}
+            ]}),
+        ]);
+        for (i, answer, prompt) in [(0, "Date found.", "Check dates"), (1, "Name found.", "Check names")] {
+            let helpers = turns[i]["subagents"].as_array().unwrap();
+            assert_eq!(helpers.len(), 1, "{turns}");
+            let helper = &helpers[0];
+            assert_eq!(helper["state"], "done", "{turns}");
+            assert_eq!(helper["messages"].as_array().unwrap().len(), 2, "{turns}");
+            assert_eq!(helper["messages"][0]["text"], answer, "{turns}");
+            assert_eq!(helper["messages"][1]["text"], prompt, "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_competing_launches_keep_the_callback_that_started_a_helper() {
+    for reuse in [false, true] {
+        for with_text in [false, true] {
+            for release in [false, true] {
+                check_callback_owner(reuse, with_text, release);
+            }
+        }
+    }
+}
+
+fn check_callback_owner(reuse: bool, with_text: bool, release: bool) {
+    let dir = TempDir::new();
+    let first = if reuse { "ses_check" } else { "ses_index" };
+    let start = |id, session, prompt| {
+        if reuse {
+            ask_again(id, prompt)
+        } else {
+            json!({"kind":"subagent_start","id":session,"title":"Check","prompt":prompt,"call":id,"hold_launcher":true})
+        }
+    };
+    let mut after = Vec::new();
+    if with_text {
+        after.push(json!({"kind":"text","text":"Checking names."}));
+    }
+    after.push(start("names", "ses_check", "Check names"));
+    after.push(json!({"kind":"subagent_end","subagent":"ses_check","status":if reuse {"running"} else {"created"}}));
+    if release {
+        after.push(json!({"kind":"act_update","id":"dates","status":"failed","content":"Refused"}));
+    }
+    after.extend([
+        json!({"kind":"act_update","id":"names","status":"completed","raw_output":{"metadata":{"sessionID":"ses_check","status":"running"}}}),
+        json!({"kind":"subagent_text","subagent":"ses_check","text":"Name found."}),
+        json!({"kind":"subagent_end","subagent":"ses_check","status":"completed"}),
+    ]);
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"Read","steps":[
+                {"kind":"subagent_start","id":first,"title":"Check","prompt":"Read"},
+                {"kind":"subagent_end","subagent":first,"status":"completed"},
+                {"kind":"text","text":"Read."}
+            ]},
+            {"match":"Dates","steps":[start("dates","ses_dates","Check dates"),{"kind":"text","text":"Checking."}]},
+            {"match":"Names","steps":[{"kind":"text","text":"Ready."}],"after":after}
+        ]}),
+    );
+    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, read) = send(&mut peer, None, "Read");
+    turn_events(&mut peer, &thread, read);
+    let (_, dates) = send(&mut peer, Some(&thread), "Dates");
+    turn_events(&mut peer, &thread, dates);
+    let (_, names) = send(&mut peer, Some(&thread), "Names");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "done");
+    let r = resume(&mut peer, &thread);
+    let turns = &r["turns"];
+    let index = 2 + usize::from(with_text);
+    assert_eq!(
+        turns[index]["turn"],
+        names + u64::from(with_text),
+        "reuse {reuse}, text {with_text}, release {release}: {r}"
+    );
+    assert_eq!(turns[0]["subagents"].as_array().unwrap().len(), 1, "{r}");
+    assert!(turns[1]["subagents"][0].is_null(), "{r}");
+    let rows = turns[index]["subagents"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "reuse {reuse}, text {with_text}, release {release}: {r}");
+    assert_eq!(rows[0]["state"], "done", "{r}");
+    assert_eq!(rows[0]["messages"][0]["text"], "Check names", "{r}");
+    assert_eq!(rows[0]["messages"][1]["text"], "Name found.", "{r}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn goal_shutdown_a_delayed_launch_keeps_its_reply_off_the_later_run() {
+    for (ok, fail, owner) in [("dates", "names", 1), ("names", "dates", 2)] {
+        let turns = launch_history(vec![
+            json!({"match":"Read","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+            json!({"match":"Names","steps":[
+              ask_again("names","Check names"),{"kind":"subagent_end","subagent":"ses_check","status":"running"},
+              {"kind":"subagent_text","subagent":"ses_check","text":"Verified."},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Next."}
+            ]}),
+            json!({"match":"Pages","steps":[
+               {"kind":"subagent_start","id":"ses_check","title":"Pages","prompt":"Check pages","call":"pages"},
+               {"kind":"act_update","id":fail,"status":"failed","content":"Refused"},
+               {"kind":"act_update","id":ok,"status":"completed","content":"ok"},
+               {"kind":"text","text":"Counting."}
+            ]}),
+        ]);
+        assert_eq!(turns[3]["subagents"][0]["state"], "working", "{turns}");
+        assert_eq!(
+            turns[3]["subagents"][0]["messages"].as_array().unwrap().len(),
+            1,
+            "{turns}"
+        );
+        assert_eq!(turns[owner]["subagents"][0]["state"], "done", "{turns}");
+        assert!(
+            turns[owner]["subagents"][0]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["text"] == "Verified."),
+            "{turns}"
+        );
+        assert!(turns[3 - owner]["subagents"][0].is_null(), "{turns}");
+    }
+}
+
+#[test]
+fn goal_shutdown_only_a_confirmed_follow_up_owns_a_reused_helper() {
+    for (anonymous, accepted, failed_first) in [
+        (true, 1usize, true),
+        (true, 1, false),
+        (false, 2, true),
+        (false, 2, false),
+        (false, 1, true),
+        (false, 1, false),
+    ] {
+        let second = if anonymous {
+            json!({"kind":"subagent_start","id":"ses_other","title":"Names","prompt":"Check names","call":"names","hold_launcher":true})
+        } else {
+            ask_again("names", "Check names")
+        };
+        let (ok, fail) = if accepted == 1 {
+            ("dates", "names")
+        } else {
+            ("names", "dates")
+        };
+        let mut answers = [
+            json!({"kind":"act_update","id":fail,"status":"failed","content":"Refused"}),
+            json!({"kind":"act_update","id":ok,"status":"completed","content":"ok"}),
+        ];
+        if !failed_first {
+            answers.reverse();
+        }
+        let turns = launch_history(vec![
+            json!({"match":"Read","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"First follow-up","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+            json!({"match":"Second follow-up","steps":[
+              second,{"kind":"subagent_end","subagent":"ses_check","status": if anonymous {"created"}else{"running"}},
+              answers[0],answers[1],{"kind":"text","text":"Next."}
+            ]}),
+        ]);
+        assert_eq!(
+            turns[0]["subagents"][0]["state"], "done",
+            "{anonymous} {ok} {failed_first}: {turns}"
+        );
+        assert_eq!(
+            turns[accepted]["subagents"][0]["state"], "working",
+            "{anonymous} {ok} {failed_first}: {turns}"
+        );
+        assert_eq!(
+            turns[accepted]["subagents"][0]["messages"][0]["text"],
+            format!("Check {ok}"),
+            "{turns}"
+        );
+        assert_eq!(turns[3 - accepted]["acts"][0]["state"], "failed", "{turns}");
+        assert!(turns[3 - accepted]["subagents"][0].is_null(), "{turns}");
+    }
+}
+
+#[test]
+fn goal_shutdown_a_working_helper_can_ask_before_the_launcher_reports() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"Read","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                {"kind":"text","text":"Read."}
+            ]},
+            {"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]},
+            {"match":"Names","steps":[
+                ask_again("names","Check names"),
+                {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+                {"kind":"subagent_ask","subagent":"ses_check","id":"read","tool_kind":"read","title":"Read chapter","raw_input":{"path":"/tmp/example"},"output":"example"},
+                {"kind":"act_update","id":"names","status":"failed","content":"Refused"},
+                {"kind":"act_update","id":"dates","status":"completed","content":"ok"},
+                {"kind":"text","text":"Checking."}
+            ]}
+        ]}),
+    );
+    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Read");
+    turn_events(&mut peer, &thread, turn);
+    let (_, turn) = send(&mut peer, Some(&thread), "Dates");
+    turn_events(&mut peer, &thread, turn);
+    let (_, turn) = send(&mut peer, Some(&thread), "Names");
+    let req = read_until(&mut peer, |v| {
+        (v["event"] == "request" && v["state"] == "waiting") || v["event"] == "done"
+    });
+    assert_eq!(req["event"], "request", "{req}");
+    let reply = ask_lever(
+        &mut peer,
+        json!({"op":"answer","thread":thread,"request":req["request"],"answer":"once"}),
+    );
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    turn_events(&mut peer, &thread, turn);
+    let record = resume(&mut peer, &thread);
+    let turns = &record["turns"];
+    assert_eq!(turns[0]["subagents"][0]["state"], "done", "{record}");
+    assert_eq!(turns[1]["subagents"][0]["subagent"], req["subagent"], "{record}");
+    assert_eq!(turns[1]["requests"][0]["subagent"], req["subagent"], "{record}");
+    assert!(turns[2]["subagents"][0].is_null(), "{record}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+fn accepted_inner(parent: &str, id: &str) -> Value {
+    json!({"kind":"subagent_act","subagent":parent,"id":id,"update":true,"title":"subagent","tool_kind":"think","status":"completed","content":"ok"})
+}
+
+#[test]
+fn goal_shutdown_a_confirmed_parent_cannot_claim_an_unconfirmed_attempt_by_another_goal() {
+    for parent_first in [false, true] {
+        for ready_first in [false, true] {
+            let mut inner = ask_again("inner", "Check the page");
+            inner["kind"] = json!("subagent_act");
+            inner["subagent"] = json!("ses_parent");
+            let running = json!({"kind":"subagent_end","subagent":"ses_check","status":"running"});
+            let parent = json!({"kind":"act_update","id":"parent","status":"completed","raw_output":{"metadata":{"sessionID":"ses_parent","status":"running"}}});
+            let old = json!({"kind":"act_update","id":"old","status":"failed","content":"No results"});
+            let accepted = accepted_inner("ses_parent", "inner");
+            let mut steps = vec![
+                json!({"kind":"subagent_start","id":"ses_parent","title":"Parent","prompt":"Check chapters","call":"parent","hold_launcher":true}),
+            ];
+            if parent_first {
+                steps.push(parent.clone());
+            }
+            steps.extend([inner, running.clone(), old]);
+            if !parent_first {
+                steps.push(parent);
+            }
+            steps.push(json!({"kind":"subagent_end","subagent":"ses_check","status":"failed","error":"No results"}));
+            steps.extend(if ready_first {
+                [accepted, running]
+            } else {
+                [running, accepted]
+            });
+            steps.push(json!({"kind":"text","text":"Next."}));
+            let turns = launch_history(vec![
+                json!({"match":"Read","steps":[
+                  {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  {"kind":"text","text":"Read."}
+                ]}),
+                json!({"match":"Dates","steps":[ask_again("old","Check dates"),{"kind":"text","text":"Waiting."}]}),
+                json!({"match":"Names","steps":steps}),
+            ]);
+            let helpers: Vec<_> = turns
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|turn| turn["subagents"].as_array().unwrap())
+                .collect();
+            assert_eq!(helpers.len(), 4, "{parent_first} {ready_first}: {turns}");
+            let failed = helpers.iter().find(|h| h["state"] == "failed").unwrap();
+            assert_eq!(failed["error"], "No results", "{turns}");
+            assert!(failed["messages"].as_array().unwrap().is_empty(), "{turns}");
+            let new = turns[2]["subagents"].as_array().unwrap().last().unwrap();
+            assert_eq!(new["state"], "working", "{turns}");
+            assert_eq!(new["messages"][0]["text"], "Check the page", "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_a_failed_launcher_cannot_clear_a_stop_before_the_running_helper_is_identified() {
+    for nested in [false, true] {
+        for first_request in [false, true] {
+            let dir = TempDir::new();
+            let gate = dir.0.join("confirm");
+            let failed = json!({"kind":"act_update","id":"dates","status":"failed","content":"No results"});
+            let request = json!({"kind":"subagent_ask","subagent":"ses_check","id":"read","tool_kind":"read","title":"Read chapter","raw_input":{"path":"/tmp/example"},"output":"example","wait_for_answer":false});
+            let [first, second] = if first_request {
+                [request, failed]
+            } else {
+                [failed, request]
+            };
+            let mut names = ask_again("names", "Check names");
+            let mut confirm = json!({"kind":"act_update","id":"names","status":"completed","content":"ok"});
+            let mut turns = json!({"turns":[
+                {"match":"Read","steps":[
+                    {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"text","text":"Read."}
+                ]},
+                {"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]},
+                {"match":"Names","steps":[]}
+            ]});
+            let mut steps = Vec::new();
+            if nested {
+                steps.push(json!({"kind":"subagent_start","id":"ses_parent","title":"Parent","prompt":"Check chapters","call":"parent"}));
+                names["kind"] = json!("subagent_act");
+                names["subagent"] = json!("ses_parent");
+                confirm = accepted_inner("ses_parent", "names");
+            }
+            steps.extend([
+                names,
+                json!({"kind":"subagent_end","subagent":"ses_check","status":"running"}),
+                first,
+                second,
+                json!({"kind":"text","text":"Checking."}),
+                json!({"kind":"await_file","path":gate}),
+                confirm,
+                json!({"kind":"text","text":"Checked."}),
+            ]);
+            turns["turns"][2]["steps"] = json!(steps);
+            let script = write_script(&dir.0, &turns);
+            let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+            let mut peer = handshake(&lever.person);
+            let mut control = handshake(&lever.person);
+            let (thread, read) = send(&mut peer, None, "Read");
+            turn_events(&mut peer, &thread, read);
+            let (_, dates) = send(&mut peer, Some(&thread), "Dates");
+            turn_events(&mut peer, &thread, dates);
+            let (_, names) = send(&mut peer, Some(&thread), "Names");
+            let request = read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
+            read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Checking.");
+            let stopped = ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":dates}));
+            assert_eq!(stopped["reply"], "ok", "{stopped}");
+            let allow = json!({"op":"answer","thread":thread,"request":request["request"],"answer":"once"});
+            let denied = ask_lever(&mut control, allow.clone());
+            assert_eq!(denied["reply"], "error", "{denied}");
+            std::fs::write(gate, b"").unwrap();
+            turn_events(&mut peer, &thread, names);
+            let answered = ask_lever(&mut control, allow);
+            assert_eq!(answered["reply"], "ok", "{answered}");
+            let turns = resume(&mut peer, &thread);
+            assert_eq!(
+                turns["turns"][2]["requests"][0]["subagent"], request["subagent"],
+                "{turns}"
+            );
+            lever.signal(libc::SIGTERM);
+            assert_eq!(lever.wait().code(), Some(0));
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_another_attempt_in_the_same_turn_preserves_an_unsuccessful_run() {
+    for (end, expected) in [
+        ("failed", "failed"),
+        ("cancelled", "stopped"),
+        ("interrupted", "interrupted"),
+    ] {
+        let turns = launch_history(vec![json!({"match":"Read","steps":[
+            {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read the index","call":"first"},
+            {"kind":"subagent_text","subagent":"ses_check","text":"Part one."},
+            {"kind":"subagent_end","subagent":"ses_check","status":end,"error":"Could not finish"},
+            {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Try again","call":"retry"},
+            {"kind":"subagent_text","subagent":"ses_check","text":"Part two."},
+            {"kind":"text","text":"Reading."}
+        ]})]);
+        let helpers = turns[0]["subagents"].as_array().unwrap();
+        assert_eq!(helpers.len(), 2, "{end}: {turns}");
+        assert_eq!(helpers[0]["state"], expected, "{turns}");
+        if end == "failed" {
+            assert_eq!(helpers[0]["error"], "Could not finish", "{turns}");
+        }
+        assert_ne!(helpers[0]["subagent"], helpers[1]["subagent"], "{turns}");
+        assert_eq!(helpers[1]["state"], "working", "{turns}");
+        for (helper, expected) in helpers
+            .iter()
+            .zip([["Read the index", "Part one."], ["Try again", "Part two."]])
+        {
+            let messages = helper["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["text"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(messages, expected, "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_each_unsuccessful_run_survives_until_the_accepted_call_starts() {
+    for failures in 2..=4 {
+        for reply_after in 0..=failures {
+            let mut script = vec![json!({"match":"Read","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]})];
+            for id in ["dates", "names", "titles", "footnotes"].into_iter().take(failures) {
+                script.push(json!({"match":id,"steps":[ask_again(id,id),{"kind":"text","text":"Waiting."}]}));
+            }
+            let mut steps = vec![ask_again("pages", "Check pages")];
+            let started = json!({"kind":"subagent_end","subagent":"ses_check","status":"running"});
+            let accepted = json!({"kind":"act_update","id":"pages","status":"completed","content":"ok"});
+            for (i, id) in ["dates", "names", "titles", "footnotes"]
+                .into_iter()
+                .take(failures)
+                .enumerate()
+            {
+                steps.extend([
+                    started.clone(),
+                    json!({"kind":"subagent_end","subagent":"ses_check","status":"failed","error":format!("No result for section {i}")}),
+                    json!({"kind":"act_update","id":id,"status":"failed","content":"No results"}),
+                ]);
+                if reply_after == i {
+                    steps.push(accepted.clone());
+                }
+            }
+            steps.push(started);
+            if reply_after == failures {
+                steps.push(accepted);
+            }
+            steps.push(json!({"kind":"text","text":"Checking."}));
+            script.push(json!({"match":"Pages","steps":steps}));
+            let turns = launch_history(script);
+            let helpers: Vec<_> = turns
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|turn| turn["subagents"].as_array().unwrap())
+                .collect();
+            assert_eq!(helpers.len(), failures + 2, "{failures} {reply_after}: {turns}");
+            assert_eq!(helpers[0]["state"], "done", "{turns}");
+            for (i, helper) in helpers[1..=failures].iter().enumerate() {
+                assert_eq!(helper["state"], "failed", "{turns}");
+                assert_eq!(helper["error"], format!("No result for section {i}"), "{turns}");
+            }
+            let pages = turns[failures + 1]["subagents"].as_array().unwrap().last().unwrap();
+            assert_eq!(pages["state"], "working", "{turns}");
+            assert_eq!(pages["messages"][0]["text"], "Check pages", "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_a_failure_with_no_calls_left_cannot_hold_up_new_work() {
+    for first in ["pages", "notes"] {
+        let second = if first == "pages" { "notes" } else { "pages" };
+        let rejected = json!({"kind":"act_update","id":"names","status":"failed","content":"No results"});
+        let accepted = json!({"kind":"act_update","id":first,"status":"completed","content":"ok"});
+        let running = json!({"kind":"subagent_end","subagent":"ses_check","status":"running"});
+        for steps in [
+            [&rejected, &running, &accepted],
+            [&running, &rejected, &accepted],
+            [&running, &accepted, &rejected],
+        ] {
+            let turns = launch_history(vec![
+                json!({"match":"Read","steps":[
+                  {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  {"kind":"text","text":"Read."}
+                ]}),
+                json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+                json!({"match":"Names","steps":[ask_again("names","Check names"),running,
+                  {"kind":"subagent_end","subagent":"ses_check","status":"failed","error":"No results"},
+                  {"kind":"act_update","id":"dates","status":"failed","content":"No results"},
+                  {"kind":"text","text":"Checking."}
+                ]}),
+                json!({"match":"Pages","steps":[ask_again("pages","pages"),{"kind":"text","text":"Waiting."}]}),
+                json!({"match":"Notes","steps":[ask_again("notes","notes"),steps[0],steps[1],steps[2],
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  running,{"kind":"act_update","id":second,"status":"completed","content":"ok"},
+                  {"kind":"text","text":"Next."}
+                ]}),
+            ]);
+            for (index, id) in [(3, "pages"), (4, "notes")] {
+                let helpers = turns[index]["subagents"].as_array().unwrap();
+                assert_eq!(helpers.len(), 1, "{steps:?} {turns}");
+                assert_eq!(helpers[0]["messages"][0]["text"], id, "{steps:?} {turns}");
+                assert_eq!(
+                    helpers[0]["state"],
+                    if id == first { "done" } else { "working" },
+                    "{steps:?} {turns}"
+                );
+            }
+            assert_eq!(turns[2]["subagents"][0]["error"], "No results", "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_two_accepted_follow_ups_cannot_choose_the_owner_of_a_shared_run() {
+    let names = json!({"kind":"act_update","id":"names","status":"completed","content":"ok"});
+    let pages = json!({"kind":"act_update","id":"pages","status":"completed","content":"ok"});
+    let running = json!({"kind":"subagent_end","subagent":"ses_check","status":"running"});
+    let next = ask_again("pages", "Check pages");
+    for steps in [
+        [&names, &next, &running, &pages],
+        [&next, &names, &running, &pages],
+        [&next, &running, &names, &pages],
+        [&next, &running, &pages, &names],
+    ] {
+        let answer = json!({"kind":"subagent_text","subagent":"ses_check","text":"Second response."});
+        for (first, second) in [(&running, &answer), (&answer, &running)] {
+            let turns = launch_history(vec![
+                json!({"match":"Read","steps":[
+                  {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  {"kind":"text","text":"Read."}
+                ]}),
+                json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+                json!({"match":"Names","steps":[ask_again("names","Check names"),running,
+                  {"kind":"subagent_end","subagent":"ses_check","status":"failed","error":"No results"},
+                  {"kind":"act_update","id":"dates","status":"failed","content":"No results"},
+                  {"kind":"text","text":"Checking."}
+                ]}),
+                json!({"match":"Pages","steps":[steps[0],steps[1],steps[2],steps[3],
+                  {"kind":"subagent_text","subagent":"ses_check","text":"First response."},
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  first,second,
+                  {"kind":"text","text":"Next."}
+                ]}),
+            ]);
+            let helpers: Vec<_> = turns
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|turn| turn["subagents"].as_array().unwrap())
+                .collect();
+            assert!(
+                helpers
+                    .iter()
+                    .flat_map(|h| h["messages"].as_array().unwrap())
+                    .all(|m| m["text"] != "Check pages" && m["text"] != "Check names"),
+                "{steps:?} {turns}"
+            );
+            assert_eq!(helpers.len(), 4, "{steps:?} {turns}");
+            assert_eq!(helpers[1]["state"], "failed", "{turns}");
+            assert_eq!(helpers[2]["state"], "done", "{turns}");
+            assert_eq!(helpers[2]["messages"][0]["text"], "First response.", "{turns}");
+            assert_eq!(helpers[3]["state"], "working", "{turns}");
+            assert_eq!(helpers[3]["messages"][0]["text"], "Second response.", "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_a_failed_run_and_the_next_launch_have_separate_records() {
+    for (failed, accepted, owner) in [("dates", "names", 2), ("names", "dates", 1)] {
+        for (end, state) in [
+            ("failed", "failed"),
+            ("cancelled", "stopped"),
+            ("interrupted", "interrupted"),
+        ] {
+            let stopped = json!({"kind":"subagent_end","subagent":"ses_check","status":end,"error":"No results"});
+            let refused = json!({"kind":"act_update","id":failed,"status":"failed","content":"No results"});
+            let confirmed = json!({"kind":"act_update","id":accepted,"status":"completed","content":"ok"});
+            let started = json!({"kind":"subagent_end","subagent":"ses_check","status":"running"});
+            for order in [
+                [&stopped, &refused, &confirmed, &started],
+                [&stopped, &refused, &started, &confirmed],
+                [&stopped, &confirmed, &refused, &started],
+                [&stopped, &confirmed, &started, &refused],
+                [&stopped, &started, &refused, &confirmed],
+                [&stopped, &started, &confirmed, &refused],
+                [&refused, &stopped, &confirmed, &started],
+                [&refused, &stopped, &started, &confirmed],
+            ] {
+                let turns = launch_history(vec![
+                    json!({"match":"Read","steps":[
+                      {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                      {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                      {"kind":"text","text":"Read."}
+                    ]}),
+                    json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+                    json!({"match":"Names","steps":[
+                      ask_again("names","Check names"),started,order[0],order[1],order[2],order[3],
+                      {"kind":"text","text":"Next."}
+                    ]}),
+                ]);
+                let helpers: Vec<_> = turns
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|turn| turn["subagents"].as_array().unwrap())
+                    .collect();
+                assert_eq!(helpers.len(), 3, "{order:?} {turns}");
+                assert_eq!(turns[0]["subagents"][0]["state"], "done", "{order:?} {turns}");
+                assert_eq!(
+                    helpers.iter().filter(|helper| helper["state"] == state).count(),
+                    1,
+                    "{order:?} {turns}"
+                );
+                let working = turns[owner]["subagents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|helper| helper["state"] == "working")
+                    .unwrap_or_else(|| panic!("{order:?} {turns}"));
+                assert_eq!(
+                    working["messages"][0]["text"],
+                    format!("Check {accepted}"),
+                    "{order:?} {turns}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_a_resumed_helper_can_ask_or_act_before_its_status() {
+    for kind in ["subagent_ask", "subagent_act"] {
+        let turns = launch_history(vec![
+            json!({"match":"Read","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+            json!({"match":"Names","steps":[
+                {"kind":kind,"subagent":"ses_check","id":"read","tool_kind":"read","title":"Read index","raw_input":{"path":"/tmp/example"},"wait_for_answer":false,"status":"completed"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+                {"kind":"act_update","id":"dates","status":"completed","content":"ok"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                {"kind":"text","text":"Names checked."}
+            ]}),
+        ]);
+        let helper = &turns[1]["subagents"][0];
+        assert_eq!(helper["state"], "done", "{kind}: {turns}");
+        assert_eq!(helper["acts"][0]["title"], "Read index", "{kind}: {turns}");
+        assert!(turns[0]["subagents"][0]["acts"][0].is_null(), "{turns}");
+        assert!(turns[2]["subagents"][0].is_null(), "{kind}: {turns}");
+        if kind == "subagent_ask" {
+            assert_eq!(turns[1]["requests"][0]["subagent"], helper["subagent"], "{turns}");
+            assert!(turns[0]["requests"][0].is_null(), "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_a_competing_refusal_preserves_the_accepted_answer() {
+    for (ok, fail, owner) in [("dates", "names", 1), ("names", "dates", 2)] {
+        let turns = launch_history(vec![
+            json!({"match":"Read","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"Dates","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+            json!({"match":"Names","steps":[
+              ask_again("names","Check names"),{"kind":"subagent_end","subagent":"ses_check","status":"running"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"act_update","id":ok,"status":"completed","content":"ok"},
+              {"kind":"act_update","id":fail,"status":"failed","content":"Refused"},
+              {"kind":"text","text":"Next."}
+            ]}),
+        ]);
+        assert_eq!(turns[owner]["subagents"][0]["state"], "done", "{turns}");
+        assert_eq!(turns[3 - owner]["acts"][0]["state"], "failed", "{turns}");
+        assert!(turns[3 - owner]["subagents"][0].is_null(), "{turns}");
+    }
+}
+
+#[test]
+fn goal_shutdown_ambiguous_running_status_cannot_make_every_pending_call_the_launcher() {
+    for (refused, accepted) in [("dates", "names"), ("names", "dates")] {
+        let turns = launch_history(vec![
+            json!({"match":"First","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"Next","steps":[
+              ask_again("dates","Check dates"),
+              ask_again("names","Check names"),
+              {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+              {"kind":"act_update","id":refused,"status":"failed","content":"Refused"},
+              {"kind":"act_update","id":accepted,"status":"completed","content":"ok"},
+              {"kind":"text","text":"Next."}
+            ]}),
+        ]);
+        assert_eq!(turns[1]["subagents"][0]["state"], "working", "{refused}: {turns}");
+        assert_eq!(turns[1]["acts"][0]["state"], "failed", "{turns}");
+        assert_eq!(
+            turns[1]["subagents"][0]["messages"][0]["text"],
+            format!("Check {accepted}"),
+            "{turns}"
+        );
+    }
+}
+
+#[test]
+fn goal_shutdown_each_accepted_follow_up_gets_its_own_run() {
+    for (intervening, status_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut runs = vec![
+            json!({"match":"Read","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"Checks","steps":[
+              ask_again("dates","Check dates"),ask_again("names","Check names"),
+              {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"act_update","id":"dates","status":"completed","content":"ok"},
+              {"kind":"text","text":"Waiting."}
+            ]}),
+        ];
+        if intervening {
+            runs.push(json!({"match":"Other","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Pages","prompt":"Count pages","call":"pages"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                {"kind":"text","text":"Counted."}
+            ]}));
+        }
+        let mut last = Vec::new();
+        if status_first {
+            last.push(json!({"kind":"subagent_end","subagent":"ses_check","status":"running"}));
+        }
+        last.push(json!({"kind":"act_update","id":"names","status":"completed","content":"ok"}));
+        last.push(json!({"kind":"text","text":"Next."}));
+        runs.push(json!({"match":"Last","steps":last}));
+        let turns = launch_history(runs);
+        let checks = turns[1]["subagents"].as_array().unwrap();
+        assert_eq!(checks.len(), 1 + usize::from(intervening), "{turns}");
+        assert_eq!(
+            checks.last().unwrap()["state"],
+            "working",
+            "{intervening} {status_first}: {turns}"
+        );
+        let prompts: Vec<_> = checks
+            .iter()
+            .flat_map(|c| c["messages"].as_array().unwrap())
+            .map(|msg| msg["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(prompts, ["Check dates", "Check names"], "{turns}");
+        if intervening {
+            assert_eq!(checks[0]["state"], "done", "{turns}");
+            assert_eq!(turns[2]["subagents"][0]["state"], "done", "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_an_untaken_follow_up_keeps_the_completed_result_in_its_turn() {
+    for across_turns in [false, true] {
+        let mut steps = vec![
+            json!({"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"}),
+            json!({"kind":"subagent_text","subagent":"ses_check","text":"Read."}),
+            json!({"kind":"subagent_end","subagent":"ses_check","status":"completed"}),
+            ask_again("dates", "Check dates"),
+        ];
+        let mut script = Vec::new();
+        if across_turns {
+            steps.push(json!({"kind":"text","text":"Waiting."}));
+            script.push(json!({"match":"Read","steps":steps}));
+            steps = vec![
+                json!({"kind":"subagent_start","id":"ses_check","title":"Pages","prompt":"Check pages","call":"pages"}),
+                json!({"kind":"subagent_end","subagent":"ses_check","status":"completed"}),
+            ];
+        }
+        steps.push(json!({"kind":"act_update","id":"dates","status":"failed","content":"Refused"}));
+        steps.push(json!({"kind":"text","text":"Done."}));
+        script.push(json!({"match":"Last","steps":steps}));
+        let turns = launch_history(script);
+        let first = &turns[0]["subagents"];
+        assert_eq!(first.as_array().unwrap().len(), 1, "{turns}");
+        assert_eq!(first[0]["state"], "done", "{turns}");
+        assert_eq!(first[0]["title"], "Reader", "{turns}");
+        assert_eq!(first[0]["messages"][1]["text"], "Read.", "{turns}");
+        assert_eq!(turns[0]["acts"][0]["state"], "failed", "{turns}");
+        if across_turns {
+            assert_eq!(turns[1]["subagents"][0]["state"], "done", "{turns}");
+            assert_eq!(turns[1]["subagents"][0]["title"], "Pages", "{turns}");
+        }
+    }
+}
+
+#[test]
+fn goal_shutdown_refusal_of_an_idle_helper_leaves_an_earlier_call_pending() {
+    for late in [
+        json!({"kind":"subagent_end","subagent":"ses_check","status":"running"}),
+        json!({"kind":"act_update","id":"held","status":"completed","content":"ok"}),
+    ] {
+        let turns = launch_history(vec![
+            json!({"match":"First","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"Second","steps":[
+              ask_again("held","Check dates"),
+              {"kind":"text","text":"Waiting."}
+            ]}),
+            json!({"match":"Third","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Names","prompt":"Check names","call":"other","launch_fails":true},
+              late,{"kind":"text","text":"Next."}
+            ]}),
+        ]);
+        assert_eq!(turns[1]["subagents"][0]["state"], "working", "{late}: {turns}");
+        assert_eq!(turns[2]["subagents"][0]["state"], "failed", "{turns}");
+    }
+}
+
+#[test]
+fn goal_shutdown_a_refused_launch_separates_the_thoughts_around_it() {
+    let turns = launch_history(vec![json!({"match":"First","steps":[
+        {"kind":"thought","text":"Before"},
+        {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","call":"held","hold_launcher":true},
+        {"kind":"act_update","id":"held","status":"failed","content":"Refused"},
+        {"kind":"thought","text":"After"},
+        {"kind":"text","text":"Read."}
+    ]})]);
+    assert_eq!(turns[0]["acts"][0]["state"], "failed", "{turns}");
+    assert_eq!(turns[0]["thoughts"][0]["text"], "Before", "{turns}");
+    assert_eq!(turns[0]["thoughts"][1]["text"], "After", "{turns}");
+}
+
+#[test]
+fn goal_shutdown_an_older_refusal_cannot_end_a_newer_run() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"First","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","call":"held","hold_launcher":true},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},{"kind":"text","text":"Waiting."}
+            ]},
+            {"match":"Next","steps":[{"kind":"subagent_start","id":"ses_check","title":"Names","prompt":"Check names","call":"next"},{"kind":"act_update","id":"held","status":"failed","content":"Refused"},{"kind":"text","text":"Next."}]}
+        ]}),
+    );
+    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, first) = send(&mut peer, None, "First");
+    turn_events(&mut peer, &thread, first);
+    let (_, next) = send(&mut peer, Some(&thread), "Next");
+    turn_events(&mut peer, &thread, next);
+    let rec = resume(&mut peer, &thread);
+    assert_eq!(rec["turns"][0]["subagents"][0]["state"], "done", "{rec}");
+    assert_eq!(rec["turns"][1]["subagents"][0]["state"], "working", "{rec}");
+    assert_eq!(rec["turns"][1]["subagents"][0]["title"], "Names", "{rec}");
+    assert_eq!(rec["turns"][0]["acts"][0]["state"], "failed", "{rec}");
+    assert!(rec["turns"][1]["acts"][0].is_null(), "{rec}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn goal_shutdown_a_late_refusal_belongs_to_the_parent_call() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"First","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","call":"held","hold_launcher":true},
+                {"kind":"text","text":"Waiting."}
+            ]},
+            {"match":"Next","steps":[{"kind":"act_update","id":"held","status":"failed","content":"Refused"},{"kind":"text","text":"Next."}]}
+        ]}),
+    );
+    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, first) = send(&mut peer, None, "First");
+    turn_events(&mut peer, &thread, first);
+    let (_, next) = send(&mut peer, Some(&thread), "Next");
+    turn_events(&mut peer, &thread, next);
+    let rec = resume(&mut peer, &thread);
+    assert_eq!(rec["turns"][0]["subagents"][0]["state"], "working", "{rec}");
+    assert_eq!(rec["turns"][0]["acts"][0]["state"], "failed", "{rec}");
+    assert!(rec["turns"][1]["acts"][0].is_null(), "{rec}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn goal_shutdown_a_late_prompt_belongs_to_its_run_even_after_reuse() {
+    for finished in [true, false] {
+        let dir = TempDir::new();
+        let mut steps = vec![
+            json!({"kind":"subagent_start","id":"ses_check","title":"Names","prompt":"Check names","call":"next"}),
+        ];
+        if finished {
+            steps.push(json!({"kind":"subagent_end","subagent":"ses_check","status":"completed"}));
+        }
+        steps.extend([
+            json!({"kind":"act_update","id":"held","status":"completed","content":"ok"}),
+            json!({"kind":"text","text":"Next."}),
+        ]);
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"First","steps":[
+                    {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","call":"held","hold_launcher":true},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"text","text":"Waiting."}
+                ]},
+                {"match":"Next","steps":steps}
+            ]}),
+        );
+        let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "First");
+        turn_events(&mut peer, &thread, first);
+        let (_, next) = send(&mut peer, Some(&thread), "Next");
+        turn_events(&mut peer, &thread, next);
+        let rec = resume(&mut peer, &thread);
+        let old = &rec["turns"][0]["subagents"][0];
+        let new = &rec["turns"][1]["subagents"][0];
+        assert_eq!(old["state"], "done", "{rec}");
+        assert_eq!(old["messages"][1]["text"], "Check dates", "{rec}");
+        assert_eq!(new["messages"].as_array().unwrap().len(), 1, "{rec}");
+        assert_eq!(new["title"], "Names", "{rec}");
+        assert_eq!(new["state"], if finished { "done" } else { "working" }, "{rec}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_a_late_launch_stays_with_the_turn_that_asked() {
+    for late in [
+        json!({"kind":"subagent_end","subagent":"ses_check","status":"running"}),
+        json!({"kind":"act_update","id":"held","status":"completed","content":"ok"}),
+    ] {
+        let dir = TempDir::new();
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"First","steps":[
+                    {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","call":"held","hold_launcher":true},
+                    {"kind":"text","text":"Waiting."}
+                ]},
+                {"match":"Next","steps":[late,{"kind":"text","text":"Next."}]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "First");
+        turn_events(&mut peer, &thread, first);
+        let (_, next) = send(&mut peer, Some(&thread), "Next");
+        turn_events(&mut peer, &thread, next);
+        let rec = resume(&mut peer, &thread);
+        let past = &rec["turns"][0]["subagents"][0];
+        assert_eq!(past["state"], "working", "{late}: {rec}");
+        if late["kind"] == "act_update" {
+            assert_eq!(past["messages"][1]["text"], "Check dates", "{rec}");
+        }
+        assert!(rec["turns"][1]["subagents"][0].is_null(), "{rec}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_a_refused_follow_up_cannot_end_an_older_turns_work() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"First","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                {"kind":"text","text":"Reading."}
+            ]},
+            {"match":"Next","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","call":"refused","launch_fails":true},
+                {"kind":"text","text":"Refused."}
+            ]}
+        ]}),
+    );
+    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, first) = send(&mut peer, None, "First");
+    turn_events(&mut peer, &thread, first);
+    let (_, next) = send(&mut peer, Some(&thread), "Next");
+    turn_events(&mut peer, &thread, next);
+    let rec = resume(&mut peer, &thread);
+    let past = &rec["turns"][0]["subagents"][0];
+    assert_eq!(past["state"], "working", "{rec}");
+    assert_eq!(past["title"], "Reader", "{rec}");
+    assert_eq!(past["messages"].as_array().unwrap().len(), 1, "{rec}");
+    assert_eq!(rec["turns"][1]["acts"][0]["state"], "failed", "{rec}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn goal_shutdown_a_completed_session_belongs_to_its_next_launcher() {
+    for (nested, restart) in [(false, false), (true, false), (false, true)] {
+        let mut launch =
+            json!({"kind":"subagent_start","id":"ses_check","title":"Names","prompt":"Check names","call":"second"});
+        let mut second = Vec::new();
+        if nested {
+            launch["launched_by"] = json!("ses_parent2");
+            launch["name_after_ms"] = json!(300);
+            second.push(json!({"kind":"subagent_start","id":"ses_parent2","title":"Editor","prompt":"Edit"}));
+        }
+        second.extend([launch, json!({"kind":"text","text":"Checking."})]);
+        let dir = TempDir::new();
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"First","steps":[
+                    {"kind":"subagent_start","id":"ses_parent","title":"Reader","prompt":"Read"},
+                    {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","launched_by":"ses_parent"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"subagent_end","subagent":"ses_parent","status":"completed"},
+                    {"kind":"text","text":"Checked."}
+                ]},
+                {"match":"Next","steps":second,"after":[{"kind":"subagent_stall","subagent":"ses_check"}]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script)
+            .lever_args(&["--idle-timeout-ms", if restart { "400" } else { "60000" }])
+            .start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "First");
+        assert_eq!(turn_events(&mut peer, &thread, first).last().unwrap()["event"], "done");
+        if restart {
+            wait_until("the first harness to stop", || {
+                ask_lever(&mut peer, json!({"op":"status"}))["harness_started"] == false
+            });
+        }
+        let (_, next) = send(&mut peer, Some(&thread), "Next");
+        assert_eq!(turn_events(&mut peer, &thread, next).last().unwrap()["event"], "done");
+        let record = resume(&mut peer, &thread);
+        let past = &record["turns"][0]["subagents"][1];
+        let current = &record["turns"][1]["subagents"][usize::from(nested)];
+        assert_eq!(past["state"], "done", "{record}");
+        assert_eq!(past["title"], "Dates", "{record}");
+        assert_eq!(current["state"], "working", "{record}");
+        assert_eq!(current["title"], "Names", "{record}");
+        assert_eq!(current["messages"][0]["text"], "Check names", "{record}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_equal_launch_failures_on_distinct_turns_each_reach_live_readers() {
+    for restart in [false, true] {
+        let dir = TempDir::new();
+        let launch = |call: &str| {
+            json!({"kind":"subagent_start","id":"ses_again","title":"Review","call":call,"prompt":call,
+            "launch_fails":!restart,"unfollowed":restart})
+        };
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"Read","steps":[
+                    {"kind":"subagent_start","id":"ses_again","title":"Review","prompt":"Read"},
+                    {"kind":"subagent_end","subagent":"ses_again","status":"completed"},
+                    {"kind":"text","text":"Ready."}
+                ]},
+                {"match":"Dates","steps":[launch("dates"),{"kind":"text","text":"Checking."}]},
+                {"match":"Names","steps":[launch("names"),{"kind":"text","text":"Checking."}]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script)
+            .lever_args(&["--idle-timeout-ms", if restart { "400" } else { "60000" }])
+            .start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "Read");
+        turn_events(&mut peer, &thread, first);
+        if restart {
+            wait_until("the first harness to stop", || {
+                ask_lever(&mut peer, json!({"op":"status"}))["harness_started"] == false
+            });
+        }
+        let mut last = Value::Null;
+        for prompt in ["Dates", "Names"] {
+            let (_, turn) = send(&mut peer, Some(&thread), prompt);
+            let events = turn_events(&mut peer, &thread, turn);
+            let entry = events
+                .iter()
+                .find(|e| e["event"] == "subagent" && e["state"] == "failed")
+                .unwrap_or_else(|| panic!("{prompt}, restart {restart}: {events:?}"));
+            assert_ne!(entry["subagent"], last);
+            last = entry["subagent"].clone();
+            let rec = resume(&mut peer, &thread);
+            let helper = &rec["turns"][turn as usize - 1]["subagents"][0];
+            assert_eq!(helper["subagent"], last, "{rec}");
+            if restart {
+                assert_eq!(helper["messages"][0]["text"], prompt.to_lowercase(), "{rec}");
+                assert_eq!(rec["turns"][1]["subagents"][0]["messages"].as_array().unwrap().len(), 1);
+            }
+        }
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
 #[test]
 fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on() {
     let dir = TempDir::new();
@@ -2449,6 +4336,8 @@ fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on
     read_until(&mut peer, |v| v["event"] == "stopped" && v["turn"] == again + 1);
     let record = resume(&mut peer, &thread);
     assert_eq!(record["turns"][1]["answer"], "Took it up again.", "{record}");
+    assert_eq!(record["turns"][0]["subagents"][0]["state"], "done", "{record}");
+    assert_eq!(record["turns"][1]["subagents"][0]["state"], "failed", "{record}");
     let listed = ask_lever(&mut peer, json!({ "op": "list" }));
     assert_eq!(listed["threads"][0]["working"], false, "{listed}");
 
@@ -3071,6 +4960,199 @@ fn a_prompt_whose_mode_comes_with_a_subagents_request_waits_on_it() {
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == sent["turn"]);
     assert_eq!(stub_prompts(&stub_log).len(), 2);
 
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn goal_shutdown_an_unsent_message_never_owns_the_session_callback() {
+    for spoken in [true, false] {
+        for stopped in [false, true] {
+            check_unsent_launch(spoken, stopped, false);
+        }
+        check_unsent_launch(spoken, true, true);
+    }
+}
+
+fn check_unsent_launch(spoken: bool, stopped: bool, another: bool) {
+    let dir = TempDir::new();
+    let release = dir.0.join("release");
+    let mode = dir.0.join("mode");
+    let mut after = vec![json!({"kind":"await_file","path":release})];
+    if !another {
+        after.extend([
+            json!({"kind":"subagent_ask","subagent":"ses_asker","id":"ask","tool_kind":"read",
+              "title":"Read the index","raw_input":{"path":"/tmp/index"},"output":"index","wait_for_answer":false}),
+            json!({"kind":"await_file","path":dir.0.join("continue")}),
+        ]);
+    }
+    after.push(json!({"kind":"subagent_end","subagent":"ses_teller","status":"completed"}));
+    if spoken {
+        after.push(json!({"kind":"text","text":"Checking dates."}));
+    }
+    after.extend([
+        json!({"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Check dates"}),
+        json!({"kind":"subagent_stall","subagent":"ses_check"}),
+    ]);
+    let script = write_script(
+        &dir.0,
+        &json!({"modes":true,"set_config_waits_for":mode,"turns":[
+            {"match":"Plan","steps":[{"kind":"text","text":"Ready."}]},
+            {"match":"Dates","steps":[
+                {"kind":"subagent_start","id":"ses_asker","title":"Asker","prompt":"Ask"},
+                {"kind":"subagent_start","id":"ses_teller","title":"Teller","prompt":"Tell"},
+                {"kind":"text","text":"Handed off."}
+            ],"after":after},
+            {"steps":[{"kind":"text","text":"Unexpected prompt."}]}
+        ]}),
+    );
+    let log = dir.0.join("stub.log");
+    let mut lever = Stub::opencode(&script)
+        .log(&log)
+        .lever_args(&["--wake-quiet-ms", "60000"])
+        .start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut control = handshake(&lever.person);
+    let folder = dir.0.join("book");
+    std::fs::create_dir(&folder).unwrap();
+    let project = ask_lever(&mut control, json!({"op":"open-project","path":folder}))["project"].clone();
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","conversation":project,"project":project,
+        "draft_key":"start","instance":"opencode","mode":"ask-first","cwd":folder,"text":"Plan"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    turn_events(&mut peer, thread, 1);
+    let mut change = |key: u8, action: Value| {
+        let result = ask_lever(
+            &mut control,
+            json!({"op":"change-goal","project":project,"thread":thread,
+          "version":1,"key":format!("{key:032x}"),"change":action}),
+        );
+        assert_eq!(result["reply"], "goal-changed", "{result}");
+        result["goal"]["goal"].clone()
+    };
+    let [dates, names] =
+        [(1, "Dates"), (2, "Names")].map(|(key, title)| change(key, json!({"kind":"add","turn":1,"text":title})));
+    let stop = |goal: &Value| json!({"kind":"stop","goal":goal,"expected_revision":1});
+    let send = |peer: &mut UnixStream, goal: &Value, text: &str, mode: &str| {
+        let sent = ask_lever(
+            peer,
+            json!({"op":"send","thread":thread,"conversation":project,
+            "draft_key":text,"workspace":{"type":"root","folder":folder},"mode":mode,"expected_mode":mode,
+            "text":text,"goal":{"goal":goal,"expected_revision":1}}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+    };
+    send(&mut peer, &dates, "Dates", "ask-first");
+    turn_events(&mut peer, thread, 2);
+    send(&mut peer, &names, "Names", "full-access");
+    wait_until("a pending mode change", || stub_modes_set(&log) == ["build"]);
+    if !another {
+        std::fs::write(&release, b"").unwrap();
+        read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
+    }
+    if stopped {
+        change(3, stop(&names));
+        read_until(&mut peer, |v| v["event"] == "stopped" && v["turn"] == 3);
+    }
+    if another {
+        std::fs::write(&mode, b"").unwrap();
+        wait_until("the first mode change to settle", || {
+            ask_lever(&mut peer, json!({"op":"set-mode","thread":thread,"mode":"full-access"}))["reply"] == "mode-set"
+        });
+        std::fs::rename(&mode, dir.0.join("settled")).unwrap();
+        send(&mut peer, &dates, "Continue", "ask-first");
+        wait_until("the second mode change", || stub_modes_set(&log).len() == 2);
+        std::fs::write(&release, b"").unwrap();
+    } else {
+        std::fs::write(dir.0.join("continue"), b"").unwrap();
+    }
+    let helper = read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["title"] == "Reader" && v["state"] == "working"
+    });
+    assert_eq!(stub_prompts(&log).len(), 2, "the waiting message went out");
+    let owner = if spoken { 4 + u64::from(another) } else { 2 };
+    let record = resume(&mut peer, thread);
+    assert_eq!(
+        helper["turn"], owner,
+        "spoken {spoken} stopped {stopped} another {another}: {record}"
+    );
+    if !stopped {
+        change(3, stop(&names));
+    }
+    let page = ask_lever(
+        &mut peer,
+        json!({"op":"project-goals","project":project,"thread":thread,"version":1}),
+    );
+    assert_eq!(
+        page["goals"][0]["scope"]["background"], 2,
+        "spoken {spoken} stopped {stopped} another {another}: {page}"
+    );
+    change(4, stop(&dates));
+    read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["subagent"] == helper["subagent"] && v["state"] == "stopped"
+    });
+    std::fs::write(&mode, b"").unwrap();
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn goal_shutdown_a_held_prompt_does_not_own_helpers_started_while_it_waits() {
+    let dir = TempDir::new();
+    let gate = dir.0.join("ready");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true, "set_config_delay_ms": 600, "turns": [
+                {"match":"Dates","steps":[
+                    {"kind":"subagent_start","id":"ses_asker","title":"Asker","prompt":"Ask"},
+                    {"kind":"subagent_start","id":"ses_teller","title":"Teller","prompt":"Tell"},
+                    {"kind":"text","text":"Handed off."}
+                ],"after":[
+                    {"kind":"await_file","path":gate},
+                    {"kind":"subagent_ask","subagent":"ses_asker","id":"call_asker","tool_kind":"read",
+                    "title":"Read the index","raw_input":{"path":"/tmp/index"},"output":"index","wait_for_answer":false},
+                    {"kind":"pause_ms","ms":800},
+                    {"kind":"subagent_end","subagent":"ses_teller","status":"completed"},
+                    {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Check dates"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"}
+                ]},
+                {"match":"Names","steps":[{"kind":"text","text":"Names done."}]}
+            ]
+        }),
+    );
+    let stub_log = dir.0.join("stub.log");
+    let mut lever = Stub::opencode(&script).log(&stub_log).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, first) = send(&mut peer, None, "Dates");
+    turn_events(&mut peer, &thread, first);
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","thread":thread,"text":"Names","cwd":"/tmp","mode":"full-access"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    std::fs::write(gate, b"").unwrap();
+    let asked = read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
+    read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["title"] == "Reader" && v["state"] == "done"
+    });
+    let r = resume(&mut peer, &thread);
+    assert_eq!(stub_prompts(&stub_log).len(), 1, "{r}");
+    assert_eq!(
+        r["turns"][0]["subagents"][2]["messages"][0]["text"], "Check dates",
+        "{r}"
+    );
+    assert!(r["turns"][1]["subagents"][0].is_null(), "{r}");
+    let answer = ask_lever(
+        &mut peer,
+        json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"}),
+    );
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    turn_events(&mut peer, &thread, sent["turn"].as_u64().unwrap());
+    assert_eq!(stub_prompts(&stub_log).len(), 2);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

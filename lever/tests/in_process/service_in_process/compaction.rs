@@ -106,6 +106,48 @@ fn turn(dir: &TempDir, kind: HarnessKind, case: &str) -> (Service, FakeHarnessHa
 }
 
 #[test]
+fn goal_ordering_a_late_report_can_precede_an_idle_compaction() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, thread) = turn(&dir, HarnessKind::ClaudeCode, "ready");
+    assert_eq!(svc.compact_after_idle(Duration::from_secs(31), &mut log).len(), 2);
+    handle.report_own_turns();
+    handle.push_events([
+        HarnessEvent::OwnTurnBegan {
+            thread_id: thread.clone(),
+            message: String::new(),
+            source: crowbar_lever::harness::OwnTurnSource::Report {
+                turn: 1,
+                reference: "report-1".into(),
+            },
+        },
+        HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Filed.".into(),
+        },
+        HarnessEvent::OwnTurnFinished {
+            thread_id: thread.clone(),
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    let resume = json!({"op":"resume","thread":thread});
+    let history = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+    assert_eq!(history["turns"][2]["answer"], "Filed.", "{history}");
+    assert_eq!(history["turns"][2]["state"], "done");
+    assert_eq!(history["turns"][1]["state"], "working");
+    assert_eq!(history["current_turn"], 2);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+    let history = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+    assert_eq!(history["turns"][1]["state"], "done", "{history}");
+    assert_eq!(history["working"], false);
+}
+
+#[test]
 fn idle_compaction_runs_once_on_the_live_session_and_a_follow_up_waits_for_it() {
     for kind in [HarnessKind::ClaudeCode, HarnessKind::Antigravity] {
         let dir = TempDir::new();

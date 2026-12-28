@@ -1,3 +1,5 @@
+mod native;
+
 use super::*;
 
 impl Book {
@@ -190,7 +192,8 @@ fn goals_are_only_on_person_sockets_and_require_a_valid_version_and_exact_target
         json!({"kind":"edit","goal":"g-one","text":"Review"}),
         json!({"kind":"finish","goal":"g-one","expected_revision":0}),
         json!({"kind":"reopen","goal":"g-one","expected_revision":1,"text":"Review"}),
-        json!({"kind":"stop","goal":"g-one","expected_revision":1}),
+        json!({"kind":"stop","goal":"g-one","expected_revision":0}),
+        json!({"kind":"resume","goal":"g-one","expected_revision":1,"auto":true}),
     ] {
         assert_eq!(book.call(book.change(&thread, 2, change))["code"], "invalid-request");
     }
@@ -430,4 +433,282 @@ fn an_older_goal_source_is_checked_separately_from_the_latest_person_turn_and_it
         assert_eq!(book.call(read.clone())["code"], "invalid-request");
     }
     book.assert_no_work();
+}
+
+impl Book {
+    fn goal_work(&self, thread: &str, goal: &Value, key: &str, message: &str) -> Value {
+        json!({"op":"send","conversation":self.project,"thread":thread,"draft_key":key,
+            "workspace":{"type":"root","folder":self.folder},"expected_mode":"ask-first",
+            "text":message,"goal":{"goal":goal["goal"],"expected_revision":goal["revision"]}})
+    }
+
+    fn two_goals(&mut self, thread: &str) -> [Value; 2] {
+        [1, 2].map(|key| {
+            let request = self.change(thread, key, json!({"kind":"add","turn":1,"text":"Read the index"}));
+            self.call(request)["goal"].clone()
+        })
+    }
+}
+
+#[test]
+fn stopping_the_direct_turn_holds_its_wait_and_only_drops_its_own_queue_before_a_late_reply() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [first, second] = book.two_goals(&thread);
+    let side = book.working_side(&thread);
+    let start = book.goal_work(&thread, &first, "working", "Check the references");
+    let sent = book.call_as(TERMINAL, &start);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let (auth, session) = mcp_credentials(&book.harness, &thread);
+    let wait = json!({"op":"mcp-call", "auth":auth, "session":session, "tool":"set_wait",
+        "arguments":{"on":"notification_arrived","repeat":true}});
+    let kept = book
+        .svc
+        .handle_request(5, false, true, &wait, &mut book.log)
+        .reply
+        .unwrap();
+    assert_eq!(kept["ok"], true, "{kept}");
+    let withdraw = book.goal_work(&thread, &first, "withdraw", "Edit the references");
+    let queued = book.call_as(TERMINAL, &withdraw);
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let other = book.goal_work(&thread, &second, "continue", "Compare endings");
+    let next = book.call_as(TERMINAL, &other);
+    assert_eq!(next["reply"], "queued", "{next}");
+    let status = book.goals(&thread);
+    let before = book.call(status.clone());
+    assert_eq!(before["goals"][0]["scope"]["turn"], 2);
+    assert_eq!(before["goals"][0]["scope"]["waits"], 1);
+    assert_eq!(before["goals"][0]["scope"]["queued"], 1);
+    assert_eq!(before["goals"][1]["scope"]["queued"], 1);
+    assert!(before["goals"][1]["scope"].get("turn").is_none());
+    let stop = book.change(
+        &thread,
+        3,
+        json!({"kind":"stop","goal":first["goal"],"expected_revision":1}),
+    );
+    let outcome = book.svc.handle_request(DRAWER, false, false, &stop, &mut book.log);
+    let receipt = outcome.reply.unwrap();
+    assert_eq!(receipt["goal"]["state"], "stopped", "{receipt}");
+    assert_eq!(receipt["goal"]["actor"], "drawer");
+    let drops: Vec<_> = outcome
+        .broadcasts
+        .iter()
+        .filter(|event| event.message["event"] == "queued" && event.message["state"] == "dropped")
+        .map(|event| event.message["queued"].clone())
+        .collect();
+    assert_eq!(drops, [queued["queued"].clone()]);
+    let calls = book.harness.take_calls();
+    let cancellations: Vec<_> = calls
+        .iter()
+        .filter_map(|call| match call {
+            RecordedCall::CancelSession { session_id } => Some(session_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancellations, ["book"]);
+    let late = book
+        .svc
+        .handle_request(5, false, true, &wait, &mut book.log)
+        .reply
+        .unwrap();
+    assert_ne!(late["ok"], true);
+    let replay = book.call_as(TERMINAL, &stop);
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["goal"], receipt["goal"]);
+    assert_eq!(book.call_as(TERMINAL, &withdraw)["reply"], "error");
+    assert_eq!(book.call_as(TERMINAL, &start)["reply"], "draft-resolved");
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    assert!(book.harness.calls().iter().any(|call|
+        matches!(call, RecordedCall::SendPrompt { text, turn:3, .. } if text.contains("Compare endings") && !text.contains("Edit the references"))
+    ));
+    let held = book
+        .db
+        .query_row(
+            "SELECT held,pending IS NULL FROM waits WHERE thread_id=?1",
+            [&thread],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(held, ("goal".into(), true));
+    let after = book.call(status.clone());
+    assert_eq!(after["goals"][1]["scope"]["turn"], 3);
+    assert!(after["goals"][0].get("scope").is_none());
+    assert_eq!(
+        book.call(json!({"op":"resume","thread":side}))["turns"][0]["state"],
+        "working"
+    );
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &side, 1);
+    book.harness.take_calls();
+    let resume = book.change(
+        &thread,
+        4,
+        json!({"kind":"resume","goal":first["goal"],"expected_revision":2}),
+    );
+    let reopened = book.call_as(TERMINAL, &resume)["goal"].clone();
+    assert_eq!(reopened["state"], "open");
+    assert_eq!(reopened["revision"], 3);
+    let fresh = book.goal_work(&thread, &reopened, "new", "Check the final page");
+    let mut wrong = fresh.clone();
+    wrong["expected_mode"] = json!("full-access");
+    assert_eq!(book.call(wrong)["code"], "invalid-mode");
+    assert_eq!(
+        book.call(book.goal_work(&thread, &first, "old", "Do this again"))["reply"],
+        "error"
+    );
+    book.assert_no_work();
+    assert_eq!(book.call_as(TERMINAL, &fresh)["turn"], 4);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 4);
+    assert_eq!(book.call_as(TERMINAL, &stop)["replayed"], true);
+    assert_eq!(book.call(status)["goals"][0]["scope"]["turn"], 4);
+    assert!(
+        !book
+            .harness
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
+    );
+}
+
+#[test]
+fn a_stopped_acknowledgement_starts_the_other_goals_queued_turn() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [first, second] = book.two_goals(&thread);
+    let start = book.goal_work(&thread, &first, "working", "Check the references");
+    let sent = book.call_as(TERMINAL, &start);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let other = book.goal_work(&thread, &second, "continue", "Compare endings");
+    let queued = book.call_as(TERMINAL, &other);
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let stop = book.change(
+        &thread,
+        3,
+        json!({"kind":"stop","goal":first["goal"],"expected_revision":1}),
+    );
+    let stopped = book.call(stop);
+    assert_eq!(stopped["goal"]["state"], "stopped", "{stopped}");
+    assert!(
+        book.harness
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { session_id } if session_id == "book"))
+    );
+    book.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let prompts: Vec<_> = book
+        .harness
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::SendPrompt { turn, text, .. } => Some((turn, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts, [(3, "Compare endings".to_owned())]);
+    let status = book.call(book.goals(&thread));
+    assert_eq!(status["goals"][0]["state"], "stopped");
+    assert_eq!(status["goals"][1]["scope"]["turn"], 3);
+    let resumed = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(resumed["turns"][1]["state"], "stopped");
+}
+
+#[test]
+fn goal_stop_scope_rejects_a_late_helper_and_request_after_done_and_resume() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [first, _] = book.two_goals(&thread);
+    let start = book.goal_work(&thread, &first, "working", "Check the references");
+    let sent = book.call_as(TERMINAL, &start);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let stop = book.change(
+        &thread,
+        3,
+        json!({"kind":"stop","goal":first["goal"],"expected_revision":1}),
+    );
+    assert_eq!(book.call(stop)["goal"]["state"], "stopped");
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let resume = book.change(
+        &thread,
+        4,
+        json!({"kind":"resume","goal":first["goal"],"expected_revision":2}),
+    );
+    assert_eq!(book.call(resume)["goal"]["state"], "open");
+    book.harness.take_calls();
+    book.harness.register_subagent("helper", None);
+    book.harness
+        .push_events([command_request(&thread, 87), task_helper(&thread, "working")]);
+    let late = book.svc.on_harness_readable(&mut book.log);
+    let answers = permission_answers(&book.harness);
+    assert_eq!(task_cancellations(&book.harness), ["helper"]);
+    assert_eq!(answers, [(87, None)]);
+    assert!(!asks_the_person(&late));
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][1]["state"], "done");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn goal_work_requires_a_person_and_the_exact_message_receipt_conversation_revision_and_access() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [goal, other] = book.two_goals(&thread);
+    let send = book.goal_work(&thread, &goal, "source", "Review the source");
+    let stop = book.change(
+        &thread,
+        3,
+        json!({"kind":"stop","goal":goal["goal"],"expected_revision":1}),
+    );
+    for request in [&send, &stop] {
+        let denied = book.svc.handle_thread_request(7, true, &thread, request, &mut book.log);
+        assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
+    }
+    for field in ["conversation", "thread", "draft_key", "workspace", "expected_mode"] {
+        let mut missing = send.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert_eq!(book.call(missing)["reply"], "error", "{field}");
+    }
+    for wrong in [
+        json!({"goal":goal["goal"],"expected_revision":0}),
+        json!({"goal":goal["goal"],"expected_revision":2}),
+        json!({"goal":goal["goal"],"expected_revision":1,"inferred":true}),
+        json!({"goal":"g-unknown","expected_revision":1}),
+        json!([goal, other]),
+    ] {
+        let mut invalid = send.clone();
+        invalid["goal"] = wrong;
+        assert_eq!(book.call(invalid)["reply"], "error");
+    }
+    book.assert_no_work();
+    let first = book.call_as(TERMINAL, &send);
+    assert_eq!(first["turn"], 2, "{first}");
+    let conflict = book.goal_work(&thread, &other, "source", "Review the source");
+    assert_eq!(book.call(conflict)["reply"], "error");
+    let edit = book.change(
+        &thread,
+        4,
+        json!({"kind":"edit","goal":goal["goal"],"expected_revision":1,"text":"Review extra pages"}),
+    );
+    assert_eq!(book.call(edit)["goal"]["revision"], 2);
+    assert_eq!(book.call(stop)["code"], "refused");
+    assert_eq!(book.call(send)["reply"], "draft-resolved");
+    let page = book.call(book.goals(&thread));
+    assert_eq!(page["goals"][0]["scope"]["turn"], 2);
+    assert_eq!(page["goals"][1], other);
+    assert!(
+        !book
+            .harness
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
+    );
 }

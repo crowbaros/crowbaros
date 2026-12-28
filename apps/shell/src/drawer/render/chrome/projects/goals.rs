@@ -3,7 +3,9 @@ use crate::agent::controller::{GoalAction, GoalEdit, GoalTarget, GoalsPanel};
 use crate::drawer::focus::{reveal_chosen_row, reveal_on_focus};
 use crate::drawer::render::forks::relation;
 use crate::drawer::render::notes::{field_box, line};
-use crowbar_protocol::lever::{ForkMessage, ForkPoint, GoalRevision, GoalState};
+use crowbar_protocol::lever::{ForkMessage, ForkPoint, GoalRevision, GoalState, unmatched_helper_notice};
+
+const SESSION_JOBS: &str = "Scheduled jobs continue. Stop thread ends them.";
 
 pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
     if goals.ready
@@ -36,10 +38,17 @@ pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
         match goals.current().map(|row| &row.state) {
             None => &["N new", "Esc close"],
             Some(GoalState::Finished) if goals.idle => &["↑↓ move", "N new", "H history", "R reopen", "Esc close"],
-            Some(GoalState::Open) if goals.idle => {
-                &["↑↓ move", "N new", "Enter edit", "H history", "F finish", "Esc close"]
-            }
-            Some(GoalState::Open) => &["↑↓ move", "N new", "Enter edit", "H history", "Esc close"],
+            Some(GoalState::Stopped) => &["↑↓ move", "N new", "H history", "R resume", "Esc close"],
+            Some(GoalState::Open) if goals.idle && goals.current().is_some_and(|goal| goal.scope.is_none()) => &[
+                "↑↓ move",
+                "N new",
+                "Enter edit",
+                "H history",
+                "S stop",
+                "F finish",
+                "Esc close",
+            ],
+            Some(GoalState::Open) => &["↑↓ move", "N new", "Enter edit", "H history", "S stop", "Esc close"],
             Some(_) => &["↑↓ move", "N new", "H history", "Esc close"],
         }
     }
@@ -125,13 +134,37 @@ fn revision_actions(
             true,
         ));
         actions = match row.state {
-            GoalState::Open => actions.child(control(
-                "goal-finish",
-                "Finish",
-                "F",
-                GoalAction::Finish(target),
-                goals.idle,
-            )),
+            GoalState::Open => actions
+                .child(control(
+                    "goal-finish",
+                    "Finish",
+                    "F",
+                    GoalAction::Finish(target.clone()),
+                    goals.idle && row.scope.is_none(),
+                ))
+                .child(
+                    control("goal-stop", "Stop goal", "S", GoalAction::Stop(target), true).aria_description(format!(
+                        "{} · {}. {}{} Actions may already have taken effect.",
+                        row.text,
+                        row.stop_scope(),
+                        if goals.session_jobs {
+                            SESSION_JOBS
+                        } else {
+                            "Other work continues."
+                        },
+                        unmatched_helper_notice(goals.unmatched_helpers).map_or_default(|notice| format!(" {notice}"))
+                    )),
+                ),
+            GoalState::Stopped => actions.child(
+                control(
+                    "goal-resume-work",
+                    "Resume goal",
+                    "R",
+                    GoalAction::ResumeWork(target),
+                    true,
+                )
+                .aria_description("Allow new work. Nothing restarts."),
+            ),
             GoalState::Finished => actions.child(control(
                 "goal-reopen",
                 "Reopen",
@@ -158,7 +191,10 @@ fn row(
     let select = GoalAction::Select(GoalTarget::from(goal));
     let id = select.control();
     let scroll = surface.project_review_scroll();
-    let label = format!("{} · Revision {}", goal.state.label(), goal.revision);
+    let mut label = format!("{} · Revision {}", goal.state.label(), goal.revision);
+    if !goal.pending_stops.is_empty() {
+        label.push_str(" · Stop pending");
+    }
     let mut item = div()
         .id(SharedString::from(id.clone()))
         .role(Role::ListItem)
@@ -192,6 +228,37 @@ fn row(
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::mix(p.elevated(), p.text, 0.04))))
             .on_click(cx.listener(move |this, _, w, cx| this.action(ThreadAction::Goal(select.clone()), w, cx)));
+    }
+    if goals.history.is_none() {
+        for thread in &goal.pending_stops {
+            let notice = format!(
+                "Stop is pending on another machine. Run crowbar-agent tasks {thread} and use fleet sync for each task marked “Stop requested”."
+            );
+            item = item.child(
+                line(notice.clone(), p.text, p)
+                    .id(SharedString::from(format!("goal-stop-pending-{thread}")))
+                    .role(Role::Status)
+                    .aria_label(notice),
+            );
+        }
+        let description = match goal.state {
+            GoalState::Open => Some(format!(
+                "Stop scope · {}\nOther work continues. Actions may already have taken effect.",
+                goal.stop_scope()
+            )),
+            GoalState::Stopped => Some(
+                "Resume allows new work. Nothing restarts. Earlier waits and reports stay held. Check what already took effect.".into()
+            ),
+            _ => None,
+        };
+        if let Some(description) = description {
+            item = item.child(
+                line(description.clone(), p.muted, p)
+                    .id("goal-scope")
+                    .role(Role::Status)
+                    .aria_label(description),
+            );
+        }
     }
     for (name, text) in [("Done when", &goal.done_when), ("Stop when", &goal.stop_when)] {
         if let Some(text) = text {
@@ -498,6 +565,12 @@ pub(super) fn panel(
         }
         parts.push(surface.scrolling_form(list, p).into_any_element());
         if !history {
+            if let Some(notice) = unmatched_helper_notice(goals.unmatched_helpers) {
+                parts.push(status("goal-unmatched-helpers", notice, p).into_any_element());
+            }
+            if goals.session_jobs {
+                parts.push(status("goal-session-jobs", SESSION_JOBS, p).into_any_element());
+            }
             parts
                 .push(revision_actions(surface, goals, controller.project.has_goal_drafts(), p, cx).into_any_element());
         }

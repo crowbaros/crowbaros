@@ -193,7 +193,7 @@ The files of a project, or of its copy, as they were before one turn, kept so th
 _Avoid_: Snapshot, checkpoint, backup
 
 **Wait**:
-A thread's standing by for something that happens on the machine: a window opens, a process ends, a service starts or fails, a notification comes, a file in its project changes, or a time comes. It ends a pause in a turn, or starts the thread's next one. A schedule is a wait on the clock. A Stop holds every wait until the person's next message, and keeps it.
+A thread's standing by for something that happens on the machine: a window opens, a process ends, a service starts or fails, a notification comes, a file in its project changes, or a time comes. It ends a pause in a turn, or starts the thread's next one. A schedule is a wait on the clock. Stopping a thread holds its saved waits until the person's next message. Waits held for a stopped goal stay held even after the person resumes it.
 _Avoid_: Trigger, hook, subscription
 
 **Subagent**:
@@ -243,7 +243,9 @@ The ordinary thread a person opens by project name in the drawer, launcher or te
 
 A result the person wants in a project conversation. One message can be the source of several goals. Each keeps its identity, wording, optional completion and stopping conditions, and who changed it at each revision. It grants no access.
 
-A goal starts **open**. The person can correct it and, when the conversation is idle, mark it **finished** or reopen a finished goal. **Stopped** means work was halted. **Awaiting review** means a result needs a decision. Neither counts as finished. A turn ending or a thread being marked finished leaves the goal alone.
+A goal starts **open**. The person can correct it and, when the conversation is idle, mark it **finished** or reopen a finished goal. A turn sent for one goal and the work still attached to it belong to that goal. The source message alone gives a goal no control over work.
+
+**Stopped** means the goal accepts no more work. The person can resume it for new work. Earlier waits and reports stay held. **Awaiting review** means a result needs a decision. Neither counts as finished. A turn ending or a thread being marked finished leaves the goal alone.
 
 **Project notes**:
 Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult, and the Agent can suggest one for the person to keep. Project instructions are the directions the person wants followed.
@@ -387,7 +389,7 @@ To send a message into a thread's turn while it works, for the harness to take i
 _Avoid_: Interject
 
 **Queued message**:
-A message the person sent while a thread works that its harness did not take into the turn. It waits in the thread and goes as its own turn once the turns before it end. A Stop drops it, and the person can take it back before it goes.
+A message the person sent while a thread works that its harness did not take into the turn. It waits in the thread and goes as its own turn once the turns before it end. The person can take it back before it goes. Stopping the thread drops every queued message. Stopping a goal drops only that goal's messages.
 _Avoid_: Draft, pending message
 
 **Draft**:

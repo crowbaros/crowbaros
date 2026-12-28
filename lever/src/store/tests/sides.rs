@@ -280,6 +280,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
     let queue = |turn: u64| {
         store
             .insert_queued(NewQueuedTurn {
+                return_from: None,
                 conversation: None,
                 thread_id: "parent",
                 catalog_folder: None,

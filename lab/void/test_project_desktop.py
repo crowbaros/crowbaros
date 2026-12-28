@@ -305,6 +305,49 @@ class ProjectDesktop(unittest.TestCase):
                              ('stop_when', 'Unexpected'), ('change', 'add')]:
             self.assertFalse(matches(goals=[rows[0], {**rows[1], field: value}]), field)
 
+    def test_the_script_holds_the_first_goals_tool_call_but_answers_the_other_goal(self):
+        script = {'rules': projects.script()}
+
+        def decision(message):
+            return stub_model.decide_response(script, {'tools': ['crowbar_set_wait'],
+                                                       'messages': [{'role': 'user', 'content': message}]})
+
+        active = decision(projects.LABELS)
+        self.assertEqual((active['kind'], active['name'], active['hold_until']),
+                         ('tool_call', 'crowbar_set_wait', projects.RELEASE))
+        self.assertEqual(json.loads(active['arguments']), dict(on='notification_arrived', repeat=True))
+        self.assertEqual(decision(projects.KEY)['text'], 'South map key ready')
+        self.assertEqual(decision(projects.LABELS + '\n' + projects.KEY)['text'], 'South map key ready')
+
+    def test_the_scoped_stop_requires_exactly_the_expected_prompts_without_private_or_late_work(self):
+        active = dict(prompt=projects.LABELS, decision='tool_call', forbidden_found=False, tool_output=None)
+        other = dict(active, prompt=projects.KEY, decision='text')
+        self.assertTrue(projects.only_goal_prompts([active, other]))
+        for requests in [[], [active], [active, other, other], [other, active],
+                         [active, dict(other, tool_output='wait accepted')], [dict(active, decision='text'), other],
+                         [dict(active, forbidden_found=True), other],
+                         [active, dict(other, prompt=projects.DROPPED + '\n' + projects.KEY)],
+                         [active, dict(other, prompt=projects.MAP_DRAFT + '\n' + projects.KEY)]]:
+            self.assertFalse(projects.only_goal_prompts(requests))
+
+    def test_busy_work_must_belong_to_the_right_goal_and_keep_its_original_source(self):
+        scope = dict(turn=8, queued=1, groups=0, working=0, starting=0, waits=0, reports=0, background=0)
+        goals = [dict(goal='first', revision=3, scope=scope), dict(goal='second', revision=2, scope=None)]
+        rows = [dict(goal, turn=7, source='Check the maps') for goal in goals]
+        page = dict(reply='project-goals', version=1, project='atlas', thread='maps', idle=False,
+                    latest=dict(turn=8, message=projects.LABELS, shortened=False), goals=rows)
+
+        def matches(**changes):
+            return projects.goals_match({**page, **changes}, 'atlas', 'maps', 7, 'Check the maps', goals,
+                                        idle=False, latest=(8, projects.LABELS))
+
+        self.assertTrue(matches())
+        self.assertFalse(matches(idle=True))
+        self.assertFalse(matches(latest=dict(turn=7, message='Check the maps', shortened=False)))
+        self.assertFalse(matches(goals=[dict(rows[0], turn=8), rows[1]]))
+        self.assertFalse(matches(goals=[dict(rows[0], scope=None), dict(rows[1], scope=scope)]))
+        self.assertFalse(matches(goals=[dict(rows[0], scope=dict(scope, queued=2)), rows[1]]))
+
     def test_returning_to_the_draft_reveals_its_project_only_if_folded(self):
         for folded in [True, False]:
             with self.subTest(folded=folded):

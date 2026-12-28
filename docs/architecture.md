@@ -2402,11 +2402,74 @@ today from the deliveries that establish these guarantees.
   Check live work and pending requests, waits, sends and unsaved endings
   as for finishing a thread. Include attached Sides and task children
   recursively, stopping at independent threads. Recheck stored work and
-  queued messages for that same branch in the transaction. Stopped
-  and awaiting review remain distinct from finished. These manual
-  changes cannot move a goal out of either state.
-  A reply, a thread's finished mark and a Model claim change no goal.
-  Reopening alone sends nothing.
+  queued messages for that same branch in the transaction. A goal with
+  attached work cannot finish. Stopped and awaiting review remain
+  distinct from finished. A reply, a thread's finished mark and a
+  Model claim change no goal. Reopening alone sends nothing.
+- **A turn has at most one controlling goal.** A person can name an
+  open goal and its expected revision on a [conversation
+  send](../lever/README.md#project-goals-and-change-goal). Check the
+  owner, destination, access and revision on acceptance. Bind a whole
+  turn or its queue entry in the same transaction as the message and
+  receipt. Include the choice in the receipt digest. Keep separate
+  turns for other messages. Neither a common source, a reference,
+  matching words nor a shared folder transfers control.
+- **Carry the origin with each effect.** Use the giving turn and stable
+  assignment ID for each task, including a delayed start or recovery.
+  Each return takes its origin from that group's giving turn. Later
+  groups and attached descendants follow that origin, even after the
+  conversation moves on. Deliver notices and count results as read only
+  within the same open goal or between two turns without a goal. Apply
+  that same rule to the running and waiting task counts in each notice.
+  Keep the origin of a verified harness report in the session separately
+  from permission to act for the original request. A new message or Stop
+  can revoke that permission while the report still belongs to the turn
+  that started its work. Carry the same origin through work the report
+  starts. Jobs scheduled in a harness session and the work they start
+  belong to that session. Bound the wait for an announced report without
+  expiring its origin. Keep a verified report separate from a goal's
+  message during preparation and until the harness acknowledges that
+  message. Preserve the original message, its turn and its own access
+  checks. Keep turn numbers in opening order. Record which prompt
+  continues after a report so Stop, Retry and queued messages follow
+  that prompt, including across a restart. Show both turns in the Stop
+  scope when a single goal owns both. A late callback with no verified
+  source follows the last turn the harness ran, including its Stop. A
+  message held or stopped before dispatch cannot own a callback. A
+  session without prompt IDs is assumed to work on one prompt at a time.
+  Once Lever sends a prompt, a new root call without other evidence
+  belongs to that prompt. Keep the original turn on a wait or parked
+  answer. A correction sent to a working child follows
+  its assignment even when queued. Promotion releases the independent
+  branch and its queued corrections.
+  Reusing a child for another assignment gives its new turn its own
+  origin. Keep the existing access, folder, confirmation and return checks.
+- **Identify the run before giving it control.** A native helper session
+  can work more than once. The adapter reports the sender of each call
+  and which calls could have started each run. The Service records the
+  sender as it reads the call, in stream order. A nested call follows
+  the run that made it. A later reply can identify a run's sender once.
+  Neither a new prompt nor the end of a batch can change it. Keep the
+  turn where a helper appears separate from its confirmed owner.
+  If several calls could own the run, show it outside goal counts until
+  they agree on a turn or the harness identifies the sender. Stop thread
+  still reaches it. Apply an earlier Stop for its turn or goal as soon as
+  the owner is known. Keep uncertainty through restart. A title, the
+  order of replies and the passage of time cannot establish ownership.
+- **Close admission before asking work to stop.** In one transaction
+  append the stopped revision, stop attached assignments and pending
+  starts, suppress outstanding reports, hold the goal's waits, retire
+  pending asks and drop its queued messages. Then cancel only the
+  matching live turns and their work. Preserve completed results and
+  warn that actions may already have taken effect. Edits keep the same
+  work attached. Stop and finish close all earlier origins permanently,
+  through restart, retry and late replies. Only the person can resume
+  a stopped goal. Resume appends an open revision without releasing
+  earlier work or reusing an approval. A new message goes through the
+  usual checks. A late command update keeps the turn of its original
+  call. A goal Stop can end an unresponsive harness only when no
+  independent work still needs it. Group, parent, project archive and
+  global Stops retain their own scope.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,
   preferences and existing thread membership of a hidden project. Verified
   threads retain access to their project. Forks and side conversations inherit

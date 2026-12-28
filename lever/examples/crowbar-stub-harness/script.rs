@@ -357,6 +357,11 @@ pub(super) enum Step {
     AwaitFile {
         path: String,
     },
+    SendToThread {
+        socket: String,
+        text: String,
+        reply: String,
+    },
     Act {
         id: String,
         #[serde(default = "default_tool_kind")]
@@ -465,6 +470,8 @@ pub(super) enum Step {
     /// Emits a tool call inside a subagent.
     SubagentAct {
         subagent: String,
+        #[serde(default)]
+        update: bool,
         #[serde(default)]
         subagent_title: Option<String>,
         id: String,

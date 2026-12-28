@@ -99,6 +99,8 @@ wire_word! {
         Edit => "edit",
         Finish => "finish",
         Reopen => "reopen",
+        Stop => "stop",
+        Resume => "resume",
     }
 }
 

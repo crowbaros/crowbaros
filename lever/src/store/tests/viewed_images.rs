@@ -42,6 +42,53 @@ fn picture(content: &str) -> ViewedPicture {
 }
 
 #[test]
+fn a_repeated_child_call_places_pictures_on_the_latest_run() {
+    let store = store_in_temp("viewed-runs");
+    let first = begin_thread(&store, "thread", "Check");
+    store.finish_turn("thread", first, &TurnState::Done, None, 12).unwrap();
+    let second = store.begin_turn("thread", None, "Again", None, 13).unwrap();
+    for turn in [first, second] {
+        let (_, helper) = store
+            .upsert_subagent(
+                &SubagentPatch {
+                    thread_id: "thread",
+                    turn_number: turn,
+                    harness_session_id: "review",
+                    origin: SubagentOrigin::Launch,
+                    title: Some("Read"),
+                    state: Some(SubagentState::Done),
+                    error: None,
+                },
+                14,
+            )
+            .unwrap();
+        store
+            .upsert_subagent_act(
+                &SubagentActPatch {
+                    subagent_id: &helper.id,
+                    thread_id: "thread",
+                    harness_call_id: "view",
+                    kind: Some("read"),
+                    title: Some("View"),
+                    state: Some(&ActState::Done),
+                    detail: None,
+                    replace_detail: false,
+                },
+                15,
+            )
+            .unwrap();
+    }
+    for reverse in [false, true] {
+        store
+            .conn
+            .pragma_update(None, "reverse_unordered_selects", reverse)
+            .unwrap();
+        let place = store.act_of_call("thread", Some("review"), "view").unwrap().unwrap();
+        assert_eq!(place.turn, second);
+    }
+}
+
+#[test]
 fn pictures_seen_no_more_go_with_their_files_when_an_act_reports_others() {
     let store = store_in_temp("viewed-replaced");
     let turn = begin_thread(&store, "thread", "Look");

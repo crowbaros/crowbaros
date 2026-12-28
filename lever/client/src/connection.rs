@@ -600,6 +600,7 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    goal: None,
                     conversation: None,
                     request: None,
                     draft_key: None,
@@ -647,6 +648,7 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    goal: None,
                     conversation: None,
                     request: None,
                     draft_key: None,

@@ -22,6 +22,7 @@ fn sample_delegate_targets() -> Vec<DelegateTarget> {
 
 fn resumed_parent() -> super::super::types::ResumedThread {
     super::super::types::ResumedThread {
+        current_turn: None,
         needs_history: false,
         suggestion: None,
         parent: None,

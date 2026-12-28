@@ -380,7 +380,7 @@ impl Action {
                 "This thread is working. Wait or use restart to change the harness, Model, Effort or mode.",
             ));
         }
-        if self.delivery == Delivery::Steer && service.steerable_turn(thread).is_none() {
+        if self.delivery == Delivery::Steer && service.steerable_turn(thread, false).is_none() {
             return Err(invalid("Steer needs an active turn that can take a message."));
         }
         if self.delivery == Delivery::Restart

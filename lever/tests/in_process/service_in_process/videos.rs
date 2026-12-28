@@ -181,7 +181,7 @@ impl Showing {
             title: Some("Helper".into()),
             state: Some(state.into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         }
     }
 

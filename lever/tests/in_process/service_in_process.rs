@@ -86,6 +86,16 @@ fn build_with_config(
     discoverer: Option<Box<dyn SessionDiscoverer>>,
     config: HarnessConfig,
 ) -> (Service, FakeHarnessHandle, Log, PathBuf) {
+    build_with_stop_timeout(dir, caps, discoverer, config, DEFAULT_STOP_TIMEOUT)
+}
+
+fn build_with_stop_timeout(
+    dir: &TempDir,
+    caps: HarnessCapabilities,
+    discoverer: Option<Box<dyn SessionDiscoverer>>,
+    config: HarnessConfig,
+    stop_timeout: Duration,
+) -> (Service, FakeHarnessHandle, Log, PathBuf) {
     let db_path = dir.0.join("lever.db");
     let log_path = dir.0.join("lever.log");
     let tool_sock = dir.0.join("tool.sock");
@@ -100,7 +110,7 @@ fn build_with_config(
         None,
         tool_sock,
         DEFAULT_IDLE_TIMEOUT,
-        DEFAULT_STOP_TIMEOUT,
+        stop_timeout,
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
@@ -503,7 +513,7 @@ fn capability_holds_prompt_during_subagent_request_controls_subagent_prompt_bloc
             title: Some("Worker".into()),
             state: Some("working".into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         },
         HarnessEvent::PromptFinished {
             thread_id: tid1.clone(),
@@ -558,7 +568,7 @@ fn capability_holds_prompt_during_subagent_request_controls_subagent_prompt_bloc
             title: Some("Worker".into()),
             state: Some("working".into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         },
         HarnessEvent::PromptFinished {
             thread_id: tid2.clone(),
@@ -1191,7 +1201,7 @@ fn subagent_waiting_request_queues_active_turn_and_holds_drain_for_every_harness
             title: Some("Worker".into()),
             state: Some("working".into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         },
         HarnessEvent::PermissionRequested {
             thread_id: tid.clone(),
@@ -6569,7 +6579,7 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
         title: Some("Helper".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     });
     svc.on_harness_readable(&mut log);
     handle.push_event(HarnessEvent::SubagentMessage {
@@ -6594,7 +6604,7 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
         title: None,
         state: Some("done".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     });
     let sub_done = svc.on_harness_readable(&mut log);
     let sub_flush_pos = sub_done
@@ -7927,7 +7937,7 @@ fn an_exited_harness_finishes_buffered_worker_and_prompt_events_before_teardown(
         title: Some("Checker".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: state == "working",
+        launch: (state == "working").then(Default::default),
     };
     handle.push_event(row("working"));
     svc.on_harness_readable(&mut log);
@@ -10029,7 +10039,7 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
             title: Some("Worker".into()),
             state: Some("working".into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         },
         HarnessEvent::SubagentUpdated {
             thread_id: tid1.clone(),
@@ -10037,7 +10047,7 @@ fn read_terminal_queued_share_card_answers_and_turn_lifecycle_cancellations() {
             title: Some("Worker".into()),
             state: Some("done".into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         },
         HarnessEvent::PromptFinished {
             thread_id: tid1.clone(),
@@ -16256,7 +16266,7 @@ fn task_completion_waits_for_a_native_helper_and_its_saved_ending() {
         title: Some("Checker".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: state == "working",
+        launch: (state == "working").then(Default::default),
     };
     handle.push_event(row("working"));
     svc.on_harness_readable(&mut log);
@@ -16283,7 +16293,7 @@ fn buffer_continuation(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut 
         title: Some("Check".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     };
     handle.push_event(worker("working"));
     svc.on_harness_readable(log);
@@ -16681,7 +16691,7 @@ fn task_helper(child: &str, state: &str) -> HarnessEvent {
         title: Some("Check".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: state == "working",
+        launch: (state == "working").then(Default::default),
     }
 }
 

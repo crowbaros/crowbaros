@@ -19,7 +19,7 @@ use crowbar_protocol::lever::{
     TurnDelegate, TurnFailure, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub(super) use viewed_images::ActOwner;
 
@@ -89,6 +89,7 @@ pub(crate) enum QueuedFolder {
 }
 
 pub(crate) struct NewQueuedTurn<'a> {
+    pub(crate) return_from: Option<u64>,
     pub(crate) conversation: Option<&'a super::ConversationSend>,
     pub(crate) thread_id: &'a str,
     pub(crate) catalog_folder: Option<QueuedFolder>,
@@ -274,6 +275,13 @@ impl Store {
                 )
                 .map_err(|e| format!("could not save the draft receipt: {e}"))?;
         }
+        self.bind_message_goal(
+            thread_id,
+            turn,
+            attachments.conversation.and_then(|send| send.goal.as_deref()),
+            attachments.queued_id,
+            attachments.retried_turn,
+        )?;
         if let Some(images) = attachments.images {
             self.set_turn_images(thread_id, turn, images)?;
         }
@@ -291,8 +299,37 @@ impl Store {
     /// person: what it says after a turn of the thread ended is kept apart
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
+        let source = self.latest_turn(thread_id)?.map(|(turn, _, _)| turn);
+        self.begin_harness_turn_from(thread_id, message, source, None, now)
+    }
+
+    pub(crate) fn begin_harness_turn_from(
+        &self,
+        thread_id: &str,
+        message: &str,
+        source: Option<u64>,
+        waiting: Option<u64>,
+        now: i64,
+    ) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
-            self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)
+            let turn = self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)?;
+            if let Some(prompt) = waiting {
+                let changed = self
+                    .conn
+                    .execute(
+                        "UPDATE turns SET resume_after=?3 WHERE thread_id=?1 AND turn_number=?2
+                           AND state='working'",
+                        params![thread_id, prompt as i64, turn as i64],
+                    )
+                    .map_err(|e| format!("could not record the waiting turn: {e}"))?;
+                if changed != 1 {
+                    return Err("The waiting message is no longer active.".into());
+                }
+            }
+            if let Some(source) = source {
+                self.inherit_goal(thread_id, turn, source)?;
+            }
+            Ok(turn)
         })
     }
 
@@ -349,7 +386,7 @@ impl Store {
             .execute(
                 "UPDATE turns SET state = 'working', ended_at = NULL \
                  WHERE thread_id = ?1 AND turn_number = ?2 AND origin = 'harness' AND message = '' AND state = 'done' \
-                 AND turn_number = (SELECT MAX(turn_number) FROM turns WHERE thread_id = ?1)",
+                 AND turn_number = (SELECT turn_number FROM thread_activity WHERE thread_id = ?1)",
                 params![thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not reopen the turn: {e}"))?;
@@ -371,12 +408,12 @@ impl Store {
             .map_err(|e| format!("could not query turn state: {e}"))
     }
 
-    /// The number, state and origin of the thread's newest turn.
+    /// The current turn, including a prompt that continues after a report with a higher number.
     pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
         self.conn
             .query_row(
                 "SELECT turn_number, state, origin FROM turns WHERE thread_id = ?1 \
-                 ORDER BY turn_number DESC LIMIT 1",
+                 AND turn_number = (SELECT turn_number FROM thread_activity WHERE thread_id = ?1)",
                 params![thread_id],
                 |r| {
                     Ok((
@@ -589,7 +626,12 @@ impl Store {
         let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
         self.conn
             .execute(
-                "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3 \
+                "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3,
+                    resume_after=CASE WHEN resume_after IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM turns report WHERE report.thread_id=?4
+                          AND report.turn_number=turns.resume_after
+                          AND (report.state='working' OR (?1='stopped' AND report.state='interrupted')))
+                      THEN resume_after END
                  WHERE thread_id = ?4 AND turn_number = ?5",
                 params![
                     state.as_str(),
@@ -658,17 +700,21 @@ impl Store {
             .map_err(|e| format!("could not read tool call ID row: {e}"))
     }
 
-    /// The harness's session IDs of a thread's recorded subagents, used to
-    /// redact them after a harness restart and never list them as threads.
-    pub fn subagent_harness_session_ids(&self, thread_id: &str) -> Result<Vec<String>, String> {
+    /// Each recorded subagent session and the turn that launched its latest run.
+    pub fn subagent_sessions(&self, thread_id: &str) -> Result<HashMap<String, Option<u64>>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT harness_session_id FROM subagents WHERE thread_id = ?1")
+            .prepare(
+                "SELECT harness_session_id,owner_turn,max(seq)
+                 FROM subagents WHERE thread_id=?1 GROUP BY harness_session_id",
+            )
             .map_err(|e| format!("could not prepare subagent session ID query: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id], |r| r.get::<_, String>(0))
+            .query_map(params![thread_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?.map(|n| n as u64)))
+            })
             .map_err(|e| format!("could not query subagent session IDs: {e}"))?;
-        rows.collect::<Result<Vec<_>, _>>()
+        rows.collect::<Result<HashMap<_, _>, _>>()
             .map_err(|e| format!("could not read subagent session ID row: {e}"))
     }
 
@@ -890,7 +936,7 @@ impl Store {
                 .query_row(
                     "SELECT id, turn_number, kind, title, state, detail, at, seq FROM acts \
                      WHERE thread_id = ?1 AND harness_call_id = ?2 \
-                     ORDER BY turn_number DESC, seq DESC LIMIT 1",
+                     ORDER BY seq DESC LIMIT 1",
                     params![patch.thread_id, patch.harness_call_id],
                     |r| {
                         Ok((
@@ -1398,6 +1444,7 @@ impl Store {
     /// whether it took it: the thread shows it, and it does not go.
     pub(crate) fn insert_queued(&self, queued: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
         let NewQueuedTurn {
+            return_from,
             conversation,
             thread_id,
             catalog_folder,
@@ -1427,8 +1474,10 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode, goal, goal_revision, goal_mode, goal_instance)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                        CASE WHEN ?17 IS NOT NULL THEN (SELECT mode FROM threads WHERE id=?2) END,
+                        CASE WHEN ?17 IS NOT NULL THEN (SELECT harness_instance FROM threads WHERE id=?2) END)",
                     params![
                         id,
                         thread_id,
@@ -1445,10 +1494,17 @@ impl Store {
                         requires_caller,
                         sent_by,
                         sender_json,
-                        mode
+                        mode,
+                        conversation.and_then(|send| send.goal.as_ref()).map(|work| &work.goal),
+                        conversation.and_then(|send| send.goal.as_ref()).map(|work| work.expected_revision as i64),
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
+            if let Some(source) = return_from {
+                self.bind_queued_goal(thread_id, source, &id)?;
+            } else if from_person && conversation.is_none() && self.working_goal_assignment(thread_id, turn_number)? {
+                self.bind_queued_goal(thread_id, turn_number, &id)?;
+            }
             if state == QueuedState::Queued {
                 self.reactivate_on_message(thread_id)?;
             }
@@ -1585,8 +1641,8 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender FROM queued \
-                 WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
+                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender
+                 FROM queued WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
         let rows = stmt
@@ -1667,10 +1723,13 @@ impl Store {
     }
 
     fn move_queued(&self, thread_id: &str, id: &str, from: &QueuedState, to: &QueuedState) -> Result<bool, String> {
+        if *to == QueuedState::Going && self.queued_goal_access_changed(thread_id, id)? {
+            return Ok(false);
+        }
         let moved = self
             .conn
             .execute(
-                "UPDATE queued SET state = ?4 WHERE thread_id = ?1 AND id = ?2 AND state = ?3",
+                "UPDATE queued SET state = ?4 WHERE thread_id=?1 AND id=?2 AND state=?3",
                 params![thread_id, id, from.as_str(), to.as_str()],
             )
             .map_err(|e| format!("could not change the queued message: {e}"))?;

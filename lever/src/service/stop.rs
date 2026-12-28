@@ -105,6 +105,42 @@ impl Service {
         self.cancel_image_gen_for_thread_with_reason(thread, turn, reason, log);
     }
 
+    pub(super) fn stop_goal(&mut self, stop: crate::store::GoalStop, log: &mut Log) -> Vec<Broadcast> {
+        for (parent, group) in &stop.groups {
+            self.cancel_saved_starts(Some(parent), Some(group));
+            self.cancel_recoveries(Some(parent), Some(group));
+        }
+        let mut broadcasts = Vec::new();
+        for (thread, dropped) in stop.queued {
+            broadcasts.extend(self.announce_dropped(&thread, dropped));
+        }
+        broadcasts.extend(self.moved_waits(&stop.waits));
+        broadcasts.extend(
+            stop.tasks
+                .into_iter()
+                .map(|(parent, task)| super::record::task_event(parent, task)),
+        );
+        for child in &stop.turns {
+            let id = child.thread.as_str();
+            let turn = Some(child.turn);
+            self.stop_steers_for_turn(id, child.turn);
+            self.cancel_checks(Some(id), turn);
+            self.cancel_launches(Some(id), turn);
+            self.stop_project_actions(Some(id), turn);
+            self.cancel_image_gen_for_thread(id, turn, log);
+            self.secret_files().stop_turn(Some(id), turn);
+            self.withdraw_root_asks_for(id, turn, "The person stopped the goal.", log);
+            broadcasts.extend(self.withdraw_messages(id, turn, log));
+            broadcasts.extend(self.withdraw_stopped_work(id, turn, false, log));
+            broadcasts.extend(self.stop_turn_work(id, turn, false, false, log));
+        }
+        for stopped in stop.turns.chunk_by(|a, b| a.thread == b.thread) {
+            self.rearm_queue_after_goal_stop(&stopped[0].thread, Some(stopped));
+        }
+        self.forget_stopped_secrets();
+        broadcasts
+    }
+
     fn stop_assignment(&mut self, child: &TaskChild, by_person: bool, log: &mut Log) -> Vec<Broadcast> {
         if by_person {
             self.hold_assignment_continuation(&child.thread, child.turn);
@@ -216,7 +252,7 @@ impl Service {
         if current.is_none() && (requested_turn.is_some() || (!self.has_work_to_stop(thread_id) && known.is_empty())) {
             match self.recorded().meta(thread_id) {
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
-                Ok(Some(meta)) => current = meta.latest_turn,
+                Ok(Some(meta)) => current = meta.current_turn,
                 Err(err) if requested_turn.is_none() => {
                     self.cancel_checks(Some(thread_id), None);
                     return RequestOutcome {

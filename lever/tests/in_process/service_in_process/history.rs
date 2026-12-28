@@ -744,7 +744,7 @@ fn history_needs_the_live_bridge_turn_and_subagent_that_asked() {
         title: Some("Inspector".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     };
     h.handle.push_event(event("working"));
     h.svc.on_harness_readable(&mut h.log);

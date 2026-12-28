@@ -583,6 +583,7 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
     for wait in &waits {
         let mut how = Vec::new();
         match wait.held.as_deref() {
+            Some("goal") => how.push("held because you stopped the goal. Set a new wait to start again".into()),
             Some("too-often") => how.push("held: it came too often".to_string()),
             Some("passed") => how.push("passed while it was held: it will not come".to_string()),
             Some(_) => how.push("held until your next message to the thread".to_string()),
@@ -1759,6 +1760,13 @@ pub(crate) fn stop_command(lever: &mut Connection, thread: &str, act: &str) -> R
     Ok(Ended::Done)
 }
 
+pub(crate) fn pending_stop_notice(thread: &str) -> String {
+    format!(
+        "Stop is still pending on another machine. Run crowbar-agent tasks {} and use fleet sync for each task marked “Stop requested” to send or confirm Stop.",
+        plain(thread)
+    )
+}
+
 fn paired_stop_threads(lever: &mut Connection, thread: &str, group: Option<&str>) -> Option<BTreeSet<String>> {
     let mut before = None;
     let mut threads = BTreeSet::new();
@@ -1808,10 +1816,7 @@ pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) ->
     match paired_stop_threads(lever, thread, group) {
         Some(threads) => {
             for source in threads {
-                eprintln!(
-                    "Stop is still pending on another machine. Run crowbar-agent tasks {} and use fleet sync for each task marked “Stop requested” to send or confirm Stop.",
-                    plain(&source)
-                );
+                eprintln!("{}", pending_stop_notice(&source));
             }
         }
         None => eprintln!(

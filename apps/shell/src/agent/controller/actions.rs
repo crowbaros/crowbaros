@@ -2191,17 +2191,19 @@ impl AgentController {
         if self.state.sending() {
             return false;
         }
-        let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
-        if asks && !repeat {
-            return self.apply_action(ThreadAction::AskRetry(turn), effects);
-        }
-        let (Some(thread), Some(newest)) = (self.state.thread().map(str::to_owned), self.state.turns().last()) else {
+        let Some(offered) = self.state.retry_turn().filter(|offered| offered.turn == turn) else {
             return false;
         };
-        let message = if newest.from_wait {
+        if !repeat && offered.retry.as_ref().is_some_and(|offer| offer.ask.is_some()) {
+            return self.apply_action(ThreadAction::AskRetry(turn), effects);
+        }
+        let Some(thread) = self.state.thread().map(str::to_owned) else {
+            return false;
+        };
+        let message = if offered.from_wait {
             String::new()
         } else {
-            newest.message.clone()
+            offered.message.clone()
         };
         self.unfolded.asking_retry = None;
         let conversation = self.in_hand.conversation_for(&thread);
@@ -2300,7 +2302,11 @@ impl AgentController {
         if self.state.configured()
             && let Some(thread) = self.state.thread().map(str::to_string)
         {
-            self.stop_work(thread, self.state.turn_to_stop(), effects);
+            let all_work = self.project.goals().is_some_and(|goals| {
+                goals.thread == thread
+                    && (goals.unmatched_helpers > 0 || goals.session_jobs || self.state.subagent_working())
+            });
+            self.stop_work(thread, self.state.turn_to_stop().filter(|_| !all_work), effects);
         }
     }
 

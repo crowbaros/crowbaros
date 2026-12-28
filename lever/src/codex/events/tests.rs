@@ -536,7 +536,7 @@ fn own_session_ids_includes_fork_candidate_and_loading_session() {
     codex.protocol.session = Some("main-1".into());
     codex.protocol.loading = Some("loading-1".into());
     codex.protocol.fork_candidate = Some("candidate-1".into());
-    codex.protocol.child("child-1", "main-1", None, None, None);
+    codex.protocol.child("child-1", "main-1", None, None, None, None);
     let ids = codex.own_session_ids();
     assert!(ids.contains(&"main-1".to_string()));
     assert!(ids.contains(&"loading-1".to_string()));
@@ -2351,6 +2351,266 @@ fn only_a_helpers_own_turn_says_that_it_works_and_how_it_ended() {
 
         codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"more"}}));
         assert_eq!(states(&mut codex), [working], "{status:?}");
+    }
+}
+
+#[test]
+fn goal_shutdown_a_request_from_an_early_helper_stays_with_its_launcher() {
+    for (restart, withdrawn) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.protocol.turn_id = Some("first".into());
+        if restart {
+            codex.protocol.ended_helpers.insert("helper".into(), Some(1));
+        } else {
+            codex.notification(
+                "thread/started",
+                &json!({"thread":{"id":"helper","parentThreadId":"main"}}),
+            );
+            codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"one"}}));
+            codex.notification(
+                "turn/completed",
+                &json!({"threadId":"helper","turn":{"id":"one","status":"completed"}}),
+            );
+        }
+        codex.protocol.turn = Some(2);
+        codex.protocol.turn_id = Some("next".into());
+        codex.protocol.events.clear();
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"two"}}));
+        codex.request(
+            json!("check"),
+            "item/commandExecution/requestApproval",
+            &json!({"threadId":"helper","turnId":"two","itemId":"cmd","command":"pwd","cwd":"/tmp"}),
+        );
+        if withdrawn {
+            codex.notification("serverRequest/resolved", &json!({"requestId":"check"}));
+        }
+        let item = json!({"type":"collabAgentToolCall","id":"action","tool":"sendInput","status":"inProgress","senderThreadId":"main","receiverThreadIds":["helper"],"agentsStates":{}});
+        codex.notification("item/started", &json!({"threadId":"main","turnId":"next","item":item}));
+        let mut launched = None;
+        let mut assigned = false;
+        let mut requests = 0;
+        for event in &codex.protocol.events {
+            match event {
+                Event::SubagentUpdated {
+                    state: Some(state),
+                    launch,
+                    ..
+                } if state == "working" => {
+                    launched = launch.and_then(|l| l.pending);
+                    assert!(launched.is_some(), "{restart} {withdrawn}");
+                }
+                Event::SubagentOwner { pending, turn, .. } => {
+                    assert_eq!(Some(*pending), launched);
+                    assert_eq!(*turn, Some(2));
+                    assigned = true;
+                }
+                Event::PermissionRequested {
+                    harness_subagent_id, ..
+                } => {
+                    assert!(launched.is_some());
+                    assert_eq!(harness_subagent_id.as_deref(), Some("helper"));
+                    requests += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(assigned);
+        assert_eq!(requests, 1);
+        assert_eq!(codex.protocol.requests.len(), usize::from(!withdrawn));
+        assert_eq!(
+            codex
+                .protocol
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::PermissionWithdrawn { .. }))
+                .count(),
+            usize::from(withdrawn)
+        );
+    }
+}
+
+#[test]
+fn goal_shutdown_a_completed_nested_run_inherits_its_unconfirmed_parent_even_after_the_prompt() {
+    for prompt_ended in [false, true] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(2);
+        codex.protocol.turn_id = Some("second".into());
+        codex.remember_subagents("t1", [("reader".into(), None)].into());
+        codex.notification("turn/started", &json!({"threadId":"reader","turn":{"id":"read"}}));
+        let pending = codex
+            .protocol
+            .events
+            .iter()
+            .find_map(|e| match e {
+                Event::SubagentUpdated { launch, .. } => launch.and_then(|l| l.pending),
+                _ => None,
+            })
+            .unwrap();
+        codex.notification("turn/started", &json!({"threadId":"page","turn":{"id":"look"}}));
+        codex.notification(
+            "turn/completed",
+            &json!({"threadId":"page","turn":{"id":"look","status":"completed"}}),
+        );
+        if prompt_ended {
+            codex.notification(
+                "turn/completed",
+                &json!({"threadId":"main","turn":{"id":"second","status":"completed"}}),
+            );
+        }
+        codex.protocol.events.clear();
+        let report = json!({"thread":{"id":"page","parentThreadId":"reader","agentNickname":"Index"}});
+        codex.notification("thread/started", &report);
+        codex.notification("thread/started", &report);
+        let runs: Vec<_> = codex
+            .protocol
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::SubagentUpdated {
+                    harness_subagent_id,
+                    state,
+                    launch,
+                    ..
+                } if harness_subagent_id == "page" => Some((state.as_deref(), launch.and_then(|l| l.pending))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            [(Some("done"), Some(pending)), (None, None)],
+            "prompt ended {prompt_ended}"
+        );
+    }
+}
+
+#[test]
+fn goal_shutdown_codex_reports_the_original_launch_before_the_session_takes_another_turn() {
+    for named in [false, true] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.notification(
+            "thread/started",
+            &json!({"thread":{"id":"helper","parentThreadId":"main","agentNickname":named.then_some("Index")}}),
+        );
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"original"}}));
+        codex.notification(
+            "turn/completed",
+            &json!({"threadId":"helper","turn":{"id":"original","status":"completed"}}),
+        );
+        codex.protocol.turn = Some(2);
+        codex.protocol.turn_id = Some("second".into());
+        let item = json!({"type":"collabAgentToolCall","id":"follow","tool":"sendInput","status":"inProgress","senderThreadId":"main","receiverThreadIds":["helper"],"agentsStates":{}});
+        codex.notification(
+            "item/started",
+            &json!({"threadId":"main","turnId":"second","item":item}),
+        );
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"again"}}));
+        let senders: Vec<_> = codex
+            .protocol
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::SubagentUpdated { state, launch, .. } if state.as_deref() != Some("done") => {
+                    Some(launch.and_then(|l| l.turn))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![Some(1), Some(2)];
+        if named {
+            expected.insert(0, Some(1));
+        }
+        assert_eq!(senders, expected, "{named}");
+    }
+}
+
+#[test]
+fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
+    for (tool, status, starts) in [
+        ("sendInput", "inProgress", true),
+        ("resumeAgent", "completed", true),
+        ("followupTask", "completed", true),
+        ("sendInput", "failed", false),
+        ("resumeAgent", "interrupted", false),
+        ("wait", "completed", false),
+        ("closeAgent", "completed", false),
+        ("interruptAgent", "completed", false),
+        ("sendMessage", "completed", false),
+    ] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.protocol.turn_id = Some("first".into());
+        codex.notification(
+            "thread/started",
+            &json!({"thread":{"id":"helper","parentThreadId":"main"}}),
+        );
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"one"}}));
+        codex.notification(
+            "turn/completed",
+            &json!({"threadId":"helper","turn":{"id":"one","status":"completed"}}),
+        );
+        codex.protocol.turn = Some(2);
+        codex.protocol.turn_id = Some("next".into());
+        let item = json!({"type":"collabAgentToolCall","id":"action","tool":tool,"status":"inProgress","senderThreadId":"main","receiverThreadIds":["helper"],"agentsStates":{}});
+        codex.notification("item/started", &json!({"threadId":"main","turnId":"next","item":item}));
+        if status != "inProgress" {
+            let mut finish = item.clone();
+            finish["status"] = json!(status);
+            codex.notification(
+                "item/completed",
+                &json!({"threadId":"main","turnId":"next","item":finish}),
+            );
+        }
+        codex.protocol.events.clear();
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"two"}}));
+        if !starts {
+            assert!(
+                codex
+                    .protocol
+                    .events
+                    .iter()
+                    .any(|event|matches!(event, Event::SubagentUpdated { state:Some(state), launch:Some(launch), .. } if state=="working" && launch.turn==Some(1) && launch.pending.is_some()))
+            );
+            codex.protocol.finish(TurnOutcome::Done);
+        }
+        let launch = codex.protocol.events.iter().find_map(|event| match event {
+            Event::SubagentUpdated {
+                state: Some(state),
+                launch,
+                ..
+            } if state == "working" => {
+                Some(launch.is_some_and(|launch| launch.turn == Some(2) && launch.pending.is_none()))
+            }
+            _ => None,
+        });
+        assert_eq!(launch, Some(starts), "{tool} {status}");
+        codex.notification(
+            "turn/completed",
+            &json!({"threadId":"helper","turn":{"id":"two","status":"completed"}}),
+        );
+        if status == "inProgress" {
+            let mut finish = item;
+            finish["status"] = json!("completed");
+            codex.notification(
+                "item/completed",
+                &json!({"threadId":"main","turnId":"next","item":finish}),
+            );
+        }
+        codex.protocol.events.clear();
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"three"}}));
+        assert!(
+            !codex
+                .protocol
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::SubagentUpdated { launch: Some(launch), .. } if launch.turn==Some(2) && launch.pending.is_none())),
+            "{tool} {status}"
+        );
     }
 }
 

@@ -2168,7 +2168,7 @@ pub struct WaitWire {
     /// Whether it waits again after its turn starts.
     #[serde(default)]
     pub repeat: bool,
-    /// Why it is held, when it is: `stop`, `too-often`, or `passed` (it was
+    /// Why it is held, when it is: `stop`, `goal`, `too-often`, or `passed` (it was
     /// for once, and what it waited for came while a Stop held it: it comes
     /// never, and is kept until it is ended).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2288,6 +2288,9 @@ pub struct ResumedWire {
     /// The harness has session history that Lever still needs to read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub needs_history: bool,
+    /// The turn that continued after a higher-numbered report, even if both have ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_turn: Option<u64>,
     #[serde(flatten)]
     pub copy: Option<Box<ThreadCopy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2348,6 +2351,27 @@ pub struct ResumedWire {
     /// Turns older than the first of `turns` are left for `read-turns`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub more: bool,
+}
+
+impl ResumedWire {
+    /// The current turn, if its part of the record has been read.
+    pub fn current(&self) -> Option<&TurnWire> {
+        if let Some(number) = self.current_turn {
+            return self.turns.iter().rev().find(|turn| turn.turn == number);
+        }
+        self.turns
+            .iter()
+            .rev()
+            .find(|turn| turn.state == TurnState::Working)
+            .or_else(|| {
+                self.turns
+                    .iter()
+                    .rev()
+                    .find(|turn| turn.origin != Some(TurnOrigin::Harness))
+                    .filter(|turn| turn.retry.is_some())
+            })
+            .or_else(|| self.turns.last())
+    }
 }
 
 /// Full payload of a `turns` reply: a part of a thread's record older than

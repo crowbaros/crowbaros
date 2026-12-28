@@ -2209,7 +2209,7 @@ impl Render for AgentSurface {
         let mut keep_tails = std::collections::HashSet::new();
         if main_mounted
             && in_thread
-            && let Some(turn) = state.turns().last()
+            && let Some(turn) = state.working_turn()
             && let Some(footer) = turn.live_footer()
         {
             for act in turn.acts.iter().filter(|act| act.unfinished()) {

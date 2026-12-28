@@ -41,7 +41,7 @@ use super::wire::{
 use crate::log::Log;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
-use crowbar_protocol::lever::{ErrorCode, Reply as WireReply, TurnState, WaitWire};
+use crowbar_protocol::lever::{ErrorCode, Reply as WireReply, TaskChild, TurnState, WaitWire};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -125,16 +125,41 @@ impl Service {
         }
     }
 
+    pub(super) fn queue_can_follow(&self, thread: &str, turn: u64, state: &TurnState) -> bool {
+        match state {
+            TurnState::Done => true,
+            TurnState::Failed | TurnState::Stopped if self.recorded().goal_closed(thread, turn) => {
+                !self.recorded().work_stop_pending(thread) && self.allows_machine_turns(thread)
+            }
+            TurnState::Failed => true,
+            _ => false,
+        }
+    }
+
     fn queued_drainable(&self, thread_id: &str) -> bool {
-        !self.recorded().archived(thread_id).unwrap_or(false)
+        matches!(self.recorded().archived(thread_id), Ok(false))
             && self.recorded().has_queued(thread_id)
-            && self
-                .recorded()
-                .latest_turn(thread_id)
-                .ok()
-                .flatten()
-                .is_none_or(|(_, state, _)| matches!(state, TurnState::Done | TurnState::Failed))
+            && self.recorded().latest_turn(thread_id).is_ok_and(|latest| {
+                latest.is_none_or(|(turn, state, _)| self.queue_can_follow(thread_id, turn, &state))
+            })
             && !self.recorded().waits_for_retry(thread_id)
+    }
+
+    pub(super) fn rearm_queues_after_goal_stop(&mut self) {
+        for thread in self.recorded().queued_threads().unwrap_or_default() {
+            self.rearm_queue_after_goal_stop(&thread, None);
+        }
+    }
+
+    pub(super) fn rearm_queue_after_goal_stop(&mut self, thread: &str, stopped: Option<&[TaskChild]>) {
+        if let Ok(Some((turn, TurnState::Stopped | TurnState::Failed, _))) = self.recorded().latest_turn(thread)
+            && stopped.is_none_or(|turns| turns.iter().any(|child| child.turn == turn))
+            && self.recorded().goal_closed(thread, turn)
+            && self.is_thread_instance_runnable(thread)
+            && self.queued_drainable(thread)
+        {
+            self.rearm_queued_for_thread(thread);
+        }
     }
 
     /// Re-arms pending waits and queued messages for `thread_id` once its
@@ -680,6 +705,12 @@ impl Service {
         !self.machine_turns_stopped(thread) && self.store.waits_allowed(thread).unwrap_or(false)
     }
 
+    pub(super) fn allows_paired_work(&self, thread: &str) -> bool {
+        !self.later.stopped.contains(thread)
+            && !self.recorded().stop_holds_paired_work(thread)
+            && self.store.waits_allowed(thread).unwrap_or(false)
+    }
+
     pub(super) fn machine_turns_stopped(&self, thread_id: &str) -> bool {
         self.later.stopped.contains(thread_id) || self.recorded().stop_stands(thread_id)
     }
@@ -897,7 +928,13 @@ impl Service {
     }
 
     /// `set_wait`: keeps a wait that outlasts the turn.
-    pub(super) fn handle_mcp_set_wait(&mut self, thread_id: &str, arguments: &Value, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_mcp_set_wait(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        arguments: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
         self.load_later_waits(log);
         let fail = |text: String| RequestOutcome {
             reply: Some(mcp_result(false, text, None)),
@@ -1001,7 +1038,7 @@ impl Service {
             turns: 0,
             created_at: now,
         };
-        if let Err(err) = self.record().wait_kept(&record) {
+        if let Err(err) = self.record().wait_kept(&record, turn) {
             store_failed(log, &err);
             return fail(format!("Lever could not keep the wait: {err}"));
         }
@@ -1167,7 +1204,10 @@ impl Service {
         let now = unix_now();
         let mut broadcasts = self.refresh_wait_clock(now, log);
         let held = match self.store.waits(Some(thread_id)) {
-            Ok(waits) => waits.into_iter().filter(|w| w.held.is_some()).collect::<Vec<_>>(),
+            Ok(waits) => waits
+                .into_iter()
+                .filter(|w| w.held.is_some() && w.held.as_deref() != Some("goal"))
+                .collect::<Vec<_>>(),
             Err(err) => {
                 store_failed(log, &err);
                 return broadcasts;

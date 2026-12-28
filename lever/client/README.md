@@ -24,6 +24,9 @@ crowbar-agent project PROJECT --add-goal TEXT --from THREAD TURN
               [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
 crowbar-agent project PROJECT --edit-goal GOAL --expect REV TEXT
               [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
+crowbar-agent project PROJECT --for-goal GOAL --expect REV [--key KEY] MESSAGE
+crowbar-agent project PROJECT --stop-goal GOAL --expect REV [--key 32HEX]
+crowbar-agent project PROJECT --resume-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent project PROJECT --finish-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent project PROJECT --reopen-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
@@ -221,6 +224,40 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--finish-goal` marks it finished and `--reopen-goal` opens it again.
   Neither sends a message. These commands leave your draft and
   [project notes](../README.md#project-notes) alone.
+
+  To do work for one open goal, send a message with `--for-goal`.
+  Check the folder and access. The whole turn and its attached tasks
+  belong to that goal. A message sent without this choice stays separate.
+  For example, use the current ID and revision from `--status` in
+  each command.
+
+  ```sh
+  crowbar-agent project "My book" --for-goal g-01a2b3c4d5e6 --expect 2 "Check chapter two"
+  crowbar-agent project "My book" --status
+  crowbar-agent project "My book" --stop-goal g-01a2b3c4d5e6 --expect 2
+  crowbar-agent project "My book" --resume-goal g-01a2b3c4d5e6 --expect 3
+  ```
+
+  Status shows each goal's Stop scope. Stop drops that goal's queued
+  messages, holds waits and reports and asks the attached work to stop.
+  Other goals, independent threads and jobs scheduled in the Claude
+  Code session keep going. Status says when the session has jobs.
+  Ctrl-C during a turn stops the thread. It drops queued messages
+  for every goal in that thread, holds its waits and ends its scheduled
+  jobs. The goals stay open. Use the printed `--stop-goal` command
+  in another terminal to stop just the chosen goal. Check what already
+  took effect before you send another message. Resume opens a new
+  revision and starts nothing. Earlier waits and reports stay held.
+  To work on it again, send a fresh message for the new revision.
+
+  Work on another machine may still be running. If Stop is pending,
+  the receipt and `--status` name each local thread to check. Run
+  `crowbar-agent tasks THREAD` for each one. Use `fleet sync` on each
+  task marked “Stop requested” to send Stop and check the outcome.
+  Resume leaves these requests in place.
+
+  To check a lost reply to a message, repeat the same send with its
+  printed `--key` before the message.
 
   A change prints a retry key on standard error before saving. If the
   reply is lost, repeat the same change with the same `--key` and
@@ -703,12 +740,13 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   each with its ID, its thread, what it waits on and how it stands. It
   shows holds, events that came and when a schedule comes next. The full
   note, when present, follows on indented lines. `crowbar-agent end-wait W` ends
-  one. A message sent from a terminal lifts the hold a Stop put on its
-  thread's waits, as one sent from the Agent's surface does.
+  one. Your next message in the terminal or drawer lifts the hold
+  from stopping the thread. Waits held for a stopped goal stay held
+  even after Resume. End the old wait and ask for a new one.
   Claude Code jobs in the same thread share one ID. The list shows
   each job's next local time when known and when a repeating job expires.
-  Stop or restart ends all Claude Code jobs in this thread. Ending their
-  group leaves saved waits alone. If other work is using the process,
+  Stopping the thread or restarting Lever ends all Claude Code jobs in
+  this thread. Ending their group leaves saved waits alone. If other work is using the process,
   wait for it to finish or stop the whole thread. Ask the Agent to use
   `set_wait` for reminders that need to survive a restart.
 

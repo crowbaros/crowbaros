@@ -575,14 +575,15 @@ impl Service {
                     || self.checking_automatic_start(tid)
                     || self.turns.capturing_changes(tid)
                     || self.turns.has_working_turn(tid)
+                    || self.session_change_pending(tid)
                     || self.turns.has_pending_steer(tid)
                     || self.turns.has_waiting_subagent_request(tid)
-                    || self.session_change_pending(tid)
                 {
                     return None;
                 }
-                if !delay.is_zero() {
-                    return Some(*delay);
+                let wait = self.own_turn_wait(tid)?.max(*delay);
+                if !wait.is_zero() {
+                    return Some(wait);
                 }
                 if let Some(delivery) = self.turns.checking_delivery(tid) {
                     return delivery.check.wait(self);
@@ -845,6 +846,7 @@ impl Service {
         }
         if self.turns.capturing_changes(thread_id)
             || self.ending_process_group(thread_id)
+            || self.starting_own_turn(thread_id)
             || self.session_change_pending(thread_id)
             || self.turns.has_pending_steer(thread_id)
             || self.turns.has_waiting_subagent_request(thread_id)
@@ -871,6 +873,20 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
+        match self.recorded().queued_goal_access_changed(thread_id, &queued.id) {
+            Ok(false) => {}
+            Ok(true) => {
+                self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
+                let note = "The harness or access changed. Check the goal before sending the queued message again.";
+                broadcasts.extend(self.record().note(thread_id, behind, note, note, true, log));
+                return;
+            }
+            Err(err) => {
+                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                store_failed(log, &err);
+                return;
+            }
+        }
         let person_retry = matches!(drain, Drain::Person(_) | Drain::Delegate { person_retry: true, .. });
         if !person_retry || !queued.from_person {
             match self.queue_needs_person(thread_id) {
@@ -1614,7 +1630,7 @@ impl Service {
             && client.caller == SendCaller::Person
         {
             match self.recorded().retried_turn(thread.as_deref(), *retry) {
-                Ok(turn) => *delegate = turn.delegate.as_ref().map(exact_delegate),
+                Ok(turn) => *delegate = turn.delegate.as_ref().map(exact_delegate).map(Box::new),
                 Err(outcome) => return outcome,
             }
         }
@@ -1994,6 +2010,7 @@ impl Service {
                 log,
             ),
             ClientRequest::Send {
+                goal: _,
                 conversation: _,
                 draft_key,
                 request: _,
@@ -2216,7 +2233,7 @@ impl Service {
                 return error_outcome(code, &message);
             }
             if assignment.is_some()
-                && let Some((turn, _)) = self.steerable_turn(thread)
+                && let Some((turn, _)) = self.steerable_turn(thread, client.caller == SendCaller::Person)
             {
                 let Some((_, session, false)) = self.limited_slot(thread) else {
                     return error_outcome(ErrorCode::Refused, "The child’s harness changed.");
@@ -2535,7 +2552,7 @@ impl Service {
 
     fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
         let recorded = self.recorded();
-        let (recent, first) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
+        let (recent, first, newest) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
         let Some(mut record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {
             return Ok(None);
         };
@@ -2549,11 +2566,14 @@ impl Service {
                 &record.mode,
             )
         });
-        let newest = record.turns.last().map(|turn| turn.turn);
+        let retry = newest.and_then(|turn| recorded.offered_retry(&record, turn));
         let keep_from = record
             .turns
             .iter()
-            .find(|turn| can_change(turn, Some(turn.turn) == newest))
+            .find(|turn| {
+                let current = Some(turn.turn) == newest;
+                can_change(turn, current) || current && retry.is_some()
+            })
             .map(|turn| turn.turn);
         let mut part = Part::new(PART_BYTES, keep_from, newest);
         let from = keep_from.map_or(recent, |live| live.min(recent));
@@ -2570,13 +2590,14 @@ impl Service {
         };
         let part = RecordPart {
             earlier_tasks,
+            current_turn: newest.filter(|number| turns.last().is_some_and(|last| last.turn > *number)),
             turns,
             seq: self.event_seq(),
             more,
         };
         let mut snapshot = resumed_thread(&record, name, pending_move, part);
-        if let Some(newest) = snapshot.turns.last_mut() {
-            newest.retry = self.recorded().offered_retry(&record);
+        if let Some(turn) = snapshot.turns.iter_mut().rev().find(|turn| Some(turn.turn) == newest) {
+            turn.retry = retry;
         }
         snapshot.suggestion = self.current_suggestion(thread_id);
         Ok(Some(snapshot))
@@ -2621,8 +2642,8 @@ impl Service {
             return outcome;
         }
         let seq = self.event_seq();
-        let newest = match self.recorded().turn_before(thread_id, u64::MAX) {
-            Ok(newest) => newest,
+        let newest = match self.recorded().latest_turn(thread_id) {
+            Ok(newest) => newest.map(|(turn, ..)| turn),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let mut part = Part::new(PART_BYTES, None, newest);
@@ -2760,12 +2781,10 @@ impl Service {
                 }
             }
         }
-        record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
-            || self.turns.has_work_beside_a_turn(thread_id)
-            || record
-                .turns
-                .iter()
-                .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
+        record.working = self.turns.has_work_beside_a_turn(thread_id)
+            || record.turns.iter().any(|turn| {
+                turn.state == TurnState::Working || turn.subagents.iter().any(|sub| sub.state == SubagentState::Working)
+            });
         if !self.request_from_thread() {
             for request in record.turns.iter_mut().flat_map(|turn| &mut turn.requests) {
                 if matches!(
@@ -2808,9 +2827,6 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> Result<SendPlan, RequestOutcome> {
-        let woken = parsed
-            .requested_thread
-            .and_then(|tid| self.turns.harness_turn_to_take_over(tid));
         let Some(tid) = parsed.requested_thread else {
             let project = self.checked_start_for_send(request)?;
             let instance_id = parsed
@@ -2933,6 +2949,17 @@ impl Service {
         conversation::check_access(request, parsed.requested_mode.unwrap_or(&meta.mode))?;
         let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let requested_different_target = meta.harness_instance != instance_id;
+        let running = self.turns.harness_turn_to_take_over(tid);
+        let arriving = self.starting_own_turn(tid);
+        let woken = running.filter(|&turn| {
+            !arriving
+                && matches!(origin, SendOrigin::Client(_))
+                && request.conversation.as_ref().is_none_or(|send| send.goal.is_none())
+                && matches!(
+                    self.recorded().goal_turn(tid, turn),
+                    Ok(crate::store::GoalTurn::Unscoped)
+                )
+        });
         let busy = if woken.is_some() {
             self.session_change_pending(tid)
         } else {
@@ -3294,7 +3321,7 @@ impl Service {
                 && request.conversation.as_ref().is_none_or(|c| c.key.is_none())
                 && request.resolved_delegate.is_none()
                 && !self.thread_control_requested(tid, &instance_id, parsed.text)
-                && let Some((turn, session_id)) = self.steerable_turn(tid)
+                && let Some((turn, session_id)) = self.steerable_turn(tid, client.caller == SendCaller::Person)
             {
                 return Err(self.steer_into_turn(
                     client,
@@ -3315,7 +3342,7 @@ impl Service {
             }
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
-                && self.queueable_turn(tid)
+                && (self.queueable_turn(tid) || (running.is_some() || arriving) && !self.session_change_pending(tid))
             {
                 return Err(self.queue_message(
                     client,
@@ -3557,7 +3584,7 @@ impl Service {
         };
         let mut permit = permit.clone();
         let outcome = if delivery != Delivery::Queue
-            && let Some((turn, session)) = self.steerable_turn(thread_id)
+            && let Some((turn, session)) = self.steerable_turn(thread_id, false)
         {
             self.steer_into_turn(client, turn, &session, input, log)
         } else if delivery != Delivery::Steer && self.queueable_turn(thread_id) {
@@ -3933,6 +3960,9 @@ impl Service {
                 let TurnDispatch::WaitingForAuthorization { session, tasks } = &active.dispatch else {
                     return None;
                 };
+                if self.starting_own_turn(thread) {
+                    return None;
+                }
                 Some((thread.clone(), active.turn, session.clone(), tasks.clone()))
             })
             .collect();
@@ -4282,6 +4312,7 @@ impl Service {
                 },
                 &message,
             );
+            self.turns.session_ran(child, turn);
         }
         if let Some(active) = self.turns.working_turn_mut(child) {
             active.dispatch = TurnDispatch::PromptInFlight { session_id };

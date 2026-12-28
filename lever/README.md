@@ -1219,11 +1219,13 @@ ACP today:
   `session/update` and OpenCode's `opencode/session/child_update` stream, enabled
   through client capabilities) become Lever `subagent`, `subagent-text`, and
   `subagent-act` events kept with the thread in SQLite, with Lever's own `sub-...`
-  IDs and never listed as separate threads. A subagent can be given several
-  prompts, and each is a message of its own. A prompt is new when Claude Code
-  starts another run of the subagent (`run_id`, or `tool_use_id` from a
-  version that sends none), with each OpenCode call that launches or resumes
-  it, and when the ACP `messageId` changes. A prompt that resumes an OpenCode
+  IDs and never listed as separate threads. Lever records each Claude Code
+  run of a subagent (`run_id`, or `tool_use_id` from a version that sends
+  none) under the turn that launches it. A command reported late stays with
+  its run even if another goal has started the same subagent. A request for
+  permission expires with the run. In OpenCode each call that launches or
+  resumes a subagent gives it another prompt. Each distinct ACP `messageId`
+  also begins a prompt. A prompt that resumes an OpenCode
   subagent is shown once its call completes, which is right after OpenCode
   gives it to the subagent. So one that OpenCode refuses is never shown, and
   several open at once show in the order the subagent gets them, not the order
@@ -1246,9 +1248,10 @@ ACP today:
   ends it as `done` once the harness has said nothing for `--wake-quiet-ms`
   (default `10000`), while none of its acts works, no request of the thread
   waits, and no subagent of the thread works. When the harness goes on after
-  that, the turn works again while it is the thread's newest. A message the
-  person sends takes it over: Lever ends it as `done` and begins the person's
-  turn, and OpenCode takes the message into the work it is doing.
+  that, the turn works again while it is the thread's newest. If neither
+  the turn nor the person's next message belongs to a goal, Lever ends the
+  turn as `done` and OpenCode takes the message into the work it is doing.
+  When either belongs to a goal, the message waits for its own turn.
 - **Claude Code's background work.** A command, subagent or workflow left in
   the background reports back after the turn ends, and Claude Code goes on
   with no prompt. It sends `init` at the start of such a run, which opens a
@@ -1264,23 +1267,49 @@ ACP today:
   `set-free-models` does not wait for that, because Lever refuses the whole
   instance's requests until its harnesses restart.
 
-  A message sent meanwhile takes the turn over. Claude Code can take that
-  message into the run and send one `result` marked `task-notification` for
-  both. Once it has said it `started` the message, that `result` ends the
+  Each new background task completion Claude Code announces gives Lever
+  up to `--wake-quiet-ms` to wait for a report before sending the next
+  message. A single report can cover several completions. Finishing
+  the current turn also releases the wait. Lever keeps the task's origin
+  even if the report arrives later.
+
+  When either the run or the new message belongs to a goal, each gets its
+  own turn. A report can begin while Lever checks the message's folder or
+  changes the session's mode. The message keeps its turn number and waits
+  for the report to end. Lever checks the folder again before sending it.
+  If the message has already reached Claude Code and still awaits
+  acknowledgement, Lever keeps it there and never sends a second copy.
+  Both turns appear in the record in the order they began. If turn 4
+  reports on earlier work while turn 3 waits, turn 4 is current until it
+  ends. Turn 3 then continues with its own reply and steps. Stop thread
+  stays available. If turn 3 was withdrawn first, turn 4 stays current.
+
+  When neither belongs to a goal, Claude Code can take the person's message
+  into the run and send one `result` marked `task-notification` for both.
+  Once it has said it `started` the message, that `result` ends the
   person's turn. A message it lets go before then gets no `result`, so its
   turn ends there, as `stopped` after a Stop and `failed` otherwise. A run
   that goes on after that gets a turn of its own again.
 
-  A Stop reaches the run even while the person's message still waits. Lever
-  then shows nothing more of the run, and stops the harness when the run has
-  not ended within `--stop-timeout-ms`. A request from an agent Lever does not
-  know opens no turn. The main session can use the
+  Stop thread reaches both the run and the person's waiting message.
+  Lever then shows nothing more of the run and stops the harness when the run
+  has not ended within `--stop-timeout-ms`. When the report and message
+  belong to different goals, stopping the report leaves the message in
+  place. Stopping the message asks Claude Code to withdraw just that
+  message by its ID if it is already on the way. Stop goal can end the
+  harness only when no independent work still needs it. A request from an agent
+  Lever does not know opens no turn. The main session can use the
   [task tools](#the-agents-task-tools) when Lever can link the report of a
   background command or subagent to the person's current request. A Stop
   or a newer message ends that permission. A scheduled job, Side or a
-  native helper cannot use a report to give work.
+  native helper cannot use a report to give work. Lever still matches
+  a verified report to the turn that started the work in this session,
+  even after permission ends. The report keeps that turn's goal and
+  revision. Work a report starts in the background keeps the same origin
+  on its own return. A scheduled job and the work it starts belong to the
+  session, so stopping the preceding goal leaves them alone.
 
-  When the person sends a message while a step waits on a command or a
+  When the person steers a message while a step waits on a command or a
   subagent, Lever sends `background_tasks` with that call's ID, as Ctrl+B does
   in the terminal. Claude Code moves it to the background, takes the message
   in the same turn, and reports the result in a later turn of its own. The
@@ -1296,8 +1325,13 @@ ACP today:
   ended the command and the turn. A Stop of the thread, of its current turn or
   of every thread ends all the commands that Lever moved, also once their turn
   has ended or while the next one is being set up. A Stop of an earlier turn
-  asks only that turn’s commands to stop. If a command outlasts a Stop
-  of the whole thread by `--stop-timeout-ms`, Lever stops the harness.
+  asks only that turn’s commands to stop. Stop goal reaches only the
+  commands of its turns. That includes a command as soon as Claude Code
+  registers it in the background, before its tool result, and a command
+  it finishes moving after the Stop. If a command outlasts a Stop of the
+  whole thread by `--stop-timeout-ms`, Lever stops the harness unless the
+  person has sent another message. Then Lever tries to end just the
+  command. If it cannot, the step says how to stop the thread.
   A [command Stop](#stop-command) or a Stop of an older turn leaves other
   turns running. When the harness or Lever ends first, the action is
   `failed` and says so.
@@ -1329,13 +1363,32 @@ ACP today:
   nothing of the thread working holds until the person's next message: a
   turn the harness begins meanwhile is stopped as it begins, with any
   subagent it starts, and asks the person nothing. When the record cannot
-  take that turn, the harness is stopped. A Stop of one turn leaves
-  an older turn's subagent working, with any subagent it launches, and the
-  harness running for them. A nested subagent first reported after its
+  take that turn, the harness is stopped. When the current turn and its
+  subagents stop in time, an older turn's subagent and any subagent it
+  launches keep working. If the current turn or its subagents ignore Stop,
+  Lever ends the shared harness at the deadline. A nested subagent first reported after its
   launcher stops belongs to the launcher's turn. Lever stops it too and
   keeps its requests out of the waiting list. The same Stop applies if the
   child ran before. A new turn from the person can resume that child.
   When a launcher resumes, its new children follow the resumed work.
+
+  Codex and OpenCode can report work before they say which turn sent
+  it. Lever shows the subagent, its steps and its questions immediately.
+  Once the harness identifies the sender, the whole run follows that
+  turn, including work the subagent gave another subagent. Stop goal
+  and Stop turn apply then. Stop thread applies at once. The drawer
+  and terminal say how many helpers still have no confirmed goal.
+  Until the sender is clear, Lever asks the subagent to retry tools
+  that need a turn, such as setting a wait. A permission request can
+  go ahead only if every possible sender is known and still allowed
+  to act. The person can always decline. Restarting Lever cannot make
+  an unconfirmed turn the owner.
+
+  A callback without a verified source follows the last prompt the
+  session received or the turn it began itself. A message still waiting
+  to be sent has no part in this. OpenCode gives no prompt ID for a
+  new call from the main session. Once Lever sends the next prompt,
+  it treats such a call as work for that prompt.
 - **Models and their providers.** The Models are the values of the session
   configuration option of category `model`. A Model's provider is the group
   the harness lists it under. A harness that lists its Models with no groups,
@@ -2175,7 +2228,11 @@ ACP today:
     keeps the latest match. A one-time wait keeps the first. Two waits
     of one thread start their turns one after the other.
 
-  **A Stop holds every saved wait.** A `stop` holds the saved waits of the
+  **Stopping a goal holds its own waits.** A wait held for a stopped goal
+  (`"held":"goal"`) stays held across messages, restarts and Resume.
+  End that wait and set a new one for any work you still want.
+
+  **Stopping a thread holds its saved waits.** A `stop` holds the saved waits of the
   thread it stops, whether or not a turn works, and `stop-all` holds every
   thread's. Both end [Claude Code jobs](#claude-code-jobs) in the threads
   they stop.
@@ -2195,11 +2252,17 @@ ACP today:
   thread. Its message lifts no hold and subscribes it to no events.
   Lever refuses a send if the process that connected is gone or its
   identity cannot be checked. See [who can read a thread](#who-can-read-a-thread)
-  for the limits of this check. After a Stop, Lever allows no new waits
+  for the limits of this check. After a thread Stop, Lever allows no new waits
   until the person's next message. Both the hold and the bar on new waits
   survive a restart. An event a wait's record could not take is kept and
   offered again every 5 s.
-- **A Stop the harness does not carry out is carried out by Lever.** Lever
+- **Stopping a goal leaves other work in the same harness running.**
+  Lever asks the goal's turns, helpers and background commands to stop,
+  including work the harness reports late. If a turn or helper takes too
+  long to stop, Lever waits while another turn, helper, background
+  command, incoming report or scheduled job still needs the harness.
+  Stopping the thread ends all its work.
+- **Lever enforces a thread Stop.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
   the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws
   its waiting requests, and stops that thread's harness with every process in
@@ -2208,6 +2271,12 @@ ACP today:
   own harnesses undisturbed. A harness that ends by itself (whether or not a
   Stop was waiting on it) ends every process in that thread's group the same
   way. The next message on that thread starts a fresh harness again.
+
+  If the turn has ended but its helpers or commands are still stopping,
+  the person can send a new message. The old Stop follows only the work
+  it caught. If a helper takes too long to stop, Lever lets other work
+  finish before ending the harness. A new Stop of the thread covers
+  everything.
 - **A change the harness does not answer is given up.** Once Lever has asked a
   running session for another Model, mode, effort or switch, the thread is
   held until the harness answers. When no turn works, or once the turn that
@@ -5217,21 +5286,27 @@ person's last pick alone.
 #### When results return
 
 A parent hears of a task once it has ended and Lever has saved the outcome.
-How depends on what the parent is doing.
+A notice can reach a working parent when its turn and the turn that gave
+the task belong to the same open goal, even after an edit, or when neither
+belongs to a goal. In another turn the parent can still read the result
+as evidence. That reading leaves the report for its original goal or thread.
 
 | The parent | What it gets |
 | --- | --- |
-| Works in a turn whose harness takes a message | A short notice in that turn, once the current step allows it |
-| Works, and the harness takes no message in a turn | The report, when the turn ends |
+| Works in a turn that can take the notice | A short notice in that turn, once the current step allows it |
+| Works in a turn that cannot take the notice | The report, when the turn ends |
 | Waits, and the group reports `each` result | A turn with every result that is saved by then |
 | Waits, and the whole `group` reports together | One turn, when every task has ended |
 
 `each` is what every delegate gets unless the parent asks for `group` when it
 gives the task. The council skill asks for `group`. The choice is about what
-wakes a waiting parent. A working parent gets a notice for each task either way.
+wakes a waiting parent. A turn that can take notices gets one for each
+task either way.
 
 **A notice** names the tasks that ended, their outcome, how many others still run
-and how many [wait to start](#starting-after-other-tasks). It tells the parent to read what it needs with `task_result` and
+and how many [wait to start](#starting-after-other-tasks). Both counts cover
+only tasks from the same open goal, or only tasks without a goal when the
+parent's turn has none. It tells the parent to read what it needs with `task_result` and
 never carries an answer. An outcome is `finished`, `failed`, `was stopped`,
 `was interrupted` or `didn’t start`, with Lever's own explanation of a failure. The labels
 the parent gave its tasks are quoted as data. The person's messages go
@@ -5242,9 +5317,9 @@ is not recorded as the person's message. Both clients show it in the turn as
 [steered message](#the-harness), so it does not end the step under way.
 
 **Each result arrives once.** A result has arrived when the parent read it
-with `task_result` or a report brought it. A report leaves out what the
-parent already read. When nothing is left, the group closes without a turn,
-also after a restart. While Lever still compares the folder after a child
+with `task_result` in the same scope or a report brought it. A report leaves
+out what the parent already read. When nothing is left, the group closes
+without a turn, also after a restart. While Lever still compares the folder after a child
 changed files, a reading doesn't count, so the finished comparison still
 arrives. Nor does reading an interrupted task: once the person closes its
 group, the report still brings it, so the parent learns what they decided.
@@ -6258,9 +6333,11 @@ Reply:
 {"reply":"list","threads":[{"thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","started":1764000000,"updated":1764000005,"order":1,"turns":1,"state":"done","working":false,"waiting":false,"mode":"ask-first"}]}
 ```
 
-- `state`: the newest turn's state (`"working"`, `"done"`, `"stopped"`,
+- `state`: the current turn's state (`"working"`, `"done"`, `"stopped"`,
   `"failed"`, `"interrupted"`, or `"idle"`), or `"working"` while any subagent
   of this thread is still working or a command of it runs in the background.
+  A message that continues after a report can have a lower number than
+  that report. `turns` still counts both.
 - `working`: `true` while a turn, a subagent, a background command or a
   listening server is running on this thread.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
@@ -6917,9 +6994,17 @@ its first 256 characters. Use a message link such as
   checks that the conversation and its attached work are idle when it
   commits either change. An independent Side can keep working.
   Finish takes an open goal to `finished`. Reopen takes a finished goal
-  to `open`. Only an open goal can be edited. `stopped` and
-  `awaiting-review` are separate states. None of these operations
-  sends a message, grants access, changes a note or starts work.
+  to `open`. Only an open goal can be edited. A goal with attached
+  work cannot finish.
+- `stop` and `resume` take `goal` and `expected_revision`. Stop takes
+  an open goal to `stopped`, even in a busy conversation. Lever closes
+  admission for that work, drops its queued messages, holds its waits
+  and reports and asks the attached work to stop. Earlier results stay
+  available. Actions may already have taken effect. Resume opens a new
+  revision for new work. Earlier work stays stopped. Neither change
+  applies to `awaiting-review`.
+
+A goal change starts no new work, grants no access and changes no note.
 
 Use 32 random hexadecimal digits for `key`. A refusal names the key in
 `request`. If the reply was lost, repeat the exact change with the
@@ -6937,6 +7022,69 @@ their keys. Project watchers receive one notice per accepted change.
 
 ```json
 {"event":"goals-changed","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6"}
+```
+
+To start work for a goal, the person includes `goal` on a
+[`send`](#send) to its existing project conversation. Name the current
+open revision, the exact thread, the displayed folder or copy, the
+displayed access and a message key. Use the same values on retry.
+The whole turn belongs to one goal. A later message waits for its own
+turn. Omitting `goal` leaves the message separate, even if it repeats
+the original wording.
+
+```json
+{"op":"send","conversation":"p-book","thread":"t-01a2b3c4d5e6","draft_key":"check-index","text":"Check the index","workspace":{"type":"root","folder":"/work/Book"},"expected_mode":"ask-first","goal":{"goal":"g-01a2b3c4d5e6","expected_revision":1}}
+```
+
+Each open goal with attached work in a current listing has a `scope`.
+Its optional `turn` names the conversation turn the goal controls. If
+the same goal owns a report and the message waiting for it to end,
+`turn` names the report and `waiting_turn` names the message. The drawer
+and terminal show both, for example `Turn 4 · Turn 3 waiting`. Stop goal
+then stops both. The waiting turn already has a number and does not
+count as a queued message.
+
+Counts include `queued` messages, `groups` of assignments, `working` attached tasks,
+tasks `starting`, `waits`, pending `reports` and `background` work.
+These counts overlap. A task counts as starting until it has a child
+thread, including while it waits for a prerequisite. A child working
+again after a report still counts as working. A one-time wait that
+passed while held can no longer run and drops out of the count. Read
+the current listing again when work changes. History and receipts
+omit live counts.
+
+A paired assignment can keep running until the other machine gets
+Stop. A current listing includes `pending_stops` on each affected goal.
+The field names the local threads where a person can send or confirm
+Stop with `fleet sync`. A change receipt gives the same current list
+outside the saved revision, including on replay. The list survives
+Resume and is omitted when no Stop needs confirmation. Use the task
+record to check the outcome, including any lost contact.
+
+When `session_jobs` is true, the conversation has jobs scheduled in
+its Claude Code session. They continue after Stop goal. Stop thread
+ends them. The field is omitted when there are no scheduled jobs.
+
+A current listing and change receipt include `unmatched_helpers` when
+native helpers are working or have background work and Lever cannot
+confirm their turn. These helpers count separately from every goal.
+Stop thread includes them. The field is omitted when the count is zero.
+
+```json
+{"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000002","change":{"kind":"stop","goal":"g-01a2b3c4d5e6","expected_revision":1}}
+```
+
+Stop follows the original turn and stable assignments through later
+groups, returns and waits. A correction the person sends directly to a
+working child can steer its assignment. If it queues, it stays with that
+assignment. Making the child independent releases its queued correction
+from the goal too. The source message, a link or a shared project gives
+no control over another thread. A wait held for `goal` stays held through
+new messages and resume. End it with `end-wait`. A new send after resume
+uses the usual access checks and a fresh key.
+
+```json
+{"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000003","change":{"kind":"resume","goal":"g-01a2b3c4d5e6","expected_revision":2}}
 ```
 
 #### `project-notes`, `keep-note` and `forget-note`
@@ -7239,8 +7387,9 @@ returns `project-error`.
 The person can start an independent conversation in the same project
 or without a project if the source has none. Both client sockets accept
 the request. The thread list includes `last_reply` when a completed
-answer is available. Use that turn for **Fork** so the displayed choice
-stays fixed even while the next turn finishes.
+answer is available. It names the reply that finished last, even when
+an earlier turn continued after a report. Use that turn for **Fork** so
+the displayed choice stays fixed even while the next turn finishes.
 
 ```json
 {"op":"fork-thread","thread":"t-book","key":"ending-2","point":{"turn":2,"message":"reply"}}
@@ -8393,8 +8542,13 @@ Messages that wait go one at a time, in the order sent, each as its own
 turn, in the thread's mode, Model, and effort as they are when it goes. One goes when the turn before it ends
 `done` or `failed`, unless [Retry goes first](#sending-a-message-again), and nothing of the thread works, asks, or waits on the
 harness to say whether it took a message: one it had yet to answer keeps its
-place ahead of those sent after it. Stop drops the messages waiting
-on the thread and keeps them in the record as `dropped`. A message
+place ahead of those sent after it. Stopping a thread drops the messages waiting
+on it and keeps them in the record as `dropped`. Stopping a goal drops only
+its messages. When its turn ends as `stopped`, or when Stop removes a
+failed turn's Retry offer, other messages can go in order, including
+after a restart. A thread Stop or a pending Retry still holds the queue.
+Lever drops a queued goal message if its harness instance or access mode
+has changed. Check the goal and access before sending it again. A message
 already on its way to Codex, Antigravity or Claude Code can still be `uncertain`
 if Stop interrupts its confirmation. Lever never retries it. A message the
 person sends lifts the hold a Stop put on the thread's waits, as
@@ -8417,9 +8571,11 @@ destination and send it again.
 
 ##### Sending a message again
 
-A thread's newest turn carries `"retry":{}` when it failed or was interrupted
+A thread's current turn carries `"retry":{}` when it failed or was interrupted
 and the person may send its message again. Only the person can, and Lever
-never does it by itself.
+never does it by itself. If a report ended while the message waited,
+use the turn that carries the offer. The message keeps its place ahead
+of queued follow-ups, including after a restart.
 
 ```json
 {"op":"send","thread":"t-01a2b3c4d5e6","text":"","retry":{"turn":1}}
@@ -8665,7 +8821,14 @@ The reply holds the thread and the newest part of its record, the
 newest 64 turns or as many as fit in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
 works, has a command in the background, or holds a request, a Share card, or a
-message that waits, or the newest turn while an act of it is still open), however long that makes it.
+message that waits, or the current turn while an act of it is still open), however long that makes it.
+It also includes the turn that offers Retry. Read every turn in the
+reply, including reports after a working turn. While two turns work,
+follow the higher number first. When either ends, keep following the
+other. Reply and step events name the turn they belong to.
+If a message continues after a higher-numbered report, `current_turn`
+names that message even after it ends. Its outcome applies to the thread.
+Lever omits `current_turn` when the highest turn number is current.
 Every turn older than the reply holds has ended. A harness can still finish
 an act it left open in an older turn, and an `act` event then says so. A turn
 goes whole into a part, so a part can be longer than 1 MiB, and one that can
@@ -8696,7 +8859,7 @@ Reply:
 
 When a turn ended with `"state":"failed"`, the turn object also carries
 `"error":"..."`. A turn with a [known cause](#the-harness) carries
-`"failure":{...}`, and the newest turn carries `"retry":{...}` when its message
+`"failure":{...}`, and the current turn carries `"retry":{...}` when its message
 [can be sent again](#sending-a-message-again). When a thread has a saved Model,
 the reply also carries `"model":"..."`, and when it has an effort,
 `"effort":"..."`. `"switches":{...}` has each switch the person chose or the

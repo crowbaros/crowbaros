@@ -577,7 +577,7 @@ fn read_only_callers_cannot_ask_and_a_native_helper_is_attributed() {
         title: Some("Helper".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     });
     s.service.on_harness_readable(&mut s.log);
     s.call["meta_session"] = json!("helper");

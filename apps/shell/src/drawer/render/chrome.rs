@@ -303,6 +303,7 @@ pub(super) fn wait_line(
     format: TimeFormat,
 ) -> (String, WaitTone) {
     match wait.held.as_deref() {
+        Some("goal") => return ("Goal stopped. Set a new wait to start again.".into(), WaitTone::Held),
         Some("too-often") => {
             return (
                 "Held: it came too often. Your next message lifts it.".into(),
@@ -1885,7 +1886,7 @@ impl AgentSurface {
                 items.push(WaitingItem::Lever(wait));
             }
         }
-        if let Some(turn) = state.turns().last() {
+        if let Some(turn) = state.working_turn() {
             for act in turn.waiting_commands() {
                 items.push(WaitingItem::Command {
                     act,

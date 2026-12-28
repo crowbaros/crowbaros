@@ -19,6 +19,22 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoalTurn {
+    Unscoped,
+    Open,
+    Closed,
+}
+
+#[derive(Default)]
+pub(crate) struct GoalStop {
+    pub turns: Vec<TaskChild>,
+    pub groups: Vec<(String, String)>,
+    pub tasks: Vec<(String, TaskSummary)>,
+    pub waits: Vec<super::WaitRecord>,
+    pub queued: Vec<(String, Vec<(u64, QueuedRecord)>)>,
+}
+
 #[derive(serde::Serialize, PartialEq, Eq)]
 pub(crate) struct ArchiveScope {
     pub project: crowbar_protocol::lever::ProjectSummary,
@@ -233,6 +249,10 @@ impl From<DelegateRequest> for DelegateGroup {
 }
 
 impl DelegateGroup {
+    pub(crate) fn is_from_peer(&self) -> bool {
+        matches!(self.fleet, Some(FleetGroup::Incoming { .. }))
+    }
+
     pub(crate) fn for_fleet(
         thread: String,
         turn: u64,
@@ -761,6 +781,7 @@ pub(crate) struct WaitedTurn {
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
     pub conversation: bool,
+    pub(crate) current_turn: Option<u64>,
     pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
     pub order: i64,
     pub queued: bool,
@@ -1073,6 +1094,7 @@ pub struct ThreadMeta {
     pub switches: Switches,
     pub mode: String,
     pub latest_turn: Option<u64>,
+    pub(crate) current_turn: Option<u64>,
     pub working_turn: Option<u64>,
     /// True when this thread was discovered from a harness's own store and its
     /// history has not yet been read into Lever's record.
@@ -1274,9 +1296,25 @@ pub struct SubagentRecord {
     pub acts: Vec<ActRecord>,
 }
 
+pub(crate) struct SubagentSummary {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) state: SubagentState,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SubagentOrigin<'a> {
+    Launch,
+    Pending(u64),
+    Call(&'a str),
+    Update,
+}
+
 /// Fields carried when creating or updating a subagent in Lever's record.
 #[derive(Debug, Clone)]
 pub struct SubagentPatch<'a> {
+    pub(crate) origin: SubagentOrigin<'a>,
     pub thread_id: &'a str,
     pub turn_number: u64,
     pub harness_session_id: &'a str,

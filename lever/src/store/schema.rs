@@ -55,6 +55,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not mark interrupted turns: {e}"))?;
     conn.execute(
+        "UPDATE subagents SET pending_launch = NULL WHERE pending_launch IS NOT NULL",
+        [],
+    )
+    .map_err(|e| format!("could not retire pending launches: {e}"))?;
+    conn.execute(
         "UPDATE subagents SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'",
         params![now],
     )
@@ -547,10 +552,21 @@ CREATE TABLE turns (
     sender TEXT,
     prompted INTEGER NOT NULL DEFAULT 0,
     continues INTEGER,
+    resume_after INTEGER CHECK(resume_after>turn_number),
     UNIQUE(thread_id, turn_number)
 );
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
-CREATE INDEX completed_replies ON turns(thread_id,turn_number) WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';
+CREATE UNIQUE INDEX resuming_turns ON turns(thread_id,resume_after) WHERE resume_after IS NOT NULL;
+CREATE INDEX completed_replies ON turns(thread_id,coalesce(resume_after,turn_number) DESC,turn_number)
+    WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';
+CREATE VIEW thread_activity AS
+    SELECT t.id AS thread_id, newest.turn_number AS latest_turn,
+           coalesce(prompt.turn_number,newest.turn_number) AS turn_number
+      FROM threads t
+      LEFT JOIN turns newest ON newest.thread_id=t.id AND newest.turn_number=(
+          SELECT max(turn_number) FROM turns WHERE thread_id=t.id)
+      LEFT JOIN turns prompt ON prompt.thread_id=t.id AND prompt.resume_after=newest.turn_number
+          AND newest.state<>'working';
 CREATE TABLE acts (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -623,6 +639,8 @@ CREATE TABLE subagents (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_number INTEGER NOT NULL,
+    owner_turn INTEGER CHECK(owner_turn=turn_number),
+    pending_launch INTEGER CHECK(pending_launch IS NULL OR owner_turn IS NULL),
     harness_instance TEXT NOT NULL,
     harness_session_id TEXT NOT NULL,
     title TEXT NOT NULL,
@@ -631,9 +649,11 @@ CREATE TABLE subagents (
     created_at INTEGER NOT NULL,
     ended_at INTEGER,
     seq INTEGER NOT NULL,
-    at INTEGER,
-    UNIQUE(thread_id, harness_session_id)
+    at INTEGER
 );
+CREATE UNIQUE INDEX live_subagent_session ON subagents(thread_id, harness_session_id) WHERE state='working';
+CREATE INDEX pending_launches ON subagents(thread_id,pending_launch) WHERE pending_launch IS NOT NULL;
+CREATE INDEX subagent_runs ON subagents(thread_id, harness_session_id, seq DESC);
 CREATE INDEX subagents_by_turn ON subagents(thread_id, turn_number);
 CREATE INDEX working_subagents ON subagents(thread_id, turn_number) WHERE state = 'working';
 CREATE TABLE subagent_messages (
@@ -677,8 +697,18 @@ CREATE TABLE queued (
     delegate TEXT,
     sent_by INTEGER,
     sender TEXT,
-    mode TEXT
+    mode TEXT,
+    goal TEXT,
+    goal_revision INTEGER,
+    goal_mode TEXT,
+    goal_instance TEXT,
+    goal_source INTEGER REFERENCES goal_turns(id) ON DELETE SET NULL,
+    CHECK(goal IS NULL OR goal_source IS NULL),
+    CHECK((goal IS NULL)=(goal_revision IS NULL)),
+    FOREIGN KEY(goal,goal_revision) REFERENCES goal_revisions(goal,revision) ON DELETE SET NULL
 );
+CREATE INDEX queued_goal ON queued(goal) WHERE goal IS NOT NULL;
+CREATE INDEX queued_source ON queued(goal_source) WHERE goal_source IS NOT NULL;
 CREATE INDEX queued_by_turn ON queued(thread_id, turn_number);
 CREATE INDEX waiting_messages ON queued(thread_id, turn_number) WHERE state = 'queued';
 CREATE TABLE root_asks (
@@ -717,8 +747,10 @@ CREATE TABLE waits (
     pending TEXT,
     fired TEXT NOT NULL DEFAULT '[]',
     turns INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    goal_source INTEGER REFERENCES goal_turns(id) ON DELETE SET NULL
 );
+CREATE INDEX wait_goal ON waits(goal_source) WHERE goal_source IS NOT NULL;
 CREATE TABLE task_groups (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
@@ -1010,12 +1042,32 @@ CREATE TABLE goal_revisions (
     stop_when TEXT,
     state TEXT NOT NULL CHECK(state IN ('open','finished','stopped','awaiting-review')),
     actor TEXT NOT NULL CHECK(actor IN ('drawer','terminal')),
-    action TEXT NOT NULL CHECK(action IN ('add','edit','finish','reopen')),
+    action TEXT NOT NULL CHECK(action IN ('add','edit','finish','reopen','stop','resume')),
     changed INTEGER NOT NULL,
     key_hash BLOB NOT NULL UNIQUE REFERENCES goal_keys(key_hash),
     digest BLOB NOT NULL,
     PRIMARY KEY(goal,revision)
 );
+CREATE TABLE goal_turns (
+    id INTEGER PRIMARY KEY,
+    thread TEXT NOT NULL,
+    turn INTEGER NOT NULL,
+    goal TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    assignment TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    UNIQUE(thread,turn),
+    FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE,
+    FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
+);
+CREATE INDEX goal_work ON goal_turns(goal,revision);
+CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT NULL;
+CREATE TRIGGER retire_goal BEFORE DELETE ON project_goals
+BEGIN
+    UPDATE queued SET state='dropped' WHERE state='queued' AND
+        (goal=OLD.id OR goal_source IN (SELECT id FROM goal_turns WHERE goal=OLD.id));
+    UPDATE waits SET held='goal',held_at=unixepoch(),pending=NULL
+        WHERE held IS NOT 'passed' AND goal_source IN (SELECT id FROM goal_turns WHERE goal=OLD.id);
+END;
 CREATE TRIGGER leave_project AFTER UPDATE OF project_id ON threads
 WHEN NEW.project_id IS NOT OLD.project_id
 BEGIN

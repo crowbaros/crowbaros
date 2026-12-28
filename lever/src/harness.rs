@@ -725,6 +725,54 @@ pub struct BackgroundRequest {
     pub revision: u64,
 }
 
+/// What the harness could establish about a turn it began on its own.
+#[derive(Debug, Clone)]
+pub enum OwnTurnSource {
+    Callback,
+    Scheduled,
+    Report { turn: u64, reference: String },
+}
+
+/// Native sessions and the confirmed turn, if known, of each latest run.
+pub type SubagentSessions = HashMap<String, Option<u64>>;
+
+/// The sender identified by the harness at the start of a native call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchSender {
+    Session,
+    Turn(u64),
+    Helper(u64),
+    Unknown,
+}
+
+/// A call can precede the helper's first update or name it after the run ends.
+#[derive(Clone, Debug)]
+pub enum LaunchEvent {
+    Sent { call: u64, sender: LaunchSender },
+    Started { run: u64, calls: Vec<u64> },
+    Matched { run: u64, call: u64 },
+    UncertainFailure { run: u64, call: u64 },
+    Unresolved { run: u64 },
+    Finished { call: u64, unresolved: Vec<u64> },
+}
+
+/// Ownership captured when a harness reports a launch or explicit resumption.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubagentLaunch {
+    pub turn: Option<u64>,
+    pub unfollowed: bool,
+    pub pending: Option<u64>,
+    pub run: Option<u64>,
+}
+
+impl SubagentLaunch {
+    pub(crate) fn next_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
 /// service layer.
 #[derive(Debug, Clone)]
@@ -902,9 +950,32 @@ pub enum HarnessEvent {
         title: Option<String>,
         state: Option<String>,
         error: Option<String>,
-        /// Only a launcher's output named the subagent: nothing the harness
-        /// said of it yet came from the subagent itself.
-        from_launcher: bool,
+        launch: Option<SubagentLaunch>,
+    },
+    Launch {
+        thread_id: String,
+        event: LaunchEvent,
+    },
+    SubagentOwner {
+        thread_id: String,
+        pending: u64,
+        parent: Option<u64>,
+        turn: Option<u64>,
+    },
+    LaunchedPrompt {
+        thread_id: String,
+        run: u64,
+        harness_subagent_id: String,
+        text: String,
+    },
+    LauncherRefused {
+        thread_id: String,
+        call: u64,
+        run: Option<u64>,
+        parent: Option<String>,
+        refused: Option<(String, Option<String>)>,
+        harness_call_id: String,
+        detail: Option<String>,
     },
     /// A piece of a subagent's prompt or answer message.
     SubagentMessage {
@@ -997,7 +1068,7 @@ pub enum HarnessEvent {
     OwnTurnBegan {
         thread_id: String,
         message: String,
-        report: Option<(u64, String)>,
+        source: OwnTurnSource,
     },
     /// A turn the harness began ended.
     OwnTurnFinished {
@@ -1185,8 +1256,7 @@ pub trait Harness {
     fn own_session_ids(&self) -> Vec<String>;
     /// Parent subagent session ID that launched `child_session_id`, if nested.
     fn launcher_of(&self, child_session_id: &str) -> Option<&str>;
-    /// Original turn number recorded for a subagent routed from a retired
-    /// pre-move root session, if any.
+    /// Original turn of a subagent reported after its prompt or root session retired.
     fn retired_turn_of(&self, child_session_id: &str) -> Option<u64>;
     /// Current Model ID of `session_id`, if known.
     fn session_current_model(&self, session_id: &str) -> Option<&str>;
@@ -1365,6 +1435,19 @@ pub trait Harness {
         false
     }
 
+    /// Supplies the recorded turn number for work launched in a report or scheduled run.
+    fn own_turn_recorded(&mut self, _turn: u64) {}
+
+    /// Whether a session report or scheduled run is arriving before the harness begins its turn.
+    fn starting_own_turn(&self) -> bool {
+        false
+    }
+
+    /// When a background completion first suggested a report that might never begin.
+    fn own_turn_announced(&self) -> Option<std::time::Instant> {
+        None
+    }
+
     /// Tells the harness to stop a turn it began itself that Lever no longer
     /// shows. Nothing more of that turn is reported.
     fn abandon_own_turn(&mut self, _session_id: &str) {}
@@ -1481,6 +1564,10 @@ pub trait Harness {
     /// Asks the harness to end the command of a call that
     /// [`Self::hurry_message`] moved.
     fn stop_moved_command(&mut self, _harness_call_id: &str) {}
+    /// Interrupts the given prompt, or the harness's own turn when no prompt is named.
+    fn cancel_prompt(&mut self, session_id: &str, _turn: Option<u64>) {
+        self.cancel_session(session_id);
+    }
     /// Requests cancellation of an active turn or subagent session.
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.
@@ -1542,8 +1629,8 @@ pub trait Harness {
     /// Restores opaque turn references. Missing history cannot prove freshness.
     fn remember_turn_references(&mut self, _references: Option<Vec<String>>) {}
 
-    /// Seeds previously recorded subagent session IDs for redaction after restart.
-    fn remember_subagent_ids(&mut self, thread_id: &str, ids: Vec<String>);
+    /// Restores each recorded subagent session and the turn that last launched it.
+    fn remember_subagents(&mut self, thread_id: &str, sessions: SubagentSessions);
 }
 
 /// When Lever asks a Model to write a new thread's first title.

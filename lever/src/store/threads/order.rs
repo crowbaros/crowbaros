@@ -421,6 +421,7 @@ impl Store {
             if started != 1 {
                 return Err("The task no longer waits.".into());
             }
+            self.bind_assignment_goal(task)?;
             self.save_own_mode(&waiting.parent, task, choice, plan)?;
             self.assigned_task(task).map(Some)
         })

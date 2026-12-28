@@ -54,7 +54,7 @@ impl Recorded<'_> {
         let retry = recorded
             .as_ref()
             .filter(|_| self.newest_turn(thread, turn))
-            .and_then(|record| self.offered_retry(record));
+            .and_then(|record| self.offered_retry(record, turn));
         let failure = recorded.and_then(|mut record| record.turns.pop()?.failure);
         let thread_id = thread.to_string();
         let thread = thread_id.clone();
@@ -87,7 +87,10 @@ impl Recorded<'_> {
                 let stopped = |turn: &TurnRecord| {
                     turn.state == TurnState::Failed && turn.failure.as_ref().is_some_and(TurnFailure::stops_queue)
                 };
-                record.turns.last().is_some_and(stopped) && self.offered_retry(&record).is_some()
+                record
+                    .turns
+                    .first()
+                    .is_some_and(|turn| stopped(turn) && self.offered_retry(&record, turn.turn).is_some())
             })
     }
 
@@ -95,9 +98,12 @@ impl Recorded<'_> {
         matches!(self.latest_turn(thread), Ok(Some((_, TurnState::Interrupted, _)))) || self.waits_for_retry(thread)
     }
 
-    pub(super) fn offered_retry(&self, thread: &ThreadRecord) -> Option<RetryOffer> {
-        let turn = thread.turns.last()?;
-        retry_offer(thread, self.comparing_turn(&thread.id, turn.turn))
+    pub(super) fn offered_retry(&self, thread: &ThreadRecord, number: u64) -> Option<RetryOffer> {
+        let turn = thread.turns.iter().rev().find(|turn| turn.turn == number)?;
+        if self.goal_turn(&thread.id, turn.turn).ok()? == crate::store::GoalTurn::Closed {
+            return None;
+        }
+        retry_offer(thread, turn, self.comparing_turn(&thread.id, turn.turn))
     }
 
     fn newest_turn(&self, thread: &str, turn: u64) -> bool {
@@ -122,7 +128,7 @@ impl Recorded<'_> {
         if !self.newest_turn(thread, retry.turn) {
             return refused("The thread has gone on since this message. Retry is for its newest message.");
         }
-        let Some((offer, turn)) = self.offered_retry(&record).zip(record.turns.pop()) else {
+        let Some((offer, turn)) = self.offered_retry(&record, retry.turn).zip(record.turns.pop()) else {
             return refused("The thread's newest message cannot be sent again.");
         };
         let checking = self.comparing_turn(thread, retry.turn).then(|| STILL_CHECKING.into());
@@ -133,8 +139,7 @@ impl Recorded<'_> {
     }
 }
 
-fn retry_offer(thread: &ThreadRecord, comparing: bool) -> Option<RetryOffer> {
-    let turn = thread.turns.last()?;
+fn retry_offer(thread: &ThreadRecord, turn: &TurnRecord, comparing: bool) -> Option<RetryOffer> {
     let ended = matches!(turn.state, TurnState::Failed | TurnState::Interrupted);
     let retryable = matches!(turn.origin, None | Some(TurnOrigin::Launch | TurnOrigin::Wait));
     let sent = !turn.message.trim().is_empty() || !turn.images.is_empty() || !turn.documents.is_empty();

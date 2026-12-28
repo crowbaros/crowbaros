@@ -266,8 +266,79 @@ pub(super) enum PendingRpc {
     },
 }
 
+#[derive(Default)]
+struct ChildLauncher {
+    run: Option<u64>,
+    ambiguous: bool,
+    parent: Option<String>,
+    status: ChildStatus,
+    runs: Vec<ObservedRun>,
+}
+
+impl ChildLauncher {
+    fn shares_failed_attempt(&self, run: &ObservedRun) -> bool {
+        self.runs
+            .iter()
+            .any(|failed| failed.unconfirmed_end() && failed.calls.iter().any(|key| run.calls.contains(key)))
+    }
+}
+
+type LauncherKey = (String, String);
+
+struct ObservedRun {
+    id: u64,
+    calls: Vec<LauncherKey>,
+    continuing: bool,
+    stop_asked: bool,
+    end: Option<RunEnd>,
+    replaced: bool,
+    link: RunLink,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunEnd {
+    Unsuccessful,
+    Done,
+}
+
+impl ObservedRun {
+    fn unconfirmed_end(&self) -> bool {
+        self.continuing && !self.stop_asked && self.end == Some(RunEnd::Unsuccessful) && self.link == RunLink::Waiting
+    }
+}
+
+impl RunEnd {
+    fn of(state: Option<&str>) -> Option<Self> {
+        match state {
+            None | Some("working") => None,
+            Some("done") => Some(Self::Done),
+            Some(_) => Some(Self::Unsuccessful),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunLink {
+    Matched,
+    Waiting,
+    Indeterminate,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ChildStatus {
+    #[default]
+    Active,
+    Ended,
+    Unfollowed,
+}
+
 pub(super) struct PendingSubagentCall {
     pub(super) thread_id: String,
+    id: u64,
+    sender_run: Option<u64>,
+    assigned_run: Option<u64>,
+    awaiting_start: bool,
+    observed: bool,
     pub(super) title: Option<String>,
     pub(super) prompt: Option<String>,
     pub(super) child_session_id: Option<String>,
@@ -444,8 +515,7 @@ pub(crate) struct AcpHarness {
     /// Subagents whose prompts Lever has passed on, and the one place it
     /// takes them from, so that none is shown twice.
     child_prompts: HashMap<String, ChildPrompts>,
-    /// The subagent session that launched each nested child, by child.
-    child_launchers: HashMap<String, String>,
+    child_launchers: HashMap<String, ChildLauncher>,
 }
 
 impl AcpHarness {
@@ -971,7 +1041,7 @@ impl Harness for AcpHarness {
     }
 
     fn launcher_of(&self, child_session_id: &str) -> Option<&str> {
-        self.child_launchers.get(child_session_id).map(String::as_str)
+        self.child_launchers.get(child_session_id)?.parent.as_deref()
     }
 
     fn retired_turn_of(&self, child_session_id: &str) -> Option<u64> {
@@ -1329,6 +1399,15 @@ impl Harness for AcpHarness {
             calls.stopping = true;
             calls.cancel_reason = None;
         }
+        if let Some(run) = self
+            .child_launchers
+            .get_mut(session_id)
+            .and_then(|launch| launch.runs.last_mut())
+            && !run.replaced
+            && run.end.is_none()
+        {
+            run.stop_asked = true;
+        }
         self.notify_cancel(session_id);
     }
 
@@ -1562,8 +1641,8 @@ impl Harness for AcpHarness {
             .extend(ids);
     }
 
-    fn remember_subagent_ids(&mut self, thread_id: &str, ids: Vec<String>) {
-        for id in ids {
+    fn remember_subagents(&mut self, thread_id: &str, sessions: HashMap<String, Option<u64>>) {
+        for id in sessions.into_keys() {
             if !id.is_empty() {
                 self.thread_subagent_ids
                     .entry(thread_id.to_string())
