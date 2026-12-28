@@ -30,6 +30,43 @@ fn book() -> Kit {
     kit
 }
 
+#[test]
+fn an_incomplete_source_keeps_file_attribution_for_a_complete_source() {
+    let mut kit = Kit::new(&[("chapter.txt", b"One\nTwo\n"), ("map.ppm", b"old")], 2);
+    kit.plan.goal = Some(Box::new(IntegrationGoal {
+        thread: "t-book".into(),
+        goal: "g-book".into(),
+        revision: 1,
+        current_revision: 1,
+        state: GoalState::Open,
+        text: "Check the book".into(),
+        done_when: None,
+        stop_when: None,
+    }));
+    kit.edit(0, "chapter.txt", "Shared\nTwo\n");
+    fs::hard_link(kit.copy(0).join("map.ppm"), kit.copy(0).join("alias")).unwrap();
+    kit.edit(1, "chapter.txt", "Shared\nTwo\n");
+    kit.edit(1, "map.ppm", "new");
+
+    let View::Receipt(receipt) = kit.run(kit.all()) else {
+        panic!()
+    };
+    let book = Book::open(&Keeper::file(&kit.state)).unwrap();
+    let encoded: String = book
+        .conn
+        .query_row(
+            "SELECT receipt->'$.copy_edits' FROM integrations WHERE point=?1",
+            [&receipt.point],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let edits: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    let first = &edits[kit.plan.sources[0].copy.id.as_str()];
+    assert_eq!(first["pending"], true, "{edits}");
+    assert!(!first["contributed"].as_array().unwrap().is_empty(), "{edits}");
+    assert_eq!(edits[kit.plan.sources[1].copy.id.as_str()]["pending"], false, "{edits}");
+}
+
 fn inspect(kit: &Kit, point: &str, expected: (bool, bool, bool)) -> IntegrationReceipt {
     let action = Act::Inspect { point: point.into() };
     let View::Inspection {

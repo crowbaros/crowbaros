@@ -15,6 +15,7 @@ struct File {
     original: Version,
     parts: Vec<(String, Option<merge::Hunk>)>,
     present: BTreeSet<String>,
+    unrecordable: bool,
 }
 
 pub(super) struct Comparison {
@@ -22,7 +23,6 @@ pub(super) struct Comparison {
     files: Vec<File>,
     record_edits: bool,
     incomplete: BTreeSet<String>,
-    unrecordable: BTreeSet<String>,
     destination_head: String,
     heads: Vec<String>,
     remaining: usize,
@@ -206,7 +206,6 @@ impl Comparison {
             heads: Vec::new(),
             record_edits: plan.goal.is_some() && matches!(job.action, IntegrationAction::Apply { .. }),
             incomplete: BTreeSet::new(),
-            unrecordable: BTreeSet::new(),
             destination_head: head(destination)?,
             files: Vec::new(),
             remaining: MAX_DETAILS,
@@ -351,6 +350,7 @@ impl Comparison {
                 original: Version::observed(&destination_now),
                 parts: Vec::new(),
                 present: BTreeSet::new(),
+                unrecordable: false,
             };
             let kind = match (before, after) {
                 (None, _) => ChangeKind::Added,
@@ -378,7 +378,6 @@ impl Comparison {
                 let base = kept(book, before)?;
                 let edits = parts(base.as_ref(), contents(new)?.as_ref());
                 if self.record_edits
-                    && !self.unrecordable.contains(&copy.id)
                     && blocked.is_none()
                     && !destination_now.holds(before)
                     && !destination_now.holds(after)
@@ -389,7 +388,7 @@ impl Comparison {
                     match merge::split(start, now) {
                         Some(hunks) => present = hunks,
                         None => {
-                            self.unrecordable.insert(copy.id.clone());
+                            file.unrecordable = true;
                         }
                     }
                 }
@@ -417,7 +416,7 @@ impl Comparison {
                 }
                 self.remaining -= size;
                 if self.record_edits
-                    && !self.unrecordable.contains(&copy.id)
+                    && !file.unrecordable
                     && blocked.is_none()
                     && (destination_now.holds(after)
                         || hunk.as_ref().is_some_and(|edit| {
@@ -457,13 +456,11 @@ impl Comparison {
         }
         for file in &self.files {
             let source = &self.shown.sources[file.source];
-            if self.unrecordable.contains(&source.copy)
-                || !self.shown.changes.iter().any(|change| change.copy == source.copy)
-            {
+            if !self.shown.changes.iter().any(|change| change.copy == source.copy) {
                 continue;
             }
             let edits = copies.entry(source.copy.clone()).or_default();
-            edits.pending |= self.incomplete.contains(&source.copy);
+            edits.pending |= self.incomplete.contains(&source.copy) || file.unrecordable;
             let written = wanted.iter().any(|item| item.path == file.path);
             for (id, hunk) in &file.parts {
                 let version = fingerprint((
@@ -474,7 +471,7 @@ impl Comparison {
                     hunk.as_ref().map(|edit| (&edit.bytes, &edit.replacement)),
                 ));
                 let present = file.present.contains(id);
-                if written && chosen.contains(id) && !present {
+                if written && chosen.contains(id) && !present && !file.unrecordable {
                     edits.contributed.insert(version);
                 } else {
                     edits.pending |= !present;

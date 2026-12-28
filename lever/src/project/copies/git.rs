@@ -68,6 +68,20 @@ pub(in crate::project) fn head(root: &Path) -> Result<Option<String>> {
     Ok(Some(format!("{:x}", hash.finalize())))
 }
 
+pub(in crate::project) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let Some((admin, _)) = source::directories(root)? else {
+        return Ok(BTreeSet::new());
+    };
+    let Some(file) = source::file_at(&admin.join("index"), source::MAX_INDEX)? else {
+        return Ok(BTreeSet::new());
+    };
+    let index = Index::open(&pinned(&file))?;
+    Ok(index
+        .iter()
+        .map(|entry| PathBuf::from(OsStr::from_bytes(&entry.path)))
+        .collect())
+}
+
 impl From<git2::Error> for ProjectError {
     fn from(error: git2::Error) -> Self {
         if error.message().ends_with(NO_SPACE_LEFT) {

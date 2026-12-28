@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::Read;
+use std::ops::Bound::{Included, Unbounded};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -227,6 +228,7 @@ struct Scan<'a> {
     others: HashSet<&'a str>,
     base: &'a Path,
     snapshot: Snapshot,
+    tracked: BTreeSet<PathBuf>,
     ignores: Ignores,
     entries: usize,
     paths: usize,
@@ -312,6 +314,7 @@ fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_project:
             git_heads: track_project.then(Vec::new),
             ..Snapshot::default()
         },
+        tracked: BTreeSet::new(),
         ignores: Ignores::default(),
         entries: 0,
         paths: 0,
@@ -374,6 +377,13 @@ impl Scan<'_> {
         path.strip_prefix(self.base).unwrap_or(path).to_owned()
     }
 
+    fn tracked_or_below(&self, path: &Path) -> bool {
+        self.tracked
+            .range::<Path, _>((Included(path), Unbounded))
+            .next()
+            .is_some_and(|tracked| tracked == path || tracked.starts_with(path))
+    }
+
     fn folder(&mut self, root: &Path, folder: &Folder) -> Result<(), ProjectError> {
         if root.parent().is_none()
             || std::env::home_dir().as_deref() == Some(root)
@@ -396,6 +406,7 @@ impl Scan<'_> {
             return Err(unavailable());
         }
         let head = self.snapshot.git_heads.as_ref().and_then(|_| copies::head(root).ok());
+        self.tracked = copies::tracked(root).unwrap_or_default();
         let excludes = copies::info_exclude(root)?;
         if let Some(rules) = &excludes {
             self.ignores.add(root, rules)?;
@@ -470,8 +481,9 @@ impl Scan<'_> {
         if stat.st_dev != device {
             return Ok(false);
         }
-        if self.ignores.matched(full, kind == FileType::Directory) {
-            self.snapshot.ignored.insert(self.relative(full));
+        let relative = self.relative(full);
+        if self.ignores.matched(full, kind == FileType::Directory) && !self.tracked_or_below(&relative) {
+            self.snapshot.ignored.insert(relative);
             return Ok(false);
         }
         match kind {

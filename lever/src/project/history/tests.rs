@@ -214,6 +214,7 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
             others: HashSet::new(),
             base: &p.root,
             snapshot: Snapshot::default(),
+            tracked: BTreeSet::new(),
             ignores: Ignores::default(),
             entries: 0,
             paths: 0,
@@ -230,6 +231,32 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
         assert!(!result.incomplete && result.files.is_empty());
         before = p.capture();
     }
+}
+
+#[test]
+fn a_tracked_file_matching_ignore_rules_is_still_read() {
+    let p = Project::new();
+    p.write(".gitignore", "notes.log\n");
+    p.write("notes.log", "draft");
+    let mut scan = Scan {
+        scope: &p.scope,
+        registered: &[],
+        others: HashSet::new(),
+        base: &p.root,
+        snapshot: Snapshot::default(),
+        tracked: BTreeSet::from([PathBuf::from("notes.log")]),
+        ignores: Ignores::default(),
+        entries: 0,
+        paths: 0,
+        read: 0,
+        hashed: 0,
+        hash_left: UNHURRIED.hash,
+        text: 0,
+        deadline: Instant::now() + UNHURRIED.capture,
+    };
+    scan.folder(&p.root, &p.scope.folders[0]).unwrap();
+    assert!(scan.snapshot.files.contains_key(Path::new("notes.log")));
+    assert!(!scan.snapshot.ignored.contains(Path::new("notes.log")));
 }
 
 #[test]

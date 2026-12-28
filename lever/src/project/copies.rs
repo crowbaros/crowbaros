@@ -21,7 +21,7 @@ use crowbar_protocol::lever::{
     ProjectCopy, ProjectCopyStatus, UpdateProject,
 };
 pub(crate) use git::review::{Review, update};
-pub(super) use git::{head, info_exclude, read_start, starts};
+pub(super) use git::{head, info_exclude, read_start, starts, tracked};
 use git2::Oid;
 pub use guards::texts_in;
 use rustix::fs::FileType;
