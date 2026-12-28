@@ -340,8 +340,11 @@ impl<'a> Activity<'a> {
                      AND NOT EXISTS (SELECT 1 FROM task_groups nested WHERE nested.within_task=t.id)
                      AND NOT EXISTS (SELECT 1 FROM project_copies p WHERE p.id=h.copy_id AND p.detached_work>child.id)
                      AND NOT EXISTS (
-                         SELECT 1 FROM copy_work later WHERE later.copy=h.copy_id AND later.turn_id>child.id
-                           AND (later.assignment IS NULL OR later.assignment=t.id)
+                         SELECT 1 FROM copy_work later
+                         JOIN threads later_thread ON later_thread.id=later.thread
+                         WHERE later.copy=h.copy_id AND later.turn_id>child.id
+                           AND (later_thread.copy_id IS NOT h.copy_id
+                                OR later.assignment IS NULL OR later.assignment=t.id)
                      )
                      THEN edits.file_count END
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id

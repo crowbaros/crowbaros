@@ -8,7 +8,12 @@ impl Store {
     pub(crate) fn integration_later_work(&self, project: &str, source: &SelectedCopy) -> Result<bool, ProjectError> {
         Ok(self.conn.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM project_copies WHERE id=?3 AND project=?2 AND working_path=?4 AND detached_work<=?1)
-                 OR EXISTS(SELECT 1 FROM copy_work WHERE copy=?3 AND turn_id>?1 AND (assignment IS NULL OR assignment=?5))",
+                 OR EXISTS(
+                     SELECT 1 FROM copy_work later
+                     JOIN threads later_thread ON later_thread.id=later.thread
+                     WHERE later.copy=?3 AND later.turn_id>?1
+                       AND (later_thread.copy_id IS NOT ?3 OR later.assignment IS NULL OR later.assignment=?5)
+                 )",
             params![source.through_turn, project, source.copy, source.path, source.task],
             |row| row.get(0),
         )?)

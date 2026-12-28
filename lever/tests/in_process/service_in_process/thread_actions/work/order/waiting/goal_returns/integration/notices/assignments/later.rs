@@ -320,6 +320,16 @@ fn helper_leaves_copy(edits: bool, delete: bool) {
     assert!(receipt.proposed_copies(&before.tasks).is_empty(), "{before:?} {first}");
     message(&mut work, &helper);
     finish_map(&mut work, &helper, 2, &folder, edits);
+    assert_eq!(
+        work.pair
+            .db
+            .execute(
+                "UPDATE goal_turns SET assignment=?2 WHERE thread=?1 AND turn=2",
+                [&helper, "helper-retry"],
+            )
+            .unwrap(),
+        1
+    );
     let check = |work: &mut Working| {
         let (status, compared) = finished_copy(work, &thread, &child, 2);
         assert_eq!(
