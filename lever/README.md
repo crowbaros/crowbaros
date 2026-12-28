@@ -3797,10 +3797,14 @@ Each summary in a held group includes `recovery` with a common `revision` and a
 reason. Both clients explain the hold and leave out the action to return
 results. A new message for that goal can clear the limit on automatic
 turns. Lever sends the updated task summaries when the reason changes
-and checks the goal again when it receives a choice. Deleting a child
-thread keeps the fact that a request was declined on the assignment.
-Lever discards the request itself. The dependent work and the report
-stay on hold.
+and checks the goal again when it receives a choice. If the parent's
+harness is unavailable, the report stays on hold. Lever checks again
+when the harness or its sign-in changes.
+
+Making a child independent or deleting it keeps the fact that a request
+was declined on the assignment. Deleting the child discards the request
+itself. The dependent work and the report stay on hold. A refusal on a
+later, independent turn belongs to that turn alone.
 
 Only `unsent` can resume in a batch. A saved observation before
 dispatch or evidence of work makes an eligible task `uncertain`. A repeat

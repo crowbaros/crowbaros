@@ -39,16 +39,17 @@ impl Store {
                 p.visibility<>'visible' OR p.archive_id IS NOT NULL OR owner.archived OR owner.project_id IS NOT p.id
                   OR t.archived OR t.cwd IS NOT s.cwd OR t.copy_id IS NOT s.copy_id,
                 t.waits_stopped OR t.harness_instance IS NOT s.instance OR t.mode IS NOT s.mode
-                  OR t.model IS NOT s.model OR t.pending_task_move OR t.needs_history,
+                  OR t.model IS NOT s.model OR t.pending_task_move OR t.needs_history
+                  OR (?3 IS NOT NULL AND ?5 IS NULL AND EXISTS (
+                      SELECT 1 FROM task_groups h CROSS JOIN report_harnesses a
+                      WHERE h.id=?3 AND h.delivery='held' AND s.instance NOT IN (SELECT value FROM json_each(a.runnable)))),
                 EXISTS(SELECT 1 FROM goal_denials r
                     WHERE r.thread_id=?1
                     AND (r.turn_number=s.source OR r.turn_number>s.source AND EXISTS (
                         SELECT 1 FROM goal_turns x WHERE x.thread=?1 AND x.turn=r.turn_number AND x.goal=s.goal)))
                 OR EXISTS(SELECT 1 FROM task_groups g JOIN tasks a ON a.group_id=g.id
                     WHERE g.parent_thread=?1 AND g.parent_turn=s.source
-                      AND (a.deleted_goal_declined OR EXISTS (
-                          SELECT 1 FROM goal_turns x JOIN goal_denials r ON r.thread_id=x.thread AND r.turn_number=x.turn
-                          WHERE x.assignment=a.id AND x.goal=s.goal))
+                      AND (a.retained_goal_denial OR EXISTS (SELECT 1 FROM declined_assignments WHERE task=a.id))
                       AND CASE
                           WHEN ?5 IS NOT NULL THEN g.id=?3 AND EXISTS (
                               SELECT 1 FROM task_prerequisites k WHERE k.task=?5 AND k.prerequisite=a.id)

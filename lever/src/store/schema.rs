@@ -249,12 +249,25 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP VIEW goal_denials AS
          SELECT id,thread_id,turn_number FROM main.requests
          WHERE state='answered' AND kind NOT IN ('question','keep_note') AND answer IN ('no','never','declined');
+         CREATE TEMP VIEW declined_assignments AS
+         SELECT t.id AS task,r.thread_id,r.turn_number FROM main.tasks t
+         JOIN goal_denials r ON r.thread_id=t.child_thread AND r.turn_number=t.child_turn
+         UNION ALL
+         SELECT w.assignment,r.thread_id,r.turn_number FROM main.goal_turns w
+         JOIN goal_denials r ON r.thread_id=w.thread AND r.turn_number=w.turn WHERE w.assignment IS NOT NULL;
          CREATE TEMP VIEW held_goal_reports AS
          SELECT g.id,g.parent_thread,g.parent_turn,coalesce(r.goal,w.goal) AS goal
          FROM main.task_groups g
          LEFT JOIN main.goal_routes r ON r.group_id=g.id
          LEFT JOIN main.goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
          WHERE g.delivery='held' AND (r.goal IS NOT NULL OR w.goal IS NOT NULL);
+         CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL);
+         CREATE TEMP TRIGGER recovery_harnesses AFTER UPDATE ON report_harnesses
+         BEGIN
+             INSERT INTO changed_recoveries SELECT g.id FROM held_goal_reports g JOIN main.goal_wakes w ON w.group_id=g.id
+             WHERE (w.instance IN (SELECT value FROM json_each(OLD.runnable)))
+                <> (w.instance IN (SELECT value FROM json_each(NEW.runnable))) ON CONFLICT DO NOTHING;
+         END;
          CREATE TEMP TRIGGER recovery_goal_turn AFTER INSERT ON main.goal_turns
          BEGIN
              INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
@@ -280,9 +293,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              WHERE parent_thread=NEW.thread_id AND (parent_turn=NEW.turn_number OR goal IN (
                  SELECT goal FROM main.goal_turns WHERE thread=NEW.thread_id AND turn=NEW.turn_number))
              UNION ALL
-             SELECT g.id FROM main.goal_turns w JOIN main.tasks t ON t.id=w.assignment
+             SELECT g.id FROM declined_assignments r JOIN main.tasks t ON t.id=r.task
              JOIN main.task_groups g ON g.id=t.group_id
-             WHERE w.thread=NEW.thread_id AND w.turn=NEW.turn_number AND g.delivery='held'
+             WHERE r.thread_id=NEW.thread_id AND r.turn_number=NEW.turn_number AND g.delivery='held'
              ON CONFLICT DO NOTHING;
          END;
          CREATE TEMP TRIGGER recovery_goal_interrupted AFTER UPDATE OF state ON main.turns
@@ -894,7 +907,7 @@ CREATE TABLE tasks (
     last_start_failed INTEGER NOT NULL DEFAULT 0,
     person_chose INTEGER NOT NULL CHECK(person_chose IN (0,1)),
     deleted_prompt_may_have_been_sent INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1)),
-    deleted_goal_declined INTEGER NOT NULL DEFAULT 0 CHECK(deleted_goal_declined IN (0,1)),
+    retained_goal_denial INTEGER NOT NULL DEFAULT 0 CHECK(retained_goal_denial IN (0,1)),
     goal_sent_turn INTEGER CHECK(goal_sent_turn>0),
     goal_attempt_turn INTEGER CHECK(goal_attempt_turn>0),
     goal_copy_id TEXT,

@@ -606,9 +606,138 @@ fn decline(tree: &Tree, thread: &str, turn: u64, kind: &str, answer: &str) {
 
 #[test]
 fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_independent_work() {
-    for (child, remove) in [("check", false), ("index", false), ("check", true), ("index", true)] {
-        let (mut tree, query, [goal, _]) = setup("goal-declined-prerequisite");
-        let source = start(&tree, &message(&goal, 1, "release")).unwrap();
+    #[derive(Clone, Copy)]
+    enum Child {
+        Attached,
+        Deleted,
+        Independent,
+        IndependentThenDeleted,
+        IndependentWhileWorking,
+        IndependentWhileWorkingThenDeleted,
+    }
+    use Child::*;
+    for child in ["check", "index"] {
+        for state in [
+            Attached,
+            Deleted,
+            Independent,
+            IndependentThenDeleted,
+            IndependentWhileWorking,
+            IndependentWhileWorkingThenDeleted,
+        ] {
+            let running = matches!(state, IndependentWhileWorking | IndependentWhileWorkingThenDeleted);
+            let remove = matches!(
+                state,
+                Deleted | IndependentThenDeleted | IndependentWhileWorkingThenDeleted
+            );
+            let promote = !matches!(state, Attached | Deleted);
+            let (mut tree, query, [goal, _]) = setup("goal-declined-prerequisite");
+            let source = start(&tree, &message(&goal, 1, "release")).unwrap();
+            let tasks = tree
+                .try_give_in_order(
+                    "book",
+                    &["check", "index", "review"],
+                    &[&[], &[], &[1]],
+                    &TaskReport::Group,
+                )
+                .unwrap();
+            let declined = tasks[usize::from(child == "index")].clone();
+            if running {
+                assert!(!tree.store.promote(child, &declined).unwrap().is_empty());
+            }
+            decline(&tree, child, tree.last_turn(child), "request_secret", "declined");
+            tree.end("book", &TurnState::Done);
+            tree.end("check", &TurnState::Done);
+            let retire = |now| {
+                if promote && !running {
+                    assert!(!tree.store.promote(child, &declined).unwrap().is_empty());
+                }
+                if remove {
+                    tree.store.delete_thread(child, now).unwrap();
+                }
+            };
+            if child == "check" {
+                retire(20);
+            }
+            tree.end("index", &TurnState::Done);
+            if child == "check" {
+                let reason = tree
+                    .store
+                    .begin_waiting(&tasks[2], &ordinary("review", "full-access"), 21, PROJECT_LIMIT)
+                    .unwrap_err();
+                assert!(reason.contains("declined"));
+                tree.store.not_started(&tasks[2], &reason, 21).unwrap();
+            } else {
+                assert_eq!(tree.start(), [tasks[2].clone()]);
+                tree.end("review", &TurnState::Done);
+            }
+            let report = TaskReturn {
+                parent: "book".into(),
+                group: tree.group_of(&tasks[0]),
+                turn: source,
+                tasks,
+                recovered: false,
+                cwd: "/tmp".into(),
+                instance: "desk".into(),
+            };
+            let reason = tree
+                .store
+                .goal_wake_hold("book", GoalWake::Group(&report.group))
+                .unwrap();
+            assert_eq!(reason, Some("goal-denied"));
+            assert!(
+                tree.store
+                    .begin_result_turn(&report, "Release", 22)
+                    .unwrap_err()
+                    .contains("declined")
+            );
+            tree.store.hold_goal_return(&report, reason.unwrap()).unwrap();
+            if child == "index" {
+                retire(23);
+            }
+            if promote || remove {
+                tree.reopen();
+            }
+            tree.keep_sessions();
+            let action = RecoveryAction::ReturnResults {};
+            assert!(tree.offered("book", &report.tasks[0], &action).is_none());
+            let saved = tree.store.group_tasks("book", &report.group).unwrap();
+            assert!(
+                saved
+                    .iter()
+                    .all(|task| task.recovery.unwrap().return_hold == Some(GoalHold::Declined))
+            );
+            let request = crowbar_protocol::lever::RecoverTasks {
+                thread: "book".into(),
+                group: report.group.clone(),
+                revision: saved[0].recovery.unwrap().revision,
+                action,
+            };
+            assert!(tree.store.recovery_plan(&request, &folder()).unwrap().is_none());
+            assert_eq!(tree.delivery(&report.tasks[0]), "held");
+            assert!(tree.deliver("book").is_none());
+            let entries = work(&tree, &query, 0);
+            if promote && !remove {
+                assert_eq!(entries.len(), 2);
+                assert!(entries.iter().all(|w| w.task.as_ref() != Some(&declined)));
+            } else {
+                assert_eq!(entries.len(), 3);
+            }
+            assert!(
+                entries
+                    .iter()
+                    .all(|w| w.state == State::Held && w.reason.contains("declined"))
+            );
+            tree.close();
+        }
+    }
+}
+
+#[test]
+fn goal_continuation_only_a_linked_follow_up_can_hold_work_after_a_child_becomes_independent() {
+    for linked in [false, true] {
+        let (mut tree, _, [goal, _]) = setup("goal-follow-up-decision");
+        start(&tree, &message(&goal, 1, "check")).unwrap();
         let tasks = tree
             .try_give_in_order(
                 "book",
@@ -617,76 +746,36 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
                 &TaskReport::Group,
             )
             .unwrap();
-        decline(&tree, child, tree.last_turn(child), "request_secret", "declined");
+        let source = tree.last_turn("check");
         tree.end("book", &TurnState::Done);
         tree.end("check", &TurnState::Done);
-        if remove && child == "check" {
-            tree.store.delete_thread(child, 20).unwrap();
+        let promote = || assert!(!tree.store.promote("check", &tasks[0]).unwrap().is_empty());
+        if !linked {
+            promote();
+        }
+        let next = tree.follow_up("check");
+        if linked {
+            tree.store.inherit_goal("check", next, source).unwrap();
+        }
+        decline(&tree, "check", next, "request_secret", "declined");
+        tree.end("check", &TurnState::Done);
+        if linked {
+            promote();
         }
         tree.end("index", &TurnState::Done);
-        if child == "check" {
-            let reason = tree
-                .store
-                .begin_waiting(&tasks[2], &ordinary("review", "full-access"), 21, PROJECT_LIMIT)
-                .unwrap_err();
-            assert!(reason.contains("declined"));
-            tree.store.not_started(&tasks[2], &reason, 21).unwrap();
-        } else {
-            assert_eq!(tree.start(), [tasks[2].clone()]);
-            tree.end("review", &TurnState::Done);
-        }
-        let report = TaskReturn {
-            parent: "book".into(),
-            group: tree.group_of(&tasks[0]),
-            turn: source,
-            tasks,
-            recovered: false,
-            cwd: "/tmp".into(),
-            instance: "desk".into(),
+        tree.reopen();
+        let group = tree.group_of(&tasks[0]);
+        let wake = GoalWake::Assignment {
+            group: &group,
+            task: &tasks[2],
         };
-        let reason = tree
-            .store
-            .goal_wake_hold("book", GoalWake::Group(&report.group))
-            .unwrap();
-        assert_eq!(reason, Some("goal-denied"));
-        assert!(
-            tree.store
-                .begin_result_turn(&report, "Release", 22)
-                .unwrap_err()
-                .contains("declined")
+        assert_eq!(
+            tree.store.goal_wake_hold("book", wake).unwrap(),
+            linked.then_some("goal-denied")
         );
-        tree.store.hold_goal_return(&report, reason.unwrap()).unwrap();
-        if remove && child == "index" {
-            tree.store.delete_thread(child, 23).unwrap();
+        if !linked {
+            assert_eq!(tree.start(), std::slice::from_ref(&tasks[2]));
         }
-        if remove {
-            tree.reopen();
-        }
-        tree.keep_sessions();
-        let action = RecoveryAction::ReturnResults {};
-        assert!(tree.offered("book", &report.tasks[0], &action).is_none());
-        let saved = tree.store.group_tasks("book", &report.group).unwrap();
-        assert!(
-            saved
-                .iter()
-                .all(|task| task.recovery.unwrap().return_hold == Some(GoalHold::Declined))
-        );
-        let request = crowbar_protocol::lever::RecoverTasks {
-            thread: "book".into(),
-            group: report.group.clone(),
-            revision: saved[0].recovery.unwrap().revision,
-            action,
-        };
-        assert!(tree.store.recovery_plan(&request, &folder()).unwrap().is_none());
-        assert_eq!(tree.delivery(&report.tasks[0]), "held");
-        assert!(tree.deliver("book").is_none());
-        let entries = work(&tree, &query, 0);
-        assert_eq!(entries.len(), 3);
-        assert!(
-            entries
-                .iter()
-                .all(|w| w.state == State::Held && w.reason.contains("declined"))
-        );
         tree.close();
     }
 }
@@ -849,6 +938,21 @@ fn goal_continuation_held_group_refreshes_on_the_same_goal_and_access_changes() 
     assert_eq!(changes(), [None]);
     assert!(report_reason().contains("Review the saved result"));
     tree.end("book", &TurnState::Done);
+    let runnable = |instances: &[&str]| {
+        let instances = instances.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        tree.store.set_report_harnesses(&instances).unwrap();
+    };
+    runnable(&["desk"]);
+    runnable(&["desk", "unrelated"]);
+    assert!(changes().is_empty());
+    runnable(&["unrelated"]);
+    assert_eq!(changes(), [Some(GoalHold::Access)]);
+    assert!(report_reason().contains("harness changed"));
+    runnable(&[]);
+    assert!(changes().is_empty());
+    runnable(&["desk"]);
+    assert_eq!(changes(), [None]);
+    assert!(report_reason().contains("Review the saved result"));
     tree.store.set_thread_model("book", "other", 40).unwrap();
     assert_eq!(changes(), [Some(GoalHold::Access)]);
     assert!(report_reason().contains("Access"));

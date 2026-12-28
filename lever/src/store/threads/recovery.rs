@@ -53,6 +53,18 @@ pub(super) fn summary(
 }
 
 impl Store {
+    pub(crate) fn set_report_harnesses(&self, runnable: &[String]) -> Result<(), String> {
+        let ids = serde_json::to_string(runnable).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO report_harnesses(rowid,runnable) VALUES(1,?1)
+             ON CONFLICT(rowid) DO UPDATE SET runnable=excluded.runnable WHERE runnable<>excluded.runnable",
+                [ids],
+            )
+            .map_err(|e| format!("Could not refresh the harnesses for pending reports. {e}"))?;
+        Ok(())
+    }
+
     pub(crate) fn take_recovery_changes(&self) -> Result<Vec<(String, TaskSummary)>, String> {
         let failed = |e| format!("could not read assignment changes: {e}");
         if !self

@@ -87,7 +87,13 @@ impl Service {
     /// Immediately reflects a successful keyring write or deletion in cached
     /// probe state so callers and broadcasts stay accurate while the
     /// background probe catches up.
-    pub(in super::super) fn apply_unlocked_secret_probe(&mut self, id: &str, added: &[String], removed: Option<&str>) {
+    pub(in super::super) fn apply_unlocked_secret_probe(
+        &mut self,
+        id: &str,
+        added: &[String],
+        removed: Option<&str>,
+        log: &mut Log,
+    ) {
         let Some(inst) = self.instance_config(id).cloned() else {
             return;
         };
@@ -119,7 +125,7 @@ impl Service {
         }
         if was_locked {
             self.resume_deferred_discovery_for(id);
-            self.rearm_threads_for_runnable_instances();
+            self.rearm_threads_for_runnable_instances(log);
         }
     }
 
@@ -180,7 +186,7 @@ impl Service {
         let _ = log.write(Event::Harness, &format!("added harness instance '{id}'"));
         let effects = self.apply_settings_diff(&prev, false, log);
         if !stored_keys.is_empty() {
-            self.apply_unlocked_secret_probe(&id, &stored_keys, None);
+            self.apply_unlocked_secret_probe(&id, &stored_keys, None, log);
         }
         self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(&id) else {
@@ -397,7 +403,7 @@ impl Service {
         // Mark slots stale even on secret rotation (when apply_settings_diff sees no config diff) so new processes read it.
         self.mark_instance_slots_stale(instance_id, log);
         self.forget_catalogs(instance_id, log);
-        self.apply_unlocked_secret_probe(instance_id, &[name.to_string()], None);
+        self.apply_unlocked_secret_probe(instance_id, &[name.to_string()], None, log);
         self.reply_later_all(effects.replies);
         effects.broadcasts = vec![self.instances_broadcast()];
         let Some(cfg) = self.instance_config(instance_id) else {
@@ -453,7 +459,7 @@ impl Service {
         let effects = self.apply_settings_diff(&prev, false, log);
         self.mark_instance_slots_stale(instance_id, log);
         self.forget_catalogs(instance_id, log);
-        self.apply_unlocked_secret_probe(instance_id, &[], Some(name));
+        self.apply_unlocked_secret_probe(instance_id, &[], Some(name), log);
         self.reply_later_all(effects.replies);
         let Some(cfg) = self.instance_config(instance_id) else {
             return error_outcome(

@@ -183,7 +183,10 @@ impl Service {
 
     /// Re-arms pending waits and queued messages for every non-archived thread
     /// whose target harness instance is now runnable.
-    pub(super) fn rearm_threads_for_runnable_instances(&mut self) {
+    pub(super) fn rearm_threads_for_runnable_instances(&mut self, log: &mut Log) {
+        if let Err(err) = self.refresh_report_harnesses() {
+            store_failed(log, &err);
+        }
         self.rearm_later_waits_for_runnable_instances();
         let Ok(threads) = self.recorded().threads(None) else {
             return;

@@ -288,9 +288,45 @@ fn goal_continuation_a_group_report_names_a_removed_instance() {
     keyring.set_locked(false);
     let removed = by_person(&mut work.pair, &json!({"op":"remove-instance","id":"secret"}));
     assert_eq!(removed["reply"], "ok", "{removed}");
+    catalog::settle_instances(&mut work.pair.service, &mut work.pair.log);
     work.pair.service.on_wake(&mut work.pair.log);
     assert_eq!(work.task_of(&child), "done");
     assert_eq!(work.pair.count("goal_wakes WHERE held='goal-access'"), 1);
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let goals = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    let hold = |work: &mut Working| {
+        let row = work.row_of(&thread, &child);
+        let page = person(&mut work.pair, &goals);
+        let entry = &page["goals"][0]["continuations"][0];
+        assert_eq!(entry["state"], "held", "{page}");
+        (
+            row["recovery"]["return_hold"].clone(),
+            entry["reason"].as_str().unwrap().to_owned(),
+        )
+    };
+    let (reason, explanation) = hold(&mut work);
+    assert_eq!(reason, "access", "{explanation}");
+    assert!(explanation.contains("harness changed"), "{explanation}");
+    let reply = work.brings_up(&thread, &child);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    let add = json!({"op":"add-instance","instance":{"id":"secret","name":"Secret","kind":"opencode",
+        "program":"secret","config_dir":work.pair._dir.0.join("protected"),"sensitive_env":["API_KEY"]}});
+    let restored = work
+        .pair
+        .service
+        .handle_request(PERSON, true, false, &add, &mut work.pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(restored["reply"], "instance", "{restored}");
+    keyring.seed("secret", "API_KEY", "example");
+    catalog::settle_instances(&mut work.pair.service, &mut work.pair.log);
+    for locked in [false, true, false] {
+        set_lock(&mut work, &keyring, locked);
+        let (reason, explanation) = hold(&mut work);
+        let expected = if locked { json!("access") } else { Value::Null };
+        assert_eq!(reason, expected, "{explanation}");
+        assert_eq!(explanation.contains("harness changed"), locked, "{explanation}");
+    }
     assert_eq!(
         work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
         "2"

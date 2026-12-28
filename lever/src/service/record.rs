@@ -2837,6 +2837,10 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn set_report_harnesses(&mut self, runnable: &[String]) -> Result<(), String> {
+        self.store.set_report_harnesses(runnable)
+    }
+
     pub(super) fn begin_recovery(
         &mut self,
         request: &crowbar_protocol::lever::RecoverTasks,

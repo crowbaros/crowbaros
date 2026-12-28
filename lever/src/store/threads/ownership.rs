@@ -194,11 +194,20 @@ impl Store {
     pub(super) fn release_goal_branch(&self, thread: &str) -> Result<(), String> {
         let mut branch = self.threads_attached_below(&[thread.to_owned()])?;
         branch.insert(thread.to_owned());
+        let branch = serde_json::to_string(&branch).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE tasks SET retained_goal_denial=1 WHERE id IN (
+                SELECT task FROM declined_assignments WHERE thread_id IN (SELECT value FROM json_each(?1))
+             )",
+                [&branch],
+            )
+            .map_err(failed)?;
         self.conn.execute(
             "DELETE FROM goal_turns WHERE assignment IS NOT NULL AND thread IN (SELECT value FROM json_each(?1))
              AND NOT EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=goal_turns.goal AND r.revision>goal_turns.revision
                    AND (r.state IN ('stopped','finished') OR r.action='correct'))",
-            [serde_json::to_string(&branch).map_err(|e| e.to_string())?],
+            [branch],
         ).map_err(failed)?;
         Ok(())
     }

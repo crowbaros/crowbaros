@@ -3833,7 +3833,7 @@ impl Service {
             match self.resolve_harness_config(plan.instance_id()) {
                 Ok(cfg) => {
                     if self.instances.keyring_was_locked(plan.instance_id()) {
-                        self.apply_unlocked_secret_probe(plan.instance_id(), &[], None);
+                        self.apply_unlocked_secret_probe(plan.instance_id(), &[], None, log);
                         self.request_keyring_probe();
                     }
                     Some(cfg)
