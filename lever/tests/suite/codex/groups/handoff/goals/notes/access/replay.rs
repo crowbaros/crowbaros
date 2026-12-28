@@ -54,7 +54,7 @@ fn quoted_turn(project: &mut Project) -> u64 {
     turn
 }
 
-fn move_parent(project: &mut Project, dir: &Path, other: &Path) {
+pub(super) fn move_parent(project: &mut Project, dir: &Path, other: &Path) {
     waits::restart(project, dir, other, 0);
     for instance in ["fixture", "other"] {
         call(
@@ -187,4 +187,52 @@ fn goal_handoff_boundary_an_explicit_history_read_loses_the_archived_passage_aft
 #[test]
 fn goal_handoff_boundary_an_explicit_history_read_loses_the_deleted_passage_after_a_move() {
     after_move(Change::Delete);
+}
+
+#[test]
+fn goal_handoff_boundary_a_queued_brief_and_replayed_receipt_keep_only_the_first_lookup() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let atlas = Atlas::keep(&mut project, false);
+    let later = keep_later(&mut project);
+    let mut request = parent_access("proofs", &["part 1", "Private review"]);
+    request["arguments"]["assignments"][1]["after"] = json!([1]);
+    fs::write(
+        dir.0.join("tool-calls"),
+        json!([
+            {"name":"find_notes","arguments":{"search":"atlas"}},
+            request,
+            {"name":"find_notes","arguments":{"search":"ferry"}},
+            request
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let source = project.linked("proofs", "Use the review tools");
+    let answer = tool_results(&mut project.peer, &project.parent, source);
+    let replies = &answer["replies"];
+    for (page, text) in [(&replies[0], ENTRY), (&replies[2], LATER)] {
+        assert_eq!(page["matches"], 1, "{page}");
+        assert_eq!(page["notes"][0]["text"], text);
+    }
+    let tasks = &replies[1]["tasks"];
+    assert!(tasks[0]["child"].is_string(), "{answer}");
+    assert_eq!(tasks[1]["after"], json!([tasks[0]["task"]]));
+    assert!(tasks[1]["child"].is_null());
+    assert_eq!(replies[1], replies[3]);
+    wait_until("the first proof to start", || dir.0.join("ready-1").exists());
+    later.change(&mut project, Change::Forget);
+    fs::write(dir.0.join("release-1"), "").unwrap();
+    let results = report(&mut project.peer, &project.parent, source);
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0]["answer"], "Finding 1", "{results:?}");
+    assert_eq!(results[1]["answer"], "Independent answer", "{results:?}");
+    expect_delivery(&store(&project.lever), "delivered");
+    atlas.change(&mut project, Change::Forget);
+    for task in tasks.as_array().unwrap() {
+        let hidden = delivery::read_again(&mut project, &dir.0, &task["task"]);
+        assert!(hidden["answer"].is_null(), "{hidden}");
+        explains_missing_note(&hidden["note"]);
+    }
 }

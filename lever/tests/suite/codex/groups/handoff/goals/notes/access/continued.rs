@@ -299,3 +299,42 @@ fn goal_handoff_relay_an_available_note_from_a_wait_remains_usable_by_the_same_c
 fn goal_handoff_relay_a_lookup_on_a_wait_turn_follows_a_reused_child_into_its_report() {
     reuse_after_wait(Change::Forget);
 }
+
+#[test]
+fn goal_handoff_boundary_a_recheck_lookup_follows_the_reused_session_without_changing_the_first_result() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let atlas = Atlas::keep(&mut project, true);
+    let request = parent_access("first", &["Private review"]);
+    let (child, first) = completed_child(&mut project, &dir.0, request, Route::Selected);
+    assert_eq!(first["answer"], "Independent answer");
+    let original = session(&project, &child);
+    let mut drawer = handshake(&project.lever.surface);
+    let sent = call(
+        &mut drawer,
+        json!({"op":"recheck","thread":child,"task":first["id"],"text":"Quote the atlas entry"}),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 2)), ENTRY);
+    assert_eq!(session(&project, &child), original);
+    fs::write(dir.0.join("finding"), ENTRY).unwrap();
+    let mut request = parent_access("again", &["Repeat your finding"]);
+    request["arguments"]["assignments"][0]["continue_child"] = json!(child);
+    let (reused, second) = completed_child(&mut project, &dir.0, request, Route::Selected);
+    assert_eq!(reused, child);
+    assert_eq!(session(&project, &child), original);
+    assert_eq!(second["answer"], ENTRY, "{second}");
+    replay::move_parent(&mut project, &dir.0, &other.0);
+    let current = delivery::read_again(&mut project, &other.0, &second["id"]);
+    assert_eq!(current["answer"], ENTRY, "{current}");
+    atlas.change(&mut project, Change::Archive);
+    let independent = delivery::read_again(&mut project, &other.0, &first["id"]);
+    assert_eq!(independent["answer"], "Independent answer", "{independent}");
+    let hidden = delivery::read_again(&mut project, &other.0, &second["id"]);
+    atlas.private(&hidden.to_string());
+    explains_missing_note(&hidden["note"]);
+    let history = resume(&mut project.peer, &child);
+    assert_eq!(history["turns"][1]["answer"], ENTRY);
+    assert_eq!(history["turns"][2]["answer"], ENTRY);
+}

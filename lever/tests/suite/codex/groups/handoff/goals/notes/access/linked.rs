@@ -170,19 +170,15 @@ fn goal_handoff_access_a_childs_timer_loses_its_linked_plan_on_correction() {
     child_timer(Change::Correct);
 }
 
-#[test]
-fn goal_handoff_access_a_parent_can_plan_from_a_childs_kept_note_without_reading_the_childs_thread() {
-    let dir = TempDir::new();
-    let other = TempDir::new();
-    let mut project = Project::new(&dir.0, receiver(&other.0));
+fn suggested_by_child(project: &mut Project, dir: &Path) -> String {
     child_plan(
-        &dir.0,
+        dir,
         json!([{"name":"keep_note","arguments":{"kind":"fact","text":ENTRY}}]),
     );
     let request = parent_access("suggest", &["Follow plan reader"]);
-    let (turn, receipt) = assign(&mut project, &dir.0, request, Route::Selected);
+    let (turn, receipt) = assign(project, dir, request, Route::Selected);
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
-    let suggestion = pending_request(&project, child);
+    let suggestion = pending_request(project, child);
     assert_eq!(suggestion["kind"], "keep_note");
     assert_eq!(suggestion["note"]["source"], format!("crowbar-thread://{child}#turn-1"));
     let kept = call(
@@ -194,6 +190,15 @@ fn goal_handoff_access_a_parent_can_plan_from_a_childs_kept_note_without_reading
     assert_eq!(kept["reply"], "note-kept", "{kept}");
     let result = report(&mut project.peer, &project.parent, turn);
     assert_eq!(result[0]["state"], "done");
+    child.to_owned()
+}
+
+#[test]
+fn goal_handoff_access_a_parent_can_plan_from_a_childs_kept_note_without_reading_the_childs_thread() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let child = suggested_by_child(&mut project, &dir.0);
     fs::write(
         dir.0.join("tool-calls"),
         json!([
@@ -220,4 +225,40 @@ fn goal_handoff_access_a_parent_can_plan_from_a_childs_kept_note_without_reading
     assert!(received[0].contains(ENTRY));
     assert!(!received[0].contains("Follow plan reader"));
     assert_eq!(call(&mut project.peer, json!({"op":"waits"}))["waits"], json!([]));
+}
+
+#[test]
+fn goal_handoff_boundary_a_current_child_suggestion_allows_lookup_but_requires_an_open_passage_for_relay() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let source = suggested_by_child(&mut project, &dir.0);
+    let request = parent_access("relay", &["Quote the atlas entry"]);
+    let (child, result) = completed_child(&mut project, &dir.0, request, Route::Selected);
+    assert_ne!(child, source);
+    assert_eq!(finished_answer(&project, &child, 1), ENTRY);
+    let page = delivery::read_again(&mut project, &dir.0, &result["id"]);
+    for row in [&result, &page] {
+        assert!(!row.to_string().contains(ENTRY), "{row}");
+        assert!(row["answer"].is_null() && row["partial"].is_null());
+        explains_missing_note(&row["note"]);
+    }
+    let turn = send_calls(
+        &dir.0,
+        &mut project.peer,
+        &project.parent,
+        json!([
+            {"name":"find_notes","arguments":{"search":"atlas"}},
+            {"name":"read_thread","arguments":{"thread_id":source}},
+            {"name":"read_thread","arguments":{"thread_id":child}}
+        ]),
+    );
+    let result = tool_results(&mut project.peer, &project.parent, turn);
+    let replies = &result["replies"];
+    assert_eq!(replies[0]["notes"][0]["text"], ENTRY, "{result}");
+    assert_eq!(replies[0]["notes"][0]["source_unavailable"], true);
+    assert!(
+        replies[1]["error"].is_string() && replies[2]["error"].is_string(),
+        "{result}"
+    );
 }

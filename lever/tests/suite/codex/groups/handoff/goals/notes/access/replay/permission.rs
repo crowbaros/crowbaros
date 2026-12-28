@@ -10,6 +10,33 @@ fn appendix(project: &mut Project, dir: &Path) -> (Value, PathBuf) {
 }
 
 #[test]
+fn goal_handoff_boundary_an_ordinary_thread_keeps_unrelated_history_and_can_still_request_a_review() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let atlas = Atlas::keep(&mut project, false);
+    let reader = ordinary_thread(&mut project.peer, &project.project, &project.folder);
+    atlas.change(&mut project, Change::Forget);
+    let turn = send_calls(
+        &dir.0,
+        &mut project.peer,
+        &reader,
+        json!([read(json!({"turn":1})), give("review", &["Private review"])]),
+    );
+    let result = tool_results(&mut project.peer, &reader, turn);
+    let opening = &result["replies"][0]["turns"][0];
+    assert_eq!(opening["message"], ORDINARY);
+    assert_eq!(opening["answer"], "answered");
+    let task = &result["replies"][1]["tasks"][0];
+    assert!(task["child"].is_string(), "{result}");
+    let results = report(&mut project.peer, &reader, turn);
+    assert_eq!(results[0]["id"], task["task"]);
+    assert_eq!(results[0]["answer"], "Independent answer");
+    atlas.private(&fs::read_to_string(dir.0.join("reviews")).unwrap());
+    assert_eq!(resume(&mut project.peer, &reader)["turns"][1]["answer"], ENTRY);
+}
+
+#[test]
 fn goal_handoff_boundary_choosing_a_thread_shares_its_history_but_not_another_projects_notes() {
     let dir = TempDir::new();
     let other = TempDir::new();
