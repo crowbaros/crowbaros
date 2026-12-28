@@ -511,6 +511,11 @@ impl Backend for Tty {
         let Some(index) = self.monitors.iter().position(|monitor| monitor.output == output) else {
             return Drawn::Nothing;
         };
+        if index == 0 {
+            for card in &mut self.mirrors {
+                card.resume_after_draw();
+            }
+        }
         if self.monitors[index].flip_pending
             || (self.monitors[index].needs_modeset
                 && state
@@ -819,7 +824,12 @@ impl Backend for Tty {
                     .first()
                     .filter(|_| self.session.borrow().active)
                     .map(|monitor| monitor.output);
-                mirror::present(&mut self.mirrors, state, source, self.gpu.as_mut());
+                mirror::present(
+                    &mut self.mirrors,
+                    state,
+                    source,
+                    self.gpu.as_mut().map(|gpu| &mut gpu.renderer),
+                );
             }
             SOURCE_DRM => {
                 let flips = self.device.read_flips().unwrap_or_default();

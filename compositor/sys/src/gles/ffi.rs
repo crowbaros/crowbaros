@@ -37,6 +37,7 @@ pub(super) const PLANE_ATTRIBUTES: [[i32; 5]; 4] = [
 
 pub(super) const GL_TEXTURE_2D: u32 = 0x0DE1;
 pub(super) const GL_TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
+pub(super) const GL_BGRA_EXT: u32 = 0x80E1;
 pub(super) const GL_RGBA: u32 = 0x1908;
 pub(super) const GL_UNSIGNED_BYTE: u32 = 0x1401;
 pub(super) const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;

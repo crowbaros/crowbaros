@@ -35,6 +35,49 @@ mod tests {
     }
 
     #[test]
+    fn readback_rejects_invalid_rectangles_without_spoiling_the_next_read() {
+        let Some(gles) = gles() else { return };
+        let target = gles.offscreen(4, 3).unwrap();
+        let mut frame = gles.frame(&target);
+        frame.clear((0, 0, 4, 3), 0xfa12_5678);
+        for rect in [(0, 0, -1, 2), (0, 0, 2, -1), (0, 0, 0, 3)] {
+            assert!(frame.read(rect).is_empty());
+        }
+        assert_eq!(frame.read((0, 0, 4, 3)), [0xfa12_5678; 12]);
+        assert_eq!(frame.read((-1, 0, 2, 2)), [0; 4]);
+    }
+
+    #[test]
+    fn readback_reuses_storage_and_preserves_argb_with_either_format() {
+        for force_rgba in [false, true] {
+            let Some(mut gles) = gles() else { return };
+            if force_rgba {
+                Rc::get_mut(&mut gles.0).unwrap().read_bgra = false;
+            }
+            let target = gles.offscreen(4, 3).unwrap();
+            assert!(gles.offscreen(-1, 1).is_err());
+            let mut frame = gles.frame(&target);
+            frame.clear((0, 0, 4, 3), 0xfa12_5678);
+            let pixels = vec![u32::MAX; 12];
+            let address = pixels.as_ptr();
+            let pixels = frame.read_reusing((0, 0, 4, 3), pixels);
+            assert_eq!(pixels.as_ptr(), address);
+            assert_eq!(pixels, [0xfa12_5678; 12]);
+            frame.clear((1, 0, 2, 2), 0xb51a_3521);
+            let pixels = frame.read_reusing((1, 0, 2, 2), pixels);
+            assert_eq!(pixels, [0xb51a_3521; 4]);
+            let pixels = frame.read_reusing((0, 0, 4, 3), pixels);
+            assert_eq!(pixels.as_ptr(), address);
+            assert_eq!(pixels[1], 0xb51a_3521);
+            assert_eq!(pixels[11], 0xfa12_5678);
+            let pixels = frame.read_reusing((1, 0, 4, 3), pixels);
+            assert_eq!(pixels, [0; 12]);
+            assert!(gles.offscreen(0, 0).is_err());
+            assert_eq!(frame.read_reusing((0, 0, 4, 3), vec![u32::MAX; 12]), [0; 12]);
+        }
+    }
+
+    #[test]
     fn a_shared_memory_texture_draws_its_own_colours_where_it_is_put() {
         let Some(gles) = gles() else { return };
         let pixels: Vec<u32> = (0..4 * 4)

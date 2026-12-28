@@ -22,7 +22,7 @@ use crate::{
     image::Image,
     model::{
         damage::{DamageTracker, Drawn},
-        scene::{Element, Scene},
+        scene::{Element, OutputView, Scene},
         surface::Damage,
     },
 };
@@ -83,7 +83,10 @@ impl DamageTracker {
         let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
         let frame = match &self.last {
             Some((size, background, last)) if *size == scene.size && *background == scene.background => {
-                changed(last, &drawn, &since(state))
+                match scene.output {
+                    Some(OutputView::Mirror(_)) => changed(last, &drawn, &|_, _| None),
+                    _ => changed(last, &drawn, &since(state)),
+                }
             }
             _ => vec![whole],
         };

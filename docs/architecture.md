@@ -2167,10 +2167,19 @@ state kept inside its part.
   its own connectors, scaling into dumb buffers and page flips. It asks
   for the latest scene when it can accept a frame. The compositor draws
   that scene with the pointer and the person's recording exclusions,
-  or the lock screen or idle art when those cover the desktop. It bounds
-  the image read back to 1920 × 1080. A mirror contributes no frame
-  callbacks or pacing deadlines. Its first locked flip counts toward the
-  same bounded wait before suspend as the main display.
+  or the lock screen or idle art when those cover the desktop. Workers
+  report their displays’ modes so one draw can serve the largest fitted
+  picture the ready cards need, up to the source resolution. A change
+  of mode requests a fresh copy even on an idle desktop.
+  The last worker to release a copy returns its pixels and damage history
+  together. Fulcrum redraws the visible bounds of each changed surface
+  so texture filtering includes neighbouring pixels. Changes confined to
+  a small area need only that part of the image read back.
+  On an unlocked desktop, GPU readback can wait for one pending main
+  draw. The draw wakes the mirror even if it needs no page flip.
+  A mirror contributes no frame callbacks or pacing deadlines. Its first
+  locked flip counts toward the same bounded wait before suspend as the
+  main display.
 - **Lever's harness adapters.** `Harness`,
   `HarnessFactory`, and `HarnessKindSpec` in
   [`harness.rs`](../lever/src/harness.rs) are the one interface. Each adapter

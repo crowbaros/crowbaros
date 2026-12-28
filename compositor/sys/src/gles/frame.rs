@@ -3,9 +3,9 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use super::{
     context::{Gles, Inner},
     ffi::{
-        EGL_NONE, EGL_SYNC_NATIVE_FENCE_ANDROID, GL_BLEND, GL_COLOR_BUFFER_BIT, GL_FLOAT, GL_FRAMEBUFFER, GL_ONE,
-        GL_ONE_MINUS_SRC_ALPHA, GL_PACK_ALIGNMENT, GL_RGBA, GL_SCISSOR_TEST, GL_TEXTURE_2D, GL_TEXTURE_EXTERNAL_OES,
-        GL_TEXTURE0, GL_TRIANGLE_STRIP, GL_UNSIGNED_BYTE,
+        EGL_NONE, EGL_SYNC_NATIVE_FENCE_ANDROID, GL_BGRA_EXT, GL_BLEND, GL_COLOR_BUFFER_BIT, GL_FLOAT, GL_FRAMEBUFFER,
+        GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_PACK_ALIGNMENT, GL_RGBA, GL_SCISSOR_TEST, GL_TEXTURE_2D,
+        GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE0, GL_TRIANGLE_STRIP, GL_UNSIGNED_BYTE,
     },
     resources::{Target, Texture},
 };
@@ -128,27 +128,60 @@ impl Frame<'_> {
 
     /// Reads a rectangle back as premultiplied ARGB, rows from the top.
     pub fn read(&self, rect: Rect) -> Vec<u32> {
+        self.read_reusing(rect, Vec::new())
+    }
+
+    /// Reads as for [`Self::read`], reusing storage. A failed read returns black.
+    pub fn read_reusing(&self, rect: Rect, mut bytes: Vec<u32>) -> Vec<u32> {
         let (x, y, width, height) = rect;
-        let mut bytes = vec![0u8; (width.max(0) as usize) * (height.max(0) as usize) * 4];
+        if width <= 0 || height <= 0 {
+            bytes.clear();
+            return bytes;
+        }
+        bytes.resize(width as usize * height as usize, 0);
+        if x < 0 || y < 0 || x > self.target.width - width || y > self.target.height - height {
+            bytes.fill(0);
+            return bytes;
+        }
         // Safety: the context is current, and `bytes` holds the rectangle.
         unsafe {
-            (self.inner.gl.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
-            (self.inner.gl.glReadPixels)(
-                x,
-                y,
-                width,
-                height,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                bytes.as_mut_ptr().cast(),
-            );
+            let gl = self.inner.gl;
+            const GL_CONTEXT_LOST: u32 = 0x0507;
+            loop {
+                match (gl.glGetError)() {
+                    0 => break,
+                    GL_CONTEXT_LOST => {
+                        bytes.fill(0);
+                        return bytes;
+                    }
+                    _ => {}
+                }
+            }
+            (gl.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
+            let mut read = |format| {
+                (gl.glReadPixels)(x, y, width, height, format, GL_UNSIGNED_BYTE, bytes.as_mut_ptr().cast());
+                (gl.glGetError)()
+            };
+            if self.inner.read_bgra {
+                match read(GL_BGRA_EXT) {
+                    0 => return bytes,
+                    GL_CONTEXT_LOST => {
+                        bytes.fill(0);
+                        return bytes;
+                    }
+                    _ => {}
+                }
+            }
+            if read(GL_RGBA) != 0 {
+                bytes.fill(0);
+                return bytes;
+            }
+        }
+        for pixel in &mut bytes {
+            let [red, green, blue, alpha] = pixel.to_ne_bytes();
+            *pixel = u32::from_be_bytes([alpha, red, green, blue]);
         }
         bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|[red, green, blue, alpha]| u32::from_be_bytes([*alpha, *red, *green, *blue]))
-            .collect()
     }
 
     /// Waits until the GPU has drawn everything, so the display may show it.
