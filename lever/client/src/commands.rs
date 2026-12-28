@@ -2,6 +2,7 @@
 //! status, models, efforts, commands, modes, projects, answers, unqueue, stop,
 //! and thread lifecycle (archive/delete).
 
+mod decisions;
 mod versions;
 
 use crate::connection::{Connection, Happening, Typing, plain};
@@ -20,6 +21,7 @@ use crowbar_protocol::lever::{
     RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap,
     TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
 };
+pub(crate) use decisions::decisions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Result};
 use std::sync::mpsc;

@@ -13,13 +13,23 @@ use crowbar_protocol::lever::{
 };
 use std::sync::Arc;
 
+struct QuestionPanel<'a> {
+    back: Option<Stateful<Div>>,
+    question: &'a agent::PendingQuestionSnapshot,
+    pending_count: usize,
+    available: Pixels,
+}
+
 struct QuestionDismiss {
     request: String,
     interactive: bool,
     short_label: bool,
 }
 
+const ASK_TOGGLE_HEIGHT: f32 = 26.;
+
 struct DockedAskHeader {
+    back: Option<Stateful<Div>>,
     toggle_id: String,
     lead: AnyElement,
     label: String,
@@ -38,6 +48,11 @@ struct DockedChoiceRow<'a> {
     index: usize,
     waiting: bool,
     narrow: bool,
+    show_shortcuts: bool,
+}
+
+pub(super) fn compact_question(available: Pixels, p: Palette) -> bool {
+    available < p.grow(320.)
 }
 
 pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: Palette) -> bool {
@@ -694,6 +709,7 @@ impl AgentSurface {
 
     fn docked_ask_header(&self, header: DockedAskHeader, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let DockedAskHeader {
+            back,
             toggle_id,
             lead,
             label,
@@ -735,13 +751,13 @@ impl AgentSurface {
                     cx,
                 )
             })
-            .min_h(p.grow(26.))
+            .min_h(p.grow(ASK_TOGGLE_HEIGHT))
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(lead)
+            .children(back.is_none().then_some(lead))
             .child(
                 div()
                     .min_w_0()
@@ -848,6 +864,7 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
+            .children(back.map(|button| button.h(p.grow(ASK_TOGGLE_HEIGHT))))
             .child(left)
             .child(right)
     }
@@ -872,6 +889,7 @@ impl AgentSurface {
             index,
             waiting,
             narrow,
+            show_shortcuts,
         } = row;
         let answerable = waiting && self.reachable;
         let once = answer_key == "once";
@@ -977,7 +995,12 @@ impl AgentSurface {
                     }),
             );
 
-        if index < 9 {
+        if index < 9 && answerable {
+            row_btn = row_btn.aria_keyshortcuts(format!("Alt+{}", index + 1));
+        }
+        if !show_shortcuts {
+            row_btn = row_btn.min_h(p.grow(24.) + px(2.)).justify_center();
+        } else if index < 9 {
             row_btn = row_btn.child(
                 div()
                     .flex_none()
@@ -1086,6 +1109,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         ask: &Arc<agent::PendingAskSnapshot>,
+        back: Option<Stateful<Div>>,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1108,6 +1132,7 @@ impl AgentSurface {
         let minimal = needs_room(ask, available, p);
         let small = window.viewport_size().width < px(320.);
         let narrow = minimal && small;
+        let show_shortcuts = available >= p.grow(133.);
         let compact = available < p.grow(620.);
         let tight = is_tight(ask, available, p);
         let (choice_gap, tray_bottom, detail_gap) = if tight {
@@ -1145,6 +1170,7 @@ impl AgentSurface {
                 .pt(px(if compact { 4. } else { 6. }))
                 .pb(px(tray_bottom))
                 .when(minimal, |d| d.p(px(2.)))
+                .when(!show_shortcuts, |d| d.py(px(1.)))
                 .child(buttons)
         };
         match &ask.kind {
@@ -1204,22 +1230,37 @@ impl AgentSurface {
                         cx.new(|_| style::Tip::new("Keep this draft and answer the question", p))
                             .into()
                     });
-                decision(self.reachable).p(px(3.)).child(activate_once(
-                    button,
-                    move |this, w, cx| {
-                        if this.reachable
-                            && this
-                                .answering_ask(&shown.link.thread, cx)
-                                .is_some_and(|ask| shown.same_request(&ask))
-                        {
-                            this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
-                        }
-                    },
-                    cx,
-                ))
+                decision(self.reachable)
+                    .p(px(3.))
+                    .when(back.is_some(), |d| d.flex_row().items_center())
+                    .children(back)
+                    .child(activate_once(
+                        button.min_w_0(),
+                        move |this, w, cx| {
+                            if this.reachable
+                                && this
+                                    .answering_ask(&shown.link.thread, cx)
+                                    .is_some_and(|ask| shown.same_request(&ask))
+                            {
+                                this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
+                            }
+                        },
+                        cx,
+                    ))
             }
-            agent::PendingAskKind::Question(pq) => self
-                .pending_question_panel(pq, ask.pending_count, scroll, window, p, cx)
+            agent::PendingAskKind::Question(question) => self
+                .pending_question_panel(
+                    QuestionPanel {
+                        back,
+                        question,
+                        pending_count: ask.pending_count,
+                        available,
+                    },
+                    scroll,
+                    window,
+                    p,
+                    cx,
+                )
                 .id(key)
                 .when_some(self.decision_focus(), |d, focus| d.track_focus(&focus.panel)),
             agent::PendingAskKind::Request {
@@ -1239,6 +1280,7 @@ impl AgentSurface {
                     let header = self
                         .docked_ask_header(
                             DockedAskHeader {
+                                back,
                                 toggle_id: format!("pending-ask-toggle:{}", request.id),
                                 lead: icon("clock", p.muted, 15.).into_any_element(),
                                 label,
@@ -1261,6 +1303,7 @@ impl AgentSurface {
                 if request.chooses_thread() || request.suggests_note() {
                     let ink = if interactive { p.warning() } else { p.muted };
                     let header = DockedAskHeader {
+                        back,
                         toggle_id: format!("pending-ask-toggle:{}", request.id),
                         lead: icon("clock", ink, 15.).into_any_element(),
                         label: if request.suggests_note() {
@@ -1318,6 +1361,7 @@ impl AgentSurface {
                 let mut panel = decision(interactive).child(
                     self.docked_ask_header(
                         DockedAskHeader {
+                            back,
                             toggle_id: format!("pending-ask-toggle:{}", request.id),
                             lead,
                             label,
@@ -1402,6 +1446,7 @@ impl AgentSurface {
                                 index: i,
                                 waiting,
                                 narrow,
+                                show_shortcuts,
                             },
                             compact,
                             tight,
@@ -1434,6 +1479,7 @@ impl AgentSurface {
                 let mut panel = decision(interactive).child(
                     self.docked_ask_header(
                         DockedAskHeader {
+                            back,
                             toggle_id: format!("pending-ask-toggle:{}", request.id),
                             lead,
                             label: heading,
@@ -1542,6 +1588,7 @@ impl AgentSurface {
                                 index: i,
                                 waiting,
                                 narrow,
+                                show_shortcuts,
                             },
                             compact,
                             tight,
@@ -1564,15 +1611,15 @@ impl AgentSurface {
         input: Entity<composer::Composer>,
         q: &agent::PendingQuestionSnapshot,
         view: chrome::ComposerView,
-        window: &Window,
+        available: Pixels,
         actions: Option<Div>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = view.palette;
         let focused = view.focused && self.reachable;
-        let tiny = chrome::tiny_display(window, p);
-        let tight = tiny || actions.is_some();
-        let short = style::shorter_than(window, 560., p);
+        let tiny = view.layout == chrome::ComposerLayout::Question;
+        let tight = actions.is_some() || available < p.grow(448.);
+        let short = available < p.grow(560.);
         let entered = !q.custom_answer.trim().is_empty();
         let label = if entered {
             "Custom answer"
@@ -1691,15 +1738,19 @@ impl AgentSurface {
 
     fn pending_question_panel(
         &self,
-        pq: &agent::PendingQuestionSnapshot,
-        pending_count: usize,
+        QuestionPanel {
+            back,
+            question: pq,
+            pending_count,
+            available,
+        }: QuestionPanel<'_>,
         scroll: ScrollHandle,
         window: &mut Window,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tight = chrome::short_display(window, p);
-        let tiny = chrome::tiny_display(window, p);
+        let tight = available < p.grow(448.);
+        let tiny = compact_question(available, p);
         let interactive = self.reachable && !pq.sending;
         let q = &pq.active_question;
         let topic = q
@@ -1738,6 +1789,7 @@ impl AgentSurface {
             .child(
                 self.docked_ask_header(
                     DockedAskHeader {
+                        back,
                         toggle_id: format!("pending-question-toggle:{}", pq.request_id),
                         lead: icon("clock", if interactive { p.warning() } else { p.muted }, 15.).into_any_element(),
                         label: "Question".to_string(),

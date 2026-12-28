@@ -340,7 +340,7 @@ impl AgentSurface {
         let Some(form) = focus.note.as_ref().filter(|_| !focus.shown.collapsed) else {
             return false;
         };
-        if !focus.panel.contains_focused(window, cx) {
+        if !focus.form_focused(window, cx) {
             return false;
         }
         let shown = focus.shown.clone();

@@ -300,6 +300,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Resume { .. }
         | ClientRequest::SearchHistory(_)
         | ClientRequest::OpenHistory { .. }
+        | ClientRequest::Decisions { .. }
+        | ClientRequest::OpenDecision { .. }
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::AskSide(_)
         | ClientRequest::SideParent { .. }
@@ -910,6 +912,36 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Choose a thread or message.");
             }
             ClientRequest::OpenHistory { request, link }
+        }
+        "decisions" | "open-decision" => {
+            use crowbar_protocol::lever::{DECISION_VERSION, DecisionTarget, StartNeed};
+            let valid = crate::project::copies::valid_id;
+            let number = |n: u64| (1..=i64::MAX as u64).contains(&n);
+            let Some(fields) = value.as_object() else {
+                return refused("Check the decision request.");
+            };
+            match serde_json::from_value(value.clone()) {
+                Ok(ClientRequest::Decisions { version }) if version == DECISION_VERSION && fields.len() == 2 => {
+                    ClientRequest::Decisions { version }
+                }
+                Ok(ClientRequest::OpenDecision { version, link })
+                    if version == DECISION_VERSION
+                        && fields.len() == 3
+                        && valid(&link.thread)
+                        && number(link.turn)
+                        && match &link.target {
+                            DecisionTarget::Recovery { group, revision }
+                            | DecisionTarget::Review { group, revision } => valid(group) && number(*revision),
+                            DecisionTarget::Start { group, task, need } => {
+                                valid(group) && valid(task) && !matches!(need, StartNeed::Other(_))
+                            }
+                            _ => false,
+                        } =>
+                {
+                    ClientRequest::OpenDecision { version, link }
+                }
+                _ => return refused("Check the decision and its version."),
+            }
         }
         "open-request" => {
             let Ok(ClientRequest::OpenRequest { link }) = serde_json::from_value(value.clone()) else {
@@ -2251,6 +2283,18 @@ mod tests {
                     project: None,
                     position: None,
                     point: None,
+                },
+            },
+            ClientRequest::Decisions { version: 1 },
+            ClientRequest::OpenDecision {
+                version: 1,
+                link: crowbar_protocol::lever::DecisionLink {
+                    thread: thread(),
+                    turn: 1,
+                    target: crowbar_protocol::lever::DecisionTarget::Recovery {
+                        group: "g-1".into(),
+                        revision: 2,
+                    },
                 },
             },
             ClientRequest::OpenRequest {

@@ -1479,6 +1479,31 @@ fn recovery_does_not_disturb_a_person_or_thread_ask() {
 }
 
 #[test]
+fn the_mark_counts_each_protected_ask_while_lever_tracks_each_thread_once() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let mut rh = RootHelperClient::connect(&socket);
+    send_thread_ask(&mut rh, "first", THREAD, THREAD_ACT);
+    let one = format!(r#"{{"event":"asks","threads":["{THREAD}"]}}"#);
+    assert_eq!(next_asks_event(&mut control), one);
+    send_thread_ask(&mut rh, "second", THREAD, THREAD_ACT);
+    assert_eq!(
+        next_asks_event(&mut control),
+        format!(r#"{{"event":"asks","threads":["{THREAD}","{THREAD}"]}}"#)
+    );
+    assert_eq!(compositor.with(|s| s.ask_waiting_threads_for_tests()), [THREAD]);
+    let _shell = open_drawer(&compositor);
+    wait_for_ask_ready(&compositor);
+    press_confirm_chord(&compositor, InputSource::Human);
+    assert!(rh.recv().contains(r#""id":"first""#));
+    assert_eq!(next_asks_event(&mut control), one);
+    wait_for_ask_ready(&compositor);
+    assert!(rh.try_recv(Duration::from_millis(50)).is_none());
+    drop(rh);
+    assert_eq!(next_asks_event(&mut control), r#"{"event":"asks","threads":[]}"#);
+}
+
+#[test]
 fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_the_mark() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);

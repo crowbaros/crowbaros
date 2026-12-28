@@ -165,8 +165,11 @@ impl State {
         }
     }
 
-    /// The thread IDs whose asks wait or show, in order, each once: what the
-    /// shell shows in the mark.
+    pub(crate) fn waiting_ask_owners(&self) -> Vec<String> {
+        self.asks.waiting_ask_owners().cloned().collect()
+    }
+
+    /// The thread IDs whose asks wait or show, in order, each once.
     pub(crate) fn ask_waiting_threads(&self) -> Vec<String> {
         self.asks.waiting_threads()
     }

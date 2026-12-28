@@ -31,6 +31,17 @@ fn goal_status_the_project_hears_about_both_desktop_asks_and_each_answer_on_one_
         let row = &page["status"][goal["goal"].as_str().unwrap()];
         assert_eq!(row["desktop_asks"].as_array().map_or(0, Vec::len), count, "{row}");
         assert_eq!(row["kind"] == "decision", count != 0);
+        let list = book.call_as(TERMINAL, &json!({"op":"decisions","version":1}));
+        let items = list["decisions"].as_array().unwrap();
+        assert_eq!(items.len(), count);
+        for item in items {
+            assert_eq!(item["link"]["thread"], thread);
+            assert_eq!(item["link"]["target"]["kind"], "desktop-ask");
+            assert_eq!(item["goal"]["goal"], goal["goal"]);
+            assert_eq!(item["reason"], "desktop-ask");
+        }
+        assert!(!list.to_string().contains("argv"));
+        assert!(!list.to_string().contains("run_as_root"));
     };
     let changed = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});
     let mut notices = Vec::new();
@@ -202,6 +213,96 @@ fn open(book: &Book, thread: &str, goal: &Value, turn: u64, target: Value) -> Va
 }
 
 #[test]
+fn a_project_answer_cannot_approve_its_delegates_request_or_replace_the_owners_decision() {
+    let (mut book, thread, goal, child) = working_child();
+    book.harness.take_calls();
+    book.harness.push_event(command_request(&child, 83));
+    let effects = book.svc.on_harness_readable(&mut book.log);
+    let request = effects
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request" && b.message["state"] == "waiting")
+        .unwrap()
+        .message["request"]
+        .clone();
+    let query = json!({"op":"decisions","version":1});
+    let listed = book.call_as(TERMINAL, &query);
+    assert_eq!(listed, book.call_as(DRAWER, &query));
+    let [item] = listed["decisions"].as_array().unwrap().as_slice() else {
+        panic!("one decision")
+    };
+    assert_eq!(item["project"], book.project);
+    assert_eq!(item["project_name"], "Book");
+    assert_eq!(item["goal"]["thread"], thread);
+    assert_eq!(item["goal"]["goal"], goal["goal"]);
+    assert_eq!(item["origin"], "delegate");
+    assert_eq!(
+        item["link"],
+        json!({"thread":child,"turn":1,"target":{"kind":"request","id":request}})
+    );
+    assert!(!listed.to_string().contains("printf ready"));
+    let wrong = book.call(json!({"op":"answer","thread":thread,"request":request,"answer":"once"}));
+    assert_eq!(wrong["code"], "no-request");
+    let wrong = book.call(json!({"op":"open-request","link":{"thread":thread,"turn":2,"request":request}}));
+    assert!(wrong["source"].is_null());
+    assert!(permission_answers(&book.harness).is_empty());
+    book.assert_no_work();
+    let message = book.goal_work(&thread, &goal, "ordinary", "Yes");
+    assert_eq!(book.call_as(TERMINAL, &message)["reply"], "queued");
+    assert_eq!(book.call(query.clone()), listed);
+    assert!(permission_answers(&book.harness).is_empty());
+    let refusal = json!({"op":"answer","thread":child,"request":request,"answer":"no"});
+    assert_eq!(book.call_as(TERMINAL, &refusal)["reply"], "ok");
+    assert_eq!(book.call_as(DRAWER, &refusal)["code"], "no-request");
+    assert_eq!(permission_answers(&book.harness), [(83, Some("no".into()))]);
+    assert_eq!(book.call(query)["decisions"], json!([]));
+}
+
+#[test]
+fn refusing_a_command_leaves_the_other_goals_message_queued_until_its_own_turn() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [first, second] = book.two_goals(&thread);
+    let work = book.goal_work(&thread, &first, "working", "Check the references");
+    assert_eq!(book.call_as(TERMINAL, &work)["turn"], 2);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    book.harness.take_calls();
+    book.harness.push_event(command_request(&thread, 91));
+    assert!(asks_the_person(&book.svc.on_harness_readable(&mut book.log)));
+    let query = json!({"op":"decisions","version":1});
+    let pending = book.call_as(DRAWER, &query);
+    let item = &pending["decisions"][0];
+    assert_eq!(item["goal"]["goal"], first["goal"]);
+    let other = book.goal_work(&thread, &second, "continue", "Compare endings");
+    assert_eq!(book.call_as(TERMINAL, &other)["reply"], "queued");
+    assert_eq!(book.call_as(TERMINAL, &query), pending);
+    assert!(permission_answers(&book.harness).is_empty());
+    let decline = json!({"op":"answer","thread":thread,"request":item["link"]["target"]["id"],"answer":"no"});
+    assert_eq!(book.call(decline)["reply"], "ok");
+    assert_eq!(permission_answers(&book.harness), [(91, Some("no".into()))]);
+    assert_eq!(book.call(query)["decisions"], json!([]));
+    book.assert_no_work();
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let calls = book.harness.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
+    );
+    let sent = calls
+        .iter()
+        .filter_map(|call| match call {
+            RecordedCall::SendPrompt { turn, text, .. } => Some((*turn, text.as_str())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sent, [(3, "Compare endings")]);
+    let status = book.call(book.goals(&thread));
+    assert_eq!(status["goals"][1]["scope"]["turn"], 3);
+}
+
+#[test]
 fn goal_status_both_clients_see_one_live_request_but_only_the_surface_can_visit_it() {
     let mut book = Book::open();
     let thread = book.idle();
@@ -228,6 +329,17 @@ fn goal_status_both_clients_see_one_live_request_but_only_the_surface_can_visit_
     assert_eq!(row["requests"], json!([{"thread":thread,"turn":2,"request":request}]));
     assert_eq!(page["status"][first["goal"].as_str().unwrap()]["kind"], "waiting");
     assert!(!page.to_string().contains("printf ready"));
+    let decisions = json!({"op":"decisions","version":1});
+    let listed = book.call_as(TERMINAL, &decisions);
+    assert_eq!(listed, book.call_as(DRAWER, &decisions));
+    assert_eq!(
+        listed["decisions"],
+        json!([{
+            "link":{"thread":thread,"turn":2,"target":{"kind":"request","id":request}},
+            "origin":"thread","reason":"command","project":book.project,"project_name":"Book",
+            "goal":{"thread":thread,"goal":second["goal"],"revision":1,"text":"Read the index"}
+        }])
+    );
     let target = json!({"kind":"request","id":request,"share":false});
     let visit = open(&book, &thread, &second, 2, target.clone());
     assert_eq!(book.call_as(TERMINAL, &visit)["code"], "unsupported");
@@ -249,6 +361,7 @@ fn goal_status_both_clients_see_one_live_request_but_only_the_surface_can_visit_
     let denied = book.call(json!({"op":"answer","thread":thread,"request":request,"answer":"no"}));
     assert_eq!(denied["reply"], "ok");
     assert_eq!(permission_answers(&book.harness), [(82, Some("no".into()))]);
+    assert_eq!(book.call_as(TERMINAL, &decisions)["decisions"], json!([]));
     let late = book.call(visit);
     assert_eq!(late["reply"], "history-source");
     assert!(late["source"].is_null());

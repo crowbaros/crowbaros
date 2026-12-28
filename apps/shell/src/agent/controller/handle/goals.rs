@@ -1,6 +1,6 @@
 use super::{
-    AgentController, AgentEffect, AgentEvent, FocusTarget, HistoryDelivery, ProjectPanel, ThreadAction, ThreadSource,
-    Visit,
+    AgentController, AgentEffect, AgentEvent, FocusTarget, HistoryDelivery, Origin, ProjectPanel, ThreadAction,
+    ThreadSource, Visit,
 };
 use crate::agent::controller::asks::waiting_in_record;
 use crate::agent::types::ResumedThread;
@@ -84,7 +84,11 @@ impl AgentController {
             point: None,
             position: None,
         };
-        let origin = (origin, self.in_hand.place(&self.state));
+        let origin = Origin {
+            destination: origin,
+            place: self.in_hand.place(&self.state),
+            input: None,
+        };
         let request = self.asks.place(&self.state);
         let point = target.point();
         let previous = self.in_hand.before_visit.take().map(Box::new);
@@ -111,7 +115,12 @@ impl AgentController {
 
     fn return_to_goal(&mut self, source: Option<Box<ResumedThread>>, effects: &mut Vec<AgentEffect>) {
         let Some(Visit::Goals {
-            origin: (ThreadAction::OpenConversation { thread, project }, previous),
+            origin:
+                Origin {
+                    destination: ThreadAction::OpenConversation { thread, project },
+                    place: previous,
+                    ..
+                },
             place,
             request,
             previous: prior_visit,

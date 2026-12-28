@@ -125,6 +125,8 @@ fn delegates_ask_the_parent_and_each_other_by_the_same_rules_whatever_their_acce
             json!({"key":"ask","to":"parent","kind":"question","text":"Which chapter?"}),
         );
         assert_eq!(question["sender"], json!({"thread":one,"turn":1}), "{case}");
+        let decisions = person(&mut working.pair, &json!({"op":"decisions","version":1}));
+        assert_eq!(decisions["decisions"], json!([]), "{case}");
         let page = working.told(&parent, "task_messages", json!({"group":id}));
         assert_eq!(page["messages"], json!([question]), "{case}");
         assert_eq!(page["members"].as_array().unwrap().len(), 2, "{case}");

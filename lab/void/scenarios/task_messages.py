@@ -59,6 +59,10 @@ def run(session):
                              lambda: in_drawer(session.agent_view(), parent, True), timeout=45)
         session.check('only Draft needs a decision and the terminal agrees on the discussion',
                       in_terminal(stub.crowbar_agent('tasks ' + parent), True))
+        summary = stub.crowbar_agent('decisions')
+        session.check('the routine discussion stays with the parent and only the private choice is listed',
+                      summary.count('Waiting for an answer') == 1 and 'crowbar-agent --resume ' + child in summary
+                      and DECISION not in summary and all(body not in summary for _, body in EXCHANGE))
         decision = stub.crowbar_agent('--resume ' + child + ' </dev/null 2>&1')
         session.check('the terminal opens the protected decision in Draft with its parent link',
                       all(piece in decision for piece in (parent, DECISION, 'Published draft', 'Neither'))

@@ -346,6 +346,9 @@ impl Service {
         if matches!(
             request,
             ClientRequest::ListProjects(_)
+                | ClientRequest::Decisions { .. }
+                | ClientRequest::OpenDecision { .. }
+                | ClientRequest::OpenRequest { .. }
                 | ClientRequest::Send {
                     conversation: Some(_),
                     ..
@@ -741,9 +744,8 @@ impl Service {
                 self.peers.searches.start(peer_id, path, query)
             }
             ClientRequest::OpenHistory { request, link } => self.open_history(request, link, log),
-            ClientRequest::OpenRequest { .. } if from_thread => {
-                error_outcome(ErrorCode::Unauthorized, "Only the drawer can open a waiting request.")
-            }
+            ClientRequest::Decisions { .. } => self.list_decisions(log),
+            ClientRequest::OpenDecision { link, .. } => self.open_decision(link, log),
             ClientRequest::OpenRequest { link } => self.handle_open_request(link, log),
             ClientRequest::TaskParent { .. } | ClientRequest::TaskEvidence { .. } | ClientRequest::Recheck { .. }
                 if from_thread =>
@@ -980,6 +982,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "drawer-thread"
         | "ask-side"
         | "side-parent"
+        | "open-decision"
         | "open-request"
         | "read-viewed-image"
         | "open-viewed-image"

@@ -3,6 +3,7 @@
 
 mod actions;
 mod caller;
+mod decisions;
 mod discussion;
 mod goals;
 mod guidance;

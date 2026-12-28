@@ -131,13 +131,12 @@ impl ComposerLayout {
             }
             return Self::Decision;
         }
-        if tiny_display(window, p) {
-            if controller.pending_question.is_none() {
-                return Self::ToolsButton;
-            }
-            if ask.is_some() {
+        if controller.pending_question.is_some() {
+            if ask.is_some() && asks::compact_question(available, p) {
                 return Self::Question;
             }
+        } else if tiny_display(window, p) {
+            return Self::ToolsButton;
         }
         Self::Full
     }
@@ -165,6 +164,7 @@ pub(super) struct WaitingView {
 #[derive(Clone, Copy)]
 pub(super) struct ComposerView {
     pub(super) layout: ComposerLayout,
+    pub(super) back_in_panel: bool,
     pub(super) column: f32,
     pub(super) room: style::MessageRoom,
     pub(super) focused: bool,
@@ -721,7 +721,7 @@ impl AgentSurface {
         let shortcut = matches!(back, ThreadAction::BackFromVisit | ThreadAction::BackFromList);
         let enabled = action != "search-back" || self.model.read(cx).agent.can_open_from_launcher();
         div()
-            .id("agent-thread-list")
+            .id(SharedString::from(format!("agent-thread-list:{action}")))
             .role(Role::Button)
             .aria_label(description)
             .aria_disabled(!enabled)
@@ -2698,6 +2698,7 @@ impl AgentSurface {
     ) -> Div {
         let ComposerView {
             layout,
+            back_in_panel,
             column,
             room,
             focused,
@@ -3116,6 +3117,11 @@ impl AgentSurface {
                             } else {
                                 152.
                             };
+                            let back = back_in_panel.then(|| {
+                                self.thread_back_button(ThreadAction::BackFromVisit, false, p, cx)
+                                    .when_some(self.decision_focus(), |button, focus| button.track_focus(&focus.back))
+                                    .ml(px(0.))
+                            });
                             d.min_h_0()
                                 .when(!tight, |d| {
                                     d.max_h(
@@ -3123,7 +3129,17 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(
-                                    self.pending_ask_panel(controller, ask, p, window, cx)
+                                    self.pending_ask_panel(controller, ask, back, p, window, cx)
+                                        .when_some(decisions::panel_context(controller, window, p), |panel, label| {
+                                            panel
+                                                .when(
+                                                    !matches!(ask.kind, agent::PendingAskKind::QuestionPrompt { .. }),
+                                                    |panel| panel.role(Role::Group).aria_label(label.clone()),
+                                                )
+                                                .tooltip(move |_, cx| {
+                                                    cx.new(|_| style::Tip::new(label.clone(), p)).into()
+                                                })
+                                        })
                                         .when(minimal, |d| d.flex_1().min_h_0()),
                                 )
                         })
@@ -3240,7 +3256,7 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(if let Some(q) = question {
-                                    self.answer_field(self.input.clone(), q, view, window, beside_input, cx)
+                                    self.answer_field(self.input.clone(), q, view, available, beside_input, cx)
                                 } else if inline_actions {
                                     div()
                                         .w_full()

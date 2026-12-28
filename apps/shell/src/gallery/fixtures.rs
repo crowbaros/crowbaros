@@ -1330,6 +1330,7 @@ pub(super) fn summary(
     ThreadSummary {
         conversation: false,
         result_on_hold: false,
+        decisions: Vec::new(),
         finished: false,
         copy: None,
         side: None,

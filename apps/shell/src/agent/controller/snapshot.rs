@@ -20,6 +20,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) place: Option<ReadingPlace>,
     pub(crate) back_from_visit: bool,
     pub(crate) goal_check: Option<String>,
+    pub(crate) decision: Option<crowbar_protocol::lever::Decision>,
     pub(crate) back_from_list: bool,
     pub(crate) parent_place: Option<ReadingPlace>,
     pub(crate) parent_state: Option<std::sync::Arc<AgentState>>,
@@ -281,6 +282,17 @@ impl AgentController {
             launch: self.in_hand.launch.notice(),
             place: self.in_hand.place(&self.state),
             back_from_visit: self.in_hand.before_visit.is_some(),
+            decision: if let Some(Visit::Decision { link, .. }) = &self.in_hand.before_visit
+                && self.state.connected()
+                && self.state.thread() == Some(&link.thread)
+            {
+                self.state
+                    .open_thread_summary()
+                    .and_then(|row| row.decisions.iter().find(|d| &d.link == link))
+                    .cloned()
+            } else {
+                None
+            },
             goal_check: if let Some(Visit::Goals { place, .. }) = &self.in_hand.before_visit
                 && let crowbar_protocol::lever::GoalDestination::Check { id } = &place.link.target
                 && self.state.thread() == Some(&place.link.thread)

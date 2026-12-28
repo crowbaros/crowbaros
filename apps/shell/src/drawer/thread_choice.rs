@@ -191,7 +191,7 @@ impl AgentSurface {
         let key = &event.keystroke;
         let input = form.search.read(cx);
         let searching = input.focus_handle(cx).is_focused(window);
-        if !focus.panel.contains_focused(window, cx) || key.modifiers.modified() || searching && input.is_composing() {
+        if !focus.form_focused(window, cx) || key.modifiers.modified() || searching && input.is_composing() {
             return false;
         }
         match key.key.as_str() {

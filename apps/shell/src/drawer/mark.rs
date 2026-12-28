@@ -22,14 +22,19 @@ pub(crate) fn activity_summary(m: &Model) -> Option<String> {
     {
         return None;
     }
-    let activity = super::rows::Activity::live(m.agent.marked_threads(), m.agent.stopping_threads());
+    let activity = super::rows::Activity::for_mark(&m.agent);
     let asks = state.ask_threads();
     let others = |work: &[super::rows::ActivityTarget]| {
         work.iter()
             .filter(|target| !asks.iter().any(|thread| thread == target.thread()))
             .count()
     };
-    let waiting = others(&activity.waiting) + asks.len();
+    let waiting = activity
+        .waiting
+        .iter()
+        .filter(|target| !matches!(target, super::rows::ActivityTarget::Thread(id, _) if asks.contains(id)))
+        .count()
+        + asks.len();
     let working = others(&activity.working);
     match (waiting, working) {
         (0, 0) => None,

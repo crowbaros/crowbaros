@@ -230,6 +230,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::List => "threads".into(),
         ThreadAction::Open(thread) | ThreadAction::VisitActivity(thread) => format!("thread:{thread}"),
         ThreadAction::OpenRequest(link) => thread_list::request_control(link),
+        ThreadAction::OpenDecision(link) => thread_list::decision_control(link),
         ThreadAction::BackFromVisit => "request-back".into(),
         ThreadAction::BackFromList => "list-back".into(),
         ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),

@@ -140,6 +140,47 @@ fn an_interrupted_result_the_assigned_turn_read_does_not_keep_its_answer_from_th
     assert_eq!(working.text(turns, &top), "2");
 }
 
+fn visit_held_result(working: &mut Working, thread: &str, row: &Value, ended: bool) -> Value {
+    let read = json!({"op":"decisions","version":1});
+    let before = working.pair.harness.calls().len();
+    let listed = by_person(&mut working.pair, &read);
+    assert_eq!(listed, person(&mut working.pair, &read));
+    assert_eq!(listed["decisions"].as_array().unwrap().len(), 1);
+    let item = &listed["decisions"][0];
+    let link = &item["link"];
+    let kind = if ended { "review" } else { "recovery" };
+    assert_eq!(item["origin"], "delegate");
+    assert_eq!(
+        *link,
+        json!({"thread":thread,"turn":row["turn"],"target":{
+        "kind":kind,"group":row["group"],"revision":row["recovery"]["revision"]}})
+    );
+    assert!(!listed.to_string().contains("Answer 2"));
+    let visit = json!({"op":"open-decision","version":1,"link":link});
+    assert_eq!(by_person(&mut working.pair, &visit)["code"], "unsupported");
+    for (field, wrong) in [
+        ("/link/thread", json!(working.parent)),
+        ("/link/turn", json!(row["turn"].as_u64().unwrap() + 1)),
+        ("/link/target/group", json!("other")),
+        (
+            "/link/target/revision",
+            json!(row["recovery"]["revision"].as_u64().unwrap() + 1),
+        ),
+        ("/link/target/kind", json!(if ended { "recovery" } else { "review" })),
+    ] {
+        let mut stale = visit.clone();
+        *stale.pointer_mut(field).unwrap() = wrong;
+        let reply = person(&mut working.pair, &stale);
+        assert_eq!(reply["reply"], "decision-source", "{field}");
+        assert!(reply["source"].is_null(), "{field}");
+    }
+    let opened = person(&mut working.pair, &visit);
+    assert_eq!(opened["link"], *link);
+    assert_eq!(opened["source"]["thread"], thread);
+    assert_eq!(working.pair.harness.calls().len(), before);
+    visit
+}
+
 #[test]
 fn work_brought_back_after_the_answer_waits_for_the_person_again_after_a_restart() {
     for ended in [false, true] {
@@ -179,8 +220,14 @@ fn work_brought_back_after_the_answer_waits_for_the_person_again_after_a_restart
         );
         let turns = "SELECT CAST(max(turn_number) AS TEXT) FROM turns WHERE thread_id=?1";
         assert_eq!(working.text(turns, &middle), "2");
+        let visit = visit_held_result(&mut working, &middle, &row, ended);
         assert_eq!(working.brings_up(&middle, &bottom)["reply"], "ok");
         assert!(working.holding_results().is_empty());
+        assert!(person(&mut working.pair, &visit)["source"].is_null());
+        assert_eq!(
+            by_person(&mut working.pair, &json!({"op":"decisions","version":1}))["decisions"],
+            json!([])
+        );
         let later = working.opens(&middle, 3, MODEL);
         assert!(later.contains(&working.task_id(&bottom)), "{later}");
         assert_eq!(later.contains(&format!("Answer 2 of {bottom}.")), ended, "{later}");

@@ -316,6 +316,7 @@ pub(crate) enum ThreadAction {
     Open(String),
     VisitActivity(String),
     OpenRequest(crowbar_protocol::lever::RequestLink),
+    OpenDecision(crowbar_protocol::lever::DecisionLink),
     BackFromVisit,
     BackFromList,
     OpenAssignment {
@@ -1142,6 +1143,7 @@ pub(crate) enum FocusTarget {
     List,
     Composer,
     Request,
+    TaskDecision,
     ProjectName,
     ProjectRemote,
     ProjectParent,
