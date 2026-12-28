@@ -274,13 +274,13 @@ impl Store {
         pending: Option<&[GoalRequest<'_>]>,
         unavailable: &[&str],
         settings: Option<&crowbar_protocol::lever::DelegationSettings>,
-        session_turn: impl Fn(&str) -> Option<u64>,
+        prompt_in_flight: impl Fn(&str, u64) -> bool,
     ) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
         let capacity = if query.goal.is_none() && pending.is_some() {
             Some(Box::new(
-                self.project_queue(&query.project, settings, unavailable, session_turn)
+                self.project_queue(&query.project, settings, unavailable, prompt_in_flight)
                     .map_err(ProjectError::Storage)?,
             ))
         } else {

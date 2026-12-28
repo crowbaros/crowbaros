@@ -23,7 +23,7 @@ impl Store {
             Some(pending),
             unavailable,
             Some(&crowbar_protocol::lever::DelegationSettings::default()),
-            |_| None,
+            |_, _| false,
         )
     }
 

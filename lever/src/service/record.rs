@@ -559,15 +559,19 @@ impl<'a> Recorded<'a> {
             Some(&self.goal_requests(confirmations)),
             &self.turns.unavailable_history(),
             settings,
-            |thread| self.turns.session_turn(thread),
+            |thread, turn| {
+                self.turns
+                    .working_prompt(thread, turn)
+                    .is_some_and(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
+            },
         )
     }
 
     pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store
-            .goal_page(query, false, None, &self.turns.unavailable_history(), None, |thread| {
-                self.turns.session_turn(thread)
+            .goal_page(query, false, None, &self.turns.unavailable_history(), None, |_, _| {
+                false
             })
     }
 

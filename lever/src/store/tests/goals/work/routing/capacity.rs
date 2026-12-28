@@ -71,7 +71,7 @@ fn project_capacity_keeps_the_full_queue_order_and_reserves_detail_for_goals() {
     };
     let queue = tree
         .store
-        .project_queue(&query.project, Some(&settings), &[], |_| None)
+        .project_queue(&query.project, Some(&settings), &[], |_, _| false)
         .unwrap();
     assert_eq!((queue.running, queue.waiting, queue.omitted()), (1, 34, 2));
     assert!(queue.for_goal(None).map(|row| &row.task).eq(&admitted[..32]));
@@ -88,13 +88,13 @@ fn project_capacity_keeps_the_place_without_exposing_a_parent_that_is_no_longer_
     let task = occupied(&tree);
     let read = || {
         tree.store
-            .project_queue(&query.project, Some(&DelegationSettings::default()), &[], |_| None)
+            .project_queue(&query.project, Some(&DelegationSettings::default()), &[], |_, _| false)
             .unwrap()
     };
     assert_eq!(read().tasks[0].task, task);
     let held = tree
         .store
-        .project_queue(&query.project, None, &["top"], |_| None)
+        .project_queue(&query.project, None, &["top"], |_, _| false)
         .unwrap();
     assert_eq!((held.running, held.omitted()), (1, 1));
     assert!(held.tasks.is_empty());
@@ -118,7 +118,7 @@ fn project_capacity_keeps_the_place_without_exposing_a_parent_that_is_no_longer_
         assert_eq!(tree.store.project_capacity(&query.project, 1).unwrap().active, 1);
         assert_eq!(
             tree.store
-                .project_queue("p-other", None, &[], |_| None)
+                .project_queue("p-other", None, &[], |_, _| false)
                 .unwrap()
                 .running,
             0
@@ -129,6 +129,29 @@ fn project_capacity_keeps_the_place_without_exposing_a_parent_that_is_no_longer_
         .execute("UPDATE thread_sides SET independent=1 WHERE child='top'", [])
         .unwrap();
     assert_eq!(read().tasks[0].task, task);
+    tree.close();
+}
+
+#[test]
+fn project_capacity_uses_the_task_number_when_a_prerequisite_hides_text() {
+    let (tree, query, [references, _]) = setup("goals-project-hidden-name");
+    unscoped(&tree);
+    occupied(&tree);
+    let mut group = tree.request("book", 2, &TaskReport::Group);
+    group.goal = Some(work(&references, 1));
+    group.assignments[0].purpose = Some("Private\u{ad}word".into());
+    group.assignments[1].after = vec![1];
+    tree.store
+        .begin_group(&group, &folder(), &[waiting(), waiting()], one_place())
+        .unwrap();
+    let queue = tree
+        .store
+        .project_queue(&query.project, Some(&DelegationSettings::default()), &[], |_, _| false)
+        .unwrap();
+    let rows: Vec<_> = queue.for_goal(Some(&references)).collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].purpose, None);
+    assert_eq!(rows[1].waiting_for.as_deref(), Some("Waits for task 1"));
     tree.close();
 }
 
@@ -161,7 +184,7 @@ fn the_project_counts_admitted_work_once_and_only_ranks_ready_starts() {
     let status = |settings: &DelegationSettings| {
         let queue = tree
             .store
-            .project_queue(&query.project, Some(settings), &[], |_| None)
+            .project_queue(&query.project, Some(settings), &[], |_, _| false)
             .unwrap();
         let budget = tree
             .store
@@ -202,14 +225,20 @@ fn the_project_counts_admitted_work_once_and_only_ranks_ready_starts() {
     assert_eq!(held.tasks[1].position, None);
     assert_eq!(held.tasks[3].task, last[0].id);
     assert_eq!(held.tasks[3].position, Some(1));
-    let unreadable = tree.store.project_queue(&query.project, None, &[], |_| None).unwrap();
+    let unreadable = tree
+        .store
+        .project_queue(&query.project, None, &[], |_, _| false)
+        .unwrap();
     assert_eq!(unreadable.tasks[1].waiting_for.as_deref(), StartNeed::Unlock.sentence());
     tree.store.set_start_needs(&Default::default()).unwrap();
     settings.project_limits.insert(query.project.clone(), 2);
     let raised = status(&settings);
     assert_eq!(raised.tasks[3].waiting_for, Some(project_wait(2)));
     assert_ne!(raised.tasks[1].waiting_for, Some(project_wait(1)));
-    let unavailable = tree.store.project_queue(&query.project, None, &[], |_| None).unwrap();
+    let unavailable = tree
+        .store
+        .project_queue(&query.project, None, &[], |_, _| false)
+        .unwrap();
     assert_eq!(unavailable.source, ProjectLimitSource::Unavailable);
     assert_eq!(unavailable.limit, None);
     assert!(unavailable.summary().contains("Estimated cost unknown"));
@@ -295,7 +324,7 @@ fn an_attached_parent_waiting_for_its_delegates_yields_its_place_without_losing_
     tree.end("reader", &TurnState::Done);
     let queue = tree
         .store
-        .project_queue(&query.project, Some(&DelegationSettings::default()), &[], |_| None)
+        .project_queue(&query.project, Some(&DelegationSettings::default()), &[], |_, _| false)
         .unwrap();
     assert_eq!((queue.running, queue.waiting), (1, 1));
     let tasks: Vec<_> = queue.for_goal(Some(&goal)).collect();
@@ -307,7 +336,10 @@ fn an_attached_parent_waiting_for_its_delegates_yields_its_place_without_losing_
     assert_eq!(tasks[1].waiting_for, None);
     tree.end("citation", &TurnState::Done);
     tree.store.set_answer_waits(&[(owner, 1)].into()).unwrap();
-    let held = tree.store.project_queue(&query.project, None, &[], |_| None).unwrap();
+    let held = tree
+        .store
+        .project_queue(&query.project, None, &[], |_, _| false)
+        .unwrap();
     assert_eq!((held.running, held.waiting, held.waiting_with_place), (0, 1, 0));
     assert_eq!(
         held.tasks[0].waiting_for.as_deref(),
@@ -325,7 +357,7 @@ fn project_capacity_checks_the_whole_line_of_work_before_naming_a_task() {
     let visible = |excluded: &[&str]| {
         let queue = tree
             .store
-            .project_queue(&query.project, None, excluded, |_| None)
+            .project_queue(&query.project, None, excluded, |_, _| false)
             .unwrap();
         assert_eq!(queue.running + queue.waiting, 3);
         queue.tasks.iter().any(|a| a.task == id)
@@ -355,7 +387,10 @@ fn project_capacity_an_unsent_retry_has_a_place_and_its_own_reason() {
     tree.store
         .start_failed("index", 1, None, &crowbar_protocol::lever::StartFailure::Exited)
         .unwrap();
-    let queue = tree.store.project_queue(&query.project, None, &[], |_| None).unwrap();
+    let queue = tree
+        .store
+        .project_queue(&query.project, None, &[], |_, _| false)
+        .unwrap();
     assert_eq!(tree.store.project_capacity(&query.project, 1).unwrap().active, 1);
     assert!(queue.tasks[0].label().contains("No prompt was sent."), "{queue:?}");
     assert_eq!((queue.running, queue.waiting, queue.waiting_with_place), (0, 1, 1));
@@ -377,7 +412,7 @@ fn project_capacity_a_resting_copy_is_not_being_prepared() {
     tree.store.set_preparing_copies(&copy, &copy).unwrap();
     let queue = tree
         .store
-        .project_queue(&query.project, Some(&DelegationSettings::default()), &[], |_| None)
+        .project_queue(&query.project, Some(&DelegationSettings::default()), &[], |_, _| false)
         .unwrap();
     let row = queue.for_goal(Some(&goal)).next().unwrap();
     assert!(row.position.is_none());
@@ -405,7 +440,7 @@ fn project_capacity_defers_only_the_current_check_and_rebuilds_order_after_resta
     };
     let read = |t: &Tree| {
         t.store
-            .project_queue(&query.project, Some(&settings), &[], |_| None)
+            .project_queue(&query.project, Some(&settings), &[], |_, _| false)
             .unwrap()
     };
     let reason = "Waiting for the parent and start checks";
@@ -438,7 +473,11 @@ fn project_capacity_only_the_delegate_asking_a_question_waits_for_the_person() {
     let parent = occupied(&tree);
     let child = tree.give("index", &["citation"]).remove(0);
     tree.store.prompt_sent("citation", 1).unwrap();
-    let read = || tree.store.project_queue(&query.project, None, &[], |_| None).unwrap();
+    let read = || {
+        tree.store
+            .project_queue(&query.project, None, &[], |_, _| false)
+            .unwrap()
+    };
     assert_eq!(read().running, 2);
     tree.store
         .conn
@@ -477,7 +516,7 @@ fn project_capacity_sending_the_assignment_refreshes_the_task_once() {
     assert_eq!(changed[0].1.id, id);
     assert_eq!(
         tree.store
-            .project_queue(&query.project, None, &[], |_| None)
+            .project_queue(&query.project, None, &[], |_, _| false)
             .unwrap()
             .running,
         1

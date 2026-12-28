@@ -6,13 +6,17 @@ use crowbar_protocol::lever::{
 
 const PER_SECTION: usize = 32;
 
+fn purpose(raw: Option<String>) -> Option<String> {
+    super::super::single_line_preview(raw).filter(|line| !crowbar_protocol::lever::note_hides_text(line))
+}
+
 impl Store {
     pub(crate) fn project_queue(
         &self,
         project: &str,
         settings: Option<&DelegationSettings>,
         unavailable: &[&str],
-        session_turn: impl Fn(&str) -> Option<u64>,
+        prompt_in_flight: impl Fn(&str, u64) -> bool,
     ) -> Result<ProjectQueue, String> {
         let source = match settings {
             Some(s) if s.project_limits.contains_key(project) => ProjectLimitSource::Project,
@@ -84,8 +88,10 @@ impl Store {
             } else if row.get::<_, bool>("check_progress").map_err(failed)? {
                 self.occupied_wait(&task)?
             } else if row.get::<_, bool>("no_receipt").map_err(failed)?
-                && session_turn(&row.get::<_, String>("child_thread").map_err(failed)?)
-                    != Some(row.get::<_, i64>("child_turn").map_err(failed)? as u64)
+                && !prompt_in_flight(
+                    &row.get::<_, String>("child_thread").map_err(failed)?,
+                    row.get::<_, i64>("child_turn").map_err(failed)? as u64,
+                )
             {
                 Some("Waiting to start".into())
             } else {
@@ -134,8 +140,7 @@ impl Store {
             tasks.push(ProjectAssignment {
                 task,
                 parent,
-                purpose: super::super::single_line_preview(row.get(3).map_err(failed)?)
-                    .filter(|line| !crowbar_protocol::lever::note_hides_text(line)),
+                purpose: purpose(row.get(3).map_err(failed)?),
                 goal,
                 revision: row.get::<_, Option<i64>>("revision").map_err(failed)?.map(|n| n as u64),
                 position,
@@ -239,6 +244,9 @@ impl Store {
             {
                 return Ok("Check Lever Settings to start this task.".into());
             }
+        }
+        for prerequisite in &mut task.after {
+            prerequisite.purpose = purpose(prerequisite.purpose.take());
         }
         Ok(task.wait_status().unwrap_or_else(|| "Waiting to start".into()))
     }

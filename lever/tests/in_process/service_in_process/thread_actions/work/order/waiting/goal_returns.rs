@@ -562,6 +562,58 @@ fn project_capacity_a_delegate_reclaims_its_place_before_its_return_prompt_is_se
 }
 
 #[test]
+fn project_capacity_a_delayed_report_does_not_hide_the_dispatched_return() {
+    let (mut work, thread, reader) = claimed_reader();
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let query = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER lose_prompt_receipt BEFORE UPDATE OF prompted ON turns
+         WHEN NEW.prompted AND NOT OLD.prompted BEGIN SELECT RAISE(ABORT,'lost'); END;",
+        )
+        .unwrap();
+    work.opens(&reader, 2, "gpt");
+    assert_eq!(
+        work.text(
+            "SELECT prompted||'' FROM turns WHERE thread_id=?1 AND turn_number=2",
+            &reader
+        ),
+        "0"
+    );
+    let before = person(&mut work.pair, &query);
+    assert_eq!(before["capacity"]["running"], 1, "{before}");
+    work.pair.harness.report_own_turns();
+    work.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
+        thread_id: reader.clone(),
+        message: String::new(),
+        source: crowbar_lever::harness::OwnTurnSource::Report {
+            turn: 1,
+            reference: "report-1".into(),
+        },
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+    assert_eq!(work.turn_state(&reader, 3), "working");
+    assert_eq!(work.turn_state(&reader, 2), "working");
+    let during = person(&mut work.pair, &query);
+    assert_eq!(during["capacity"]["running"], 1, "{during}");
+    assert_eq!(during["capacity"]["waiting"], 0);
+    assert_eq!(
+        during["capacity"]["tasks"][0]["task"],
+        before["capacity"]["tasks"][0]["task"]
+    );
+    work.pair.harness.push_event(HarnessEvent::OwnTurnFinished {
+        thread_id: reader.clone(),
+        outcome: TurnOutcome::Done,
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+    assert_eq!(work.turn_state(&reader, 3), "done");
+    let after = person(&mut work.pair, &query);
+    assert_eq!(after["capacity"]["running"], 1, "{after}");
+    assert_eq!(after["capacity"]["waiting"], 0);
+}
+
+#[test]
 fn goal_continuation_a_read_only_child_receives_only_its_own_return_and_marks_the_attempt_before_sending() {
     let (mut work, thread, reader) = claimed_reader();
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
