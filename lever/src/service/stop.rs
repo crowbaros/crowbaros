@@ -527,10 +527,16 @@ impl Service {
                 };
                 for thread in threads {
                     self.withdraw_root_asks(&thread, "The person stopped the thread.", log);
+                    if !self.recorded().finding_desktop_asks(&thread) {
+                        self.turns.desktop_stop_changed(&thread);
+                    }
                 }
                 Ok(Vec::new())
             }
-            PendingStop::DesktopAsks { thread, ids } => self.record().retry_desktop_asks(thread, ids),
+            PendingStop::DesktopAsks { thread, ids } => self.record().stop_desktop_asks(thread, ids).map(|()| {
+                self.turns.desktop_stop_changed(thread);
+                Vec::new()
+            }),
             PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
             PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),
             PendingStop::Tasks {

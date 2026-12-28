@@ -2573,18 +2573,6 @@ impl<'a> Recorder<'a> {
         self.store.retire_root_asks(thread, ids)
     }
 
-    pub(super) fn retry_desktop_asks(&self, thread: &str, ids: &[String]) -> Result<Vec<Broadcast>, String> {
-        let conversations = self
-            .store
-            .attached_goal_conversations(thread)
-            .map_err(|err| err.to_string())?;
-        self.store.retire_root_asks(thread, ids)?;
-        Ok(conversations
-            .into_iter()
-            .map(|(project, owner)| super::wire::goals_changed(project, owner))
-            .collect())
-    }
-
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
         self.journal.retry_stop(stop);
     }
@@ -2639,6 +2627,16 @@ impl<'a> Recorder<'a> {
         let mut checked = BTreeSet::new();
         let mut owners = BTreeSet::new();
         for (thread, turn) in self.turns.take_goal_work_changes() {
+            let Some(turn) = turn else {
+                match self.store.attached_goal_conversations(&thread) {
+                    Ok(attached) => owners.extend(attached),
+                    Err(err) => {
+                        store_failed(log, &err.to_string());
+                        self.turns.desktop_stop_changed(&thread);
+                    }
+                }
+                continue;
+            };
             match self.store.goal_owner(&thread, turn) {
                 Ok(Some(owner)) => {
                     owners.insert(owner);

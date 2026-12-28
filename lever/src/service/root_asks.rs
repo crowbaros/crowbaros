@@ -659,6 +659,7 @@ impl Service {
                     Event::Error,
                     &format!("could not read the acts as root that wait: {err}"),
                 );
+                self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
                 return;
             }
         };
