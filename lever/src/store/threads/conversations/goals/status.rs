@@ -159,7 +159,8 @@ impl<'a> Activity<'a> {
         };
         let mut closed = 0;
         let mut later_failure = false;
-        if goal.scope.as_ref().is_some_and(|scope| scope.groups > 0)
+        if status.integration.is_some()
+            || goal.scope.as_ref().is_some_and(|scope| scope.groups > 0)
             || self
                 .db
                 .prepare_cached(
@@ -447,6 +448,7 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failur
         return (Waiting, "Waiting for task results.".into());
     }
     if let Some(application) = &status.integration
+        && application.revision > closed
         && !later_failure
     {
         let next = if application.revision == goal.revision {

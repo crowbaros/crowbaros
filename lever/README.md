@@ -7097,6 +7097,8 @@ leave the saved state and revision history unchanged.
   for the current destination and check. A point can exist before
   any files change. A later failed, stopped or interrupted turn takes
   priority in `next` while the point stays available for review.
+  After Stop, Finish or a correction, earlier points stay available
+  without asking for a review when a new round of work opens.
   The open goal's Stop scope includes its running
   project actions in `project_actions`.
 - `wait` gives an event and its source. `tasks` holds up to eight
