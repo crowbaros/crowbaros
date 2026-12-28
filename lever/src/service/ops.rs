@@ -4124,6 +4124,15 @@ impl Service {
         })
     }
 
+    fn returning_to_goal(&self, thread: &str, active: &WorkingTurn) -> bool {
+        active.wait_spec.is_some()
+            || active.task_context == Some(TaskContext::Report)
+                && !matches!(
+                    self.recorded().goal_turn(thread, active.turn),
+                    Ok(crate::store::GoalTurn::Unscoped)
+                )
+    }
+
     pub(super) fn check_prompt_folders(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let ready: Vec<_> = self
             .ready_for_folder_check()
@@ -4134,12 +4143,7 @@ impl Service {
                     active.cwd.clone(),
                     active.task_context,
                     active.launch.is_some(),
-                    active.wait_spec.is_some()
-                        || active.task_context == Some(TaskContext::Report)
-                            && !matches!(
-                                self.recorded().goal_turn(thread, active.turn),
-                                Ok(crate::store::GoalTurn::Unscoped)
-                            ),
+                    self.returning_to_goal(thread, active),
                 )
             })
             .collect();
@@ -4403,12 +4407,11 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        if !matches!(
-            self.recorded().goal_turn(child, turn),
-            Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
-        ) {
-            return self.stop_turn_work(child, Some(turn), false, false, log);
-        }
+        let scoped = match self.recorded().goal_turn(child, turn) {
+            Ok(crate::store::GoalTurn::Open) => true,
+            Ok(crate::store::GoalTurn::Unscoped) => false,
+            _ => return self.stop_turn_work(child, Some(turn), false, false, log),
+        };
         if self.parent_starting(child, active) {
             if let Some(active) = self.turns.working_turn_mut(child) {
                 active.dispatch = TurnDispatch::ReadyForFolderCheck;
@@ -4418,8 +4421,28 @@ impl Service {
         if active.task_context == Some(TaskContext::Delegate) {
             return self.checked_delegate_prompt(child, turn, folders, result, log);
         }
+        let continuation = if scoped && !active.from_person {
+            match self.recorded().goal_return_prompt(child, turn, true) {
+                Ok(prompt) => prompt,
+                Err(reason) => return self.fail_turn(child, turn, reason, log),
+            }
+        } else {
+            None
+        };
         let session_id = match self.verified_limited_session(child, active, folders, result) {
             Ok(Some(sid)) => sid,
+            _ if continuation.is_some() => {
+                let hold = if result
+                    .folder()
+                    .is_some_and(|folder| matches!(self.given_folder_matches(child, turn, folder), Ok(true)))
+                {
+                    "goal-access"
+                } else {
+                    "goal-folder"
+                };
+                let reason = self.record().hold_goal_dispatch(child, turn, hold);
+                return self.fail_turn(child, turn, reason, log);
+            }
             Ok(None) => return self.interrupt_recovery_prompt(child, turn, log),
             Err(_) if self.recovery_verification_incomplete(child, active, result) => {
                 return self.interrupt_recovery_prompt(child, turn, log);
@@ -4459,6 +4482,18 @@ impl Service {
                 return self.fail_turn(child, turn, &err, log);
             }
         }
+        let guide = if let Some(context) = continuation {
+            let combined = match guide {
+                Some(guide) => format!("{guide}\n\n{context}"),
+                None => context,
+            };
+            if let Err(error) = self.begin_goal_prompt(child, turn, true) {
+                return self.fail_turn(child, turn, error, log);
+            }
+            Some(combined)
+        } else {
+            guide
+        };
         self.begin_process_tracking(child, turn);
         if let Some(harness) = self.thread_harness_mut(child) {
             harness.send_prompt(

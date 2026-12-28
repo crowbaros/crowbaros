@@ -343,6 +343,10 @@ impl Service {
                         .is_none_or(|ids| ids.contains(instance))
             });
         if !correct_folder {
+            if self.returning_to_goal(thread, active) {
+                let reason = self.record().hold_goal_dispatch(thread, turn, "goal-folder");
+                return self.fail_turn(thread, turn, reason, log);
+            }
             return self.fail_turn(
                 thread,
                 turn,
@@ -389,6 +393,10 @@ impl Service {
                     })
             });
         if !current {
+            if self.returning_to_goal(thread, active) {
+                let reason = self.record().hold_goal_dispatch(thread, turn, "goal-access");
+                return self.fail_turn(thread, turn, reason, log);
+            }
             let message = if expected.is_some() {
                 "The live session did not confirm the chosen harness, Model, effort and mode. The first message was withheld."
             } else {

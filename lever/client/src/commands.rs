@@ -1001,13 +1001,17 @@ pub(crate) fn recover(
             if group.is_some_and(|id| id != tasks[0].group) {
                 continue;
             }
-            if matches!(action, RecoveryAction::ReturnResults {})
-                && let Some(reason) = TaskSummary::return_hold(tasks)
-            {
-                eprintln!("{reason}");
-                return Ok(Ended::Failed);
-            }
-            let Some(request) = action.request(thread, tasks) else {
+            let returning = matches!(action, RecoveryAction::ReturnResults {});
+            let request = if returning && group.is_some() {
+                RecoveryAction::return_rechecking_folder(thread, tasks)
+            } else {
+                action.request(thread, tasks)
+            };
+            let Some(request) = request else {
+                if returning && let Some(reason) = TaskSummary::return_hold(tasks) {
+                    eprintln!("{reason}");
+                    return Ok(Ended::Failed);
+                }
                 continue;
             };
             if let RecoveryAction::SendAgain { .. } = action {

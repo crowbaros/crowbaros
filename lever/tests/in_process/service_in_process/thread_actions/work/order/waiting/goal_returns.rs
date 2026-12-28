@@ -9,10 +9,31 @@ fn configured(dir: &std::path::Path) -> SettingsManager {
 }
 
 fn linked(keyring: &std::sync::Arc<MemoryKeyring>) -> (Working, String) {
-    let mut work = working_on_two_harnesses(keyring, configured);
+    start_linked(working_on_two_harnesses(keyring, configured), "secret")
+}
+
+fn start_linked(work: Working, instance: &str) -> (Working, String) {
+    start_in(work, instance, false)
+}
+
+fn start_in(mut work: Working, instance: &str, copy: bool) -> (Working, String) {
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &work.parent);
-    let send = json!({"op":"send","project":project,"conversation":project,"draft_key":"proof",
-        "text":"Check the proof.","cwd":work.pair.project,"mode":FULL,"instance":"secret"});
+    let mut send = json!({"op":"send","project":project,"conversation":project,"draft_key":"proof",
+        "text":"Check the proof.","cwd":work.pair.project,"mode":FULL,"instance":instance});
+    let workspace = if copy {
+        let made = by_person(
+            &mut work.pair,
+            &json!({"op":"create-project-copy","project":project,"key":"proof"}),
+        );
+        assert_eq!(made["reply"], "project-copy", "{made}");
+        let id = &made["copy"]["id"];
+        let path = &made["copy"]["working"]["path"];
+        send["cwd"] = path.clone();
+        send["workspace"] = json!({"type":"existing_copy","id":id});
+        json!({"type":"existing_copy","id":id,"path":path})
+    } else {
+        json!({"type":"root","folder":work.pair.project})
+    };
     let sent = by_person(&mut work.pair, &send);
     let thread = sent["thread"].as_str().unwrap_or_else(|| panic!("{sent}")).to_owned();
     work.opens(&thread, 1, MODEL);
@@ -23,7 +44,7 @@ fn linked(keyring: &std::sync::Arc<MemoryKeyring>) -> (Working, String) {
     assert!(goal.is_string(), "{saved}");
     work.finishes(&thread, 1);
     let next = json!({"op":"send","thread":thread,"conversation":project,"draft_key":"review",
-        "expected_mode":FULL,"workspace":{"type":"root","folder":work.pair.project},
+        "expected_mode":FULL,"workspace":workspace,
         "goal":{"goal":goal,"expected_revision":1},"text":"Check the next revision."});
     let sent = by_person(&mut work.pair, &next);
     assert_eq!(sent["turn"], 2, "{sent}");
@@ -79,11 +100,11 @@ fn done_once(work: &mut Working, thread: &str) {
 }
 
 fn locked_event(keyring: &std::sync::Arc<MemoryKeyring>) -> (Working, String) {
-    event_after_restart(keyring, false)
+    event_in(keyring, false, false)
 }
 
-fn event_after_restart(keyring: &std::sync::Arc<MemoryKeyring>, process: bool) -> (Working, String) {
-    let (mut work, thread) = linked(keyring);
+fn event_in(keyring: &std::sync::Arc<MemoryKeyring>, process: bool, copy: bool) -> (Working, String) {
+    let (mut work, thread) = start_in(working_on_two_harnesses(keyring, configured), "secret", copy);
     let reply = work.calls_tool(
         &thread,
         "set_wait",
@@ -106,7 +127,8 @@ fn event_after_restart(keyring: &std::sync::Arc<MemoryKeyring>, process: bool) -
             1
         );
     }
-    let path = work.pair.project.join("proof.txt");
+    let cwd = work.text("SELECT cwd FROM threads WHERE id=?1", &thread);
+    let path = std::path::Path::new(&cwd).join("proof.txt");
     let mut work = work.restart_as(|store, harness, fulcrum, dir, log| {
         std::fs::write(path, "Printed.").unwrap();
         let mut service = serve_two(
@@ -260,7 +282,7 @@ fn replace_project(work: &Working) -> std::path::PathBuf {
 #[test]
 fn goal_continuation_a_process_exit_keeps_the_working_folder_through_dispatch() {
     let keyring = MemoryKeyring::unlocked();
-    let (mut work, thread) = event_after_restart(&keyring, true);
+    let (mut work, thread) = event_in(&keyring, true, false);
     set_lock(&mut work, &keyring, false);
     work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
     assert_eq!(
@@ -469,17 +491,21 @@ fn goal_continuation_a_group_report_waits_for_new_model_settings() {
     done_once(&mut work, &thread);
 }
 
-#[test]
-fn goal_continuation_a_person_cannot_release_a_denied_report() {
-    let (mut work, thread, child) = group(&MemoryKeyring::unlocked());
+fn decline_request(work: &Working, child: &str) {
     work.pair
         .db
         .execute(
             "INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,answer,seq)
          VALUES ('decision',?1,1,'request_secret','Publish','[]','answered','declined',1)",
-            [&child],
+            [child],
         )
         .unwrap();
+}
+
+#[test]
+fn goal_continuation_a_person_cannot_release_a_denied_report() {
+    let (mut work, thread, child) = group(&MemoryKeyring::unlocked());
+    decline_request(&work, &child);
     work.finishes(&child, 1);
     work.rows_until(|w| w.pair.count("goal_wakes WHERE held='goal-denied'") == 1);
     let before = work.row_of(&thread, &child);
@@ -496,5 +522,177 @@ fn goal_continuation_a_person_cannot_release_a_denied_report() {
     assert_eq!(
         work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
         "2"
+    );
+}
+
+fn claimed_reader() -> (Working, String, String) {
+    let (mut work, thread) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+    let (reader, _) = work.child_of(&thread, "read", &asks("codex", "commands"));
+    let (part, _) = work.child_of(&reader, "part", &assign("codex"));
+    work.finishes(&thread, 2);
+    work.finishes(&reader, 1);
+    work.finishes(&part, 1);
+    work.rows_until(|w| w.pair.count("goal_turns WHERE assignment IS NOT NULL AND wake_turn=1") == 1);
+    assert_eq!(work.turn_state(&reader, 2), "working");
+    work.pair.harness.take_calls();
+    (work, thread, reader)
+}
+
+#[test]
+fn goal_continuation_a_read_only_child_receives_only_its_own_return_and_marks_the_attempt_before_sending() {
+    let (mut work, thread, reader) = claimed_reader();
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER lose_prompt_receipt BEFORE UPDATE OF prompted ON turns
+         WHEN NEW.prompted AND NOT OLD.prompted BEGIN SELECT RAISE(ABORT,'lost'); END;",
+        )
+        .unwrap();
+    let prompt = work.opens(&reader, 2, "gpt");
+    assert!(
+        prompt.contains("Answer 1 of") && prompt.contains("Continue only your assignment."),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("Review the proof") && !prompt.contains("Check the next revision."),
+        "{prompt}"
+    );
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE assignment IS NOT NULL AND wake_turn=1 AND dispatch_attempted"),
+        1
+    );
+    assert_eq!(
+        work.text(
+            "SELECT prompted||'' FROM turns WHERE thread_id=?1 AND turn_number=2",
+            &reader
+        ),
+        "0"
+    );
+    let mut work = work.restart_with_every_harness(HarnessKind::OpenCode);
+    let page = person(
+        &mut work.pair,
+        &json!({"op":"project-goals","version":1,"project":project,"thread":thread}),
+    );
+    let entries = page["goals"][0]["continuations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        entries.iter().any(|r| r["thread"] == reader
+            && r["return_turn"] == 2
+            && r["reason"].as_str().is_some_and(|s| s.contains("may have reached"))),
+        "{entries:?}"
+    );
+    assert!(
+        !work
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt {thread_id,..} if thread_id==&reader))
+    );
+}
+
+#[test]
+fn goal_continuation_a_refusal_after_claim_holds_a_read_only_childs_report() {
+    let (mut work, _, reader) = claimed_reader();
+    decline_request(&work, &reader);
+    open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
+    assert!(work.prompt_in(&reader, 2).is_none());
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE wake_hold='goal-denied' AND NOT dispatch_attempted"),
+        1
+    );
+}
+
+#[test]
+fn goal_continuation_a_later_message_precedes_a_read_only_childs_claimed_report() {
+    let (mut work, _, reader) = claimed_reader();
+    work.pair.harness.set_decline_steer(true);
+    let queued = person(
+        &mut work.pair,
+        &json!({"op":"send","thread":reader,"text":"Wait for my notes."}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
+    assert!(work.prompt_in(&reader, 2).is_none());
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE wake_hold='goal-message' AND NOT dispatch_attempted"),
+        1
+    );
+}
+
+#[test]
+fn goal_continuation_a_read_only_child_rechecks_the_project_before_dispatch() {
+    for remove in [true, false] {
+        let (mut work, thread, reader) = claimed_reader();
+        let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+        if remove {
+            let removed = by_person(&mut work.pair, &json!({"op":"remove-project","project":project}));
+            assert_eq!(removed["reply"], "ok", "{removed}");
+        } else {
+            replace_project(&work);
+        }
+        open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
+        assert!(work.prompt_in(&reader, 2).is_none(), "removed {remove}");
+        assert_eq!(
+            work.pair
+                .count("goal_turns WHERE wake_hold='goal-folder' AND NOT dispatch_attempted"),
+            1,
+            "removed {remove}"
+        );
+    }
+}
+
+#[test]
+fn goal_continuation_opening_goals_rechecks_all_the_owners_held_reports() {
+    let (mut work, thread) = linked(&MemoryKeyring::unlocked());
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let (first, _) = work.child_of(&thread, "first", &assign("fake"));
+    let (second, _) = work.child_of(&thread, "second", &assign("fake"));
+    work.finishes(&thread, 2);
+    let original = replace_project(&work);
+    work.finishes(&first, 1);
+    work.finishes(&second, 1);
+    let held = "goal_wakes WHERE held='goal-folder'";
+    work.rows_until(|w| w.pair.count(held) == 2);
+    std::fs::remove_dir(&work.pair.project).unwrap();
+    std::fs::rename(original, &work.pair.project).unwrap();
+    let page = person(
+        &mut work.pair,
+        &json!({"op":"project-goals","version":1,"project":project,"thread":thread}),
+    );
+    assert_eq!(page["goals"][0]["continuations"].as_array().unwrap().len(), 2, "{page}");
+    work.pair.harness.take_calls();
+    work.rows_until(|w| w.pair.count(held) == 0);
+    assert_eq!(work.pair.count("task_groups WHERE delivery='held'"), 2);
+    assert_eq!(
+        work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
+        "2"
+    );
+}
+
+#[test]
+fn goal_continuation_a_copy_replaced_after_claim_keeps_the_reason_for_withholding_the_return() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread) = event_in(&keyring, false, true);
+    set_lock(&mut work, &keyring, false);
+    work.rows_until(|w| {
+        w.pair
+            .count("goal_turns WHERE wake_wait IS NOT NULL AND copy_id IS NOT NULL")
+            == 1
+    });
+    let cwd = std::path::PathBuf::from(work.text("SELECT cwd FROM threads WHERE id=?1", &thread));
+    std::fs::rename(&cwd, cwd.with_file_name("saved-working-copy")).unwrap();
+    std::fs::create_dir(&cwd).unwrap();
+    open_on(&mut work, &thread, &thread, FULL, MODEL);
+    assert!(work.prompt_in(&thread, 3).is_none());
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE wake_hold='goal-folder' AND NOT dispatch_attempted AND wake_wait IS NOT NULL"),
+        1
     );
 }

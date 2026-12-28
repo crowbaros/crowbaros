@@ -1003,20 +1003,26 @@ impl PendingProject {
 }
 
 impl Service {
-    pub(in super::super) fn check_held_report_folder(&mut self, owner: Option<&str>, log: &mut crate::log::Log) {
+    pub(in super::super) fn check_held_report_folder(
+        &mut self,
+        owner: Option<&str>,
+        after: &str,
+        log: &mut crate::log::Log,
+    ) {
         if !self.has_project_check_room()
-            || self
-                .instances
-                .projects
-                .iter()
-                .any(|pending| matches!(pending.request, Some((_, ProjectCheck::ReportFolder { .. }))))
+            || self.instances.projects.iter().any(|pending| {
+                matches!(&pending.request, Some((_, ProjectCheck::ReportFolder { report, .. }))
+                    if owner.is_none() || report.owner.as_deref() == owner)
+            })
         {
             return;
         }
-        let report = match self
-            .recorded()
-            .held_report_folder(&self.instances.last_report_folder, owner)
-        {
+        let cursor = if owner.is_some() {
+            after
+        } else {
+            &self.instances.last_report_folder
+        };
+        let report = match self.recorded().held_report_folder(cursor, owner) {
             Ok(Some(report)) => report,
             Ok(None) => return,
             Err(error) => return super::super::wire::store_failed(log, error.message()),
@@ -1025,7 +1031,9 @@ impl Service {
             Ok(roots) => roots,
             Err(error) => return super::super::wire::store_failed(log, error.message()),
         };
-        self.instances.last_report_folder.clone_from(&report.group);
+        if owner.is_none() {
+            self.instances.last_report_folder.clone_from(&report.group);
+        }
         self.start_project_check(None, ProjectCheck::ReportFolder { report, reserved });
     }
 

@@ -51,6 +51,14 @@ impl RecoveryAction {
     }
 
     pub fn request(&self, thread: &str, tasks: &[TaskSummary]) -> Option<RecoverTasks> {
+        self.checked_request(thread, tasks, false)
+    }
+
+    pub fn return_rechecking_folder(thread: &str, tasks: &[TaskSummary]) -> Option<RecoverTasks> {
+        Self::ReturnResults {}.checked_request(thread, tasks, true)
+    }
+
+    fn checked_request(&self, thread: &str, tasks: &[TaskSummary], recheck_folder: bool) -> Option<RecoverTasks> {
         let first = tasks.first()?;
         let revision = first.recovery?.revision;
         if revision == 0
@@ -66,12 +74,11 @@ impl RecoveryAction {
             return None;
         }
         let allowed = match self {
-            Self::ReturnResults {} => {
-                TaskSummary::return_hold(tasks).is_none()
-                    && tasks
-                        .iter()
-                        .all(|t| t.waits_to_start() || t.ended.is_some() && !t.state.is_active())
-            }
+            Self::ReturnResults {} => tasks.iter().all(|t| {
+                let hold = t.recovery.and_then(|r| r.return_hold);
+                (hold.is_none() || recheck_folder && hold == Some(super::GoalHold::Folder))
+                    && (t.waits_to_start() || t.ended.is_some() && !t.state.is_active())
+            }),
             _ => tasks.iter().any(|t| self.selects(t)),
         };
         allowed.then(|| RecoverTasks {

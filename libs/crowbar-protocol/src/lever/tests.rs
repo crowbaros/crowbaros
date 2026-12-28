@@ -3176,7 +3176,9 @@ fn a_goal_hold_blocks_the_whole_report_but_not_a_separate_choice_to_resume() {
     let request = report.request("book", &[first.clone(), last.clone()]).unwrap();
     let mut json = serde_json::to_value(&last).unwrap();
     assert!(json["recovery"].get("return_hold").is_none());
-    for reason in ["declined", "interrupted", "future"] {
+    let mut folder = first.clone();
+    folder.recovery.as_mut().unwrap().return_hold = Some(GoalHold::Folder);
+    for reason in ["folder", "declined", "interrupted", "future"] {
         json["recovery"]["return_hold"] = json!(reason);
         let held: TaskSummary = serde_json::from_value(json.clone()).unwrap();
         assert!(held.supersedes(&last) && last.supersedes(&held));
@@ -3186,7 +3188,33 @@ fn a_goal_hold_blocks_the_whole_report_but_not_a_separate_choice_to_resume() {
             assert!(report.request("book", &pair).is_none());
             assert!(resume.request("book", &pair).is_some());
             assert!(TaskSummary::return_hold(&pair).is_some());
+            let expected = (reason == "folder").then_some(&request);
+            assert_eq!(
+                RecoveryAction::return_rechecking_folder("book", &pair).as_ref(),
+                expected
+            );
         }
+        for pair in [[folder.clone(), held.clone()], [held.clone(), folder.clone()]] {
+            assert_eq!(
+                RecoveryAction::return_rechecking_folder("book", &pair).is_some(),
+                reason == "folder"
+            );
+        }
+    }
+    for mismatch in ["stopped", "turn", "group", "revision", "working", "unknown"] {
+        let mut other = last.clone();
+        match mismatch {
+            "stopped" => other.group_stopped = true,
+            "turn" => other.turn += 1,
+            "group" => other.group.push('2'),
+            "revision" => other.recovery.as_mut().unwrap().revision += 1,
+            "working" => other.state = TaskState::Working,
+            _ => other.state = TaskState::Other("future".into()),
+        }
+        assert!(
+            RecoveryAction::return_rechecking_folder("book", &[folder.clone(), other]).is_none(),
+            "{mismatch}"
+        );
     }
 }
 

@@ -159,11 +159,12 @@ impl Store {
              JOIN goal_group_origins a ON a.group_id=g.id JOIN project_goals p ON p.id=a.goal
              WHERE w.group_id IS NOT NULL AND w.held='goal-folder' AND g.delivery='held'
                AND t.cwd=w.cwd AND t.copy_id IS w.copy_id AND NOT t.archived
-               AND (?1 IS NULL OR p.thread=?1)
+               AND (?1 IS NULL OR (p.thread=?1 AND w.group_id>?2))
              ORDER BY w.group_id<=?2,w.group_id LIMIT 1",
             )?
             .query_row(params![owner, after], |r| {
                 Ok(crate::store::ReportFolder {
+                    owner: owner.map(str::to_owned),
                     thread: r.get(0)?,
                     group: r.get(1)?,
                     revision: r.get::<_, i64>(2)? as u64,

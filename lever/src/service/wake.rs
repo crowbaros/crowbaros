@@ -306,6 +306,9 @@ impl Service {
                     {
                         wire::store_failed(log, &error);
                     }
+                    if let Some(owner) = &report.owner {
+                        self.check_held_report_folder(Some(owner), &report.group, log);
+                    }
                     continue;
                 }
                 ProjectCheck::Automatic { start, .. } => {

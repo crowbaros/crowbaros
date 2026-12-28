@@ -3573,6 +3573,22 @@ impl Service {
         })
     }
 
+    pub(super) fn begin_goal_prompt(&mut self, thread_id: &str, turn: u64, continuation: bool) -> Result<(), String> {
+        let valid = self.turns.working_turn(thread_id).is_some_and(|active| {
+            active
+                .wait_spec
+                .as_deref()
+                .is_none_or(|spec| self.matches_wait_target(thread_id, spec, active.folder))
+        });
+        if !valid {
+            Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-folder"))
+        } else if continuation && !self.is_thread_instance_runnable(thread_id) {
+            Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-access"))
+        } else {
+            self.record().begin_goal_dispatch(thread_id, turn)
+        }
+    }
+
     pub(super) fn send_ready_prompt(
         &mut self,
         thread_id: &str,
@@ -3682,7 +3698,7 @@ impl Service {
         }
         let delegate_prompt = delegate.as_ref().and_then(delegation_target_prompt);
         let continuation = if scoped && !from_person {
-            match self.recorded().goal_return_prompt(thread_id, turn) {
+            match self.recorded().goal_return_prompt(thread_id, turn, false) {
                 Ok(prompt) => prompt,
                 Err(reason) => return self.fail_turn(thread_id, turn, reason, log),
             }
@@ -3727,23 +3743,12 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
-        if scoped && (from_person || continuation.is_some()) && self.thread_harness(thread_id).is_some() {
-            let valid = self.turns.working_turn(thread_id).is_some_and(|active| {
-                active
-                    .wait_spec
-                    .as_deref()
-                    .is_none_or(|spec| self.matches_wait_target(thread_id, spec, active.folder))
-            });
-            let dispatch = if !valid {
-                Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-folder"))
-            } else if continuation.is_some() && !self.is_thread_instance_runnable(thread_id) {
-                Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-access"))
-            } else {
-                self.record().begin_goal_dispatch(thread_id, turn)
-            };
-            if let Err(error) = dispatch {
-                return self.fail_turn(thread_id, turn, error, log);
-            }
+        if scoped
+            && (from_person || continuation.is_some())
+            && self.thread_harness(thread_id).is_some()
+            && let Err(error) = self.begin_goal_prompt(thread_id, turn, continuation.is_some())
+        {
+            return self.fail_turn(thread_id, turn, error, log);
         }
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);

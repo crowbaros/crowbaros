@@ -3802,10 +3802,12 @@ harness is unavailable, the report stays on hold. Lever checks again
 when the harness or its sign-in changes.
 
 If Lever cannot verify the working folder, a second folder in the same
-project cannot take its place. Opening the goals, watching projects or
-asking for the results checks the original folder again. Restoring that
-folder lets the person choose whether to return the results. The check
-alone sends nothing.
+project cannot take its place. Opening the goals or watching projects
+checks the original folder again without sending anything. After restoring
+that folder, choose **Return saved results** or use
+`crowbar-agent recover THREAD --return GROUP` in the terminal. That command
+checks the original folder before sending, even if the task list still
+shows the folder hold. Every other hold still prevents the return.
 
 Making a child independent or deleting it keeps the fact that a request
 was declined on the assignment. Deleting the child discards the request

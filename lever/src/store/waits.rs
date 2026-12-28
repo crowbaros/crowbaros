@@ -6,6 +6,7 @@ use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, Row, params};
 
 pub(crate) struct ReportFolder {
+    pub(crate) owner: Option<String>,
     pub(crate) thread: String,
     pub(crate) group: String,
     pub(crate) revision: u64,
