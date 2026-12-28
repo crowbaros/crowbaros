@@ -408,7 +408,7 @@ impl Service {
         self.check_side_choice(thread, instance, mode)?;
         check_delegate_change(self.recorded(), thread, None)?;
         if (person && instance.is_none() && mode.is_none() && cwd.is_none())
-            || !record.needs_task_handoff(thread).map_err(storage)?
+            || !record.needs_parent_handoff(thread).map_err(storage)?
         {
             return Ok(());
         }
@@ -943,7 +943,34 @@ impl Service {
         {
             return Err(invalid.into());
         }
-        let compatible = if let Some(pending) = active.move_commit.as_ref().filter(|mc| !mc.committed) {
+        let pending = active.move_commit.as_ref().filter(|mc| !mc.committed);
+        if active.task_context == Some(super::turns::TaskContext::Handoff)
+            && (pending.is_some() || active.from_person && active.handoff_pending)
+            && record.has_open_goals(thread)?
+        {
+            let same_access = pending.is_none_or(|pending| {
+                let source = parent.pending_move.as_ref().and_then(|prior| prior.mode.as_deref());
+                source.zip(pending.from_kind).is_some_and(|(mode, old)| {
+                    old == kind && factory::instances_share_modes(kind) && mode == active.mode
+                        || super::thread_access::has_full_access(old, mode)
+                            && super::thread_access::has_full_access(kind, &active.mode)
+                })
+            });
+            if !active.from_person || !same_access || !record.is_goal_conversation(thread) {
+                return Err(
+                    "Choose a harness with the same access for this project or select the original harness.".into(),
+                );
+            }
+            if !self.offers_main_tools(thread) {
+                return Err("This harness cannot identify the main session for project goals. Choose another harness or return to the original one.".into());
+            }
+            if pending.is_some_and(|pending| parent.model != pending.to_model)
+                || harness.session_current_model(session) != parent.model.as_deref()
+            {
+                return Err("The harness did not confirm the chosen Model. Choose an available Model or return to the original harness.".into());
+            }
+        }
+        let compatible = if let Some(pending) = pending {
             parent.has_pending_move()
                 && parent.session_instance.as_deref() == Some(&pending.from_instance)
                 && pending.old_session_id.as_deref()

@@ -563,6 +563,9 @@ impl Service {
                 to_harness,
             },
         };
+        if self.recorded().has_project_goals(thread_id).unwrap_or(true) {
+            return Some(super::goal_account::HANDOFF.into());
+        }
         let att_dir = self.recorded().attachments_dir(thread_id);
         let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
         handoff::render_thread_handoff_for_reason(
@@ -657,7 +660,7 @@ impl Service {
         let Some(meta) = record.meta(thread)? else {
             return Ok(false);
         };
-        if meta.has_pending_move() && record.needs_task_handoff(thread)? {
+        if meta.has_pending_move() && record.needs_parent_handoff(thread)? {
             return Ok(true);
         }
         self.needs_access_choice(thread, &meta, &meta.harness_instance)
@@ -1214,6 +1217,7 @@ impl Service {
                     .thread_harness(parent)
                     .is_some_and(crate::harness::Harness::has_pending_events)
                 || !self.free_for_results(parent)
+                || self.recorded().pending_task_move(parent).unwrap_or(true)
             {
                 self.record().keep_return(target, false);
                 continue;
@@ -3179,7 +3183,7 @@ impl Service {
         let moves_tasks = is_cross_instance_move
             && self
                 .recorded()
-                .needs_task_handoff(tid)
+                .needs_parent_handoff(tid)
                 .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?;
         if moves_tasks
             && (!origin.can_choose_access() || !super::sides::known(parsed.requested_mode.unwrap_or(&meta.mode)))
@@ -4168,7 +4172,9 @@ impl Service {
                     active.cwd.clone(),
                     active.task_context,
                     active.launch.is_some(),
-                    self.returning_to_goal(thread, active),
+                    self.returning_to_goal(thread, active)
+                        || active.task_context == Some(TaskContext::Handoff)
+                            && self.recorded().has_open_goals(thread).unwrap_or(true),
                 )
             })
             .collect();
@@ -4250,7 +4256,8 @@ impl Service {
         let checked = result.launch_folders().and_then(|folders| {
             let current = result.folder()?;
             if !folders.first()?.is(&current.cwd, &current.identity)
-                || active.folder != Some(FolderFingerprint::checked(folders))
+                || (active.task_context != Some(TaskContext::Handoff) || active.folder.is_some())
+                    && active.folder != Some(FolderFingerprint::checked(folders))
                 || !self.session_matches_folders(thread, folders)
             {
                 return None;
@@ -4258,6 +4265,17 @@ impl Service {
             self.checked_thread_folder(thread, &active.cwd, folders, result.checked_copy.as_ref())
                 .ok()
         });
+        if active.task_context == Some(TaskContext::Handoff) {
+            if checked.is_some() && self.recorded().is_goal_conversation(thread) {
+                return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
+            }
+            return self.fail_turn(
+                thread,
+                turn,
+                "The project folder changed. Check the destination before continuing.",
+                log,
+            );
+        }
         let hold = match checked {
             None => "goal-folder",
             Some(meta)
@@ -5043,7 +5061,7 @@ impl Service {
         let task_context = if ordinary || rechecks {
             Some(TaskContext::Delegate)
         } else if (target.move_commit.is_some() || target.needs_handoff)
-            && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
+            && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
         } else if matches!(origin, SendOrigin::TaskResult(_))

@@ -1,3 +1,6 @@
+mod evidence;
+pub use evidence::*;
+
 use super::GoalRevision;
 use crate::lever::{ActState, RequestLink, TaskChild, TaskState, TurnState};
 use serde::{Deserialize, Serialize};
@@ -39,6 +42,10 @@ pub struct GoalStatus {
     #[serde(default)]
     pub requests: Vec<RequestLink>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<RequestLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub desktop_asks: Vec<GoalDesktopAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<GoalResult>,
@@ -50,6 +57,10 @@ pub struct GoalStatus {
     pub integration: Option<GoalApplication>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<GoalWait>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<GoalEvidence>,
+    #[serde(default, skip_serializing_if = "super::super::serde_helpers::is_false")]
+    pub earlier_evidence: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<GoalTask>,
     #[serde(default, skip_serializing_if = "super::super::serde_helpers::is_false")]

@@ -1204,6 +1204,7 @@ CREATE TABLE goal_turns (
     wake_what TEXT,
     wake_note TEXT,
     wake_event TEXT,
+    wake_root TEXT,
     wake_hold TEXT,
     UNIQUE(thread,turn),
     FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE,
@@ -1211,6 +1212,14 @@ CREATE TABLE goal_turns (
 );
 CREATE INDEX goal_work ON goal_turns(goal,revision);
 CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT NULL;
+CREATE TABLE goal_note_sources (
+    sequence INTEGER PRIMARY KEY,
+    work INTEGER NOT NULL REFERENCES goal_turns(id) ON DELETE CASCADE,
+    note TEXT REFERENCES project_notes(id) ON DELETE SET NULL,
+    revision INTEGER NOT NULL,
+    UNIQUE(work,note)
+);
+CREATE INDEX goal_notes_by_note ON goal_note_sources(note) WHERE note IS NOT NULL;
 CREATE TRIGGER goal_destination AFTER INSERT ON goal_turns
 BEGIN
     UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id,cwd=t.cwd,
@@ -1255,8 +1264,40 @@ CREATE TABLE goal_wakes (
     failures INTEGER NOT NULL DEFAULT 0,
     held TEXT,
     receipt TEXT,
+    pending_move TEXT REFERENCES thread_moves(id) ON DELETE SET NULL,
+    recipient TEXT REFERENCES thread_moves(id) ON DELETE SET NULL,
+    recipient_mode TEXT,
     CHECK((wait_id IS NULL) <> (group_id IS NULL))
 );
+CREATE INDEX pending_goal_moves ON goal_wakes(pending_move) WHERE pending_move IS NOT NULL;
+CREATE VIEW goal_recipients AS
+    SELECT w.rowid AS wake,w.wait_id,w.group_id,w.cwd,w.copy_id,
+        CASE WHEN m.id IS NULL THEN w.instance ELSE m.to_instance END AS instance,
+        CASE WHEN m.id IS NULL THEN w.mode ELSE w.recipient_mode END AS mode,
+        CASE WHEN m.id IS NULL THEN w.model ELSE m.to_model END AS model
+    FROM goal_wakes w LEFT JOIN thread_moves m ON m.id=w.recipient;
+CREATE VIEW movable_goal_wakes AS
+    SELECT d.rowid AS wake,a.thread_id AS thread FROM goal_wakes d JOIN waits a ON a.id=d.wait_id
+        WHERE d.held IS NULL AND a.held IS NULL AND a.goal_source IS NOT NULL
+    UNION ALL
+    SELECT d.rowid,g.parent_thread FROM goal_wakes d JOIN task_groups g ON g.id=d.group_id
+        WHERE d.held IS NULL AND g.delivery IN ('collecting','ready') AND NOT g.on_hold AND NOT g.stopped;
+CREATE TRIGGER settle_goal_move AFTER UPDATE OF ended_at ON turns
+WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL AND EXISTS (
+    SELECT 1 FROM thread_moves m JOIN goal_wakes w ON w.pending_move=m.id
+    WHERE m.thread_id=NEW.thread_id AND m.turn_number=NEW.turn_number)
+BEGIN
+    UPDATE goal_wakes SET recipient=m.id,recipient_mode=h.mode
+    FROM thread_moves m JOIN threads h ON h.id=m.thread_id
+    WHERE m.thread_id=NEW.thread_id AND m.turn_number=NEW.turn_number AND pending_move=m.id
+      AND NEW.state='done' AND NEW.prompted AND NEW.from_person AND NEW.sent_by IS NULL AND NOT NEW.incomplete
+      AND NOT m.failed AND m.to_instance=h.harness_instance AND h.session_instance=m.to_instance
+      AND h.model IS m.to_model AND h.mode=NEW.mode AND NOT h.archived AND NOT h.waits_stopped
+      AND h.cwd=goal_wakes.cwd AND h.copy_id IS goal_wakes.copy_id
+      AND goal_wakes.rowid IN (SELECT wake FROM movable_goal_wakes WHERE thread=NEW.thread_id);
+    UPDATE goal_wakes SET pending_move=NULL WHERE pending_move=(
+        SELECT id FROM thread_moves WHERE thread_id=NEW.thread_id AND turn_number=NEW.turn_number);
+END;
 CREATE INDEX held_report_folders ON goal_wakes(group_id) WHERE group_id IS NOT NULL AND held='goal-folder';
 CREATE TRIGGER goal_wait AFTER INSERT ON waits WHEN NEW.goal_source IS NOT NULL
 BEGIN

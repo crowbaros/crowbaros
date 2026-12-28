@@ -268,7 +268,28 @@ impl Store {
             .query_row([thread], |row| row.get(0))?)
     }
 
+    pub(crate) fn read_project_goals(
+        &self,
+        query: &ProjectGoals,
+        idle: bool,
+        pending: &[GoalRequest<'_>],
+        unavailable: &[&str],
+    ) -> Result<GoalPage, ProjectError> {
+        self.goal_page(query, idle, pending, unavailable, None)
+    }
+
     pub(crate) fn goal_page(
+        &self,
+        query: &ProjectGoals,
+        idle: bool,
+        pending: &[GoalRequest<'_>],
+        unavailable: &[&str],
+        handoff_limit: Option<usize>,
+    ) -> Result<GoalPage, ProjectError> {
+        self.goal_page_with_capacity(query, idle, Some(pending), unavailable, None, |_, _| None, handoff_limit)
+    }
+
+    pub(crate) fn goal_page_with_capacity(
         &self,
         query: &ProjectGoals,
         idle: bool,
@@ -276,10 +297,11 @@ impl Store {
         unavailable: &[&str],
         settings: Option<&crowbar_protocol::lever::DelegationSettings>,
         progress: impl Fn(&str, u64) -> Option<AssignmentProgress>,
+        handoff_limit: Option<usize>,
     ) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
-        let capacity = if query.goal.is_none() && pending.is_some() {
+        let capacity = if query.goal.is_none() && pending.is_some() && handoff_limit.is_none() {
             Some(Box::new(
                 self.project_queue(&query.project, settings, unavailable, progress)
                     .map_err(ProjectError::Storage)?,
@@ -287,7 +309,14 @@ impl Store {
         } else {
             None
         };
-        let filter = if query.goal.is_some() {
+        let limit = handoff_limit.unwrap_or(PAGE).clamp(1, PAGE);
+        let filter = if handoff_limit.is_some() {
+            "AND g.sequence>?3 AND ?4 IS NULL AND r.state IN ('open','awaiting-review')
+             AND r.revision=(SELECT max(revision) FROM goal_revisions WHERE goal=g.id)
+             ORDER BY EXISTS(SELECT 1 FROM goal_turns w JOIN turns a ON a.thread_id=w.thread AND a.turn_number=w.turn
+                             WHERE w.goal=g.id AND w.thread=g.thread AND a.state='working') DESC,
+                      r.changed DESC,g.sequence DESC"
+        } else if query.goal.is_some() {
             "AND g.id=?4 AND r.revision>?3 ORDER BY r.revision"
         } else {
             "AND g.sequence>?3 AND ?4 IS NULL
@@ -298,7 +327,7 @@ impl Store {
         let mut rows = tx
             .prepare_cached(&format!("{SELECT} {filter} LIMIT ?5"))?
             .query_map(
-                params![query.project, query.thread, after, query.goal, PAGE as i64 + 1],
+                params![query.project, query.thread, after, query.goal, limit as i64 + 1],
                 |row| {
                     let cursor = row.get::<_, i64>(if query.goal.is_some() { 3 } else { 11 })? as u64;
                     Ok((cursor, revision(row)?))
@@ -308,17 +337,11 @@ impl Store {
         if rows.is_empty() && query.goal.is_some() && query.after.is_none() {
             return Err(UNAVAILABLE);
         }
-        let next = (rows.len() > PAGE).then(|| rows[PAGE - 1].0);
-        rows.truncate(PAGE);
+        let next = (rows.len() > limit).then(|| rows[limit - 1].0);
+        rows.truncate(limit);
         let mut status = std::collections::BTreeMap::new();
         if !rows.is_empty() {
-            let mut activity = status::Activity::new(
-                &tx,
-                &query.project,
-                &query.thread,
-                pending.unwrap_or_default(),
-                unavailable,
-            )?;
+            let mut activity = status::Activity::new(&tx, &query.project, &query.thread, pending, unavailable)?;
             let mut work = tx.prepare_cached(
                 "SELECT 1 FROM goal_turns WHERE goal=?1
                  UNION ALL SELECT 1 FROM goal_routes WHERE goal=?1

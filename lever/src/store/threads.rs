@@ -1681,7 +1681,7 @@ impl Store {
         commit: &CommitThreadMove<'_>,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
-        self.commit_move_with_access(thread_id, commit, None, now)
+        self.commit_move_with_access(thread_id, commit, None, false, now)
     }
 
     pub(crate) fn commit_move_with_access(
@@ -1689,6 +1689,7 @@ impl Store {
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
         configured: Option<&str>,
+        goal_handoff: bool,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
         self.all_or_none("commit thread move", || {
@@ -1795,6 +1796,10 @@ impl Store {
                     (cur_needs_handoff, cur_handoff_kind, cur_handoff_from)
                 };
 
+            let movement = self.upsert_thread_move_unguarded(thread_id, &commit.move_record, now)?;
+            if goal_handoff {
+                self.stage_goal_move(thread_id, &movement.id)?;
+            }
             self.conn
                 .execute(
                     "UPDATE threads \
@@ -1825,7 +1830,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not update thread on move commit: {e}"))?;
 
-            self.upsert_thread_move_unguarded(thread_id, &commit.move_record, now)
+            Ok(movement)
         })
     }
 

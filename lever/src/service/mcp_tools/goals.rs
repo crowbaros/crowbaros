@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::requests;
+use super::super::{goal_account, requests};
 use super::{ErrorCode, Log, McpCall, RequestOutcome, Service, error_outcome, task_reply, tasks};
 use crate::mcp::goals::Request;
 use crate::project::ProjectError;
@@ -25,24 +25,6 @@ struct GoalReceipt {
 
 fn failed(error: ProjectError) -> RequestOutcome {
     error_outcome(error.code(), error.message())
-}
-
-fn details(thread: &str, goal: &GoalRevision) -> Value {
-    let routes: Vec<_> = goal
-        .routes
-        .iter()
-        .map(|route| {
-            let mut item = json!(route);
-            item["link"] = json!(route.link());
-            item
-        })
-        .collect();
-    json!({
-        "link":crowbar_protocol::lever::goal_link(thread, &goal.goal),
-        "goal":goal.goal,"revision":goal.revision,"state":goal.state,"text":goal.text,
-        "turn":goal.turn,"changed_turn":goal.changed_turn,"done_when":goal.done_when,"stop_when":goal.stop_when,
-        "actor":goal.actor,"change":goal.change,"scope":goal.scope,"routes":routes,"earlier_routes":goal.earlier_routes,
-    })
 }
 
 impl Service {
@@ -127,14 +109,15 @@ impl Service {
                 after,
                 request: None,
             };
-            let page = match self.recorded().goal_instructions(&query) {
+            let mut page = match self.recorded().project_goals(&query, false, self.goal_confirmations()) {
                 Ok(page) => page,
                 Err(error) => return task_reply(failed(error)),
             };
+            self.check_goal_files(&mut page);
             return RequestOutcome {
                 reply: Some(tasks::tool_json(&json!({
                     "project":page.project, "thread":thread, "turn":caller.turn, "target":target,
-                    "goals":page.goals.iter().map(|row| details(thread, row)).collect::<Vec<_>>(), "next":page.next
+                    "goals":page.goals.iter().map(|row| goal_account::details(&page, row)).collect::<Vec<_>>(), "next":page.next
                 }))),
                 ..Default::default()
             };
@@ -169,7 +152,7 @@ impl Service {
                 project: saved.project,
                 thread: saved.thread,
                 key: saved.key,
-                goal: details(thread, &saved.goal),
+                goal: goal_account::instructions(thread, &saved.goal),
                 replayed: saved.replayed,
                 pending_stops: saved.pending_stops,
                 unmatched_helpers: saved.unmatched_helpers,

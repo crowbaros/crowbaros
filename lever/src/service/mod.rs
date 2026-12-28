@@ -17,6 +17,7 @@ mod discovery;
 mod dispatch;
 mod events;
 mod fulcrum_link;
+mod goal_account;
 mod harness_gone;
 mod harness_io;
 mod idle_windows;

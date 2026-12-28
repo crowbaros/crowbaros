@@ -316,7 +316,8 @@ impl Store {
                 self.conn
                     .execute(
                         "UPDATE goal_turns SET wake_turn=?3,wake_wait=?4,wake_what=?5,wake_event=?6,
-                        wake_note=CASE WHEN json_valid(?7) THEN ?7->>'$.note' END
+                        wake_note=CASE WHEN json_valid(?7) THEN ?7->>'$.note' END,
+                        wake_root=CASE WHEN json_valid(?7) THEN ?7->>'$.goal_root' END
                      WHERE thread=?1 AND turn=?2",
                         params![
                             wait.thread_id,

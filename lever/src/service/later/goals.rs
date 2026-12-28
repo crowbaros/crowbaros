@@ -3,7 +3,7 @@ use crate::project::{FolderFingerprint, open_unfollowed};
 use crate::project_files::FileChange;
 use crate::service::machine_events::{MachineEvent, format_machine_event_json};
 use crate::store::GoalWake;
-use crowbar_protocol::lever::DirectoryIdentity;
+use crowbar_protocol::lever::{DirectoryIdentity, GoalEvidence, GoalEvidenceKind, GoalEvidenceState, GoalPage};
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ fn observed(state: &Value) -> Value {
     } else if state["folder"] == true {
         json!({"folder":true})
     } else {
-        json!({"bytes":state["bytes"],"modified":state["modified"]})
+        json!({"bytes":state["bytes"],"modified":state["modified"],"changed":state["changed"]})
     }
 }
 
@@ -64,6 +64,33 @@ pub(super) fn remember_file(spec: &mut Value, root: &Path, rel: Option<&str>, re
 }
 
 impl Service {
+    pub(in crate::service) fn check_goal_files(&self, page: &mut GoalPage) {
+        for entry in page.status.values_mut().flat_map(|row| &mut row.evidence) {
+            if entry.kind == GoalEvidenceKind::File {
+                entry.state = self.current_goal_file(entry).unwrap_or(GoalEvidenceState::Unavailable);
+            }
+        }
+    }
+
+    fn current_goal_file(&self, entry: &GoalEvidence) -> Option<GoalEvidenceState> {
+        let path = entry.path.as_deref()?;
+        let (root, event) = self.recorded().goal_file_observation(&entry.thread, entry.turn)?;
+        let file = &event["file"];
+        if file["path"] != path || file.get("observed").is_none() {
+            return None;
+        }
+        let dir = self.goal_file_root(&entry.thread, &json!({"goal_root": root})).ok()?;
+        let current = file_state(&dir, path).ok()?;
+        if current.is_null() || current["folder"] == true {
+            return None;
+        }
+        Some(if observed(&current) == file["observed"] {
+            GoalEvidenceState::Unchanged
+        } else {
+            GoalEvidenceState::Stale
+        })
+    }
+
     pub(in crate::service) fn matches_wait_target(
         &self,
         thread: &str,

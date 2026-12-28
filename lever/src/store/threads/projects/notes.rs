@@ -92,7 +92,12 @@ fn check_room(conn: &Connection, project: &str) -> Result<(), NoteError> {
     Ok(())
 }
 
-fn has_message(conn: &Connection, project: &str, thread: &str, point: ForkPoint) -> rusqlite::Result<bool> {
+pub(in crate::store::threads) fn has_message(
+    conn: &Connection,
+    project: &str,
+    thread: &str,
+    point: ForkPoint,
+) -> rusqlite::Result<bool> {
     let steer = match point.message {
         ForkMessage::Steer(index) => Some(index),
         ForkMessage::Message | ForkMessage::Reply => None,

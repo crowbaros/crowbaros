@@ -53,10 +53,10 @@ fn kept(draft: &NoteDraft) -> String {
 }
 
 impl Service {
-    pub(super) fn find_notes(&self, thread: &str, call: &McpCall<'_>) -> RequestOutcome {
+    pub(super) fn find_notes(&mut self, thread: &str, turn: Option<u64>, call: &McpCall<'_>) -> RequestOutcome {
         let found = parse_search(call.arguments)
             .map_err(str::to_owned)
-            .and_then(|search| self.recorded().find_notes_mcp(thread, &search));
+            .and_then(|search| self.record().find_notes_mcp(thread, turn, &search));
         match found {
             Ok(text) => RequestOutcome {
                 reply: Some(mcp_result(true, text, None)),

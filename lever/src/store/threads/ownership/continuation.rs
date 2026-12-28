@@ -7,6 +7,39 @@ const MAX_AUTOMATIC_TURNS: i64 = 12;
 const MAX_START_ATTEMPTS: i64 = 3;
 
 impl Store {
+    pub(crate) fn has_project_goals(&self, thread: &str, open_only: bool) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT 1 FROM project_goals g WHERE g.thread=?1 AND (NOT ?2 OR
+                    (SELECT state FROM goal_revisions WHERE goal=g.id ORDER BY revision DESC LIMIT 1)
+                    IN ('open','awaiting-review'))",
+            )
+            .and_then(|mut query| query.exists(params![thread, open_only]))
+            .map_err(failed)
+    }
+
+    pub(in crate::store::threads) fn stage_goal_move(&self, thread: &str, movement: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE goal_wakes SET pending_move=?2 WHERE rowid IN (
+                SELECT d.wake FROM goal_recipients d JOIN movable_goal_wakes a ON a.wake=d.wake
+                JOIN threads h ON h.id=a.thread JOIN thread_moves m ON m.thread_id=h.id
+                JOIN turns t ON t.thread_id=h.id AND t.turn_number=m.turn_number
+                JOIN project_conversations c ON c.thread=h.id AND c.project=h.project_id
+                JOIN projects p ON p.id=c.project
+                WHERE h.id=?1 AND m.id=?2 AND NOT m.failed AND h.pending_task_move AND NOT h.archived
+                  AND t.state='working' AND t.from_person AND t.sent_by IS NULL
+                  AND p.visibility='visible' AND p.archive_id IS NULL AND h.project_choices IS NULL
+                  AND h.project_state IN ('chosen','matched') AND NOT h.needs_history
+                  AND h.session_instance=d.instance AND h.pre_move_mode=d.mode AND h.pre_move_model IS d.model
+                  AND h.cwd=d.cwd AND h.copy_id IS d.copy_id AND m.from_instance=d.instance
+                  AND m.to_instance=h.harness_instance AND m.to_model IS h.model)",
+                params![thread, movement],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+
     pub(crate) fn goal_wake_hold(&self, thread: &str, wake: GoalWake<'_>) -> Result<Option<&'static str>, String> {
         Self::goal_wake_hold_on(&self.conn, thread, wake).map_err(failed)
     }
@@ -26,11 +59,11 @@ impl Store {
         let reason = db.prepare_cached(
             "WITH origin(goal,revision,source,instance,mode,model,cwd,copy_id) AS (
              SELECT w.goal,w.revision,w.turn,d.instance,d.mode,d.model,d.cwd,d.copy_id
-             FROM waits a JOIN goal_turns w ON w.id=a.goal_source LEFT JOIN goal_wakes d ON d.wait_id=a.id
+             FROM waits a JOIN goal_turns w ON w.id=a.goal_source LEFT JOIN goal_recipients d ON d.wait_id=a.id
              WHERE a.id=?2 AND w.thread=?1
              UNION ALL
              SELECT w.goal,w.revision,g.parent_turn,d.instance,d.mode,d.model,d.cwd,d.copy_id
-             FROM task_groups g JOIN goal_group_origins w ON w.group_id=g.id LEFT JOIN goal_wakes d ON d.group_id=g.id
+             FROM task_groups g JOIN goal_group_origins w ON w.group_id=g.id LEFT JOIN goal_recipients d ON d.group_id=g.id
              WHERE g.id=?3 AND g.parent_thread=?1
              UNION ALL
              SELECT w.goal,w.revision,w.wake_turn,w.instance,w.wake_mode,w.wake_model,w.cwd,w.copy_id

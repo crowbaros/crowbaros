@@ -106,6 +106,14 @@ impl Details<'_> {
         let p = self.p;
         let muted = |text: String| line(text, p.muted, p);
         let mut body = div().w_full().min_w_0().flex_none().flex().flex_col().gap(px(4.));
+        if let Some(turn) = status.instruction_turn {
+            let link = GoalLink {
+                thread: self.goals.thread.clone(),
+                turn,
+                target: GoalDestination::Message,
+            };
+            body = body.child(self.link(link, format!("Your latest message · Turn {turn}"), window, cx));
+        }
         for (index, link) in status.requests.iter().enumerate() {
             let kind = if link.share { "Share request" } else { "Request" };
             let label = format!("{kind} {} · Turn {}", index + 1, link.turn);
@@ -147,6 +155,18 @@ impl Details<'_> {
                 );
             }
         }
+        for decision in &status.decisions {
+            let link = GoalLink {
+                thread: decision.thread.clone(),
+                turn: decision.turn,
+                target: GoalDestination::Decision {
+                    id: decision.request.clone(),
+                },
+            };
+            body = body
+                .child(self.link(link, format!("Answered request · Turn {}", decision.turn), window, cx))
+                .child(muted(format!("{} · {}", decision.thread, decision.request)));
+        }
         if let Some(result) = &status.result {
             let link = GoalLink {
                 thread: result.thread.clone(),
@@ -165,6 +185,33 @@ impl Details<'_> {
             }
         } else if status.integration.is_none() {
             body = body.child(muted("No result saved.".into()));
+        }
+        for (index, entry) in status.evidence.iter().enumerate() {
+            let link = GoalLink {
+                thread: entry.thread.clone(),
+                turn: entry.turn,
+                target: GoalDestination::Evidence { index },
+            };
+            let label = entry.label();
+            body = body
+                .child(self.link(
+                    link,
+                    format!("Evidence · Turn {} · Revision {}", entry.turn, entry.revision),
+                    window,
+                    cx,
+                ))
+                .child(
+                    line(label.clone(), p.text, p)
+                        .id(SharedString::from(format!(
+                            "goal-observation:{}:{index}",
+                            self.goal.goal
+                        )))
+                        .role(Role::Status)
+                        .aria_label(label),
+                );
+        }
+        if status.earlier_evidence {
+            body = body.child(muted("Earlier evidence in the project conversation.".into()));
         }
         if let Some(changes) = &status.changes {
             let link = GoalLink {

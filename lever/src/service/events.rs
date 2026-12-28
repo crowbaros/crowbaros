@@ -823,7 +823,9 @@ impl Service {
         }
         let session_key = self.session_store_key(&thread_key).map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
-        let protected = self.limited_slot(thread_id).is_some()
+        let fresh_goals = afresh && self.recorded().has_open_goals(thread_id).unwrap_or(true);
+        let protected = fresh_goals
+            || self.limited_slot(thread_id).is_some()
             || self.recorded().is_fork(thread_id)
             || self
                 .turns
@@ -1025,6 +1027,16 @@ impl Service {
                     .push(thread_updated(thread_id, ThreadChange::default()));
             }
             if afresh {
+                if fresh_goals
+                    && let Some(active) = self.turns.working_turn_mut(thread_id)
+                    && active.from_person
+                    && active.task_context.is_none()
+                    && !handoff::is_harness_slash_command(&active.message)
+                {
+                    active.task_context = Some(super::turns::TaskContext::Handoff);
+                    active.handoff_pending = true;
+                    active.handoff_prompt = Some(super::goal_account::HANDOFF.into());
+                }
                 let after_turn = !self.turns.has_working_turn(thread_id);
                 effects.broadcasts.extend(self.record_note(
                     thread_id,

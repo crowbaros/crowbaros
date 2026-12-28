@@ -917,7 +917,7 @@ impl Service {
                     return mcp_error(crate::thread_read::UNAVAILABLE);
                 };
                 if tool == mcp::TOOL_FIND_NOTES {
-                    return self.find_notes(&thread_id, &call);
+                    return self.find_notes(&thread_id, (!is_subagent).then_some(turn), &call);
                 }
                 let record = self.recorded();
                 let result = if tool == mcp::TOOL_READ_THREAD {

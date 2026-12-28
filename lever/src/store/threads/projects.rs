@@ -5,6 +5,7 @@ mod moves;
 mod notes;
 
 pub(crate) use notes::NoteFilter;
+pub(super) use notes::has_message;
 
 use super::{HistoryAccess, LaunchProject, Store, ThreadPlace, ThreadSummary, read_switches, switches_column};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker, ProjectPaths};
@@ -218,7 +219,7 @@ impl Membership {
     }
 }
 
-const AGENT_HISTORY: &str = "WITH eligible AS NOT MATERIALIZED (
+pub(super) const AGENT_HISTORY: &str = "WITH eligible AS NOT MATERIALIZED (
     SELECT t.id, CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
                       THEN t.project_id END AS project,
            (SELECT parent FROM thread_sides WHERE child=t.id AND independent=0) AS beside

@@ -101,6 +101,7 @@ impl Service {
                 .project_goals(&query, idle, self.goal_confirmations(), self.delegation_settings())
         }) {
             Ok(mut page) => {
+                self.check_goal_files(&mut page);
                 self.check_held_report_folder(Some(&query.thread), "", log);
                 page.session_jobs = self.session_wait(&query.thread).is_some();
                 self.integration_scope(&mut page);

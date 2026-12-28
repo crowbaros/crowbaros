@@ -106,38 +106,6 @@ impl Recorded<'_> {
                 })
     }
 
-    pub(in crate::service) fn find_notes_mcp(&self, caller: &str, search: &NoteSearch) -> Result<String, String> {
-        let project = self.notes_project_of(caller)?;
-        let filter = NoteFilter::new(search.search.as_deref(), search.kind);
-        let found = self.store.project_notes(&project, &filter).map_err(|_| UNREAD)?;
-        let first = match &search.cursor {
-            None => 0,
-            Some(after) => {
-                let last = found.iter().position(|note| &note.id == after);
-                last.ok_or("That note is gone. Search again without a cursor.")? + 1
-            }
-        };
-        let mut page = AgentNotes {
-            notes: Vec::new(),
-            matches: found.len(),
-            next_cursor: None,
-        };
-        let mut bytes = 256;
-        let mut last = None;
-        for note in found.into_iter().skip(first) {
-            let id = note.id.clone();
-            let note = self.seen_by_agent(caller, &project, note);
-            bytes += serde_json::to_string(&note).map_err(|_| UNREAD)?.len() + 1;
-            if bytes > MAX_FOUND_BYTES {
-                page.next_cursor = last;
-                break;
-            }
-            page.notes.push(note);
-            last = Some(id);
-        }
-        serde_json::to_string(&page).map_err(|_| UNREAD.into())
-    }
-
     pub(in crate::service) fn suggested_note(
         &self,
         caller: &str,
@@ -172,6 +140,53 @@ fn open(project: NotesProject) -> Result<String, NoteError> {
 }
 
 impl Recorder<'_> {
+    pub(in crate::service) fn find_notes_mcp(
+        &self,
+        caller: &str,
+        turn: Option<u64>,
+        search: &NoteSearch,
+    ) -> Result<String, String> {
+        let record = Recorded::new(self.store, self.journal, self.turns);
+        let project = record.notes_project_of(caller)?;
+        let filter = NoteFilter::new(search.search.as_deref(), search.kind);
+        let found = self.store.project_notes(&project, &filter).map_err(|_| UNREAD)?;
+        let first = match &search.cursor {
+            None => 0,
+            Some(after) => {
+                let last = found.iter().position(|note| &note.id == after);
+                last.ok_or("That note is gone. Search again without a cursor.")? + 1
+            }
+        };
+        let mut page = AgentNotes {
+            notes: Vec::new(),
+            matches: found.len(),
+            next_cursor: None,
+        };
+        let mut bytes = 256;
+        let mut last = None;
+        let mut sources = Vec::new();
+        for note in found.into_iter().skip(first) {
+            let id = note.id.clone();
+            let revision = note.revision;
+            let note = record.seen_by_agent(caller, &project, note);
+            bytes += serde_json::to_string(&note).map_err(|_| UNREAD)?.len() + 1;
+            if bytes > MAX_FOUND_BYTES {
+                page.next_cursor = last;
+                break;
+            }
+            sources.push((id.clone(), revision));
+            page.notes.push(note);
+            last = Some(id);
+        }
+        let text = serde_json::to_string(&page).map_err(|_| UNREAD)?;
+        if let Some(turn) = turn {
+            self.store
+                .remember_goal_notes(caller, turn, &sources)
+                .map_err(|_| UNREAD)?;
+        }
+        Ok(text)
+    }
+
     pub(in crate::service) fn keep_note(&self, request: KeepNote) -> Result<(String, ProjectNote, bool), NoteError> {
         let project = open(self.store.notes_project(&request.project)?)?;
         let draft = request.draft.checked().map_err(NoteError::Refused)?;

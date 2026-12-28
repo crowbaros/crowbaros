@@ -904,6 +904,11 @@ for line in sys.stdin:
             done("ran")
         elif text.startswith("Follow plan "):
             follow(json.loads((home / f"plan-{text.removeprefix('Follow plan ')}").read_text()))
+        elif text == "Consult the project note":
+            result = call_tools(bridge, [{"name": "find_notes", "arguments": {"search": "atlas"}}])
+            done(str(result["replies"][0]["matches"]))
+        elif text == "Provider unavailable for this handoff":
+            done("", status="failed")
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
         elif forks and not is_limited and Path(__file__).with_name("visual_turn.py").is_file():

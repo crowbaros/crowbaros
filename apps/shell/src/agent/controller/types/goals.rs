@@ -62,6 +62,9 @@ impl GoalPlace {
                 format!("goal-return:{}:{}:{id}:{turn}", self.target.id, self.target.revision)
             }
             GoalDestination::Work => format!("goal-work:{thread}:{turn}"),
+            GoalDestination::Evidence { index } => format!("goal-evidence:{thread}:{turn}:{index}"),
+            GoalDestination::Decision { id } => format!("goal-decision:{thread}:{turn}:{id}"),
+            GoalDestination::Message => format!("goal-message:{thread}:{turn}"),
             GoalDestination::Result { .. } => format!("goal-result:{thread}:{turn}"),
             GoalDestination::Task { id } => format!("goal-task:{id}"),
             GoalDestination::DesktopAsk { id } => format!("goal-desktop-ask:{id}"),

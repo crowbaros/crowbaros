@@ -379,6 +379,13 @@ impl Service {
     ) -> Result<PlannedStart, NoStart> {
         let waiting = self.recorded().due_task(&check.task).map_err(NoStart::Unsaved)?;
         let waiting = waiting.ok_or(NoStart::Waits)?;
+        if self
+            .recorded()
+            .moving_parent(&waiting.parent)
+            .map_err(NoStart::Unsaved)?
+        {
+            return Err(NoStart::Waits);
+        }
         if let Some(held) = self
             .recorded()
             .goal_wake_hold(

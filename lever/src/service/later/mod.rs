@@ -870,6 +870,14 @@ impl Service {
                 return None;
             }
         }
+        match self.recorded().moving_parent(&record.thread_id) {
+            Ok(true) => return None,
+            Err(error) => {
+                self.retry_wait_after_error(id, &error, log);
+                return None;
+            }
+            Ok(false) => {}
+        }
         if !self.goal_wait_ready(&record, broadcasts, log) {
             return None;
         }

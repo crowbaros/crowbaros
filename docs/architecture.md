@@ -2417,6 +2417,17 @@ today from the deliveries that establish these guarantees.
   link on the surface checks the owner, revision and exact destination
   again before reading saved history. Keep the return address and
   draft in the drawer.
+- **Build the project account when it is read.** Use the latest revisions,
+  actual work and decisions in the bound conversation. A fresh parent
+  gets a bounded selection of open goals, with the chosen goal first.
+  Leave excerpts and project notes out of the handoff. The Agent can
+  request details through the same main-session check as goal routing.
+  Record a file wait's root identity and observation with its return.
+  Recheck metadata beneath that root without following links. For notes
+  looked up during a goal turn, keep bounded references to the returned
+  revisions, never the search or note text. Forgetting a note severs its
+  reference. Check the current project and history access before showing
+  any source. A missing source cannot supply an excerpt.
 - **The drawer keeps unfinished goals in memory.** Keep the project,
   conversation and source turn with the wording and both conditions.
   A correction also names its goal and revision. Keep an unconfirmed
@@ -3379,6 +3390,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   deletion. Refuse task evidence when the identity differs. Bind an access
   confirmation to the session that gave it. A failed move cannot transfer a
   confirmation.
+  Keep a goal return's original instance, Model, access, folder and copy
+  intact. A verified move chosen by the person can name a new recipient
+  for live returns that still match the source. Accept it only when the
+  receiving message succeeds. Check the effective recipient again at
+  dispatch. A failed or interrupted turn, a settings change and a move
+  while work is held cannot redirect that work.
   Record the need for the person’s decision with the pending move so a
   restart cannot release queued messages when it holds a report.
   A request relayed by another thread keeps its origin. The thread that

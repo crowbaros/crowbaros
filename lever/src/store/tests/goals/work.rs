@@ -5,6 +5,7 @@ use crowbar_protocol::lever::{DelegateAccess, GoalWork, QueuedState, RecoveryAct
 
 mod continuations;
 mod integration;
+mod handoff;
 mod ordering;
 mod routing;
 mod scope;

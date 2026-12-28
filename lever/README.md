@@ -3039,6 +3039,15 @@ to see what will wake it. Open the return to see what the Agent
 made of the event. Check the current file in the named folder. A
 report of success in a copy leaves the original to be checked.
 
+When you return, open goals with Ctrl+Shift+G or run
+`crowbar-agent project "My book" --status`. Follow **Your latest message**
+or **Answered request** to check a later instruction or decision.
+**Evidence** opens the turn where Lever observed a file or the Agent
+looked up a note. **Stale** means the file metadata or note revision
+changed. **Unavailable** means Lever cannot check the same file, note
+or source message. A file marked **Unchanged** still needs review.
+Open goals again for another reading. This works after a restart.
+
 Each goal stays open across replies. When the conversation is idle,
 you can mark it finished or reopen it. [Goal operations](#project-goals-and-change-goal)
 send no prompts and leave project notes alone. Archiving
@@ -3088,12 +3097,16 @@ no turn or Model call for one.
   can read, a web address, or a file that is in the project now. Lever holds
   the suggestion in memory and saves only that it asked and how you answered.
   The thread's record says that `find_notes` and `keep_note` ran, without what
-  they were given or returned. Lever refuses a suggestion with characters you
-  could not see. A suggestion without a source links to the message the turn
-  answers. Only the main session of a turn you started can suggest one, or the
-  main session of a child with its parent's access whose task such a turn gave
-  it. A child given a task by a wait or another automatic turn can't, and
-  neither can a native helper. A child's source is a message in its own thread,
+  they were given or returned. When the main session looks up notes
+  during a project goal turn, the goal keeps bounded references to the
+  note IDs and revisions, without text or search terms. Its result
+  links to the answer without previewing it. Lever refuses a suggestion
+  with characters you could not see. A suggestion without a source links to
+  the message the turn answers. Only the main session of a turn you started
+  can suggest one, or the main session of a child with its parent's access
+  whose task such a turn gave it. A child given a task by a wait or another
+  automatic turn can't, and neither can a native helper. A child's source
+  is a message in its own thread,
   a web address or a file. Its card is in the child's thread, and the parent
   shows that the child waits for you, as with its other requests. A suggestion
   waits up to 200 seconds. After that, or when the turn, the connection or
@@ -5465,6 +5478,27 @@ original instance. Only the person can choose access or change the
 pending destination, Model or effort until the move settles.
 An unsuccessful check sends no assignment text to the new session.
 
+For a project conversation with open goals, choose a harness that can
+identify its main session and confirm the selected Model and the same
+access. A compatible move carries the current goals, the latest linked
+messages and outstanding decisions. The new session gets links to the
+work and can ask for details. Lever sends no project transcript or note
+text with that account. A different access policy, unavailable Model
+or missing capability leaves the choice with you. Check the failure
+before sending again. Lever never chooses another provider for you.
+
+The receiving message must succeed before active goal waits and reports
+can return there. The source, assignment IDs and conditions stay with
+the original work. Changing settings alone cannot move a return.
+Held reports and interrupted work stay put. Check what took effect
+before deciding how to continue.
+
+The scripted project checks cover a move between two Codex instances
+with Full access while a child has command access. They also cover an
+ACP destination that cannot identify the main session. These checks
+use local fixtures. Support for a particular account and Model depends
+on what the running harness confirms.
+
 Lever checks the receiving harness’s main session, the actual project
 folder and that Lever knows its access mode. Lever compares the folder’s
 [identity](#folder-identity). A mismatch withholds assignments and
@@ -7163,6 +7197,23 @@ leave the saved state and revision history unchanged.
   for review. Active and queued tasks show their current state.
   `more_tasks` means earlier assignments and their copies may have
   changes outside this list.
+  `more_tasks` points to further work in the conversation.
+- `instruction_turn` names the latest ended turn the person addressed
+  to this goal after its source. `decisions` links up to four recent
+  answered requests. Their questions and answers stay in the owning
+  threads.
+- `evidence` gives up to four recent file returns and four note lookups,
+  with `kind` (`file` or `note`), `thread`, `turn`, goal `revision` and
+  `state` (`unchanged`, `stale` or `unavailable`). `earlier_evidence`
+  signals a longer record. Lever compares size, modification time and
+  change time under the observed root. A missing file, a link or a
+  replaced root is unavailable. A file's `path` comes from the return.
+  An available `note` and `note_revision` identify a note returned by
+  `find_notes` to the main session in the goal turn. The revision check
+  concerns the note itself. Lever does not fetch a referenced web page
+  or read a document to verify a note. A hidden, moved or deleted
+  source message withholds the reference. Forgetting the note leaves
+  only the fact of a lookup at that turn.
 
 Only the surface can use `open-goal-source`. Supply the conversation,
 goal ID and revision, and the exact thread, turn and target to visit.
@@ -7178,6 +7229,9 @@ goal ID and revision, and the exact thread, turn and target to visit.
   destination against that list and the assignment's current owner.
 - Use `work`, `changes` or `result` for current evidence. For a result,
   set `reply` to true if `answered` is true or an excerpt is present.
+- Use `message` for `instruction_turn`, `decision` with the answered
+  request's `id`, or `evidence` with the zero-based `index` on the
+  current goal. These links open the recorded turn.
 - For `task`, `request`, `desktop-ask`, `check` or `wait`, supply the
   record's `id`. For a request also supply `share`.
 
@@ -7310,6 +7364,19 @@ and gives the chosen `target`, current goals and links. Pass `next`
 as `after` to continue. A helper, a child and a later report cannot
 choose a goal. While planning, the Agent can read goals and give
 read-only work within the planning limits. It cannot add or correct goals.
+
+On `list`, each goal's `status` gives Lever's observations, including
+result, work and wait identities, up to eight pending requests of each
+kind, answered request links and current evidence. `returns` identifies
+the dependencies and their receiving turns. Questions, answers, note
+contents, wait plans and source excerpts stay out of this reply.
+
+A project handoff gives the receiving parent up to eight current open
+goals within 64 KiB. The chosen goal comes first, then recent changes.
+The account marks omitted goals with `more`. An unusually long entry
+can give just its identity and complete conditions, marked
+`read_before_acting`. Use `list` to check the wording. Note evidence is
+available on demand and stays out of the prompt.
 
 ```json
 {"action":"list"}

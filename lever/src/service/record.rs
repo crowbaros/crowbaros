@@ -588,7 +588,7 @@ impl<'a> Recorded<'a> {
         settings: Option<&crowbar_protocol::lever::DelegationSettings>,
     ) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store.goal_page(
+        self.store.goal_page_with_capacity(
             query,
             idle,
             Some(&self.goal_requests(confirmations)),
@@ -603,13 +603,41 @@ impl<'a> Recorded<'a> {
                     .filter(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
                     .map(|_| AssignmentProgress::Dispatched)
             },
+            None,
         )
     }
 
     pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store
-            .goal_page(query, false, None, &self.turns.unavailable_history(), None, |_, _| None)
+            .goal_page_with_capacity(query, false, None, &self.turns.unavailable_history(), None, |_, _| None, None)
+    }
+
+    pub(super) fn goal_handoff(
+        &self,
+        thread: &str,
+        confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+    ) -> Result<GoalPage, ProjectError> {
+        let project = self.store.goal_conversation(thread)?.ok_or(ProjectError::Changed(
+            "The project conversation changed. Reopen the project to check its goals.",
+        ))?;
+        self.check_goal_owner(&project, thread)?;
+        let query = ProjectGoals {
+            version: crowbar_protocol::lever::GOAL_VERSION,
+            project,
+            thread: thread.into(),
+            goal: None,
+            source_turn: None,
+            after: None,
+            request: None,
+        };
+        self.store.goal_page(
+            &query,
+            false,
+            &self.goal_requests(confirmations),
+            &self.turns.unavailable_history(),
+            Some(super::goal_account::HANDOFF_GOALS),
+        )
     }
 
     fn goal_requests(
@@ -887,12 +915,36 @@ impl<'a> Recorded<'a> {
         Ok(self.store.task_handoff_pending(thread)? || self.delegate_count(thread)? != 0)
     }
 
+    pub(super) fn has_project_goals(&self, thread: &str) -> Result<bool, String> {
+        self.store.has_project_goals(thread, false)
+    }
+
+    pub(super) fn has_open_goals(&self, thread: &str) -> Result<bool, String> {
+        self.store.has_project_goals(thread, true)
+    }
+
+    pub(super) fn goal_file_observation(&self, thread: &str, turn: u64) -> Option<(String, serde_json::Value)> {
+        self.store.goal_file_observation(thread, turn)
+    }
+
+    pub(super) fn needs_parent_handoff(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.needs_task_handoff(thread)? || self.has_open_goals(thread)?)
+    }
+
     pub(super) fn tasks_running(&self, thread: &str) -> Result<bool, String> {
         Ok(self.store.tasks_collecting(thread)? || self.delegate_count(thread)? != 0)
     }
 
     pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.meta(thread)?.is_some_and(|meta| meta.has_pending_move()) && self.needs_task_handoff(thread)?)
+        Ok(self.meta(thread)?.is_some_and(|meta| meta.has_pending_move()) && self.needs_parent_handoff(thread)?)
+    }
+
+    pub(super) fn moving_parent(&self, thread: &str) -> Result<bool, String> {
+        Ok(self
+            .turns
+            .working_turn(thread)
+            .is_some_and(|active| active.move_commit.is_some())
+            || self.pending_task_move(thread)?)
     }
 
     pub(super) fn task_folder_matches(
@@ -3994,6 +4046,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
+        goal_handoff: bool,
     ) -> Result<ThreadMoveRecord, String> {
         let configured = self
             .turns
@@ -4004,7 +4057,7 @@ impl<'a> Recorder<'a> {
             .map(|(_, configured)| configured.as_str());
         let moved = self
             .store
-            .commit_move_with_access(thread_id, commit, configured, unix_now())?;
+            .commit_move_with_access(thread_id, commit, configured, goal_handoff, unix_now())?;
         self.turns.retire_secret_files(thread_id);
         self.journal
             .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
