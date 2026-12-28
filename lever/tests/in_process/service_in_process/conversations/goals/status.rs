@@ -174,16 +174,16 @@ fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unav
     assert_eq!(decisions["decisions"], json!([]), "{decisions}");
     let after = book.call(query);
     assert_ne!(after["status"][key]["kind"], "decision", "{after}");
-    let retired = book.call(archive.clone());
-    assert_eq!(retired["reply"], "project-archive-preview", "{retired}");
-    assert_eq!((refreshed, &retired["requests"]), (1, &json!(0)), "{retired}");
-    assert_ne!(pending["revision"], retired["revision"]);
+    assert_eq!(refreshed, 1);
+    let blocked = book.call(archive.clone());
+    assert_eq!(blocked["code"], "project-error", "{blocked}");
+    assert!(blocked["revision"].is_null());
     book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
     let saved = book.svc.on_wake(&mut book.log);
     assert!(saved.broadcasts.iter().all(|event| event.message != change));
     let cleared = book.call(archive);
     assert_eq!(cleared["requests"], 0, "{cleared}");
-    assert_ne!(cleared["revision"], retired["revision"]);
+    assert_ne!(pending["revision"], cleared["revision"]);
     assert_eq!(book.harness.spawns(), 0);
 }
 
@@ -224,6 +224,9 @@ fn desktop_execution(delayed: bool) {
     assert_eq!(item["link"]["target"]["kind"], "desktop-ask");
     assert_eq!(item["goal"]["goal"], goal["goal"]);
     assert!(!initial.to_string().contains("protected-argument"));
+    let archive = json!({"op":"preview-project-archive","project":book.project});
+    let pending = book.call(archive.clone());
+    assert_eq!(pending["requests"], 1, "{pending}");
     if delayed {
         book.db
             .execute_batch(
@@ -251,6 +254,9 @@ fn desktop_execution(delayed: bool) {
     );
     let running = book.call_as(TERMINAL, &decisions);
     assert_eq!(running["decisions"], json!([]), "{running}");
+    let retired = book.call(archive.clone());
+    assert_eq!(retired["requests"], 0, "{retired}");
+    assert_ne!(pending["revision"], retired["revision"]);
     if delayed {
         book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
         book.svc.on_wake(&mut book.log);
@@ -261,6 +267,9 @@ fn desktop_execution(delayed: bool) {
             0
         );
         assert_eq!(book.call(query)["capacity"]["running"], 1);
+        let cleared = book.call(archive);
+        assert_eq!(cleared["requests"], 0, "{cleared}");
+        assert_ne!(retired["revision"], cleared["revision"]);
     }
     finish.send(Answer::Stopped).unwrap();
     let row = &after["status"][goal["goal"].as_str().unwrap()];
