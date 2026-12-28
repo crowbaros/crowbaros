@@ -101,6 +101,41 @@ fn goal_handoff_access_a_mixed_group_keeps_the_same_read_only_refusal_on_replay(
     expect_delivery(&store(&project.lever), "delivered");
 }
 
+#[test]
+fn goal_handoff_access_a_later_lookup_leaves_the_saved_receipt_and_queued_brief_alone() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let atlas = Atlas::keep(&mut project, false);
+    let mut request = give("earlier", &["part 1", "Private review"]);
+    request["arguments"]["assignments"][1]["after"] = json!([1]);
+    fs::write(
+        dir.0.join("tool-calls"),
+        json!([request, {"name":"find_notes","arguments":{}}, request, give("later", &[ENTRY])]).to_string(),
+    )
+    .unwrap();
+    let turn = project.linked("ordered", "Use the review tools");
+    let result = tool_results(&mut project.peer, &project.parent, turn);
+    let replies = &result["replies"];
+    let tasks = &replies[0]["tasks"];
+    assert!(tasks[0]["child"].is_string(), "{result}");
+    assert_eq!(tasks[1]["after"], json!([tasks[0]["task"]]));
+    assert!(tasks[1]["child"].is_null());
+    assert_eq!(replies[1]["notes"][0]["text"], ENTRY);
+    assert_eq!(replies[2], replies[0]);
+    explains_missing_note(&replies[3]["error"]);
+    atlas.change(&mut project, Change::Forget);
+    fs::write(dir.0.join("release-1"), "").unwrap();
+    let results = report(&mut project.peer, &project.parent, turn);
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0]["id"], tasks[0]["task"]);
+    assert_eq!(results[0]["answer"], "Finding 1");
+    assert_eq!(results[1]["id"], tasks[1]["task"]);
+    assert_eq!(results[1]["answer"], "Independent answer", "{results:?}");
+    atlas.private(&fs::read_to_string(dir.0.join("reviews")).unwrap());
+    expect_delivery(&store(&project.lever), "delivered");
+}
+
 fn share_earlier_turns(change: Change) {
     let dir = TempDir::new();
     let other = TempDir::new();
