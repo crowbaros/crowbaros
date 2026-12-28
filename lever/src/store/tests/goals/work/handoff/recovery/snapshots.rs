@@ -237,3 +237,22 @@ fn goal_handoff_boundary_only_plans_accepted_after_the_lost_input_lose_their_sav
         tree.close();
     }
 }
+
+#[test]
+fn goal_handoff_delivery_an_empty_answer_does_not_bind_its_lookup_to_the_report() {
+    let (tree, _, [goal, _]) = setup("goal-empty-report");
+    let note = fact(&tree, MARKER, 4);
+    start(&tree, &message(&goal, 1, "check")).unwrap();
+    let tasks = tree.give("book", &["reader"]);
+    tree.end("book", &TurnState::Done);
+    read(&tree, "reader", 1, &note);
+    let result = finish_reader(&tree, "");
+    assert_eq!(result.answer.as_deref(), Some(""));
+    assert!(result.partial.is_none() && result.note.is_none());
+    let (turn, returned) = tree.deliver("book").unwrap();
+    assert_eq!(returned, tasks);
+    tree.store.forget_note("p-book", &note.0, note.1).unwrap();
+    assert!(tree.store.note_reader("book", turn).unwrap().is_none());
+    assert!(tree.store.goal_inputs_visible("book", turn, &[]).unwrap());
+    tree.close();
+}

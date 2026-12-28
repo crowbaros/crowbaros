@@ -142,3 +142,46 @@ fn goal_handoff_admission_a_lost_brief_cannot_consume_a_retry_or_start_another_h
 fn goal_handoff_admission_a_current_brief_retries_the_original_assignment_once() {
     retry(false);
 }
+
+#[test]
+fn goal_handoff_delivery_an_empty_answer_does_not_bind_its_lookup_to_a_prerequisite_or_result_page() {
+    let (mut work, thread) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let kept = person(
+        &mut work.pair,
+        &json!({"op":"keep-note","project":project,"draft":{"kind":"fact","text":ENTRY}}),
+    );
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let group = request(
+        "group",
+        &[
+            asks("fake", "parent"),
+            with("fake", &json!({"access":"parent","after":[1]})),
+        ],
+    );
+    let saved = receipt(&work.calls_tool(&thread, "delegate", group));
+    let tasks = &saved["tasks"];
+    let first = tasks[0]["child"].as_str().unwrap_or_else(|| panic!("{saved}"));
+    let second = tasks[1]["task"].as_str().unwrap();
+    work.opens(first, 1, MODEL);
+    let found = work.calls_tool(first, "find_notes", json!({"search":"atlas"}));
+    assert_eq!(found["ok"], true, "{found}");
+    assert!(found["text"].as_str().unwrap().contains(ENTRY), "{found}");
+    assert_eq!(work.pair.count("goal_note_readers"), 1);
+    work.pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: first.into(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    work.rows_until(|w| w.pair.count("tasks WHERE child_thread IS NOT NULL") == 2);
+    let later = work.text("SELECT child_thread FROM tasks WHERE id=?1", second);
+    let prompt = work.opens(&later, 1, MODEL);
+    assert!(!prompt.contains(ENTRY), "{prompt}");
+    let after_prerequisite = work.pair.count("goal_note_readers");
+    let page = work.calls_tool(&thread, "task_result", json!({"task":tasks[0]["task"]}));
+    assert_eq!(page["ok"], true, "{page}");
+    let result: Value = serde_json::from_str(page["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["id"], tasks[0]["task"]);
+    assert_eq!(result["answer"], "", "{result}");
+    assert_eq!((after_prerequisite, work.pair.count("goal_note_readers")), (1, 1));
+}
