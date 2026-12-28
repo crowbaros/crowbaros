@@ -560,7 +560,7 @@ impl<'a> Recorded<'a> {
             &self.turns.unavailable_history(),
             settings,
             |thread, turn| {
-                if self.journal.saving_assignment(thread, turn) {
+                if self.journal.saving_assignment(thread, turn) && !self.turns.has_work_beside_a_turn(thread) {
                     return Some(AssignmentProgress::Saving);
                 }
                 self.turns
@@ -2650,9 +2650,9 @@ impl<'a> Recorder<'a> {
                 Err(err) => store_failed(log, &err),
             }
         }
-        while let Some(child) = self.turns.next_row_to_check() {
+        while let Some((child, desktop_ask_changed)) = self.turns.next_row_to_check() {
             let row = self.store.active_task_for_child(&child).and_then(|row| {
-                let changed = row.filter(|(_, task)| !self.turns.told_row(task));
+                let changed = row.filter(|(_, task)| desktop_ask_changed || !self.turns.told_row(task));
                 self.store.with_changes(changed)
             });
             match row {

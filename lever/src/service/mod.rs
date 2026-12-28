@@ -1012,14 +1012,9 @@ impl Service {
         }
     }
 
-    fn desktop_ask_changed(&mut self, thread_id: &str, turn: u64) {
-        self.turns.check_row_of(thread_id);
-        self.turns.goal_work_changed(thread_id, turn);
-    }
-
     fn withdraw_root_asks_for(&mut self, thread_id: &str, turn: Option<u64>, why: &str, log: &mut Log) {
         for (record, peer, running) in self.root_asks.withdraw_thread(thread_id, turn) {
-            self.desktop_ask_changed(&record.thread_id, record.turn);
+            self.turns.desktop_ask_changed(&record.thread_id, record.turn);
             if let Err(err) = self.store.forget_root_ask(&record.id) {
                 let _ = log.write(
                     Event::Error,

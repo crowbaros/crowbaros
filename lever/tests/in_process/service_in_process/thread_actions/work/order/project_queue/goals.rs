@@ -343,13 +343,51 @@ fn the_project_queue_and_next_step_use_the_same_limit_during_a_change() {
 }
 
 #[test]
+fn project_capacity_counts_native_work_until_the_last_helper_finishes() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let child = plan.child(0).unwrap();
+    plan.working.pair.selected(task_helper(&child, "working"));
+    plan.working.finishes(&child, 1);
+    assert_eq!(plan.working.turn_state(&child, 1), "done");
+    let page = book.status(&mut plan);
+    let queue = &page["capacity"];
+    assert_eq!(queue["running"], 1, "{queue}");
+    assert_eq!(queue["waiting_with_place"], 0);
+    assert!(queue["tasks"][0].get("waiting_for").is_none());
+    plan.working.pair.harness.push_event(task_helper(&child, "done"));
+    plan.until("the task ends", |p| p.row(0).get("ended").is_some());
+    let after = book.status(&mut plan);
+    assert_eq!(after["capacity"]["running"], 0);
+    assert_eq!(after["capacity"]["waiting"], 0);
+}
+
+#[test]
 fn project_capacity_notifies_both_desktop_transitions_for_an_independent_parent() {
+    for nested in [false, true] {
+        desktop_transitions(nested);
+    }
+}
+
+fn desktop_transitions(nested: bool) {
     use crate::common::fake_root_helper::{Answer, FakeRootHelper};
     use std::sync::mpsc;
     let mut plan = limited(&[assign("fake")]);
     let book = Conversation::open(&mut plan);
     let child = plan.child(0).unwrap();
     let parent = plan.working.parent.clone();
+    if nested {
+        settings(&mut plan.working, json!({"per_project":2}));
+        let assignment = give_to(&mut plan.working, &child, "index");
+        let other = assignment["child"].as_str().unwrap();
+        plan.working.opens(other, 1, MODEL);
+        plan.working.rows_from(other, "read_clipboard", json!({}));
+        assert_eq!(plan.working.row_of(&parent, &child)["waiting"], true);
+        let current = book.status(&mut plan);
+        assert_eq!(current["capacity"]["limit"], 2);
+        assert_eq!(current["capacity"]["waiting_with_place"], 1);
+        assert_eq!(current["capacity"]["running"], 1);
+    }
     let pair = &mut plan.working.pair;
     let (answer, hold) = mpsc::channel();
     let mut replies = Some(hold);
@@ -389,9 +427,14 @@ fn project_capacity_notifies_both_desktop_transitions_for_an_independent_parent(
     }
     let after = book.status(&mut plan);
     finish.send(Answer::Stopped).unwrap();
-    assert_eq!(before["capacity"]["waiting_with_place"], 1, "{before}");
+    assert_eq!(
+        before["capacity"]["waiting_with_place"],
+        1 + u64::from(nested),
+        "{before}"
+    );
     assert_eq!(after["capacity"]["running"], 1, "{after}");
-    assert_eq!(changes, [true, false]);
+    assert_eq!(after["capacity"]["waiting_with_place"], u64::from(nested));
+    assert_eq!(changes, [true, nested], "nested={nested}");
 }
 
 #[test]

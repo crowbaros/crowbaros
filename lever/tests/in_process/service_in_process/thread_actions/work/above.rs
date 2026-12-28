@@ -20,7 +20,7 @@ impl Working {
         person(&mut self.pair, &json!({"op":"set-mode","thread":thread,"mode":mode}))
     }
 
-    fn rows_from(&mut self, thread: &str, name: &str, arguments: Value) -> (Value, Vec<Value>) {
+    pub(super) fn rows_from(&mut self, thread: &str, name: &str, arguments: Value) -> (Value, Vec<Value>) {
         let session = self.turn_to(thread);
         let call = tool(&self.pair, &session, name, arguments);
         let pair = &mut self.pair;

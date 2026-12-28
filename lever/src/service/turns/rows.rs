@@ -1,6 +1,6 @@
 use super::TurnTracker;
 use crowbar_protocol::lever::{StartNeed, TaskChanges, TaskDelegates, TaskOverlap, TaskRecovery, TaskSummary};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(PartialEq, Eq)]
 struct ToldRow {
@@ -39,7 +39,7 @@ type ToldFiles = (Option<Box<TaskChanges>>, Vec<TaskOverlap>);
 pub(super) struct RowsTold {
     open: HashMap<String, ToldRow>,
     files: HashMap<String, ToldFiles>,
-    to_check: BTreeSet<String>,
+    to_check: BTreeMap<String, bool>,
     goal_work: BTreeSet<(String, u64)>,
     shares: BTreeSet<(String, u64)>,
 }
@@ -54,7 +54,12 @@ impl TurnTracker {
     }
 
     pub(in crate::service) fn check_row_of(&mut self, child: &str) {
-        self.rows.to_check.insert(child.to_owned());
+        self.rows.to_check.entry(child.to_owned()).or_default();
+    }
+
+    pub(in crate::service) fn desktop_ask_changed(&mut self, thread: &str, turn: u64) {
+        self.goal_work_changed(thread, turn);
+        self.rows.to_check.insert(thread.to_owned(), true);
     }
 
     pub(in crate::service) fn changed_shares(&self) -> Option<BTreeSet<(String, u64)>> {
@@ -65,11 +70,13 @@ impl TurnTracker {
 
     pub(in crate::service) fn shares_told(&mut self, now: BTreeSet<(String, u64)>) {
         let changed = now.symmetric_difference(&self.rows.shares);
-        self.rows.to_check.extend(changed.map(|(thread, _)| thread.clone()));
+        for (thread, _) in changed {
+            self.rows.to_check.entry(thread.clone()).or_default();
+        }
         self.rows.shares = now;
     }
 
-    pub(in crate::service) fn next_row_to_check(&mut self) -> Option<String> {
+    pub(in crate::service) fn next_row_to_check(&mut self) -> Option<(String, bool)> {
         self.rows.to_check.pop_first()
     }
 
