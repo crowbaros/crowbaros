@@ -198,7 +198,7 @@ impl Store {
                       WHERE ?3 IS NOT NULL AND s.thread_id=?1 AND s.harness_session_id=?2 AND a.harness_call_id=?3
                       ORDER BY s.seq DESC LIMIT 1),
                      (SELECT id FROM subagents WHERE thread_id=?1 AND harness_session_id=?2 ORDER BY seq DESC LIMIT 1)
-                 ) AND (NOT ?4 OR state='working' OR owner_turn IS NOT NULL)",
+                 ) AND (NOT ?4 OR state='working' OR (state='done' AND owner_turn IS NOT NULL))",
                 params![patch.thread_id, patch.harness_session_id, call, starts],
                 |r| {
                     Ok((

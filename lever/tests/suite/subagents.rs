@@ -2937,13 +2937,33 @@ fn goal_shutdown_two_competing_launches_stay_with_the_sender_of_the_accepted_bra
                     json!({"match":"Dates","steps":[ask_again("dates","Check dates"),earlier,{"kind":"text","text":"Waiting."}]}),
                     json!({"match":"Names","steps":sequence}),
                 ]);
+                let early_refusal = [first, second, third][..at].contains(&&earlier_call);
                 assert_eq!(turns[0]["subagents"].as_array().unwrap().len(), 2, "{turns}");
-                assert_eq!(turns[owner]["subagents"][1]["state"], "working", "{turns}");
+                let mut live = Vec::new();
+                let mut failed = Vec::new();
+                for turn in [1, 2] {
+                    for helper in turns[turn]["subagents"].as_array().unwrap() {
+                        match helper["state"].as_str() {
+                            Some("working") => live.push((turn, helper)),
+                            Some("failed") => failed.push((turn, helper["error"].as_str())),
+                            _ => panic!("unexpected helper state: {turns}"),
+                        }
+                    }
+                }
                 assert_eq!(
-                    turns[owner]["subagents"][1]["messages"][0]["text"], "Verified.",
+                    failed,
+                    if early_refusal {
+                        vec![(1, Some("Refused"))]
+                    } else {
+                        vec![]
+                    },
                     "{turns}"
                 );
-                assert!(turns[3 - owner]["subagents"][0].is_null(), "{turns}");
+                assert_eq!(live.len(), 2, "{turns}");
+                assert_eq!(live[0].0, owner, "{turns}");
+                assert_eq!(live[0].1["messages"][0]["text"], format!("Check {ok}"), "{turns}");
+                assert_eq!(live[1].0, owner, "{turns}");
+                assert_eq!(live[1].1["messages"][0]["text"], "Verified.", "{turns}");
             }
         }
     }
@@ -3412,6 +3432,44 @@ fn goal_shutdown_a_failed_launcher_cannot_clear_a_stop_before_the_running_helper
         );
         lever.signal(libc::SIGTERM);
         assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_another_attempt_in_the_same_turn_preserves_an_unsuccessful_run() {
+    for (end, expected) in [
+        ("failed", "failed"),
+        ("cancelled", "stopped"),
+        ("interrupted", "interrupted"),
+    ] {
+        let turns = launch_history(vec![json!({"match":"Read","steps":[
+            {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read the index","call":"first"},
+            {"kind":"subagent_text","subagent":"ses_check","text":"Part one."},
+            {"kind":"subagent_end","subagent":"ses_check","status":end,"error":"Could not finish"},
+            {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Try again","call":"retry"},
+            {"kind":"subagent_text","subagent":"ses_check","text":"Part two."},
+            {"kind":"text","text":"Reading."}
+        ]})]);
+        let helpers = turns[0]["subagents"].as_array().unwrap();
+        assert_eq!(helpers.len(), 2, "{end}: {turns}");
+        assert_eq!(helpers[0]["state"], expected, "{turns}");
+        if end == "failed" {
+            assert_eq!(helpers[0]["error"], "Could not finish", "{turns}");
+        }
+        assert_ne!(helpers[0]["subagent"], helpers[1]["subagent"], "{turns}");
+        assert_eq!(helpers[1]["state"], "working", "{turns}");
+        for (helper, expected) in helpers
+            .iter()
+            .zip([["Read the index", "Part one."], ["Try again", "Part two."]])
+        {
+            let messages = helper["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["text"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(messages, expected, "{turns}");
+        }
     }
 }
 
