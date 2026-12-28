@@ -4,7 +4,7 @@ use super::{
 };
 use crate::harness::LIMITED_ACCESS;
 use crowbar_protocol::lever::{
-    MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
+    GoalHold, MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -45,7 +45,11 @@ pub(super) fn summary(
         ("ready", _) if revision > 0 => RecoveryState::Returning,
         _ => return Ok(None),
     };
-    Ok(Some(TaskRecovery { revision, state }))
+    Ok(Some(TaskRecovery {
+        return_hold: None,
+        revision,
+        state,
+    }))
 }
 
 impl Store {
@@ -128,6 +132,20 @@ impl Store {
             .optional()
             .map(|unchecked| unchecked.unwrap_or(true))
             .map_err(|e| format!("could not check the assignment: {e}"))
+    }
+
+    pub(super) fn goal_report_hold(&self, group: &str) -> Result<Option<GoalHold>, String> {
+        let parent: Option<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT g.parent_thread FROM task_groups g JOIN goal_group_origins o ON o.group_id=g.id WHERE g.id=?1",
+            )
+            .and_then(|mut query| query.query_row([group], |row| row.get(0)).optional())
+            .map_err(|e| format!("could not read the report’s goal: {e}"))?;
+        let Some(parent) = parent else { return Ok(None) };
+        Ok(self
+            .goal_wake_hold(&parent, crate::store::GoalWake::Group(group))?
+            .and_then(GoalHold::from_code))
     }
 
     pub(crate) fn recovery_tasks(&self, request: &RecoverTasks) -> Result<Vec<TaskSummary>, String> {

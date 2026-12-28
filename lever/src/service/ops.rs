@@ -1351,7 +1351,7 @@ impl Service {
                     .and_then(ReplyFrame::refusal_code)
                     .filter(|code| **code != ErrorCode::StorageError)
                     .map(|_| "goal-access");
-                if self.hold_goal_wait(&start.record, hold.or(reason), &mut broadcasts, log) {
+                if self.hold_goal_wait(&start.record.id, hold.or(reason), &mut broadcasts, log) {
                     broadcasts.extend(outcome.broadcasts);
                     continue;
                 }

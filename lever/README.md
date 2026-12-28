@@ -3793,7 +3793,10 @@ release a held report, through the person or surface socket.
 | **Report and close group** or **Return saved results** | `crowbar-agent recover THREAD --return GROUP` | When all work has ended, send the results and partial progress the parent has yet to get, once. This closes the group to further recovery and ends tasks that [wait to start](#starting-after-other-tasks). |
 
 Each summary in a held group includes `recovery` with a common `revision` and a
-`state`. Only `unsent` can resume in a batch. A saved observation before
+`state`. When a goal blocks the report, `recovery.return_hold` names the
+reason. Both clients explain the hold and leave out the action to return
+results. Lever checks the goal again when it receives a choice. Only
+`unsent` can resume in a batch. A saved observation before
 dispatch or evidence of work makes an eligible task `uncertain`. A repeat
 needs a fresh individual decision after every interruption. A child with its
 parent's access can have changed files, so Lever never sends its brief again and

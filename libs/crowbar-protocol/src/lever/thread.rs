@@ -209,6 +209,8 @@ impl TaskDiscussion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRecovery {
     pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_hold: Option<super::GoalHold>,
     #[serde(flatten)]
     pub state: RecoveryState,
 }
@@ -793,6 +795,13 @@ impl TaskSummary {
             .filter(|_| !self.independent)
     }
 
+    pub fn return_hold(tasks: &[Self]) -> Option<&'static str> {
+        tasks
+            .iter()
+            .find_map(|task| task.recovery?.return_hold)
+            .map(super::GoalHold::reason)
+    }
+
     pub fn group_status(tasks: &[Self]) -> Option<&'static str> {
         let attached = tasks.iter().any(Self::active_and_attached);
         if tasks.iter().any(|task| task.group_stopped) {
@@ -960,6 +969,10 @@ impl TaskSummary {
                             || self.changes != previous.changes
                             || self.overlaps != previous.overlaps
                             || self.mode != previous.mode
+                            || self.recovery.is_some_and(|r| r.state.held())
+                                && previous.recovery.is_some_and(|r| r.state.held())
+                                && self.recovery.and_then(|r| r.return_hold)
+                                    != previous.recovery.and_then(|r| r.return_hold)
                             || previous.recovery.is_none() && self.recovery.is_some_and(|r| r.state.held())
                             || previous.recovery.is_some_and(|r| r.state.held())
                                 && !self.recovery.is_some_and(|r| r.state.held())

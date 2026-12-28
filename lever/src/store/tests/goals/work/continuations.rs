@@ -654,9 +654,15 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
         );
         tree.store.hold_goal_return(&report, reason.unwrap()).unwrap();
         tree.keep_sessions();
-        let request = tree
-            .offered("book", &report.tasks[0], &RecoveryAction::ReturnResults {})
-            .unwrap();
+        let action = RecoveryAction::ReturnResults {};
+        assert!(tree.offered("book", &report.tasks[0], &action).is_none());
+        let saved = tree.store.group_tasks("book", &report.group).unwrap();
+        let request = crowbar_protocol::lever::RecoverTasks {
+            thread: "book".into(),
+            group: report.group.clone(),
+            revision: saved[0].recovery.unwrap().revision,
+            action,
+        };
         assert!(tree.store.recovery_plan(&request, &folder()).unwrap().is_none());
         assert_eq!(tree.delivery(&report.tasks[0]), "held");
         assert!(tree.deliver("book").is_none());
@@ -814,6 +820,73 @@ fn goal_continuation_rechecks_the_parent_before_showing_or_opening_an_assignment
         assert!(tree.store.goal_source_available(&visit, &[], &[]).unwrap());
         assert!(!tree.store.goal_source_available(&visit, &[], &["book"]).unwrap());
     }
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_a_second_hold_preserves_the_original_file_receipt_in_history() {
+    for reason in ["goal-denied", "goal-folder", "goal-access"] {
+        for correct in [false, true] {
+            let (mut tree, query, [goal, _]) = setup("goal-held-history");
+            start(&tree, &message(&goal, 1, "proof")).unwrap();
+            let ready = receive(&tree, &file_wait(&tree, "proof"), 53);
+            tree.end("book", &TurnState::Done);
+            tree.store
+                .failed_goal_wait(&ready.id, Some(reason), 22)
+                .unwrap()
+                .unwrap();
+            let before = work(&tree, &query, 0).remove(0);
+            assert!(before.observed.as_deref().unwrap().contains("53 bytes"));
+            let mut change = stop(&query, &goal, 1);
+            if correct {
+                change.change = GoalChange::Correct {
+                    goal: goal.clone(),
+                    expected_revision: 1,
+                    text: "Use the new edition".into(),
+                    done_when: None,
+                    stop_when: None,
+                };
+            }
+            tree.store.change_goal(&change, false, GoalActor::Drawer, 23).unwrap();
+            tree.reopen();
+            let history = ProjectGoals {
+                goal: Some(goal),
+                ..query
+            };
+            let page = tree.store.project_goals(&history, false).unwrap();
+            let original = page.goals.iter().find(|revision| revision.revision == 1).unwrap();
+            let [held] = original.continuations.as_slice() else {
+                panic!("one receipt")
+            };
+            assert_eq!(held.state, State::Held);
+            assert_eq!(held.observed, before.observed, "{reason} correct={correct}");
+            assert!(held.return_turn.is_none());
+            tree.close();
+        }
+    }
+}
+
+#[test]
+fn goal_continuation_a_passed_process_wait_retains_the_recorded_exit() {
+    let (mut tree, query, [goal, _]) = setup("goal-held-exit");
+    let source = start(&tree, &message(&goal, 1, "process")).unwrap();
+    let wait = WaitRecord {
+        kind: "process_exited".into(),
+        spec: json!({"pid":42,"note":"Check the output."}).to_string(),
+        what: "Process 42 ends".into(),
+        pending: Some(json!({"event":"process_exited","process":{"pid":42,"exit_code":1}}).to_string()),
+        ..proof_wait("checker")
+    };
+    tree.store.insert_wait_on(&wait, Some(source)).unwrap();
+    tree.end("book", &TurnState::Done);
+    tree.store.hold_waits(Some("book"), "stop", 22).unwrap();
+    tree.store.hold_wait(&wait.id, "passed", 23).unwrap();
+    assert!(tree.store.lift_waits("book", 24).unwrap().is_empty());
+    tree.reopen();
+    let entry = work(&tree, &query, 0).remove(0);
+    assert_eq!(entry.state, State::Held);
+    assert_eq!(entry.observed.as_deref(), Some("Process 42 exited with code 1."));
+    assert!(entry.return_turn.is_none());
     tree.close();
 }
 

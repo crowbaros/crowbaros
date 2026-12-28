@@ -412,7 +412,7 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
-        self.add_changes(&mut tasks)?;
+        self.add_task_details(&mut tasks)?;
         Ok(tasks)
     }
 
@@ -1429,7 +1429,7 @@ impl Store {
             }
             snapshot.push(progress);
         }
-        self.add_changes(snapshot.iter_mut().map(|progress| &mut progress.result.task))?;
+        self.add_task_details(snapshot.iter_mut().map(|progress| &mut progress.result.task))?;
         Ok(snapshot)
     }
 

@@ -57,6 +57,11 @@ pub(super) enum On {
     Time,
 }
 
+pub(super) enum Unsaved {
+    Event(Value),
+    Hold { reason: &'static str, retry: Instant },
+}
+
 /// What Lever holds in memory for one wait.
 pub(super) struct Live {
     pub(super) thread_id: String,
@@ -68,9 +73,7 @@ pub(super) struct Live {
     pub(super) pidfd: Option<PidFd>,
     /// For a wait on a process, its end has been looked at: a process ends once.
     pub(super) came: bool,
-    /// An event the record did not take yet: it is offered again, so a
-    /// write that failed loses nothing.
-    pub(super) unsaved: Option<Value>,
+    pub(super) unsaved: Option<Unsaved>,
     /// The turn this wait last started. For a wait on a file, what changes
     /// while that turn works adds nothing to it: the turn is already
     /// looking, and its own edits would start the next.

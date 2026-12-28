@@ -18,8 +18,8 @@ impl RecoverTasks {
                 || task.recovery.is_none_or(|r| {
                     r.revision > self.revision
                         || r.revision == self.revision
-                            && self.action.task() == Some(&task.id)
-                            && !self.action.selects(task)
+                            && (self.action.task() == Some(&task.id) && !self.action.selects(task)
+                                || matches!(self.action, RecoveryAction::ReturnResults {}) && r.return_hold.is_some())
                 }))
     }
 }
@@ -66,9 +66,12 @@ impl RecoveryAction {
             return None;
         }
         let allowed = match self {
-            Self::ReturnResults {} => tasks
-                .iter()
-                .all(|t| t.waits_to_start() || t.ended.is_some() && !t.state.is_active()),
+            Self::ReturnResults {} => {
+                TaskSummary::return_hold(tasks).is_none()
+                    && tasks
+                        .iter()
+                        .all(|t| t.waits_to_start() || t.ended.is_some() && !t.state.is_active())
+            }
             _ => tasks.iter().any(|t| self.selects(t)),
         };
         allowed.then(|| RecoverTasks {
@@ -157,7 +160,11 @@ mod proofs {
             group_stopped,
             return_pending,
             report: TaskReport::Group,
-            recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            recovery: recovery.map(|state| TaskRecovery {
+                return_hold: None,
+                revision: 1,
+                state,
+            }),
             retry: None,
             waiting: false,
             delegates: None,

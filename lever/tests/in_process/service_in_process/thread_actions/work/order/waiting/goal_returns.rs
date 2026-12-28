@@ -135,6 +135,88 @@ fn replace_proof(work: &Working) -> TempDir {
 }
 
 #[test]
+fn goal_continuation_retries_a_failed_folder_hold_without_another_event() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread) = linked(&keyring);
+    let reply = work.calls_tool(
+        &thread,
+        "set_wait",
+        json!({"on":"file_changed","path":"proof.txt","note":"Read the proof."}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    work.finishes(&thread, 2);
+    let outside = TempDir::new();
+    let path = work.pair.project.join("proof.txt");
+    let db = rusqlite::Connection::open(work.pair.db.path().unwrap()).unwrap();
+    let mut work = work.restart_as(|store, harness, fulcrum, dir, log| {
+        std::os::unix::fs::symlink(&outside.0, path).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_hold BEFORE UPDATE OF held ON waits WHEN NEW.held='goal-folder'
+             BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+        let mut service = serve_two(
+            store,
+            harness,
+            fulcrum.sock.clone(),
+            &dir.0,
+            configured(&dir.0),
+            &keyring,
+        );
+        catalog::settle_instances(&mut service, log);
+        service
+    });
+    let watch = by_person(&mut work.pair, &json!({"op":"waits","watch":true}));
+    assert_eq!(watch["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(work.pair.count("waits WHERE pending IS NULL AND held IS NULL"), 1);
+    db.execute_batch("DROP TRIGGER refuse_hold").unwrap();
+    let path = work.pair.project.join("proof.txt");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, "Another proof.").unwrap();
+    work.rows_until(|w| w.pair.count("waits WHERE held='goal-folder'") == 1);
+    assert_eq!(work.pair.count("goal_wakes WHERE failures=1 AND held='goal-folder'"), 1);
+    assert_eq!(
+        work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
+        "2"
+    );
+}
+
+#[test]
+fn goal_continuation_a_live_file_hold_survives_a_failed_write() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread) = linked(&keyring);
+    let reply = work.calls_tool(
+        &thread,
+        "set_wait",
+        json!({"on":"file_changed","path":"proof.txt","repeat":true,"note":"Read each proof."}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    work.finishes(&thread, 2);
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER refuse_hold BEFORE UPDATE OF held ON waits WHEN NEW.held='goal-folder'
+         BEGIN SELECT RAISE(ABORT, 'folder hold refused'); END;",
+        )
+        .unwrap();
+    let _outside = replace_proof(&work);
+    let log = work.pair._dir.0.join("lever.log");
+    let deadline = Instant::now() + LIMIT;
+    work.rows_until(|_| {
+        assert!(Instant::now() < deadline, "No attempt to hold the live file event");
+        std::fs::read_to_string(&log).unwrap().contains("folder hold refused")
+    });
+    assert_eq!(work.pair.count("waits WHERE pending IS NULL AND held IS NULL"), 1);
+    work.pair.db.execute_batch("DROP TRIGGER refuse_hold").unwrap();
+    work.rows_until(|w| w.pair.count("waits WHERE held='goal-folder'") == 1);
+    assert_eq!(work.pair.count("goal_wakes WHERE failures=1 AND held='goal-folder'"), 1);
+    assert_eq!(
+        work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
+        "2"
+    );
+}
+
+#[test]
 fn goal_continuation_a_link_after_claim_stops_the_prompt() {
     let keyring = MemoryKeyring::unlocked();
     let (mut work, thread) = locked_event(&keyring);
@@ -247,6 +329,7 @@ fn goal_continuation_a_person_cannot_release_a_denied_report() {
     work.finishes(&child, 1);
     work.rows_until(|w| w.pair.count("goal_wakes WHERE held='goal-denied'") == 1);
     let before = work.row_of(&thread, &child);
+    assert_eq!(before["recovery"]["return_hold"], "declined", "{before}");
     let reply = work.brings_up(&thread, &child);
     assert_eq!(reply["reply"], "error", "{reply}");
     assert!(

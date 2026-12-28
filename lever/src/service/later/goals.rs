@@ -1,4 +1,4 @@
-use super::{Broadcast, Log, START_RETRY, Service, WaitRecord, store_failed, unix_now};
+use super::{Broadcast, Log, START_RETRY, Service, Unsaved, WaitRecord, store_failed, unix_now};
 use crate::project::{FolderFingerprint, open_unfollowed};
 use crate::project_files::FileChange;
 use crate::service::machine_events::{MachineEvent, format_machine_event_json};
@@ -183,7 +183,7 @@ impl Service {
             Ok(None) => Vec::new(),
             Err(_) => {
                 let mut broadcasts = Vec::new();
-                self.hold_goal_wait(record, Some("goal-folder"), &mut broadcasts, log);
+                self.hold_goal_wait(&record.id, Some("goal-folder"), &mut broadcasts, log);
                 broadcasts
             }
         }
@@ -201,10 +201,7 @@ impl Service {
         {
             Ok(reason) => reason,
             Err(err) => {
-                store_failed(log, &err);
-                self.later
-                    .start_retry
-                    .insert(record.id.clone(), Instant::now() + START_RETRY);
+                self.retry_wait_after_error(&record.id, &err, log);
                 return false;
             }
         };
@@ -214,24 +211,27 @@ impl Service {
                 .is_none()
                 .then_some("goal-access")
         });
-        reason.is_none() || !self.hold_goal_wait(record, reason, broadcasts, log)
+        reason.is_none() || !self.hold_goal_wait(&record.id, reason, broadcasts, log)
     }
 
     pub(in crate::service) fn hold_goal_wait(
         &mut self,
-        record: &WaitRecord,
-        reason: Option<&str>,
+        id: &str,
+        reason: Option<&'static str>,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> bool {
-        match self.record().failed_goal_wait(&record.id, reason, unix_now()) {
+        match self.record().failed_goal_wait(id, reason, unix_now()) {
             Ok(Some(held)) => broadcasts.extend(self.moved_waits(&[held])),
             Ok(None) => return false,
             Err(err) => {
                 store_failed(log, &err);
-                self.later
-                    .start_retry
-                    .insert(record.id.clone(), Instant::now() + START_RETRY);
+                let retry = Instant::now() + START_RETRY;
+                if let (Some(reason), Some(live)) = (reason, self.later.live.get_mut(id)) {
+                    live.unsaved = Some(Unsaved::Hold { reason, retry });
+                } else {
+                    self.later.start_retry.insert(id.to_owned(), retry);
+                }
             }
         }
         true

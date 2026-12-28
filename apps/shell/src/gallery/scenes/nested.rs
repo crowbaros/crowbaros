@@ -240,7 +240,11 @@ fn on_hold(opened: &mut ResumedThread) {
         } else {
             RecoveryState::Returning
         };
-        task.recovery = Some(TaskRecovery { revision: 1, state });
+        task.recovery = Some(TaskRecovery {
+            return_hold: None,
+            revision: 1,
+            state,
+        });
         if !own {
             task.report = TaskReport::Each;
         }
@@ -312,6 +316,7 @@ fn held_result() -> Scene {
     let parent = opened("top", &work);
     let mut child = opened("restart", &work);
     child.turns[0].tasks[0].recovery = Some(TaskRecovery {
+        return_hold: None,
         revision: 1,
         state: RecoveryState::Held,
     });

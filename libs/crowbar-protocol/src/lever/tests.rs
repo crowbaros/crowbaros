@@ -3128,6 +3128,7 @@ fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_unce
                 task.state = TaskState::from(state);
                 task.ended = (!task.state.is_active()).then_some(2);
                 task.recovery = Some(TaskRecovery {
+                    return_hold: None,
                     state: status,
                     revision: 2,
                 });
@@ -3165,12 +3166,38 @@ fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_unce
 }
 
 #[test]
+fn a_goal_hold_blocks_the_whole_report_but_not_a_separate_choice_to_resume() {
+    let first = held_assignment();
+    let mut last = first.clone();
+    last.id = "proof".into();
+    last.position = 1;
+    let report = RecoveryAction::ReturnResults {};
+    let resume = RecoveryAction::Resume { task: first.id.clone() };
+    let request = report.request("book", &[first.clone(), last.clone()]).unwrap();
+    let mut json = serde_json::to_value(&last).unwrap();
+    assert!(json["recovery"].get("return_hold").is_none());
+    for reason in ["declined", "interrupted", "future"] {
+        json["recovery"]["return_hold"] = json!(reason);
+        let held: TaskSummary = serde_json::from_value(json.clone()).unwrap();
+        assert!(held.supersedes(&last) && last.supersedes(&held));
+        assert!(request.invalidated_by("book", &held));
+        assert!(!request.invalidated_by("other", &held));
+        for pair in [[first.clone(), held.clone()], [held.clone(), first.clone()]] {
+            assert!(report.request("book", &pair).is_none());
+            assert!(resume.request("book", &pair).is_some());
+            assert!(TaskSummary::return_hold(&pair).is_some());
+        }
+    }
+}
+
+#[test]
 fn only_a_new_revision_on_the_same_interrupted_child_can_advance_an_assigned_turn() {
     let before = held_assignment();
     let mut next = before.clone();
     next.state = TaskState::Working;
     next.ended = None;
     next.recovery = Some(TaskRecovery {
+        return_hold: None,
         revision: 3,
         state: RecoveryState::Resumed,
     });
@@ -3367,7 +3394,11 @@ fn an_interrupted_task_keeps_its_choices_while_the_others_in_its_group_return() 
         other.state = if ended { TaskState::Done } else { TaskState::Working };
         other.ended = ended.then_some(3);
         other.return_pending = ended && returning;
-        other.recovery = Some(TaskRecovery { revision: 2, state });
+        other.recovery = Some(TaskRecovery {
+            return_hold: None,
+            revision: 2,
+            state,
+        });
         for group in [
             [interrupted.clone(), other.clone()],
             [other.clone(), interrupted.clone()],
@@ -3382,6 +3413,7 @@ fn an_interrupted_task_keeps_its_choices_while_the_others_in_its_group_return() 
     let request = resume.request("parent", std::slice::from_ref(&interrupted)).unwrap();
     let mut held = other.clone();
     held.recovery = Some(TaskRecovery {
+        return_hold: None,
         revision: 2,
         state: RecoveryState::Held,
     });
@@ -3396,7 +3428,11 @@ fn a_group_says_one_thing_about_its_reports_only_when_its_tasks_agree() {
     use RecoveryState::{Claimed, Held, Read, Returning, Uncertain, Unsent};
     let group = |states: [Option<RecoveryState>; 2]| {
         states.map(|state| TaskSummary {
-            recovery: state.map(|state| TaskRecovery { revision: 2, state }),
+            recovery: state.map(|state| TaskRecovery {
+                return_hold: None,
+                revision: 2,
+                state,
+            }),
             ..held_assignment()
         })
     };
@@ -3432,11 +3468,13 @@ fn a_client_hears_that_a_report_was_interrupted_or_went_on_hold_in_a_group_nobod
     plain.recovery = None;
     let mut held = plain.clone();
     held.recovery = Some(TaskRecovery {
+        return_hold: None,
         revision: 0,
         state: RecoveryState::Held,
     });
     let mut interrupted = plain.clone();
     interrupted.recovery = Some(TaskRecovery {
+        return_hold: None,
         revision: 0,
         state: RecoveryState::ReturnInterrupted { turn: 4 },
     });
@@ -3468,7 +3506,11 @@ fn a_result_only_moves_on_to_the_turn_that_got_it_while_the_group_stays_as_it_wa
     ] {
         let task = |recovery: Option<RecoveryState>| TaskSummary {
             state: state.clone(),
-            recovery: recovery.map(|state| TaskRecovery { revision: 0, state }),
+            recovery: recovery.map(|state| TaskRecovery {
+                return_hold: None,
+                revision: 0,
+                state,
+            }),
             ..held_assignment()
         };
         let pending = |recovery| TaskSummary {

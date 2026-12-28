@@ -1463,7 +1463,9 @@ impl AgentSurface {
                 cx,
             ));
         }
-        let text = if states().any(|r| r.state == RecoveryState::Returning) {
+        let text = if let Some(reason) = TaskSummary::return_hold(tasks) {
+            reason
+        } else if states().any(|r| r.state == RecoveryState::Returning) {
             "The other results still return to the parent."
         } else if tasks.iter().any(|t| t.state.is_active() && !t.waits_to_start()) {
             "Report on hold while work continues."

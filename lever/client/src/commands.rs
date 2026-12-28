@@ -1001,6 +1001,12 @@ pub(crate) fn recover(
             if group.is_some_and(|id| id != tasks[0].group) {
                 continue;
             }
+            if matches!(action, RecoveryAction::ReturnResults {})
+                && let Some(reason) = TaskSummary::return_hold(tasks)
+            {
+                eprintln!("{reason}");
+                return Ok(Ended::Failed);
+            }
             let Some(request) = action.request(thread, tasks) else {
                 continue;
             };
@@ -1154,7 +1160,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             if tasks.iter().filter(|t| remaining.selects(t)).count() > 1 && remaining.request(thread, tasks).is_some() {
                 println!("  crowbar-agent recover {} --remaining {group}", plain(thread));
             }
-            if (RecoveryAction::ReturnResults {}).request(thread, tasks).is_some() {
+            if let Some(reason) = TaskSummary::return_hold(tasks) {
+                println!("  {reason}");
+            } else if (RecoveryAction::ReturnResults {}).request(thread, tasks).is_some() {
                 println!("  crowbar-agent recover {} --return {group}", plain(thread));
             }
             if !tasks.iter().any(|task| task.group_stopped) && tasks.iter().any(TaskSummary::can_stop_group) {

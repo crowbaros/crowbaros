@@ -77,6 +77,53 @@ fn lifting_a_hold_drops_a_match_even_if_the_wait_could_not_be_read() {
     });
 }
 
+fn saved_event_after_error(check: impl FnOnce(&mut Service, &mut Log, &str, rusqlite::Connection)) {
+    with_wait(|service, log, id| {
+        let event = json!({"event":"notification_arrived","title":"Proof ready"});
+        assert_eq!(service.later_wait_has_event(id, event.clone(), log).len(), 1);
+        check(
+            service,
+            log,
+            id,
+            rusqlite::Connection::open(service.store.path()).unwrap(),
+        );
+        let (_, pending) = service.look_at_later_waits(log);
+        assert_eq!(pending, [id]);
+        assert_eq!(
+            service.store.wait(id).unwrap().unwrap().pending,
+            Some(event.to_string())
+        );
+    });
+}
+
+#[test]
+fn goal_continuation_a_failed_waits_read_on_restart_keeps_a_saved_event() {
+    saved_event_after_error(|service, log, _, db| {
+        service.later = LaterWaits::default();
+        db.execute("UPDATE waits SET fired = x'00'", []).unwrap();
+        service.load_later_waits(log);
+        assert!(service.later.live.is_empty());
+        assert_eq!(service.later_next_timeout(|_| false), Some(START_RETRY));
+        db.execute("UPDATE waits SET fired = '[]'", []).unwrap();
+    });
+}
+
+#[test]
+fn goal_continuation_a_failed_archive_check_keeps_a_saved_event() {
+    saved_event_after_error(|service, log, id, db| {
+        db.execute("UPDATE threads SET archived = x'00'", []).unwrap();
+        assert!(service.recorded().archived("thread").is_err());
+        assert!(
+            service
+                .prepare_later_turn(id, &HashSet::new(), &mut Vec::new(), log)
+                .is_none()
+        );
+        assert!(service.later.pending.contains(id));
+        assert!(service.later_next_timeout(|_| false).is_some_and(|t| t <= START_RETRY));
+        db.execute("UPDATE threads SET archived = 0", []).unwrap();
+    });
+}
+
 #[test]
 fn replacing_a_pending_match_changes_the_record_without_repeating_the_notice() {
     with_wait(|service, log, id| {
@@ -332,6 +379,20 @@ fn a_restart_in_another_zone_keeps_one_missed_time_on_its_original_weekday() {
         let now = first + 16 * 86_400;
         service.later = LaterWaits::default();
         use_zone(service, "Etc/GMT+4");
+        let installed = rustix::fs::Timespec {
+            tv_sec: now,
+            tv_nsec: 0,
+        };
+        rustix::fs::utimensat(
+            rustix::fs::CWD,
+            &service.later.clock.localtime,
+            &rustix::fs::Timestamps {
+                last_access: installed,
+                last_modification: installed,
+            },
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap();
         service.load_later_waits(log);
         service.refresh_wait_clock(now, log);
         let local_due = first + 4 * 3600;
