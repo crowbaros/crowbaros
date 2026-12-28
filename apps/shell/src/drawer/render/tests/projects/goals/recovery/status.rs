@@ -192,12 +192,46 @@ fn goal_status_visiting_a_source_preserves_the_activity_origin() {
     visit_result(&mut agent);
     return_to_status(&mut agent);
     assert!(agent.visiting_activity());
+    agent.handle_intent(AgentIntent::Action(ThreadAction::CancelMakeProject));
+    search_and_return(&mut agent);
+    assert!(agent.visiting_activity());
+    assert!(!agent.visiting_history());
+    agent.handle_intent(AgentIntent::Action(ThreadAction::BackFromVisit));
+    assert_eq!(agent.state().thread(), Some("t-2"));
 }
 
 #[test]
 fn goal_status_search_from_a_result_keeps_the_return_to_its_goal() {
     let mut agent = conversation();
     visit_result(&mut agent);
+    search_and_return(&mut agent);
+    return_to_status(&mut agent);
+}
+
+#[test]
+fn goal_status_search_return_rechecks_the_project_conversation_on_delivery() {
+    let mut agent = conversation();
+    visit_result(&mut agent);
+    return_to_status(&mut agent);
+    agent.handle_intent(AgentIntent::Action(ThreadAction::CancelMakeProject));
+    visit_search(&mut agent);
+    assert!(agent.history_return().is_some());
+    agent.handle_event(
+        parse_agent_event(&json!({"event":"threads","threads":[
+            {"thread":"t-1","project":"one","title":"Map","cwd":"/work/Books"},
+            {"thread":"t-2","project":"one","title":"Independent","cwd":"/work/Books"}
+        ]}))
+        .unwrap(),
+    );
+    assert!(agent.history_return().is_none());
+    let AgentEvent::Resumed(origin) = resumed_at("t-1") else {
+        unreachable!()
+    };
+    agent.handle_intent(AgentIntent::ReturnHistory(Some(Box::new(origin))));
+    assert!(agent.state().list_view());
+}
+
+fn visit_search(agent: &mut AgentController) {
     let AgentEvent::Resumed(other) = resumed_at("t-2") else {
         unreachable!()
     };
@@ -212,12 +246,18 @@ fn goal_status_search_from_a_result_keeps_the_return_to_its_goal() {
         source: Box::new(other),
     });
     assert!(agent.visiting_history());
+}
+
+fn search_and_return(agent: &mut AgentController) {
+    visit_search(agent);
     let AgentEvent::Resumed(origin) = resumed_at("t-1") else {
         unreachable!()
     };
+    let link = agent.history_return().expect("return to the search origin");
+    assert_eq!(link.thread, "t-1");
+    assert_eq!(link.project.as_deref(), Some("one"));
     agent.handle_intent(AgentIntent::ReturnHistory(Some(Box::new(origin))));
     assert_eq!(agent.state().thread(), Some("t-1"));
-    return_to_status(&mut agent);
 }
 
 fn open_hit(d: &mut Drawer<'_>) {
@@ -249,6 +289,17 @@ fn open_hit(d: &mut Drawer<'_>) {
     reply["passage"] = json!({"text":"Ready.", "offset":0,"bytes":6});
     deliver(&d.view, d.win, reply);
     assert!(has(d.win, Role::Button, "Back to results"));
+}
+
+fn back_to_hit(d: &mut Drawer<'_>) {
+    assert!(has(d.win, Role::Button, "Back to results"));
+    d.keys("alt-left");
+    let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+        panic!("return to search")
+    };
+    deliver(&d.view, d.win, history(request, original()));
+    focus_is(d.win, "Find work or a command");
+    d.keys("escape");
 }
 
 fn result_inside_search(d: &mut Drawer<'_>) {
@@ -322,6 +373,9 @@ fn goal_status_nested_visits_restore_each_selection_in_the_same_draft(cx: &mut T
     d.keys("escape");
     d.view
         .read_with(d.win, |v, cx| assert_eq!(v.input.read(cx).selection(), (0, 1)));
+    open_hit(&mut d);
+    back_to_hit(&mut d);
+    assert!(has(d.win, Role::Button, "Back to where you left off"));
     d.keys("alt-left");
     let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
         panic!("return to original goal")
@@ -337,6 +391,15 @@ fn goal_status_nested_visits_restore_each_selection_in_the_same_draft(cx: &mut T
 
 #[gpui::test]
 fn goal_status_a_second_search_under_a_goal_keeps_both_returns(cx: &mut TestAppContext) {
+    two_searches(cx, false);
+}
+
+#[gpui::test]
+fn goal_status_a_goal_visit_between_searches_keeps_both_returns(cx: &mut TestAppContext) {
+    two_searches(cx, true);
+}
+
+fn two_searches(cx: &mut TestAppContext, visit_between: bool) {
     let mut d = Drawer::open(cx);
     deliver_event(&d.view, d.win, changed());
     deliver_current(&mut d);
@@ -346,17 +409,19 @@ fn goal_status_a_second_search_under_a_goal_keeps_both_returns(cx: &mut TestAppC
     };
     deliver(&d.view, d.win, history(visit.request, original()));
     open_hit(&mut d);
-    open_hit(&mut d);
-    for _ in 0..2 {
-        assert!(has(d.win, Role::Button, "Back to results"));
-        d.keys("alt-left");
-        let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
-            panic!("return to search")
+    if visit_between {
+        d.keys("ctrl-shift-g");
+        deliver_current(&mut d);
+        d.keys("o");
+        let AgentCommand::OpenGoalSource(inner) = command(&d.commands) else {
+            panic!("open inner result")
         };
-        deliver(&d.view, d.win, history(request, original()));
-        focus_is(d.win, "Find work or a command");
+        return_from_result(&mut d, &inner);
         d.keys("escape");
     }
+    open_hit(&mut d);
+    back_to_hit(&mut d);
+    back_to_hit(&mut d);
     assert!(has(d.win, Role::Button, "Back to where you left off"));
     d.keys("alt-left");
     let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {

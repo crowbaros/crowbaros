@@ -2208,14 +2208,25 @@ impl AgentController {
         }
     }
 
-    pub(crate) fn history_return(&self) -> Option<crowbar_protocol::lever::HistoryLink> {
-        let (previous, _) = self.in_hand.before_visit.as_ref()?.origin();
-        let ThreadAction::Open(thread) = self.previous_destination(previous)? else {
+    pub(super) fn search_origin(&self) -> Option<ThreadSource> {
+        let Visit::Search {
+            origin: (previous, _), ..
+        } = self.in_hand.before_visit.as_ref()?
+        else {
             return None;
         };
-        let row = self.state.threads().iter().find(|row| row.thread == thread)?;
+        match self.previous_destination(previous)? {
+            ThreadAction::Open(thread) => Some(ThreadSource::Returned(thread)),
+            ThreadAction::OpenConversation { thread, project } => Some(ThreadSource::Project { thread, project }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn history_return(&self) -> Option<crowbar_protocol::lever::HistoryLink> {
+        let origin = self.search_origin()?;
+        let row = self.state.threads().iter().find(|row| row.thread == origin.thread())?;
         Some(crowbar_protocol::lever::HistoryLink {
-            thread,
+            thread: row.thread.clone(),
             project: row.project.clone(),
             position: None,
             point: None,

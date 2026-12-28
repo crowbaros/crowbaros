@@ -688,8 +688,8 @@ impl AgentController {
         effects: &mut Vec<AgentEffect>,
     ) {
         let destination = source
-            .zip(self.history_return())
-            .filter(|(s, link)| link.thread == s.thread);
+            .zip(self.search_origin())
+            .filter(|(s, origin)| origin.thread() == s.thread);
         let Some(Visit::Search {
             origin: (_, place),
             previous,
@@ -699,7 +699,7 @@ impl AgentController {
         else {
             return;
         };
-        let Some((source, link)) = destination else {
+        let Some((source, origin)) = destination else {
             self.apply_action(ThreadAction::List, effects);
             self.in_hand.before_list = None;
             return;
@@ -710,7 +710,7 @@ impl AgentController {
             self.in_hand.remember(source.thread.clone(), place);
         }
         self.project.close();
-        self.show_visited_thread(ThreadSource::Returned(link.thread), effects);
+        self.show_visited_thread(origin, effects);
         self.in_hand.before_visit = previous.map(|visit| *visit);
         self.asks.restore_place(request.as_ref(), &self.state, &source);
         effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
