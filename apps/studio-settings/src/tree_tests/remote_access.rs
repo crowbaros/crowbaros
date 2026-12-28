@@ -72,6 +72,7 @@ impl RemoteBackend for Remote {
         let mut status = self.status.lock().unwrap();
         status.enabled = false;
         status.origin = None;
+        status.diagnostic = None;
         Ok(())
     }
 
@@ -174,6 +175,37 @@ fn keyboard_setup_recovers_from_missing_tailscale_and_a_busy_port(cx: &mut TestA
         tree.assert_visible(Role::Switch, "Remote access").toggled,
         Some(Toggled::False)
     );
+}
+
+#[gpui::test]
+fn interrupted_removal_can_finish_without_turning_access_back_on(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let remote = Arc::new(Remote::default());
+    let message = "Remote access is off. The Tailscale route still needs to be removed.";
+    {
+        let mut status = remote.status.lock().unwrap();
+        status.origin = Some("https://desktop.example.org:9443".into());
+        status.diagnostic = Some(message.into());
+    }
+    backends.remote = remote.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+    resize(cx, 980., 720.);
+    visible(cx, Role::Status, message);
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Pair device").is_none());
+    assert_eq!(
+        tree.assert_visible(Role::TextInput, "HTTPS port").value.as_deref(),
+        Some("9443")
+    );
+    activate(cx, Role::Button, "Finish turning off");
+    focused(cx, Role::Switch, "Remote access");
+    let status = remote.status().unwrap();
+    assert!(!status.enabled && status.origin.is_none());
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, message).is_none());
+    assert!(tree.find(Role::Button, "Finish turning off").is_none());
 }
 
 #[gpui::test]

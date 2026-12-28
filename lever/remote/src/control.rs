@@ -23,7 +23,7 @@ use std::{
 
 const LOCAL_PORT: u16 = 8371;
 const SAVE: &str = "Could not save remote access. Check free space and permissions in your state folder.";
-const RETRY: &str = "Remote access is off. Turn it off again to finish removing the Tailscale route.";
+const RETRY: &str = "Remote access is off. Choose Finish turning off in Settings or run crowbar remote disable to remove the Tailscale route.";
 const LISTEN: &str =
     "Could not start remote access. Check that the local port is free, then run crowbar remote enable.";
 

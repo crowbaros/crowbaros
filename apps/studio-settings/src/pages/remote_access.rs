@@ -254,7 +254,7 @@ impl RemoteAccessPage {
                 }
             });
         }
-        if status.enabled
+        if (status.enabled || before.is_none())
             && let Some(origin) = status.origin.as_deref()
         {
             let port = origin
