@@ -69,7 +69,7 @@ impl Store {
             .collect()
     }
 
-    /// Forgets every act as root of a thread: it was stopped or archived.
+    /// Withdraws a stopped thread's acts as root even if the record cannot be updated.
     pub fn forget_root_asks_of(&self, thread_id: &str) -> Result<(), String> {
         self.retire_asks("thread_id", thread_id, "the thread's acts as root")
             .map(drop)

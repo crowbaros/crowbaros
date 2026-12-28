@@ -166,14 +166,16 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TRIGGER root_ask_removed AFTER DELETE ON main.root_asks BEGIN
              DELETE FROM retired_root_asks WHERE ask=OLD.id;
          END;
+         CREATE TEMP VIEW pending_requests AS
+         SELECT thread_id,turn_number FROM main.requests
+         WHERE state='waiting' AND id NOT IN (SELECT request FROM pending_request_ends);
          CREATE TEMP VIEW pending_root_asks AS
          SELECT rowid AS position, * FROM main.root_asks
          WHERE id NOT IN (SELECT ask FROM retired_root_asks);
          CREATE TEMP VIEW tasks_asking AS
          SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND (EXISTS (
              SELECT 1 FROM (
-                 SELECT turn_number FROM main.requests WHERE thread_id=t.child_thread AND state='waiting'
-                    AND id NOT IN (SELECT request FROM pending_request_ends)
+                 SELECT turn_number FROM pending_requests WHERE thread_id=t.child_thread
                  UNION ALL
                  SELECT turn_number FROM waiting_shares WHERE thread_id=t.child_thread
                  UNION ALL
@@ -430,7 +432,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;
          CREATE TEMP VIEW decision_threads(id) AS
-             SELECT thread_id FROM requests WHERE state='waiting'
+             SELECT thread_id FROM pending_requests
              UNION SELECT thread_id FROM waiting_shares
              UNION SELECT parent_thread FROM task_groups WHERE delivery='held'
              UNION SELECT g.parent_thread FROM start_needs n JOIN tasks t ON t.id=n.task

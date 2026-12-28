@@ -582,14 +582,13 @@ impl Service {
         while let Ok((id, news)) = self.root_asks.rx.try_recv() {
             let outcome = match news {
                 WorkerNews::Running => {
-                    // Delete persisted ask once running so a restart cannot re-prompt or re-run it.
                     if let Some(ask) = self.root_asks.asks.get_mut(&id) {
                         ask.running = true;
                         let (thread, turn) = (ask.record.thread_id.clone(), ask.record.turn);
-                        self.desktop_ask_changed(&thread, turn);
                         if let Err(err) = self.store.forget_root_ask(&id) {
                             let _ = log.write(Event::Error, &format!("could not forget a running act as root: {err}"));
                         }
+                        self.desktop_ask_changed(&thread, turn);
                     }
                     continue;
                 }

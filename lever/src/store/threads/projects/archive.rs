@@ -110,7 +110,9 @@ impl Store {
                 );
             }
             tx.execute("UPDATE threads SET waits_stopped=1 WHERE id=?1", [&thread.id])?;
-            self.forget_root_asks_of(&thread.id).map_err(ProjectError::Storage)?;
+            if tx.execute("DELETE FROM root_asks WHERE thread_id=?1", [&thread.id])? != thread.asks.len() {
+                return Err(changed());
+            }
             for wait in &thread.waits {
                 stop.held.push(
                     self.hold_wait(&wait.id, "stop", now)

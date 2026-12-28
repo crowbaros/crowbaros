@@ -1979,16 +1979,20 @@ ACP today:
   Lever's record (`root_asks`) from the moment it is asked until the person
   says yes and it begins (the root helper's `running`), so if Lever restarts
   it sends every kept act again, as parked, and Fulcrum shows each afresh
-  with its half-second wait; one that had begun is never asked for again. A
-  kept act Lever cannot send because the root helper is not there yet, as
-  at boot, stays kept and is tried again every 2 seconds. A Stop of the
-  thread or of every thread, archiving it, or deleting it withdraws its
-  acts as root: Lever closes their connections, the root helper cancels
-  each ask with Fulcrum, nothing runs (of one that had begun, a command is ended, and a
-  software, power, snapshot, or file change finishes), and a tool that waits is told. A Stop at Fulcrum begins no turn
-  from a parked act. A thread may have 4 acts as
-  root waiting, and Lever 8 in all. A thread's act never falls back to a
-  password.
+  with its half-second wait. If the record cannot be updated, Lever leaves
+  an answered or withdrawn ask out of the decision list, the goals and
+  the queue's count of tasks waiting for an answer. An assignment keeps
+  its project place while the act runs. If the record still holds the ask
+  when Lever restarts, Fulcrum asks again. The earlier answer gives no
+  permission to run it again. When the root helper is unavailable, as at
+  boot, Lever keeps the ask and tries again every 2 seconds.
+  Stopping, archiving or deleting the thread withdraws its acts as root.
+  Stop all does the same for every thread. Lever closes the connections
+  and tells any waiting tool. The root helper cancels each ask with Fulcrum.
+  If an act has begun, a command ends and a software, power, snapshot or
+  file change finishes. A Stop at Fulcrum begins no turn from a parked
+  act. A thread may have 4 acts as root waiting, and Lever 8 in all.
+  A thread's act never falls back to a password.
 - Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
   fetched once from Fulcrum on send — including when a message is queued or
   steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in

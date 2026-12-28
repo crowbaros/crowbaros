@@ -3280,6 +3280,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   a remote start still holds its place. Count it as waiting. A running
   harness can confirm a send for this count even if saving its receipt
   failed. Recovery after a restart still relies on the saved evidence.
+  The decision list, goal status and queue count only questions that
+  still need an answer. Lever tracks answers and withdrawals it could
+  not save on the open connection. Stop and Finish also check the saved
+  work that could return on restart. Archiving withdraws questions only
+  if the archive commits.
   A delegate waiting only for its own delegates yields its
   project place. Keep parent and branch places for the whole assignment.
   A fresh task can
