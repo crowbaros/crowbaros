@@ -392,13 +392,16 @@ impl Desk {
         (theme, backdrop, keep, adjustments, fields(preferences), lock)
     }
 
-    fn is_own(&self) -> bool {
-        let own = match (&self.backdrop, &self.background) {
-            (Backdrop::Picture(picture), Some(name)) => *picture == format!("{}/{name}", self.theme),
-            (Backdrop::Builtin, _) => true,
-            _ => false,
+    fn theme_picture(&self) -> Option<&str> {
+        let Backdrop::Picture(picture) = &self.backdrop else {
+            return None;
         };
-        own && !self.keep
+        let (theme, name) = picture.split_once('/')?;
+        (theme == self.theme).then_some(name)
+    }
+
+    fn is_own(&self) -> bool {
+        !self.keep && (self.backdrop == Backdrop::Builtin || self.theme_picture().is_some())
     }
 }
 
@@ -472,9 +475,7 @@ impl Model {
         self.shown.background = self.remembered(theme);
         if !stays {
             self.show_own();
-        } else if let Backdrop::Picture(picture) = &self.shown.backdrop
-            && let Some(name) = picture.strip_prefix(&format!("{theme}/"))
-        {
+        } else if let Some(name) = self.shown.theme_picture() {
             self.shown.background = Some(name.to_owned());
         }
         !new_ground
@@ -487,14 +488,13 @@ impl Model {
         self.chose_wallpaper = true;
     }
 
-    fn choose_picture(&mut self, source: &Source) {
-        self.shown.background = self.remembered(&self.shown.theme);
-        if let Source::Theme { id, file } = source
-            && *id == self.shown.theme
-        {
-            self.shown.background = Some(file.clone());
-        }
-        self.shown.backdrop = Backdrop::Picture(source.to_string());
+    fn choose_picture(&mut self, picture: String) {
+        self.shown.backdrop = Backdrop::Picture(picture);
+        self.shown.background = self
+            .shown
+            .theme_picture()
+            .map(str::to_owned)
+            .or_else(|| self.remembered(&self.shown.theme));
         self.chose_wallpaper = true;
     }
 
@@ -507,19 +507,16 @@ impl Model {
     }
 
     fn keep(&mut self, on: bool) -> bool {
-        let unlisted = match &self.shown.backdrop {
-            Backdrop::Picture(picture) => self.gone.contains(picture),
-            Backdrop::Pixels(_) | Backdrop::Builtin => true,
-            Backdrop::Plain(..) => false,
-        };
-        let lost = self.shown.keep
-            && !self.before().keep
-            && !self.chose_wallpaper
-            && self.shown.theme != self.before().theme
-            && unlisted;
         self.shown.keep = on;
+        if !on && !self.before().keep && !self.chose_wallpaper && self.shown.theme != self.before().theme {
+            match &self.shown.backdrop {
+                Backdrop::Picture(picture) if !self.gone.contains(picture) => self.choose_picture(picture.clone()),
+                Backdrop::Plain(..) => {}
+                _ => return false,
+            }
+        }
         let Backdrop::Plain(kind, _) = self.shown.backdrop else {
-            return !lost;
+            return true;
         };
         let stayed = !self.chose_wallpaper && self.shown.theme == self.before().theme;
         let earlier = match self.before().backdrop {
@@ -798,7 +795,7 @@ impl Window {
                 prop_assert!(taken != ignores);
                 self.change_desktop(taken);
                 if taken {
-                    self.model.choose_picture(&source);
+                    self.model.choose_picture(source.to_string());
                 }
                 self.chose(taken)
             }
@@ -1298,6 +1295,35 @@ impl Window {
         }
         Ok(())
     }
+}
+
+#[test]
+fn a_released_builtin_belongs_to_a_theme_that_lists_it() -> Checked {
+    for (saved_first, remembered) in [(false, "signal-feather.png"), (true, "hoarfrost.png")] {
+        let mut window = Window::new(false);
+        window.act(&Act::Theme(4))?;
+        window.act(&Act::Keep)?;
+        window.act(&Act::Theme(1))?;
+        if saved_first {
+            window.settle()?;
+        }
+        window.act(&Act::Keep)?;
+        window.act(&Act::Follow)?;
+        let selected = Some("signal-feather.png");
+        assert_eq!(window.state.selected_background().as_deref(), selected);
+        assert!(!window.state.setup().keep);
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.state.latest().unwrap().selected_background(), selected);
+        assert_eq!(window.state.saved().background(), Some(remembered));
+
+        window.act(&Act::Theme(2))?;
+        window.act(&Act::Theme(1))?;
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.state.latest().unwrap().selected_background(), Some(remembered));
+    }
+    Ok(())
 }
 
 proptest! {
