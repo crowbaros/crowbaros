@@ -872,7 +872,9 @@ impl AgentController {
                     return false;
                 }
                 let destination = if self.visiting_history()
-                    && input.is_some()
+                    && input
+                        .as_deref()
+                        .is_some_and(|saved| !self.project.draft_in_archive(saved))
                     && matches!(previous, ThreadAction::NewInProject(_))
                 {
                     Some(previous.clone())

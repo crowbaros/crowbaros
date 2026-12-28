@@ -13,6 +13,12 @@ use crowbar_protocol::lever::{
 };
 use std::sync::Arc;
 
+struct QuestionPanel<'a> {
+    question: &'a agent::PendingQuestionSnapshot,
+    pending_count: usize,
+    available: Pixels,
+}
+
 struct QuestionDismiss {
     request: String,
     interactive: bool,
@@ -38,6 +44,10 @@ struct DockedChoiceRow<'a> {
     index: usize,
     waiting: bool,
     narrow: bool,
+}
+
+pub(super) fn compact_question(available: Pixels, p: Palette) -> bool {
+    available < p.grow(320.)
 }
 
 pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: Palette) -> bool {
@@ -1218,8 +1228,18 @@ impl AgentSurface {
                     cx,
                 ))
             }
-            agent::PendingAskKind::Question(pq) => self
-                .pending_question_panel(pq, ask.pending_count, scroll, window, p, cx)
+            agent::PendingAskKind::Question(question) => self
+                .pending_question_panel(
+                    QuestionPanel {
+                        question,
+                        pending_count: ask.pending_count,
+                        available,
+                    },
+                    scroll,
+                    window,
+                    p,
+                    cx,
+                )
                 .id(key)
                 .when_some(self.decision_focus(), |d, focus| d.track_focus(&focus.panel)),
             agent::PendingAskKind::Request {
@@ -1564,15 +1584,15 @@ impl AgentSurface {
         input: Entity<composer::Composer>,
         q: &agent::PendingQuestionSnapshot,
         view: chrome::ComposerView,
-        window: &Window,
+        available: Pixels,
         actions: Option<Div>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = view.palette;
         let focused = view.focused && self.reachable;
-        let tiny = chrome::tiny_display(window, p);
+        let tiny = view.layout == chrome::ComposerLayout::Question;
         let tight = tiny || actions.is_some();
-        let short = style::shorter_than(window, 560., p);
+        let short = available < p.grow(560.);
         let entered = !q.custom_answer.trim().is_empty();
         let label = if entered {
             "Custom answer"
@@ -1691,15 +1711,18 @@ impl AgentSurface {
 
     fn pending_question_panel(
         &self,
-        pq: &agent::PendingQuestionSnapshot,
-        pending_count: usize,
+        QuestionPanel {
+            question: pq,
+            pending_count,
+            available,
+        }: QuestionPanel<'_>,
         scroll: ScrollHandle,
         window: &mut Window,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let tight = chrome::short_display(window, p);
-        let tiny = chrome::tiny_display(window, p);
+        let tight = available < p.grow(448.);
+        let tiny = compact_question(available, p);
         let interactive = self.reachable && !pq.sending;
         let q = &pq.active_question;
         let topic = q

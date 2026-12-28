@@ -308,6 +308,97 @@ fn a_command_behind_the_list_keeps_its_destination_and_input_after_a_decision(cx
 }
 
 #[gpui::test]
+fn short_question_visits_keep_the_prompt_options_and_submission_in_reach(cx: &mut TestAppContext) {
+    bind(cx);
+    for child in [false, true] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(340.), px(240.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let mut threads = waiting_threads(child, !child);
+        let (slot, owner, origin, project) = if child {
+            (1, "child", "delegate", "one")
+        } else {
+            (2, "second", "thread", "two")
+        };
+        threads["threads"][slot]["decisions"] = json!([{
+            "link":{"thread":owner,"turn":1,"target":{"kind":"request","id":"same"}},
+            "origin":origin,"reason":"question","project":project,"project_name":"Books"
+        }]);
+        deliver(&view, win, threads);
+        win.simulate_keystrokes("ctrl-shift-l");
+        let mut reply = request_source(owner);
+        reply["source"]["turns"][0]["requests"][0]["questions"][0]["options"] =
+            json!([{"id":"notes","label":"Notes"},{"id":"index","label":"Index"}]);
+        deliver(&view, win, reply);
+        for (width, height) in [
+            (340., 240.),
+            (340., 268.),
+            (340., 290.),
+            (340., 320.),
+            (340., 341.),
+            (340., 342.),
+            (360., 375.),
+            (360., 376.),
+            (360., 396.),
+            (360., 415.),
+            (360., 416.),
+            (360., 448.),
+            (360., 544.),
+            (320., 200.),
+            (213., 133.),
+        ] {
+            win.simulate_resize(size(px(width), px(height)));
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let details = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Request details"))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            let scale = win.update(|w, _| f64::from(w.scale_factor()));
+            assert!(
+                details.height() >= 30. * scale && details.y0 >= 0.,
+                "{details:?} on {owner} at {width} × {height}"
+            );
+            let first = win.debug_bounds("first-question-option").unwrap();
+            if height >= 240. {
+                assert!(
+                    f64::from(f32::from(first.top())) * scale >= details.y0
+                        && f64::from(f32::from(first.bottom())) * scale <= details.y1 + 1.,
+                    "{first:?} outside {details:?} on {owner} at {width} × {height}"
+                );
+            }
+            for key in std::iter::once("submit-answer").chain((!child).then_some("stop")) {
+                let bounds = control_bounds(&view, win, key)
+                    .unwrap_or_else(|| panic!("missing {key}, {owner} at {width} × {height}"));
+                assert!(
+                    bounds.left() >= px(0.)
+                        && bounds.right() <= px(width)
+                        && f64::from(f32::from(bounds.top())) * scale >= details.y1 - 1.
+                        && bounds.bottom() <= px(height),
+                    "{key} on {owner} at {width} × {height}, {bounds:?}"
+                );
+            }
+        }
+        model.update(win, |m, _| m.agent.handle_intent(AgentIntent::AskToggleCollapsed));
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Group
+            && n.label().is_some_and(|label| label.contains("Books")
+                && label.contains(owner)
+                && label.contains("Your answer goes to this thread."))));
+    }
+}
+
+#[gpui::test]
 fn the_shortest_decision_visits_leave_room_to_answer(cx: &mut TestAppContext) {
     bind(cx);
     for (width, height) in [

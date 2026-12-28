@@ -2368,6 +2368,60 @@ fn a_search_inside_a_waiting_request_preserves_back_to_the_original_draft(cx: &m
 }
 
 #[gpui::test]
+fn a_command_survives_a_project_archive_during_a_search_or_decision_visit(cx: &mut TestAppContext) {
+    for decision in [false, true] {
+        let model = model(cx);
+        model.update(cx, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::NewInProject("two".into())));
+        });
+        let (view, win, commands) = setup(cx, model, 360.);
+        with_waiting_request(&view, win);
+        let text = "/review Check the migration plan";
+        win.simulate_input(text);
+        win.run_until_parked();
+        let key = view.read_with(win, |v, cx| v.model.read(cx).agent.current_draft_key());
+        commands.try_iter().for_each(drop);
+        visit_old_reply(&view, win, &commands);
+        if decision {
+            win.simulate_keystrokes("ctrl-shift-l");
+            deliver(&view, win, request_source("second"));
+        }
+        let mut archived = search_projects();
+        let mut project = archived["projects"].as_array_mut().unwrap().pop().unwrap();
+        project["archive"] = json!("archive-two");
+        archived["hidden"] = json!([project]);
+        deliver(&view, win, archived);
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        if !decision {
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+        }
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert!(agent.state().list_view());
+            assert!(!agent.render_snapshot().back_from_list);
+            assert!(agent.unsent_drafts().iter().all(|draft| draft.text != text));
+        });
+        deliver(&view, win, search_projects());
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.selected_project(), Some("two"));
+            assert_eq!(agent.current_draft_key(), key);
+            assert_eq!(v.input.read(cx).text(), text);
+            assert!(v.input.focus_handle(cx).is_focused(w));
+        });
+        let sent = commands.try_iter().collect::<Vec<_>>();
+        no_harness(&sent);
+        assert!(!sent.iter().any(|cmd| matches!(cmd, AgentCommand::Send { .. })));
+    }
+}
+
+#[gpui::test]
 fn decision_back_preserves_an_unsaved_project_command_behind_search(cx: &mut TestAppContext) {
     for visits in [1, 2] {
         let model = model(cx);

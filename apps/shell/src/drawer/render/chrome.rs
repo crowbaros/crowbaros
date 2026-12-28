@@ -131,13 +131,12 @@ impl ComposerLayout {
             }
             return Self::Decision;
         }
-        if tiny_display(window, p) {
-            if controller.pending_question.is_none() {
-                return Self::ToolsButton;
-            }
-            if ask.is_some() {
+        if controller.pending_question.is_some() {
+            if ask.is_some() && asks::compact_question(available, p) {
                 return Self::Question;
             }
+        } else if tiny_display(window, p) {
+            return Self::ToolsButton;
         }
         Self::Full
     }
@@ -3244,7 +3243,7 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(if let Some(q) = question {
-                                    self.answer_field(self.input.clone(), q, view, window, beside_input, cx)
+                                    self.answer_field(self.input.clone(), q, view, available, beside_input, cx)
                                 } else if inline_actions {
                                     div()
                                         .w_full()
