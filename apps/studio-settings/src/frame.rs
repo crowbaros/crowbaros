@@ -200,7 +200,13 @@ impl Settings {
                 .child(self.screen_button(p, w, cx));
         }
         let open = self.navigation.panel == Some(Panel::Pages);
-        let caption = if open { "Back" } else { label };
+        let caption = if open {
+            "Back"
+        } else if self.page == PageId::RemoteAccess && show_screen_button(w) && w.viewport_size().width < p.grow(208.) {
+            "Remote"
+        } else {
+            label
+        };
         let select = page_action_button(
             PageAction {
                 id: "settings-pages".into(),
@@ -292,7 +298,12 @@ impl Settings {
             .pl(px(6.))
             .pr(px(18.))
             .py(px(3.))
-            .children(PageId::ALL.map(|page| self.page_tab(page, p, w, cx).h(p.grow(28.)).rounded(px(6.))));
+            .children(PageId::ALL.map(|page| {
+                self.page_tab(page, p, w, cx)
+                    .h(p.grow(28.))
+                    .rounded(px(6.))
+                    .when(Layout::tight(w), |tab| tab.px_1().gap_1())
+            }));
         div()
             .relative()
             .flex_1()
