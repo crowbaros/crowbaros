@@ -74,7 +74,15 @@ fn goal_handoff_admission_a_lost_brief_cannot_start_a_copy_or_a_child_when_its_p
         .unwrap();
     assert!(queued["child"].is_null(), "{queued}");
     assert!(queued["error"].as_str().is_some_and(|s| s.contains("note")), "{queued}");
-    assert_eq!(receipt(&work.calls_tool(&thread, "delegate", group)), saved);
+    let mut expected = saved.clone();
+    expected["tasks"][1] = json!({"task":tasks[1]["task"],"refusal":queued["error"]});
+    let replay = receipt(&work.calls_tool(&thread, "delegate", group));
+    assert_eq!(replay, expected);
+    assert!(!replay.to_string().contains(ENTRY));
+    assert_eq!(work.pair.count("tasks"), 2);
+    assert_eq!(work.pair.count("project_copies"), 0);
+    assert_eq!(work.pair.count("threads"), threads);
+    assert_eq!(work.pair.harness.spawns(), spawned);
 }
 
 fn retry(forget: bool) {
@@ -100,7 +108,12 @@ fn retry(forget: bool) {
     let attempts = work.text("SELECT starts||'' FROM tasks WHERE child_thread=?1", child);
     if forget {
         assert_eq!(attempts, "1");
-        work.settle(child);
+        work.rows_until(|w| w.text("SELECT state FROM tasks WHERE child_thread=?1", child) != "working");
+        work.pair.service.start_again_after(pause * 8, &mut work.pair.log);
+        assert_eq!(
+            work.text("SELECT starts||'' FROM tasks WHERE child_thread=?1", child),
+            "1"
+        );
         assert_eq!(work.pair.harness.spawns(), spawned);
         let failed = work.row_of(&thread, child);
         assert_eq!(failed["state"], "failed", "{failed}");
