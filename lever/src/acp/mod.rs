@@ -269,9 +269,18 @@ pub(super) enum PendingRpc {
 #[derive(Default)]
 struct ChildLauncher {
     run: Option<u64>,
+    evidence: RunEvidence,
     parent: Option<String>,
     status: ChildStatus,
     runs: Vec<ObservedRun>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RunEvidence {
+    #[default]
+    Ambiguous,
+    Identified,
+    Accepted,
 }
 
 type LauncherKey = (String, String);
@@ -280,6 +289,7 @@ struct ObservedRun {
     id: u64,
     calls: Vec<LauncherKey>,
     continuing: bool,
+    overlaps_failure: bool,
     stop_asked: bool,
     end: Option<RunEnd>,
     replaced: bool,
@@ -327,6 +337,7 @@ pub(super) struct PendingSubagentCall {
     pub(super) thread_id: String,
     id: u64,
     sender_run: Option<u64>,
+    sender_confirmed: bool,
     assigned_run: Option<u64>,
     awaiting_start: bool,
     observed: bool,

@@ -751,6 +751,7 @@ pub enum LaunchEvent {
     Sent { call: u64, sender: LaunchSender },
     Started { run: u64, calls: Vec<u64> },
     Matched { run: u64, call: u64 },
+    UncertainFailure { run: u64, call: u64 },
     Unresolved { run: u64 },
     Finished { call: u64, unresolved: Vec<u64> },
 }

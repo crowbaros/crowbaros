@@ -6,8 +6,14 @@ pub(super) struct SessionLaunches {
     pub(super) root: Option<u64>,
     calls: HashMap<u64, LaunchSender>,
     runs: HashMap<u64, Source>,
-    candidates: HashMap<u64, Vec<u64>>,
+    candidates: HashMap<u64, Vec<Candidate>>,
     pub(super) stopped: HashSet<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct Candidate {
+    call: Option<u64>,
+    sender: LaunchSender,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,11 +44,15 @@ impl SessionLaunches {
             return;
         }
         self.stopped.extend(self.root);
-        self.stopped
-            .extend(self.calls.values().filter_map(|sender| match sender {
-                LaunchSender::Turn(turn) => Some(*turn),
-                _ => None,
-            }));
+        self.stopped.extend(
+            self.calls
+                .values()
+                .chain(self.candidates.values().flatten().map(|candidate| &candidate.sender))
+                .filter_map(|sender| match sender {
+                    LaunchSender::Turn(turn) => Some(*turn),
+                    _ => None,
+                }),
+        );
         self.stopped
             .extend(self.runs.values().filter_map(|source| match source {
                 Source::Known(turn) => Some(*turn),
@@ -51,7 +61,11 @@ impl SessionLaunches {
     }
 
     pub(super) fn source(&self, call: u64) -> Option<Source> {
-        match self.calls.get(&call)? {
+        self.sender_source(self.calls.get(&call)?)
+    }
+
+    fn sender_source(&self, sender: &LaunchSender) -> Option<Source> {
+        match sender {
             LaunchSender::Turn(turn) => Some(Source::Known(*turn)),
             LaunchSender::Helper(parent) => self.owner(*parent),
             LaunchSender::Unknown | LaunchSender::Session => None,
@@ -78,8 +92,8 @@ impl SessionLaunches {
             let Some(calls) = self.candidates.get(&run).filter(|calls| !calls.is_empty()) else {
                 return false;
             };
-            for call in calls {
-                match self.source(*call) {
+            for candidate in calls {
+                match self.sender_source(&candidate.sender) {
                     Some(Source::Known(turn)) if !self.stopped.contains(&turn) && allowed(turn) => {}
                     Some(Source::Pending { run, .. }) => todo.push(run),
                     _ => return false,
@@ -103,7 +117,13 @@ impl SessionLaunches {
                 run,
                 calls
                     .into_iter()
-                    .filter(|call| *call < run && self.calls.contains_key(call))
+                    .filter(|call| *call < run)
+                    .filter_map(|id| {
+                        Some(Candidate {
+                            call: Some(id),
+                            sender: *self.calls.get(&id)?,
+                        })
+                    })
                     .collect(),
             );
             Source::Pending { display, run }
@@ -127,13 +147,25 @@ impl SessionLaunches {
             }
             LaunchEvent::Started { run, calls } => self.start(run, calls),
             LaunchEvent::Matched { run, call } => {
-                if !self.candidates.get(&run)?.contains(&call) {
+                if !self
+                    .candidates
+                    .get(&run)?
+                    .iter()
+                    .any(|candidate| candidate.call == Some(call))
+                {
                     return None;
                 }
                 let source = self.source(call)?;
                 self.candidates.remove(&run);
                 self.runs.insert(run, source);
                 return Some((run, source));
+            }
+            LaunchEvent::UncertainFailure { run, call } => {
+                for candidate in self.candidates.get_mut(&run)? {
+                    if candidate.call == Some(call) {
+                        candidate.call = None;
+                    }
+                }
             }
             LaunchEvent::Unresolved { run } => {
                 self.candidates.remove(&run);
@@ -144,8 +176,8 @@ impl SessionLaunches {
                     self.candidates.remove(&run);
                 }
                 self.candidates.retain(|_, calls| {
-                    calls.retain(|id| *id != call);
-                    !calls.is_empty()
+                    calls.retain(|candidate| candidate.call != Some(call));
+                    calls.iter().any(|candidate| candidate.call.is_some())
                 });
             }
         }
@@ -277,6 +309,42 @@ mod tests {
                 launches.apply(Started { run: 6, calls: vec![5] });
                 assert_eq!(launches.owner(6), Some(Source::Known(4)));
                 assert!(!launches.stopped.contains(&4));
+            }
+        }
+    }
+
+    #[test]
+    fn goal_shutdown_a_possible_sender_can_restrict_permission_but_cannot_claim_a_run() {
+        for stop in [None, Some(1), Some(2), Some(5)] {
+            for before in [true, false] {
+                let mut launches = SessionLaunches::default();
+                for call in [1, 2] {
+                    launches.apply(Sent {
+                        call,
+                        sender: LaunchSender::Turn(call),
+                    });
+                }
+                launches.apply(Started {
+                    run: 3,
+                    calls: vec![1, 2],
+                });
+                assert!(launches.all_senders(3, |_| true));
+                if before {
+                    launches.stop(stop);
+                }
+                launches.apply(LaunchEvent::UncertainFailure { run: 3, call: 1 });
+                assert_eq!(launches.apply(Matched { run: 3, call: 1 }), None);
+                launches.apply(Finished {
+                    call: 1,
+                    unresolved: Vec::new(),
+                });
+                if !before {
+                    launches.stop(stop);
+                }
+                assert!(!launches.all_senders(3, |turn| turn != 1));
+                assert_eq!(launches.all_senders(3, |_| true), stop == Some(5));
+                assert_eq!(launches.stopped.contains(&1), stop.is_none_or(|turn| turn == 1));
+                assert_eq!(launches.apply(Matched { run: 3, call: 2 }), Some((3, Source::Known(2))));
             }
         }
     }

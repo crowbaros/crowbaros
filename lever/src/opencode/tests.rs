@@ -3880,7 +3880,7 @@ fn goal_shutdown_an_unplaced_acceptance_expires_when_a_distinct_call_starts() {
                 h,
                 json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":reply}}),
                 events,
-            )
+            );
         };
         if !late {
             events.clear();
