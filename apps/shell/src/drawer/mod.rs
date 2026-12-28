@@ -1213,7 +1213,7 @@ impl AgentSurface {
             return false;
         };
         let Some(form) = &focus.secret else { return false };
-        if !focus.panel.contains_focused(window, cx) {
+        if !focus.form_focused(window, cx) {
             return false;
         }
         let key = &event.keystroke;

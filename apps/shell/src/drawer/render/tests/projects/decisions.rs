@@ -390,6 +390,69 @@ fn visit_back(view: &Entity<AgentSurface>, win: &mut VisualTestContext, width: f
     );
 }
 
+fn visit_form(view: &Entity<AgentSurface>, win: &mut VisualTestContext, reason: &str, request: Value) {
+    deliver(view, win, projects());
+    let mut threads = waiting_threads(false, true);
+    threads["threads"][2]["decisions"] = json!([{
+        "link":{"thread":"second","turn":1,"target":{"kind":"request","id":"same"}},
+        "origin":"thread","reason":reason,"project":"two","project_name":"Books"
+    }]);
+    deliver(view, win, threads);
+    win.simulate_input("My unrelated draft");
+    win.simulate_keystrokes("ctrl-shift-l");
+    let mut reply = request_source("second");
+    reply["source"]["turns"][0]["requests"][0] = request;
+    deliver(view, win, reply);
+}
+
+#[gpui::test]
+fn escape_on_back_never_answers_the_form_being_visited(cx: &mut TestAppContext) {
+    bind(cx);
+    for (reason, request) in [
+        (
+            "private-input",
+            json!({"request":"same","kind":"request_secret","title":"Example sign-in","state":"waiting",
+            "secret":{"reason":"Connect to the service","expires_at":4102444800_i64,"ttl_seconds":86400,
+            "fields":[{"name":"code","label":"Code"}]}}),
+        ),
+        (
+            "choose-thread",
+            json!({"request":"same","kind":"request_thread","title":"Compare with the draft",
+            "state":"waiting","choice":{"search":null}}),
+        ),
+        (
+            "keep-note",
+            json!({"request":"same","kind":"keep_note","title":"Keep this note?","state":"waiting",
+            "note":{"kind":"fact","text":"The printer needs A4.","source":"https://example.org/printer"}}),
+        ),
+    ] {
+        for height in [460., 160.] {
+            let model = new_thread_before_inventory(cx);
+            let (tx, commands) = CommandSender::capture_commands();
+            model.update(cx, |m, _| m.agent_tx = Some(tx));
+            let (view, win) =
+                cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 320., false, cx));
+            win.simulate_resize(size(px(320.), px(height)));
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            visit_form(&view, win, reason, request.clone());
+            assert!(model.read_with(win, |m, _| m.agent.render_snapshot().decision.is_some()));
+            super::super::focus_button(win, "Back to where you left off");
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+            assert!(
+                !commands.try_iter().any(|cmd| matches!(
+                    cmd,
+                    AgentCommand::AnswerSecret { .. }
+                        | AgentCommand::AnswerQuestion { .. }
+                        | AgentCommand::Answer { .. }
+                        | AgentCommand::Send { .. }
+                )),
+                "{reason} at {height}"
+            );
+        }
+    }
+}
+
 fn refused_form(cx: &mut TestAppContext, reason: &str, request: Value, button: &str, message: &str) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
@@ -399,18 +462,7 @@ fn refused_form(cx: &mut TestAppContext, reason: &str, request: Value, button: &
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
     win.simulate_resize(size(px(420.), px(290.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    deliver(&view, win, projects());
-    let mut threads = waiting_threads(false, true);
-    threads["threads"][2]["decisions"] = json!([{
-        "link":{"thread":"second","turn":1,"target":{"kind":"request","id":"same"}},
-        "origin":"thread","reason":reason,"project":"two","project_name":"Books"
-    }]);
-    deliver(&view, win, threads);
-    win.simulate_input("My unrelated draft");
-    win.simulate_keystrokes("ctrl-shift-l");
-    let mut reply = request_source("second");
-    reply["source"]["turns"][0]["requests"][0] = request;
-    deliver(&view, win, reply);
+    visit_form(&view, win, reason, request);
     assert!(model.read_with(win, |m, _| m.agent.render_snapshot().decision.is_some()));
     for retry in [false, true] {
         if retry {

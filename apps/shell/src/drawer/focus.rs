@@ -237,6 +237,7 @@ pub(super) enum DecisionButton {
 pub(super) struct DecisionFocus {
     pub(super) shown: Arc<PendingAskSnapshot>,
     pub(super) panel: FocusHandle,
+    pub(super) back: FocusHandle,
     pub(super) secret: Option<super::secret::SecretForm>,
     pub(super) threads: Option<super::thread_choice::ThreadForm>,
     pub(super) note: Option<super::notes::NoteForm>,
@@ -252,6 +253,7 @@ impl DecisionFocus {
         Self {
             shown,
             panel: cx.focus_handle(),
+            back: cx.focus_handle().tab_stop(true),
             secret: None,
             threads: None,
             note: None,
@@ -269,6 +271,10 @@ impl DecisionFocus {
             .entry(key)
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone()
+    }
+
+    pub(super) fn form_focused(&self, window: &Window, cx: &App) -> bool {
+        self.panel.contains_focused(window, cx) && !self.back.is_focused(window)
     }
 
     pub(super) fn has_form(&self) -> bool {

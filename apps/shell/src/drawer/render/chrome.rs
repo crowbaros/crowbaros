@@ -3119,6 +3119,7 @@ impl AgentSurface {
                             };
                             let back = back_in_panel.then(|| {
                                 self.thread_back_button(ThreadAction::BackFromVisit, false, p, cx)
+                                    .when_some(self.decision_focus(), |button, focus| button.track_focus(&focus.back))
                                     .ml(px(0.))
                             });
                             d.min_h_0()
