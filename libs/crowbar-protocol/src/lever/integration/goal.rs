@@ -79,7 +79,13 @@ impl IntegrationReceipt {
         let elsewhere = self.other_applications.get(copy).is_some_and(|state| !state.resolved())
             && self.other_application_tasks.get(copy) == Some(selected);
         (here || elsewhere)
-            && (selected == &task.id && task.changed_files.is_some()
+            && (selected == &task.id
+                && (task.changed_files.is_some()
+                    || task.latest_turn_id.is_none_or(|latest| {
+                        self.turn_watermarks
+                            .get(copy)
+                            .is_some_and(|watermark| latest <= *watermark)
+                    }))
                 || tasks.iter().any(|later| {
                     later.id == *selected
                         && later.copy.as_deref() == Some(copy)
@@ -271,6 +277,28 @@ mod tests {
         receipt.fully_selected_tasks.insert("c-map".into(), "k-next".into());
         tasks.reverse();
         assert!(receipt.proposed_copies(&tasks).is_empty());
+    }
+
+    #[test]
+    fn goal_integration_a_receipt_watermark_covers_unknown_task_counts_only_until_later_work() {
+        let tasks: Vec<GoalTask> = serde_json::from_value(json!([
+            {"id":"k-work","group":"one","thread":"t-book","turn":1,"state":"done","copy":"c-map",
+                "child":{"thread":"t-copy","turn":1},"latest_turn_id":12}
+        ]))
+        .unwrap();
+        let mut receipt: IntegrationReceipt = serde_json::from_value(json!({
+            "point":"i-one","project":"book","state":"applied","at":1,"destination_revision":"selected",
+            "destination":{"path":"/book","identity":"original"},"written":["page"],"left":[],"other_acts":0,
+            "sources":[{"copy":"c-map","folder":{"path":"/copies/map","identity":"copy"},
+                "start":"initial","task":"k-work","revision":"saved"}],"selected":[],
+            "fully_selected_tasks":{"c-map":"k-work"},"turn_watermarks":{"c-map":12}
+        }))
+        .unwrap();
+        assert!(receipt.proposed_copies(&tasks).is_empty());
+        receipt.turn_watermarks.insert("c-map".into(), 11);
+        assert_eq!(receipt.proposed_copies(&tasks), BTreeSet::from(["c-map"]));
+        receipt.turn_watermarks.clear();
+        assert_eq!(receipt.proposed_copies(&tasks), BTreeSet::from(["c-map"]));
     }
 
     #[test]

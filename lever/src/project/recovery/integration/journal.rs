@@ -227,6 +227,25 @@ fn original(point: &str) -> String {
     format!("apply-{point}")
 }
 
+fn turn_watermarks(book: &Book, plan: &Plan) -> Result<BTreeMap<String, i64>> {
+    let mut query = book.conn.prepare_cached(
+        "SELECT coalesce(max(t.id),0) FROM turns t JOIN threads h ON h.id=t.thread_id
+         WHERE h.project_id=?1 AND (h.copy_id=?2 OR h.cwd=?3)",
+    )?;
+    plan.sources
+        .iter()
+        .map(|source| {
+            query
+                .query_row(
+                    params![plan.project.id, source.copy.id, source.copy.working.path],
+                    |row| row.get(0),
+                )
+                .map(|watermark| (source.copy.id.clone(), watermark))
+        })
+        .collect::<rusqlite::Result<_>>()
+        .map_err(Into::into)
+}
+
 fn pending(book: &Book, point: &str) -> Result<bool> {
     Ok(book.conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM points WHERE parent=?1 AND (id<>?2 OR ended=0))",
@@ -339,6 +358,7 @@ impl Job {
             other_applications: BTreeMap::new(),
             other_application_tasks: BTreeMap::new(),
             fully_selected_tasks: BTreeMap::new(),
+            turn_watermarks: turn_watermarks(book, &self.plan)?,
             more_applications: false,
             selected: std::mem::take(&mut selection.selected),
             parent: self.plan.parent.clone(),
