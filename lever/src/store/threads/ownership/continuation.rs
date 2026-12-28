@@ -2,9 +2,20 @@ use super::{Store, failed};
 use crate::store::GoalWake;
 use crowbar_protocol::lever::MAX_GOAL_BYTES;
 use rusqlite::{OptionalExtension, params};
+use std::task::Poll;
 
 const MAX_AUTOMATIC_TURNS: i64 = 12;
 const MAX_START_ATTEMPTS: i64 = 3;
+const SELECTED_WAKES: &str = "SELECT d.wake FROM goal_recipients d JOIN movable_goal_wakes a ON a.wake=d.wake
+    JOIN threads h ON h.id=a.thread
+    JOIN project_conversations c ON c.thread=h.id AND c.project=h.project_id
+    JOIN projects p ON p.id=c.project
+    WHERE h.id=?1 AND h.pending_task_move AND NOT h.archived AND NOT h.waits_stopped
+      AND p.visibility='visible' AND p.archive_id IS NULL AND h.project_choices IS NULL
+      AND h.project_state IN ('chosen','matched') AND NOT h.needs_history
+      AND h.session_instance=d.instance AND h.harness_instance<>d.instance
+      AND h.pre_move_mode=d.mode AND h.pre_move_model IS d.model
+      AND h.cwd=d.cwd AND h.copy_id IS d.copy_id";
 
 impl Store {
     pub(crate) fn has_project_goals(&self, thread: &str, open_only: bool) -> Result<bool, String> {
@@ -21,23 +32,41 @@ impl Store {
     pub(in crate::store::threads) fn stage_goal_move(&self, thread: &str, movement: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE goal_wakes SET pending_move=?2 WHERE rowid IN (
-                SELECT d.wake FROM goal_recipients d JOIN movable_goal_wakes a ON a.wake=d.wake
-                JOIN threads h ON h.id=a.thread JOIN thread_moves m ON m.thread_id=h.id
-                JOIN turns t ON t.thread_id=h.id AND t.turn_number=m.turn_number
-                JOIN project_conversations c ON c.thread=h.id AND c.project=h.project_id
-                JOIN projects p ON p.id=c.project
-                WHERE h.id=?1 AND m.id=?2 AND NOT m.failed AND h.pending_task_move AND NOT h.archived
-                  AND t.state='working' AND t.from_person AND t.sent_by IS NULL
-                  AND p.visibility='visible' AND p.archive_id IS NULL AND h.project_choices IS NULL
-                  AND h.project_state IN ('chosen','matched') AND NOT h.needs_history
-                  AND h.session_instance=d.instance AND h.pre_move_mode=d.mode AND h.pre_move_model IS d.model
-                  AND h.cwd=d.cwd AND h.copy_id IS d.copy_id AND m.from_instance=d.instance
-                  AND m.to_instance=h.harness_instance AND m.to_model IS h.model)",
+                &format!("UPDATE goal_wakes SET pending_move=?2 WHERE rowid IN (
+                    {SELECTED_WAKES} AND EXISTS (
+                        SELECT 1 FROM thread_moves m JOIN turns t ON t.thread_id=m.thread_id AND t.turn_number=m.turn_number
+                        WHERE m.thread_id=h.id AND m.id=?2 AND NOT m.failed AND m.from_instance=d.instance
+                          AND t.state='working' AND t.from_person AND t.sent_by IS NULL
+                          AND m.to_instance=h.harness_instance AND m.to_model IS h.model))"),
                 params![thread, movement],
             )
             .map(|_| ())
             .map_err(failed)
+    }
+
+    pub(crate) fn poll_goal_wake(
+        &self,
+        thread: &str,
+        wake: GoalWake<'_>,
+    ) -> Result<Poll<Option<&'static str>>, String> {
+        let hold = self.goal_wake_hold(thread, wake)?;
+        if hold != Some("goal-access") {
+            return Ok(Poll::Ready(hold));
+        }
+        let (wait, group) = match wake {
+            GoalWake::Wait(wait) => (Some(wait), None),
+            GoalWake::Report(group) | GoalWake::Assignment { group, .. } => (None, Some(group)),
+            GoalWake::Group(_) | GoalWake::Turn(_) => return Ok(Poll::Ready(hold)),
+        };
+        let moving = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT 1 FROM goal_wakes WHERE (wait_id=?2 OR group_id=?3)
+             AND (pending_move IS NOT NULL OR rowid IN ({SELECTED_WAKES}))"
+            ))
+            .and_then(|mut query| query.exists(params![thread, wait, group]))
+            .map_err(failed)?;
+        Ok(if moving { Poll::Pending } else { Poll::Ready(hold) })
     }
 
     pub(crate) fn goal_wake_hold(&self, thread: &str, wake: GoalWake<'_>) -> Result<Option<&'static str>, String> {

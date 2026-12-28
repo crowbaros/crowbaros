@@ -1217,16 +1217,19 @@ impl Service {
                     .thread_harness(parent)
                     .is_some_and(crate::harness::Harness::has_pending_events)
                 || !self.free_for_results(parent)
-                || self.recorded().pending_task_move(parent).unwrap_or(true)
             {
                 self.record().keep_return(target, false);
                 continue;
             }
             let mut hold = match self
                 .recorded()
-                .goal_wake_hold(parent, crate::store::GoalWake::Report(&target.group))
+                .poll_goal_wake(parent, crate::store::GoalWake::Report(&target.group))
             {
-                Ok(reason) => reason,
+                Ok(std::task::Poll::Ready(reason)) => reason,
+                Ok(std::task::Poll::Pending) => {
+                    self.record().keep_return(target, false);
+                    continue;
+                }
                 Err(err) => {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);

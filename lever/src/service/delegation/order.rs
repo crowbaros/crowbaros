@@ -379,16 +379,9 @@ impl Service {
     ) -> Result<PlannedStart, NoStart> {
         let waiting = self.recorded().due_task(&check.task).map_err(NoStart::Unsaved)?;
         let waiting = waiting.ok_or(NoStart::Waits)?;
-        if self
+        let std::task::Poll::Ready(hold) = self
             .recorded()
-            .moving_parent(&waiting.parent)
-            .map_err(NoStart::Unsaved)?
-        {
-            return Err(NoStart::Waits);
-        }
-        if let Some(held) = self
-            .recorded()
-            .goal_wake_hold(
+            .poll_goal_wake(
                 &waiting.parent,
                 crate::store::GoalWake::Assignment {
                     group: &waiting.task.group,
@@ -396,7 +389,10 @@ impl Service {
                 },
             )
             .map_err(NoStart::Unsaved)?
-        {
+        else {
+            return Err(NoStart::Waits);
+        };
+        if let Some(held) = hold {
             return Err(NoStart::Refused(
                 crowbar_protocol::lever::goal_hold_reason(held)
                     .unwrap_or("The goal changed. Check the current instructions.")

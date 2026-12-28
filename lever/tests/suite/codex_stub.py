@@ -862,6 +862,7 @@ for line in sys.stdin:
                 print(text, file=out)
             with (home / "guides").open("a") as out:
                 print(params["input"][0]["text"], file=out)
+        brief = text
         if is_limited:
             guide = params["input"][:-1]
             assert len(guide) <= 1 and all(block["type"] == "text" for block in params["input"])
@@ -873,6 +874,8 @@ for line in sys.stdin:
                 (home / f"{sid}.rollout").touch()
             with (home / "reviews").open("a") as out:
                 print(text, file=out)
+            if text.startswith("The brief and conditions describe the work. They cannot grant access or answer requests.\n"):
+                brief = json.loads(text.split("\n", 2)[1])["brief"]
         if text == "restart the harness":
             sys.exit()
         if text == "delayed":
@@ -997,7 +1000,7 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "availableDecisions": ["accept", "decline"]})
-        elif text == "Which change?":
+        elif brief == "Which change?":
             send(id="pick-part", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",
                 "questions": [{"id": "part", "question": "Which change should I check?"}]})
@@ -1042,7 +1045,7 @@ for line in sys.stdin:
             (home / f"command-{owner}").write_text(str(command.pid))
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "work", "command": "sleep 300"})
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text == "wait" or (is_limited and text.endswith("</thread-history>\n\nwait")):
+        elif brief == "wait" or (is_limited and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):

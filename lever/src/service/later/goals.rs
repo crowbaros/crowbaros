@@ -224,9 +224,10 @@ impl Service {
     ) -> bool {
         let reason = match self
             .recorded()
-            .goal_wake_hold(&record.thread_id, GoalWake::Wait(&record.id))
+            .poll_goal_wake(&record.thread_id, GoalWake::Wait(&record.id))
         {
-            Ok(reason) => reason,
+            Ok(std::task::Poll::Ready(reason)) => reason,
+            Ok(std::task::Poll::Pending) => return false,
             Err(err) => {
                 self.retry_wait_after_error(&record.id, &err, log);
                 return false;

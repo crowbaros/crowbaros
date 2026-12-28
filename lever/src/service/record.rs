@@ -537,6 +537,14 @@ impl<'a> Recorded<'a> {
         self.store.goal_wake_hold(thread, wake)
     }
 
+    pub(super) fn poll_goal_wake(
+        &self,
+        thread: &str,
+        wake: crate::store::GoalWake<'_>,
+    ) -> Result<std::task::Poll<Option<&'static str>>, String> {
+        self.store.poll_goal_wake(thread, wake)
+    }
+
     pub(super) fn goal_return_prompt(
         &self,
         thread: &str,
@@ -937,14 +945,6 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
         Ok(self.meta(thread)?.is_some_and(|meta| meta.has_pending_move()) && self.needs_parent_handoff(thread)?)
-    }
-
-    pub(super) fn moving_parent(&self, thread: &str) -> Result<bool, String> {
-        Ok(self
-            .turns
-            .working_turn(thread)
-            .is_some_and(|active| active.move_commit.is_some())
-            || self.pending_task_move(thread)?)
     }
 
     pub(super) fn task_folder_matches(

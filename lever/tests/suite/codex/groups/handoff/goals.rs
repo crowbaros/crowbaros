@@ -82,13 +82,17 @@ impl Project {
         let receipt = tool_results(&mut self.peer, &self.parent, n);
         let tasks = receipt["replies"][0]["tasks"].clone();
         assert_eq!(tasks.as_array().map(Vec::len), Some(2), "{receipt}");
+        let child = tasks[0]["child"].as_str().unwrap();
         let db = store(&self.lever);
         wait_until("one finished and one working assignment", || {
-            db.query_row("SELECT COUNT(*) FROM tasks WHERE state='done'", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap()
-                == 1
+            let turn = &resume(&mut self.peer, child)["turns"][0];
+            (turn["answer"] == "waiting" || turn["requests"][0]["state"] == "waiting")
+                && db
+                    .query_row("SELECT COUNT(*) FROM tasks WHERE state='done'", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .unwrap()
+                    == 1
                 && db
                     .query_row("SELECT COUNT(*) FROM tasks WHERE state='working'", [], |r| {
                         r.get::<_, i64>(0)
@@ -96,6 +100,11 @@ impl Project {
                     .unwrap()
                     == 1
         });
+        let history = resume(&mut self.peer, child);
+        let prompt = history["turns"][0]["message"].as_str().unwrap();
+        assert!(fs::read_to_string(dir.join("reviews")).unwrap().contains(prompt));
+        let assignment: Value = serde_json::from_str(prompt.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(assignment, json!({"brief":first,"stop_when":"Stop at a missing name"}));
         (n, tasks)
     }
 

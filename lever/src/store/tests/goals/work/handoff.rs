@@ -3,6 +3,7 @@ use crowbar_protocol::lever::{
     ForkMessage, ForkPoint, GoalDestination, GoalEvidenceState as State, GoalLink, NoteDraft, NoteKind, OpenGoalSource,
     message_link,
 };
+use std::task::Poll;
 
 #[test]
 fn goal_handoff_limits_work_to_open_goals_and_prioritizes_the_chosen_goal_across_pages() {
@@ -45,7 +46,7 @@ fn goal_handoff_limits_work_to_open_goals_and_prioritizes_the_chosen_goal_across
     tree.close();
 }
 
-fn begin_move(tree: &Tree, goal: &str, target: &str, verified: bool) -> u64 {
+fn select_move(tree: &Tree, target: &str) -> ThreadMeta {
     let before = tree.store.thread_meta("book").unwrap().unwrap();
     let update = PendingMoveUpdate {
         target_instance: target,
@@ -64,6 +65,11 @@ fn begin_move(tree: &Tree, goal: &str, target: &str, verified: bool) -> u64 {
         pre_move_effort: None,
     };
     tree.store.set_pending_move_target("book", &update, 10).unwrap();
+    before
+}
+
+fn begin_move(tree: &Tree, goal: &str, target: &str, verified: bool) -> u64 {
+    let before = select_move(tree, target);
     let mut choice = message(goal, 1, target);
     choice.goal = None;
     let turn = start(tree, &choice).unwrap();
@@ -99,6 +105,50 @@ fn begin_move(tree: &Tree, goal: &str, target: &str, verified: bool) -> u64 {
 }
 
 #[test]
+fn goal_handoff_only_defers_the_return_and_next_assignment_of_a_selected_goal_move() {
+    for linked in [false, true] {
+        let (tree, _, [first, _]) = setup("goal-move-choice");
+        let mut send = message(&first, 1, "work");
+        if !linked {
+            send.goal = None;
+        }
+        start(&tree, &send).unwrap();
+        let tasks = tree
+            .try_give_in_order("book", &["check", "review"], &[&[], &[1]], &TaskReport::Group)
+            .unwrap();
+        tree.end("book", &TurnState::Done);
+        tree.end("check", &TurnState::Done);
+        let group = tree.group_of(&tasks[0]);
+        let wakes = [
+            GoalWake::Report(&group),
+            GoalWake::Assignment {
+                group: &group,
+                task: &tasks[1],
+            },
+        ];
+        let hold = linked.then_some("goal-access");
+        tree.store
+            .conn
+            .execute("UPDATE threads SET harness_instance='other' WHERE id='book'", [])
+            .unwrap();
+        for wake in wakes {
+            assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), Poll::Ready(hold));
+        }
+        tree.store
+            .conn
+            .execute("UPDATE threads SET harness_instance='desk' WHERE id='book'", [])
+            .unwrap();
+        select_move(&tree, "other");
+        for wake in wakes {
+            assert_eq!(tree.store.goal_wake_hold("book", wake).unwrap(), hold);
+            let expected = if linked { Poll::Pending } else { Poll::Ready(None) };
+            assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), expected);
+        }
+        tree.close();
+    }
+}
+
+#[test]
 fn goal_handoff_only_a_verified_successful_message_can_redirect_a_live_wait() {
     for (end, verified, prompted, drift, expected) in [
         (TurnState::Done, true, true, false, true),
@@ -125,6 +175,16 @@ fn goal_handoff_only_a_verified_successful_message_can_redirect_a_live_wait() {
                 .unwrap();
         }
         let turn = begin_move(&tree, &first, "second", verified);
+        let wake = GoalWake::Wait(&ready.id);
+        assert_eq!(
+            tree.store.poll_goal_wake("book", wake).unwrap().is_pending(),
+            verified && !drift
+        );
+        assert_eq!(tree.store.goal_wake_hold("book", wake).unwrap(), Some("goal-access"));
+        assert_eq!(
+            tree.store.poll_goal_wake("book", GoalWake::Wait(&held.id)).unwrap(),
+            Poll::Ready(Some("goal-access"))
+        );
         if prompted {
             tree.store.prompt_sent("book", turn).unwrap();
         }
@@ -133,6 +193,7 @@ fn goal_handoff_only_a_verified_successful_message_can_redirect_a_live_wait() {
         } else {
             tree.end("book", &end);
         }
+        assert!(tree.store.poll_goal_wake("book", wake).unwrap().is_ready());
         let recipient = |id| tree.text("SELECT instance FROM goal_recipients WHERE wait_id=?1", id);
         assert_eq!(recipient("check"), if expected { "second" } else { "desk" });
         assert_eq!(recipient("held"), "desk");
