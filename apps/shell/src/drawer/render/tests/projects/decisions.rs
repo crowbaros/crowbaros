@@ -307,11 +307,55 @@ fn a_command_behind_the_list_keeps_its_destination_and_input_after_a_decision(cx
     }
 }
 
+const UNCONFIRMED_HELPER: &str =
+    "Lever cannot confirm who sent this helper. Decline the request or wait for the harness to identify the sender.";
+
+fn refuse_answer(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    deliver_event(
+        view,
+        win,
+        AgentEvent::Error {
+            code: "working".into(),
+            request: None,
+            message: UNCONFIRMED_HELPER.into(),
+        },
+    );
+}
+
+fn refused_details(win: &mut VisualTestContext, width: f32, height: f32) -> f64 {
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let bounds = |role, label| {
+        tree.nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == role && n.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing {label} at {width} × {height}"))
+            .bounds()
+            .unwrap()
+    };
+    let alert = bounds(Role::Alert, UNCONFIRMED_HELPER);
+    let details = bounds(Role::Group, "Request details");
+    assert!(
+        alert.height() >= 16. * scale
+            && alert.y0 >= 0.
+            && alert.y1 <= f64::from(height) * scale
+            && details.height() >= 24. * scale
+            && details.y0 >= alert.y1 - 1.,
+        "alert {alert:?} and details {details:?} at {width} × {height}"
+    );
+    details.y1 / scale
+}
+
 #[gpui::test]
 fn short_question_visits_keep_the_prompt_options_and_submission_in_reach(cx: &mut TestAppContext) {
     bind(cx);
     for child in [false, true] {
         let model = new_thread_before_inventory(cx);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
         win.simulate_resize(size(px(340.), px(240.)));
@@ -387,14 +431,50 @@ fn short_question_visits_keep_the_prompt_options_and_submission_in_reach(cx: &mu
                 );
             }
         }
+        win.simulate_resize(size(px(340.), px(342.)));
+        win.run_until_parked();
+        win.simulate_input("Notes");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(commands.try_iter().any(|cmd| matches!(cmd,
+            AgentCommand::AnswerQuestion { thread, request, .. } if thread == owner && request == "same"
+        )));
+        refuse_answer(&view, win);
+        for (width, height) in [(340., 342.), (340., 240.), (320., 180.), (213., 133.), (360., 544.)] {
+            win.simulate_resize(size(px(width), px(height)));
+            let bottom = refused_details(win, width, height);
+            let submit = control_bounds(&view, win, "submit-answer").unwrap();
+            assert!(submit.bottom() <= px(height) && f64::from(f32::from(submit.top())) >= bottom - 1.);
+            let pending = model.read_with(win, |m, _| m.agent.pending_question().unwrap().clone());
+            assert!(!pending.sending);
+            assert_eq!(pending.custom_answer, "Notes");
+        }
+        win.simulate_resize(size(px(213.), px(133.)));
         model.update(win, |m, _| m.agent.handle_intent(AgentIntent::AskToggleCollapsed));
         win.update(gpui::Window::simulate_next_frame);
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Alert && n.label() == Some(UNCONFIRMED_HELPER))
+        );
         assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Group
             && n.label().is_some_and(|label| label.contains("Books")
                 && label.contains(owner)
                 && label.contains("Your answer goes to this thread."))));
+        model.update(win, |m, _| m.agent.handle_intent(AgentIntent::AskToggleCollapsed));
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let retries: Vec<_> = commands
+            .try_iter()
+            .filter(|cmd| matches!(cmd, AgentCommand::AnswerQuestion { .. } | AgentCommand::Answer { .. }))
+            .collect();
+        assert!(
+            matches!(retries.as_slice(), [AgentCommand::AnswerQuestion { thread, request, responses }]
+            if thread == owner && request == "same" && responses["part"] == "Notes")
+        );
     }
 }
 
@@ -479,6 +559,26 @@ fn the_shortest_decision_visits_leave_room_to_answer(cx: &mut TestAppContext) {
         }
         let stop = control_bounds(&view, win, "stop").unwrap();
         assert!(stop.bottom() <= px(height) && stop.right() <= px(width));
+        win.simulate_keystrokes("alt-1");
+        win.run_until_parked();
+        assert!(
+            commands
+                .try_iter()
+                .any(|cmd| matches!(cmd, AgentCommand::Answer { thread, request, answer }
+            if thread == "parent" && request == "ask" && answer == "once"))
+        );
+        refuse_answer(&view, win);
+        let bottom = refused_details(win, width, height);
+        for key in ["answer:ask:once", "answer:ask:always", "answer:ask:no", "stop"] {
+            let b = control_bounds(&view, win, key).unwrap();
+            assert!(
+                b.bottom() <= px(height)
+                    && b.right() <= px(width)
+                    && b.size.height >= px(24.)
+                    && f64::from(f32::from(b.top())) >= bottom - 1.,
+                "{key} at {width} × {height}, {b:?}"
+            );
+        }
         win.simulate_keystrokes("alt-3");
         win.run_until_parked();
         assert!(

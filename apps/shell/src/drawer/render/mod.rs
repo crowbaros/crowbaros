@@ -1198,6 +1198,31 @@ impl Render for AgentSurface {
         let show_thread = !reviewing && !tucked;
         let lists_threads = ask.is_some_and(|ask| ask.needs_height());
         let notice = error.map(|err| {
+            let limit = if reviewing {
+                attachments::decision_notice_height(window, p)
+            } else if controller.pending_question.is_some() || lists_threads {
+                p.grow(36.)
+            } else {
+                p.grow(90.)
+            };
+            let alert = div()
+                .id("agent-thread-error")
+                .role(Role::Alert)
+                .aria_label(err.clone())
+                .w_full()
+                .max_h(limit)
+                .overflow_y_scroll()
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.line(18.))
+                .text_color(rgb(if reviewing { p.warning() } else { p.text }))
+                .child(err);
+            if reviewing {
+                return div()
+                    .flex_none()
+                    .w(px(column - 2. * style::GUTTER))
+                    .mx_auto()
+                    .child(alert);
+            }
             div().flex_none().w_full().pb(px(4.)).child(
                 div()
                     .debug_selector(|| "thread-notice".into())
@@ -1223,23 +1248,7 @@ impl Render for AgentSurface {
                             .flex_col()
                             .items_start()
                             .gap(px(6.))
-                            .child(
-                                div()
-                                    .id("agent-thread-error")
-                                    .role(Role::Alert)
-                                    .aria_label(err.clone())
-                                    .w_full()
-                                    .max_h(p.grow(if controller.pending_question.is_some() || lists_threads {
-                                        36.
-                                    } else {
-                                        90.
-                                    }))
-                                    .overflow_y_scroll()
-                                    .text_size(p.interface.px(style::SMALL))
-                                    .line_height(p.interface.line(18.))
-                                    .text_color(rgb(p.text))
-                                    .child(err),
-                            )
+                            .child(alert)
                             .when_some(controller.draft_recovery.clone(), |body, recovery| {
                                 body.child(self.recovery_button(recovery, p, cx))
                             }),
@@ -1350,7 +1359,7 @@ impl Render for AgentSurface {
                 )
             },
         );
-        let main = main.children(lone_notice.filter(|_| attachments::notice_beside_threads(&controller, window, p)));
+        let main = main.children(lone_notice.filter(|_| reviewing));
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
                 main.when(!state.turns().is_empty(), |main| {

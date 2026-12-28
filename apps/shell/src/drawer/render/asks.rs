@@ -44,6 +44,7 @@ struct DockedChoiceRow<'a> {
     index: usize,
     waiting: bool,
     narrow: bool,
+    show_shortcuts: bool,
 }
 
 pub(super) fn compact_question(available: Pixels, p: Palette) -> bool {
@@ -882,6 +883,7 @@ impl AgentSurface {
             index,
             waiting,
             narrow,
+            show_shortcuts,
         } = row;
         let answerable = waiting && self.reachable;
         let once = answer_key == "once";
@@ -987,7 +989,12 @@ impl AgentSurface {
                     }),
             );
 
-        if index < 9 {
+        if index < 9 && answerable {
+            row_btn = row_btn.aria_keyshortcuts(format!("Alt+{}", index + 1));
+        }
+        if !show_shortcuts {
+            row_btn = row_btn.min_h(p.grow(24.) + px(2.)).justify_center();
+        } else if index < 9 {
             row_btn = row_btn.child(
                 div()
                     .flex_none()
@@ -1118,6 +1125,7 @@ impl AgentSurface {
         let minimal = needs_room(ask, available, p);
         let small = window.viewport_size().width < px(320.);
         let narrow = minimal && small;
+        let show_shortcuts = available >= p.grow(133.);
         let compact = available < p.grow(620.);
         let tight = is_tight(ask, available, p);
         let (choice_gap, tray_bottom, detail_gap) = if tight {
@@ -1155,6 +1163,7 @@ impl AgentSurface {
                 .pt(px(if compact { 4. } else { 6. }))
                 .pb(px(tray_bottom))
                 .when(minimal, |d| d.p(px(2.)))
+                .when(!show_shortcuts, |d| d.py(px(1.)))
                 .child(buttons)
         };
         match &ask.kind {
@@ -1422,6 +1431,7 @@ impl AgentSurface {
                                 index: i,
                                 waiting,
                                 narrow,
+                                show_shortcuts,
                             },
                             compact,
                             tight,
@@ -1562,6 +1572,7 @@ impl AgentSurface {
                                 index: i,
                                 waiting,
                                 narrow,
+                                show_shortcuts,
                             },
                             compact,
                             tight,

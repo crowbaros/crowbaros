@@ -1900,9 +1900,10 @@ impl AgentState {
                     return true;
                 }
                 self.loading &= self.is_opening();
+                let mut answering = false;
                 for turn in &mut self.turns {
                     for request in &mut turn.requests {
-                        request.sending = None;
+                        answering |= request.sending.take().is_some();
                     }
                     for request in &mut turn.share_requests {
                         request.sending = None;
@@ -1951,7 +1952,7 @@ impl AgentState {
                     ErrorCode::InvalidEffort => {
                         self.error = Some("This thread's Model does not offer that effort.".into());
                     }
-                    ErrorCode::Working => {
+                    ErrorCode::Working if !answering => {
                         self.error = Some("The Agent is working on this thread. /stop ends the turn.".into());
                     }
                     _ => self.error = Some(calm_turn_error(&message)),
