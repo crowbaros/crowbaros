@@ -550,9 +550,9 @@ impl<'a> Recorded<'a> {
             .poll_goal_wake(thread, wake, &self.turns.unavailable_history())
     }
 
-    pub(super) fn wait_plan_visible(&self, thread: &str, id: &str) -> Result<bool, String> {
+    pub(super) fn listed_waits(&self, thread: Option<&str>) -> Result<Vec<WaitRecord>, String> {
         self.store
-            .wait_plan_visible(thread, id, &self.turns.unavailable_history())
+            .listed_waits(thread, &self.turns.unavailable_history(), |_, _| {})
     }
 
     pub(super) fn goal_inputs_visible(&self, thread: &str, turn: u64) -> Result<bool, String> {
@@ -3583,6 +3583,20 @@ impl<'a> Recorder<'a> {
     pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64) -> Result<(), String> {
         self.store
             .insert_wait_on(wait, Some(turn), &self.turns.unavailable_history())
+    }
+
+    pub(super) fn receive_waits(&self, thread: &str, turn: u64) -> Result<Vec<WaitRecord>, String> {
+        self.store.replay_notes(thread, turn, || {
+            let mut inputs = Vec::new();
+            let waits = self
+                .store
+                .listed_waits(Some(thread), &self.turns.unavailable_history(), |wait, input| {
+                    if super::later::wait_note(wait).is_some() {
+                        inputs.push(input);
+                    }
+                })?;
+            Ok((waits, inputs))
+        })
     }
 
     pub(super) fn recheck_wait_plans(

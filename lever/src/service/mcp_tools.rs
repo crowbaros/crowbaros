@@ -1158,7 +1158,7 @@ impl Service {
                 };
                 match tool {
                     mcp::TOOL_SET_WAIT => self.handle_mcp_set_wait(&thread_id, turn, arguments, log),
-                    mcp::TOOL_LIST_WAITS => self.handle_mcp_list_waits(&thread_id, log),
+                    mcp::TOOL_LIST_WAITS => self.handle_mcp_list_waits(&thread_id, turn, log),
                     _ => self.handle_mcp_end_wait(&thread_id, arguments, log),
                 }
             }

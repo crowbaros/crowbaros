@@ -1446,7 +1446,8 @@ impl Store {
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,
                 CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
                     (SELECT substr(CAST(answer AS BLOB),1,?2) FROM fleet_outbox WHERE task=t.id)
-                     WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                     WHEN t.state IN ('done','interrupted') AND c.state='done'
+                     THEN coalesce(substr(CAST(c.answer AS BLOB),1,?2),X'')
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,

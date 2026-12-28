@@ -1,7 +1,7 @@
 //! Waits that outlast their turn: each is kept with its
 //! thread, through a restart of Lever or the machine, until it ends.
 
-use super::Store;
+use super::{NoteInput, Store};
 use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -75,12 +75,13 @@ impl WaitRecord {
 const COLUMNS: &str =
     "id, thread_id, kind, spec, what, repeat, held, held_at, lifted_at, next_at, pending, fired, turns, created_at";
 
-fn wait_from_row(db: &rusqlite::Connection, r: &Row<'_>) -> rusqlite::Result<WaitRecord> {
+fn wait_from_row(db: &rusqlite::Connection, r: &Row<'_>, unavailable: &[&str]) -> rusqlite::Result<WaitRecord> {
     let fired: String = r.get(11)?;
     let thread_id: String = r.get(1)?;
     let mut spec: String = r.get(3)?;
+    let held: Option<String> = r.get(6)?;
     if let Some(source) = r.get::<_, Option<i64>>(14)?
-        && !Store::goal_notes_visible(db, source, &thread_id, &[])?
+        && (held.as_deref() == Some("goal-note") || !Store::goal_notes_visible(db, source, &thread_id, unavailable)?)
     {
         let mut value: serde_json::Value = serde_json::from_str(&spec).unwrap_or_default();
         if let Some(fields) = value.as_object_mut() {
@@ -95,7 +96,7 @@ fn wait_from_row(db: &rusqlite::Connection, r: &Row<'_>) -> rusqlite::Result<Wai
         spec,
         what: r.get(4)?,
         repeat: r.get(5)?,
-        held: r.get(6)?,
+        held,
         held_at: r.get(7)?,
         lifted_at: r.get(8)?,
         next_at: r.get(9)?,
@@ -167,6 +168,15 @@ impl Store {
 
     /// Every wait, or one thread's, in the order they were set.
     pub fn waits(&self, thread_id: Option<&str>) -> Result<Vec<WaitRecord>, String> {
+        self.listed_waits(thread_id, &[], |_, _| {})
+    }
+
+    pub(crate) fn listed_waits(
+        &self,
+        thread_id: Option<&str>,
+        unavailable: &[&str],
+        mut receive: impl FnMut(&WaitRecord, NoteInput),
+    ) -> Result<Vec<WaitRecord>, String> {
         let sql = match thread_id {
             Some(_) => format!("SELECT {COLUMNS},note_input FROM waits WHERE thread_id = ?1 ORDER BY seq"),
             None => format!("SELECT {COLUMNS},note_input FROM waits ORDER BY seq"),
@@ -177,7 +187,11 @@ impl Store {
             .map_err(|e| format!("could not read waits: {e}"))?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(thread_id), |row| {
-                wait_from_row(&self.conn, row)
+                let wait = wait_from_row(&self.conn, row, unavailable)?;
+                if let Some(input) = row.get(14)? {
+                    receive(&wait, NoteInput(input));
+                }
+                Ok(wait)
             })
             .map_err(|e| format!("could not read waits: {e}"))?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -189,7 +203,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {COLUMNS},note_input FROM waits WHERE id = ?1"),
                 params![id],
-                |row| wait_from_row(&self.conn, row),
+                |row| wait_from_row(&self.conn, row, &[]),
             )
             .optional()
             .map_err(|e| format!("could not read the wait: {e}"))

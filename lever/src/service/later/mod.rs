@@ -1162,18 +1162,7 @@ impl Service {
     fn listed_waits(&self, waits: &[WaitRecord], thread: Option<&str>) -> Vec<WaitWire> {
         waits
             .iter()
-            .map(|wait| {
-                let mut wire = wait_wire(wait, &self.later.clock);
-                if wire.note.is_some()
-                    && !self
-                        .recorded()
-                        .wait_plan_visible(&wait.thread_id, &wait.id)
-                        .unwrap_or(false)
-                {
-                    wire.note = None;
-                }
-                wire
-            })
+            .map(|wait| wait_wire(wait, &self.later.clock))
             .chain(
                 self.session_waits()
                     .filter(|wait| thread.is_none_or(|id| wait.thread == id))
@@ -1183,10 +1172,10 @@ impl Service {
     }
 
     /// `list_waits`: the calling thread's waits.
-    pub(super) fn handle_mcp_list_waits(&mut self, thread_id: &str, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_mcp_list_waits(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
         let broadcasts = self.refresh_wait_clock(unix_now(), log);
-        let reply = match self.store.waits(Some(thread_id)) {
+        let reply = match self.record().receive_waits(thread_id, turn) {
             Ok(waits) => {
                 let list = self.listed_waits(&waits, Some(thread_id));
                 mcp_result(true, json!({ "waits": list }).to_string(), None)
@@ -1274,7 +1263,7 @@ impl Service {
             return error_outcome(ErrorCode::StorageError, "Lever could not read all waits. Try again.");
         }
         let broadcasts = self.refresh_wait_clock(unix_now(), log);
-        match self.store.waits(thread) {
+        match self.recorded().listed_waits(thread) {
             Ok(waits) => {
                 let list = self.listed_waits(&waits, thread);
                 RequestOutcome {
