@@ -9,7 +9,7 @@ use super::harness::full_mode_name;
 use super::serde_helpers::{is_false, is_zero};
 use super::thread::TaskChild;
 use super::words::{GoalActor, GoalChangeKind, GoalState, TaskState};
-pub use continuations::{GoalContinuation, GoalHold, goal_hold_reason};
+pub use continuations::GoalContinuation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
