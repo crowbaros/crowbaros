@@ -1,5 +1,6 @@
 use super::{Activity, GoalRevision, ProjectError, VISIBLE};
 use crate::store::threads::order::HELD_BACK;
+use crate::store::{GoalWake, Store};
 use crowbar_protocol::lever::{GoalContinuation, GoalContinuationState as State, goal_hold_reason};
 use rusqlite::{Row, params};
 use serde_json::Value;
@@ -12,12 +13,12 @@ fn dependencies() -> String {
            a.id AS wait,NULL AS task,a.what,CASE WHEN json_valid(a.spec) THEN a.spec->>'$.note' END AS plan,
            a.held,coalesce(a.pending,CASE WHEN a.held IS NOT NULL THEN d.receipt END) AS event,d.cwd,d.copy_id,
            NULL AS task_state,NULL AS arrival,NULL AS prerequisite,NULL AS comparison,NULL AS partial,
-           NULL AS outcome,0 AS attempted,a.created_at AS opened,0 AS position,0 AS instruction
+           NULL AS outcome,0 AS attempted,a.created_at AS opened,0 AS position,0 AS instruction,NULL AS held_group
     FROM visible v JOIN goal_turns w ON w.id=v.id JOIN waits a ON a.goal_source=w.id JOIN goal_wakes d ON d.wait_id=a.id
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5
     UNION ALL
     SELECT w.revision,w.thread,w.wake_turn,w.turn,w.wake_wait,NULL,w.wake_what,w.wake_note,w.wake_hold,w.wake_event,
-           w.cwd,w.copy_id,NULL,NULL,NULL,NULL,NULL,t.state,w.dispatch_attempted OR t.prompted,t.created_at,0,0
+           w.cwd,w.copy_id,NULL,NULL,NULL,NULL,NULL,t.state,w.dispatch_attempted OR t.prompted,t.created_at,0,0,NULL
     FROM visible v JOIN goal_turns w ON w.id=v.id JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5 AND w.wake_wait IS NOT NULL
     UNION ALL
@@ -31,7 +32,8 @@ fn dependencies() -> String {
                           WHEN p.state='interrupted' THEN 1 ELSE 2 END,p.position LIMIT 1),
            CASE WHEN c.compared_at IS NOT NULL THEN c.file_count END,c.incomplete,
            r.state,coalesce(b.dispatch_attempted OR r.prompted,0),t.created_at,t.position,
-           CASE WHEN t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks) THEN {HELD_BACK}='instruction' ELSE 0 END
+           CASE WHEN t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks) THEN {HELD_BACK}='instruction' ELSE 0 END,
+           CASE WHEN a.arrival='on-hold' AND t.return_turn IS NULL AND t.read_turn IS NULL THEN g.id END
     FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id JOIN tasks t ON t.group_id=g.id
     JOIN threads parent ON parent.id=g.parent_thread
     JOIN task_arrivals a ON a.task=t.id LEFT JOIN goal_wakes d ON d.group_id=g.id
@@ -103,26 +105,25 @@ fn wait_outcome(raw: Option<&str>) -> Option<(State, &'static str)> {
     }
 }
 
-fn status(r: &Row<'_>, event: Option<&str>) -> rusqlite::Result<(State, String)> {
-    let held: Option<String> = r.get("held")?;
+fn status(r: &Row<'_>, event: Option<&str>, held: Option<&str>) -> rusqlite::Result<(State, String)> {
     let outcome: Option<String> = r.get("outcome")?;
     let arrival: Option<String> = r.get("arrival")?;
     let task: Option<String> = r.get("task_state")?;
     let prerequisite: Option<String> = r.get("prerequisite")?;
     let copy = r.get::<_, Option<String>>("copy_id")?.is_some();
-    let result = if (r.get::<_, bool>("past")? && outcome.is_none()) || held.as_deref() == Some("goal") {
+    let result = if (r.get::<_, bool>("past")? && outcome.is_none()) || held == Some("goal") {
         (
             State::Held,
             "Earlier instructions. Review what took effect before relying on this work.",
         )
-    } else if let Some(reason) = held.as_deref().and_then(goal_hold_reason) {
+    } else if let Some(reason) = held.and_then(goal_hold_reason) {
         (State::Held, reason)
-    } else if held.as_deref() == Some("stop") {
+    } else if held == Some("stop") {
         (
             State::Held,
             "The thread stopped. Check the event before sending a new message.",
         )
-    } else if held.as_deref() == Some("passed") {
+    } else if held == Some("passed") {
         (
             State::Held,
             "The event passed during Stop. Check what happened and set a new wait if needed.",
@@ -193,9 +194,9 @@ fn status(r: &Row<'_>, event: Option<&str>) -> rusqlite::Result<(State, String)>
     Ok((result.0, result.1.to_string()))
 }
 
-fn entry(r: &Row<'_>) -> rusqlite::Result<GoalContinuation> {
+fn entry(r: &Row<'_>, held: Option<&str>) -> rusqlite::Result<GoalContinuation> {
     let event: Option<String> = r.get("event")?;
-    let (state, mut reason) = status(r, event.as_deref())?;
+    let (state, mut reason) = status(r, event.as_deref(), held)?;
     if r.get::<_, bool>("past")? && r.get::<_, Option<i64>>("return_turn")?.is_some() {
         reason.push_str(" This was for earlier instructions. Review what took effect.");
     }
@@ -237,6 +238,7 @@ impl Activity<'_> {
         first: u64,
         owner: &str,
     ) -> Result<(), ProjectError> {
+        let mut holds = std::collections::HashMap::new();
         let mut rows = self
             .db
             .prepare_cached(&dependencies())?
@@ -250,7 +252,24 @@ impl Activity<'_> {
                     RECENT as i64 + 1,
                     owner
                 ],
-                entry,
+                |row| {
+                    let saved: Option<String> = row.get("held")?;
+                    let Some(group) = row.get::<_, Option<String>>("held_group")? else {
+                        return entry(row, saved.as_deref());
+                    };
+                    let current = match holds.entry(group) {
+                        std::collections::hash_map::Entry::Occupied(hold) => *hold.get(),
+                        std::collections::hash_map::Entry::Vacant(hold) => {
+                            let thread: String = row.get("thread")?;
+                            let reason = Store::goal_wake_hold_on(self.db, &thread, GoalWake::Group(hold.key()))?;
+                            *hold.insert(reason)
+                        }
+                    };
+                    entry(
+                        row,
+                        current.or(saved.as_deref().filter(|reason| *reason == "goal-retries")),
+                    )
+                },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         goal.earlier_continuations = rows.len() > RECENT;

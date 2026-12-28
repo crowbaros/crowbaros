@@ -3795,8 +3795,14 @@ release a held report, through the person or surface socket.
 Each summary in a held group includes `recovery` with a common `revision` and a
 `state`. When a goal blocks the report, `recovery.return_hold` names the
 reason. Both clients explain the hold and leave out the action to return
-results. Lever checks the goal again when it receives a choice. Only
-`unsent` can resume in a batch. A saved observation before
+results. A new message for that goal can clear the limit on automatic
+turns. Lever sends the updated task summaries when the reason changes
+and checks the goal again when it receives a choice. Deleting a child
+thread keeps the fact that a request was declined on the assignment.
+Lever discards the request itself. The dependent work and the report
+stay on hold.
+
+Only `unsent` can resume in a batch. A saved observation before
 dispatch or evidence of work makes an eligible task `uncertain`. A repeat
 needs a fresh individual decision after every interruption. A child with its
 parent's access can have changed files, so Lever never sends its brief again and
@@ -9608,7 +9614,10 @@ Reply:
 
 Lists the waits that outlast their turn: every thread's, or one thread's with
 `thread`. With `"watch":true`, the connection is told of each change after,
-in `wait` events. The Agent's surface lists them from this.
+in `wait` events. The Agent's surface lists them from this. The watch
+covers all threads even for a filtered list. If Lever cannot restore
+all watches at startup, it returns a storage error for a subscription
+until it can read the full list.
 
 Request:
 

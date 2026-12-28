@@ -3498,6 +3498,9 @@ impl Store {
             self.conn.execute(
                 "UPDATE tasks SET progress_turn=NULL,deleted_prompt_may_have_been_sent=(
                     SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=tasks.id
+                ),deleted_goal_declined=EXISTS (
+                    SELECT 1 FROM goal_turns w JOIN goal_denials r ON r.thread_id=w.thread AND r.turn_number=w.turn
+                    WHERE w.thread=?1 AND w.assignment=tasks.id
                 ) WHERE child_thread=?1",
                 [thread],
             ).map_err(|e| format!("could not preserve the assignment's dispatch history: {e}"))?;

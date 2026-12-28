@@ -8,17 +8,22 @@ const MAX_START_ATTEMPTS: i64 = 3;
 
 impl Store {
     pub(crate) fn goal_wake_hold(&self, thread: &str, wake: GoalWake<'_>) -> Result<Option<&'static str>, String> {
+        Self::goal_wake_hold_on(&self.conn, thread, wake).map_err(failed)
+    }
+
+    pub(in crate::store::threads) fn goal_wake_hold_on(
+        db: &rusqlite::Connection,
+        thread: &str,
+        wake: GoalWake<'_>,
+    ) -> rusqlite::Result<Option<&'static str>> {
         let (wait, group, turn, assignment) = match wake {
             GoalWake::Wait(wait) => (Some(wait), None, None, None),
             GoalWake::Group(group) => (None, Some(group), None, None),
             GoalWake::Assignment { group, task } => (None, Some(group), None, Some(task)),
             GoalWake::Turn(turn) => (None, None, Some(turn as i64), None),
         };
-        let reason = self.conn.prepare_cached(
-            "WITH denied AS NOT MATERIALIZED (
-                SELECT thread_id,turn_number FROM requests
-                WHERE state='answered' AND kind NOT IN ('question','keep_note') AND answer IN ('no','never','declined')
-             ), origin(goal,revision,source,instance,mode,model,cwd,copy_id) AS (
+        let reason = db.prepare_cached(
+            "WITH origin(goal,revision,source,instance,mode,model,cwd,copy_id) AS (
              SELECT w.goal,w.revision,w.turn,d.instance,d.mode,d.model,d.cwd,d.copy_id
              FROM waits a JOIN goal_turns w ON w.id=a.goal_source LEFT JOIN goal_wakes d ON d.wait_id=a.id
              WHERE a.id=?2 AND w.thread=?1
@@ -35,14 +40,15 @@ impl Store {
                   OR t.archived OR t.cwd IS NOT s.cwd OR t.copy_id IS NOT s.copy_id,
                 t.waits_stopped OR t.harness_instance IS NOT s.instance OR t.mode IS NOT s.mode
                   OR t.model IS NOT s.model OR t.pending_task_move OR t.needs_history,
-                EXISTS(SELECT 1 FROM denied r
+                EXISTS(SELECT 1 FROM goal_denials r
                     WHERE r.thread_id=?1
                     AND (r.turn_number=s.source OR r.turn_number>s.source AND EXISTS (
                         SELECT 1 FROM goal_turns x WHERE x.thread=?1 AND x.turn=r.turn_number AND x.goal=s.goal)))
                 OR EXISTS(SELECT 1 FROM task_groups g JOIN tasks a ON a.group_id=g.id
-                    JOIN goal_turns x ON x.assignment=a.id AND x.goal=s.goal
-                    JOIN denied r ON r.thread_id=x.thread AND r.turn_number=x.turn
                     WHERE g.parent_thread=?1 AND g.parent_turn=s.source
+                      AND (a.deleted_goal_declined OR EXISTS (
+                          SELECT 1 FROM goal_turns x JOIN goal_denials r ON r.thread_id=x.thread AND r.turn_number=x.turn
+                          WHERE x.assignment=a.id AND x.goal=s.goal))
                       AND CASE
                           WHEN ?5 IS NOT NULL THEN g.id=?3 AND EXISTS (
                               SELECT 1 FROM task_prerequisites k WHERE k.task=?5 AND k.prerequisite=a.id)
@@ -81,7 +87,7 @@ impl Store {
             } else {
                 None
             })
-        }).optional()).map_err(failed)?;
+        }).optional())?;
         Ok(reason.flatten())
     }
 

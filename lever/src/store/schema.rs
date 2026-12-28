@@ -246,6 +246,59 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            WHEN t.progress_turn IS NOT NULL AND EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id)
            THEN t.progress_turn WHEN t.state='interrupted' THEN t.child_turn END
          WHERE t.state IN ('interrupted','failed','stopped') AND p.state='interrupted';
+         CREATE TEMP VIEW goal_denials AS
+         SELECT id,thread_id,turn_number FROM main.requests
+         WHERE state='answered' AND kind NOT IN ('question','keep_note') AND answer IN ('no','never','declined');
+         CREATE TEMP VIEW held_goal_reports AS
+         SELECT g.id,g.parent_thread,g.parent_turn,coalesce(r.goal,w.goal) AS goal
+         FROM main.task_groups g
+         LEFT JOIN main.goal_routes r ON r.group_id=g.id
+         LEFT JOIN main.goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
+         WHERE g.delivery='held' AND (r.goal IS NOT NULL OR w.goal IS NOT NULL);
+         CREATE TEMP TRIGGER recovery_goal_turn AFTER INSERT ON main.goal_turns
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE parent_thread=NEW.thread AND goal=NEW.goal ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_access AFTER UPDATE OF model,copy_id,pending_task_move,needs_history,project_id ON main.threads
+         WHEN NEW.model IS NOT OLD.model OR NEW.copy_id IS NOT OLD.copy_id OR NEW.project_id IS NOT OLD.project_id
+           OR NEW.pending_task_move IS NOT OLD.pending_task_move OR NEW.needs_history IS NOT OLD.needs_history
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE parent_thread=NEW.id ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_project AFTER UPDATE OF visibility,archive_id ON main.projects
+         WHEN NEW.visibility IS NOT OLD.visibility OR NEW.archive_id IS NOT OLD.archive_id
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE goal IN (SELECT id FROM main.project_goals WHERE project=NEW.id) ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_denied AFTER UPDATE OF state,answer ON main.requests
+         WHEN EXISTS (SELECT 1 FROM goal_denials WHERE id=NEW.id)
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE parent_thread=NEW.thread_id AND (parent_turn=NEW.turn_number OR goal IN (
+                 SELECT goal FROM main.goal_turns WHERE thread=NEW.thread_id AND turn=NEW.turn_number))
+             UNION ALL
+             SELECT g.id FROM main.goal_turns w JOIN main.tasks t ON t.id=w.assignment
+             JOIN main.task_groups g ON g.id=t.group_id
+             WHERE w.thread=NEW.thread_id AND w.turn=NEW.turn_number AND g.delivery='held'
+             ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_interrupted AFTER UPDATE OF state ON main.turns
+         WHEN NEW.state IN ('interrupted','stopped') OR NEW.state='failed' AND NEW.prompted
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE parent_thread=NEW.thread_id AND (parent_turn=NEW.turn_number OR goal IN (
+                 SELECT goal FROM main.goal_turns WHERE thread=NEW.thread_id AND turn=NEW.turn_number))
+             ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_closed AFTER INSERT ON main.goal_revisions
+         WHEN NEW.state IN ('stopped','finished') OR NEW.action='correct'
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE goal=NEW.goal ON CONFLICT DO NOTHING;
+         END;
          CREATE TEMP TRIGGER recovery_delivery AFTER UPDATE OF delivery ON main.task_groups
          WHEN NEW.delivery='held' OR OLD.recovery_version>0
          BEGIN
@@ -841,6 +894,7 @@ CREATE TABLE tasks (
     last_start_failed INTEGER NOT NULL DEFAULT 0,
     person_chose INTEGER NOT NULL CHECK(person_chose IN (0,1)),
     deleted_prompt_may_have_been_sent INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1)),
+    deleted_goal_declined INTEGER NOT NULL DEFAULT 0 CHECK(deleted_goal_declined IN (0,1)),
     goal_sent_turn INTEGER CHECK(goal_sent_turn>0),
     goal_attempt_turn INTEGER CHECK(goal_attempt_turn>0),
     goal_copy_id TEXT,

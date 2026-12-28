@@ -1234,6 +1234,9 @@ impl Service {
     /// each change after.
     pub(super) fn handle_waits(&mut self, thread: Option<&str>, watch: bool, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
+        if watch && self.later.load != WaitLoad::Loaded {
+            return error_outcome(ErrorCode::StorageError, "Lever could not read all waits. Try again.");
+        }
         let broadcasts = self.refresh_wait_clock(unix_now(), log);
         match self.store.waits(thread) {
             Ok(waits) => {
@@ -1284,8 +1287,11 @@ impl Service {
         };
         // Mark already-passed waits as HELD_PASSED before lifting so a crash mid-lift cannot fire them.
         for record in &held {
+            if !self.later.live.contains_key(&record.id) {
+                self.watch_later_wait(record);
+            }
             let Some(live) = self.later.live.get_mut(&record.id) else {
-                continue;
+                return broadcasts;
             };
             live.unsaved = None;
             let gone = match live.on {

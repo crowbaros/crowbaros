@@ -110,6 +110,75 @@ fn goal_continuation_a_failed_waits_read_on_restart_keeps_a_saved_event() {
 }
 
 #[test]
+fn goal_continuation_wait_watch_requires_a_complete_first_read() {
+    saved_event_after_error(|service, log, _, db| {
+        service.later = LaterWaits::default();
+        db.execute("UPDATE waits SET fired = x'00'", []).unwrap();
+        let partial = service.handle_waits(Some("other"), false, log);
+        assert!(partial.reply.unwrap().refusal_code().is_none());
+        let failed = service.handle_waits(Some("other"), true, log);
+        assert!(failed.subscribe.is_none());
+        assert_eq!(failed.reply.unwrap().refusal_code(), Some(&ErrorCode::StorageError));
+        db.execute("UPDATE waits SET fired = '[]'", []).unwrap();
+        let restored = service.handle_waits(Some("thread"), true, log);
+        assert_eq!(restored.subscribe.as_deref(), Some(WAITS_SUBSCRIPTION));
+        assert!(restored.reply.unwrap().refusal_code().is_none());
+    });
+}
+
+#[test]
+fn goal_continuation_a_partial_wait_read_does_not_lift_passed_events() {
+    with_wait(|service, log, id| {
+        service
+            .store
+            .begin_turn(
+                "other",
+                Some(NewThread {
+                    project: None,
+                    title: "Check the proof",
+                    cwd: "/tmp",
+                    harness_instance: "opencode",
+                    harness_name: "OpenCode",
+                    mode: "full-access",
+                }),
+                "Check the proof",
+                None,
+                1,
+            )
+            .unwrap();
+        let mut record = service.store.wait(id).unwrap().unwrap();
+        record.thread_id = "other".into();
+        record.id = "again".into();
+        service.store.insert_wait(&record).unwrap();
+        record.repeat = false;
+        record.id = "exit".into();
+        record.kind = "process_exited".into();
+        record.spec = json!({"pid":std::process::id(),"start_time":0,"note":"Check"}).to_string();
+        service.store.insert_wait(&record).unwrap();
+        record.id = "once".into();
+        record.kind = "time".into();
+        record.spec = json!({"note":"Check"}).to_string();
+        record.next_at = Some(unix_now() - 60);
+        service.store.insert_wait(&record).unwrap();
+        service.hold_waits_for_stop(Some("other"), log).unwrap();
+        service.later = LaterWaits::default();
+        let db = rusqlite::Connection::open(service.store.path()).unwrap();
+        db.execute("UPDATE waits SET fired=x'00' WHERE id=?1", [id]).unwrap();
+        service.lift_waits("other", log);
+        db.execute("UPDATE waits SET fired='[]' WHERE id=?1", [id]).unwrap();
+        let (_, pending) = service.look_at_later_waits(log);
+        for id in ["exit", "once"] {
+            let passed = service.store.wait(id).unwrap().unwrap();
+            assert_eq!(passed.held.as_deref(), Some(HELD_PASSED), "{id}");
+            assert!(passed.pending.is_none());
+        }
+        assert!(pending.is_empty());
+        assert!(service.store.wait("again").unwrap().unwrap().held.is_none());
+        assert!(service.later.live.contains_key("again"));
+    });
+}
+
+#[test]
 fn goal_continuation_a_failed_archive_check_keeps_a_saved_event() {
     saved_event_after_error(|service, log, id, db| {
         db.execute("UPDATE threads SET archived = x'00'", []).unwrap();

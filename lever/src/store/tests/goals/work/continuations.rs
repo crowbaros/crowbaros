@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_protocol::lever::{GoalContinuation, GoalContinuationState as State};
+use crowbar_protocol::lever::{GoalContinuation, GoalContinuationState as State, GoalHold};
 use serde_json::json;
 
 fn work(tree: &Tree, query: &ProjectGoals, index: usize) -> Vec<GoalContinuation> {
@@ -606,8 +606,8 @@ fn decline(tree: &Tree, thread: &str, turn: u64, kind: &str, answer: &str) {
 
 #[test]
 fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_independent_work() {
-    for child in ["check", "index"] {
-        let (tree, query, [goal, _]) = setup("goal-declined-prerequisite");
+    for (child, remove) in [("check", false), ("index", false), ("check", true), ("index", true)] {
+        let (mut tree, query, [goal, _]) = setup("goal-declined-prerequisite");
         let source = start(&tree, &message(&goal, 1, "release")).unwrap();
         let tasks = tree
             .try_give_in_order(
@@ -618,9 +618,12 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
             )
             .unwrap();
         decline(&tree, child, tree.last_turn(child), "request_secret", "declined");
-        for name in ["book", "check", "index"] {
-            tree.end(name, &TurnState::Done);
+        tree.end("book", &TurnState::Done);
+        tree.end("check", &TurnState::Done);
+        if remove && child == "check" {
+            tree.store.delete_thread(child, 20).unwrap();
         }
+        tree.end("index", &TurnState::Done);
         if child == "check" {
             let reason = tree
                 .store
@@ -653,10 +656,21 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
                 .contains("declined")
         );
         tree.store.hold_goal_return(&report, reason.unwrap()).unwrap();
+        if remove && child == "index" {
+            tree.store.delete_thread(child, 23).unwrap();
+        }
+        if remove {
+            tree.reopen();
+        }
         tree.keep_sessions();
         let action = RecoveryAction::ReturnResults {};
         assert!(tree.offered("book", &report.tasks[0], &action).is_none());
         let saved = tree.store.group_tasks("book", &report.group).unwrap();
+        assert!(
+            saved
+                .iter()
+                .all(|task| task.recovery.unwrap().return_hold == Some(GoalHold::Declined))
+        );
         let request = crowbar_protocol::lever::RecoverTasks {
             thread: "book".into(),
             group: report.group.clone(),
@@ -777,6 +791,81 @@ fn goal_continuation_stops_after_three_failed_starts_or_twelve_automatic_turns()
     let other = set_wait(&tree, "book", "other", false);
     tree.end("book", &TurnState::Done);
     assert!(tree.store.begin_wait_turn(&other, "Start", 42).is_ok());
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_held_group_refreshes_on_the_same_goal_and_access_changes() {
+    let (tree, query, [first, second]) = setup("goal-held-group");
+    tree.store.set_thread_model("book", "original", 3).unwrap();
+    let source = start(&tree, &message(&first, 1, "initial")).unwrap();
+    let tasks = tree.try_give("book", &["one"], &TaskReport::Group).unwrap();
+    let repeated = wait(&tree, "book", "repeat");
+    tree.end("book", &TurnState::Done);
+    for i in 0..12 {
+        let ready = receive(&tree, &repeated, 10 + i);
+        tree.store.begin_wait_turn(&ready, "Check", 35).unwrap();
+        tree.end("book", &TurnState::Done);
+    }
+    tree.end("one", &TurnState::Done);
+    let report = TaskReturn {
+        parent: "book".into(),
+        group: tree.group_of(&tasks[0]),
+        turn: source,
+        tasks,
+        recovered: false,
+        cwd: "/tmp".into(),
+        instance: "desk".into(),
+    };
+    let wake = GoalWake::Group(&report.group);
+    assert_eq!(tree.store.goal_wake_hold("book", wake).unwrap(), Some("goal-limit"));
+    tree.store.hold_goal_return(&report, "goal-limit").unwrap();
+    tree.keep_sessions();
+    let changes = || {
+        tree.store
+            .take_recovery_changes()
+            .unwrap()
+            .into_iter()
+            .map(|(parent, task)| {
+                assert_eq!(parent, "book");
+                assert_eq!(task.group, report.group);
+                task.recovery.unwrap().return_hold
+            })
+            .collect::<Vec<_>>()
+    };
+    let report_reason = || {
+        work(&tree, &query, 0)
+            .into_iter()
+            .find(|item| item.task.as_ref() == report.tasks.first())
+            .unwrap()
+            .reason
+    };
+    assert_eq!(changes(), [Some(GoalHold::Limit)]);
+    assert!(report_reason().contains("limit for automatic turns"));
+    start(&tree, &message(&second, 1, "unrelated")).unwrap();
+    tree.end("book", &TurnState::Done);
+    assert!(changes().is_empty());
+    start(&tree, &message(&first, 1, "continue")).unwrap();
+    assert_eq!(changes(), [None]);
+    assert!(report_reason().contains("Review the saved result"));
+    tree.end("book", &TurnState::Done);
+    tree.store.set_thread_model("book", "other", 40).unwrap();
+    assert_eq!(changes(), [Some(GoalHold::Access)]);
+    assert!(report_reason().contains("Access"));
+    tree.store.set_thread_model("book", "original", 41).unwrap();
+    assert_eq!(changes(), [None]);
+    for (visibility, expected) in [("missing", Some(GoalHold::Folder)), ("visible", None)] {
+        tree.store
+            .conn
+            .execute("UPDATE projects SET visibility=?1 WHERE id='p-book'", [visibility])
+            .unwrap();
+        assert_eq!(changes(), [expected]);
+    }
+    let next = start(&tree, &message(&first, 1, "check")).unwrap();
+    changes();
+    decline(&tree, "book", next, "other", "no");
+    assert_eq!(changes(), [Some(GoalHold::Declined)]);
+    assert!(report_reason().contains("declined"));
     tree.close();
 }
 
