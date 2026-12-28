@@ -1,5 +1,5 @@
 use super::{IntegrationReceipt, IntegrationState, ProjectScriptStatus};
-use crate::lever::{GoalState, GoalTask, GoalWork, ProjectScriptRun};
+use crate::lever::{GoalState, GoalStatus, GoalTask, GoalWork, ProjectScriptRun, TaskState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -43,33 +43,60 @@ impl IntegrationGoal {
     }
 }
 
-impl IntegrationReceipt {
-    pub fn proposed_copies<'a>(&self, tasks: &'a [GoalTask]) -> BTreeSet<&'a str> {
-        let mut latest = BTreeMap::new();
-        for task in tasks {
-            if let Some(copy) = task.copy.as_deref() {
-                let turn = task.child.as_ref().map(|child| child.turn);
-                let newest = latest.entry(copy).or_insert((turn, &task.id));
-                if turn > newest.0 {
-                    *newest = (turn, &task.id);
-                }
+fn proposals(tasks: &[GoalTask]) -> BTreeMap<&str, &GoalTask> {
+    let mut latest = BTreeMap::new();
+    for task in tasks {
+        if let Some(copy) = task.copy.as_deref()
+            && !task.state.is_active()
+            && task.state != TaskState::Refused
+            && (task.state != TaskState::Done || task.changed_files != Some(0))
+        {
+            let newest = latest.entry(copy).or_insert(task);
+            if task.child.as_ref().map(|c| c.turn) > newest.child.as_ref().map(|c| c.turn) {
+                *newest = task;
             }
         }
-        latest
+    }
+    latest
+}
+
+impl GoalStatus {
+    pub fn proposed_copies(&self) -> BTreeSet<&str> {
+        proposals(&self.tasks).into_keys().collect()
+    }
+}
+
+impl IntegrationReceipt {
+    fn includes_edits(&self, copy: &str, task: &GoalTask, tasks: &[GoalTask]) -> bool {
+        let Some(selected) = self.fully_selected_tasks.get(copy) else {
+            return false;
+        };
+        let here = !self.state.resolved()
+            && self
+                .sources
+                .iter()
+                .any(|source| source.copy == copy && source.task.as_ref() == Some(selected));
+        let elsewhere = self.other_applications.get(copy).is_some_and(|state| !state.resolved())
+            && self.other_application_tasks.get(copy) == Some(selected);
+        (here || elsewhere)
+            && (selected == &task.id
+                || tasks.iter().any(|later| {
+                    later.id == *selected
+                        && later.copy.as_deref() == Some(copy)
+                        && later.changed_files == Some(0)
+                        && later.state == TaskState::Done
+                        && later
+                            .child
+                            .as_ref()
+                            .zip(task.child.as_ref())
+                            .is_some_and(|(new, old)| new.thread == old.thread && new.turn > old.turn)
+                }))
+    }
+
+    pub fn proposed_copies<'a>(&self, tasks: &'a [GoalTask]) -> BTreeSet<&'a str> {
+        proposals(tasks)
             .into_iter()
-            .filter_map(|(copy, (_, task))| {
-                let here = !self.state.resolved()
-                    && self
-                        .sources
-                        .iter()
-                        .any(|source| source.copy == copy && source.task.as_ref() == Some(task));
-                let elsewhere = self.other_applications.get(copy).is_some_and(|state| !state.resolved())
-                    && self
-                        .other_application_tasks
-                        .get(copy)
-                        .is_none_or(|selected| selected == task);
-                (!here && !elsewhere).then_some(copy)
-            })
+            .filter_map(|(copy, task)| (!self.includes_edits(copy, task, tasks)).then_some(copy))
             .collect()
     }
 
@@ -82,6 +109,10 @@ impl IntegrationReceipt {
                 IntegrationState::Interrupted => Some(format!("Interrupted selection · copy {copy}")),
                 _ => None,
             })
+            .chain(
+                self.more_applications
+                    .then(|| "Check project history for earlier selections.".into()),
+            )
             .collect()
     }
 
@@ -172,6 +203,7 @@ mod tests {
                 receipt.sources[0].task = Some(here.1.into());
                 receipt.other_applications.insert("c-page".into(), other.0);
                 receipt.other_application_tasks.insert("c-page".into(), other.1.into());
+                receipt.fully_selected_tasks.insert("c-page".into(), "k-next".into());
                 let expected = if covers(here) || covers(other) {
                     BTreeSet::new()
                 } else {
@@ -183,6 +215,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn goal_integration_an_earlier_selection_without_an_assignment_never_covers_new_work() {
+        let tasks: Vec<GoalTask> = serde_json::from_value(json!([
+            {"id":"k-next","group":"again","thread":"t-book","turn":2,"state":"done","copy":"c-map",
+                "child":{"thread":"t-copy","turn":2},"changed_files":1}
+        ]))
+        .unwrap();
+        let mut receipt: IntegrationReceipt = serde_json::from_value(json!({
+            "point":"i-one","project":"book","state":"applied","at":1,"destination_revision":"selected",
+            "destination":{"path":"/book","identity":"original"},"written":["page"],"left":[],"other_acts":0,
+            "sources":[],"selected":[],"other_applications":{"c-map":"applied"}
+        }))
+        .unwrap();
+        let proposed = BTreeSet::from(["c-map"]);
+        assert_eq!(receipt.proposed_copies(&tasks), proposed);
+        receipt.fully_selected_tasks.insert("c-map".into(), "k-next".into());
+        assert_eq!(receipt.proposed_copies(&tasks), proposed);
+        receipt.other_application_tasks.insert("c-map".into(), "k-first".into());
+        assert_eq!(receipt.proposed_copies(&tasks), proposed);
+        receipt.other_application_tasks.insert("c-map".into(), "k-next".into());
+        assert!(receipt.proposed_copies(&tasks).is_empty());
+        receipt.fully_selected_tasks.clear();
+        assert_eq!(receipt.proposed_copies(&tasks), proposed);
+    }
+
+    #[test]
+    fn goal_integration_only_finished_edits_are_proposals_and_a_later_empty_turn_cannot_erase_them() {
+        let mut tasks: Vec<GoalTask> = serde_json::from_value(json!([
+            {"id":"k-first","group":"one","thread":"t-book","turn":1,"state":"done","copy":"c-map",
+                "child":{"thread":"t-copy","turn":1},"changed_files":1},
+            {"id":"k-next","group":"again","thread":"t-book","turn":2,"state":"done","copy":"c-map",
+                "child":{"thread":"t-copy","turn":2},"changed_files":0},
+            {"id":"k-queued","group":"later","thread":"t-book","turn":2,"state":"starting","copy":"c-queued"},
+            {"id":"k-active","group":"later","thread":"t-book","turn":2,"state":"working","copy":"c-active"}
+        ]))
+        .unwrap();
+        let mut receipt: IntegrationReceipt = serde_json::from_value(json!({
+            "point":"i-one","project":"book","state":"applied","at":1,"destination_revision":"selected",
+            "destination":{"path":"/book","identity":"original"},"written":["page"],"left":[],"other_acts":0,
+            "sources":[{"copy":"c-map","folder":{"path":"/copies/map","identity":"copy"},
+                "start":"initial","task":"k-first","revision":"saved"}],"selected":[]
+        }))
+        .unwrap();
+        let pending = BTreeSet::from(["c-map"]);
+        assert_eq!(receipt.proposed_copies(&tasks), pending);
+        receipt.fully_selected_tasks.insert("c-map".into(), "k-first".into());
+        assert!(receipt.proposed_copies(&tasks).is_empty());
+        tasks[1].changed_files = None;
+        assert_eq!(receipt.proposed_copies(&tasks), pending);
+        tasks[1].changed_files = Some(0);
+        receipt.sources[0].task = Some("k-next".into());
+        receipt.fully_selected_tasks.insert("c-map".into(), "k-next".into());
+        tasks.reverse();
+        assert!(receipt.proposed_copies(&tasks).is_empty());
     }
 
     #[test]

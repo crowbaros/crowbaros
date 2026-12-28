@@ -2008,9 +2008,11 @@ exercise the choices and verify which prompts reach the harness.
   **Run check** runs the named project command separately.
   **Verified in project** applies to that command, the current files
   and the current goal revision. A test in a copy describes that copy.
-  If the Agent continues an assignment in the same copy, the drawer
-  shows **Proposed in copy** for the new work alongside the result of
-  the earlier selection.
+  **Proposed in copy** includes edits you left out of a selection,
+  recovered edits and new work in the same copy. An assignment that
+  adds no edits leaves earlier proposals in place. Compare the copy
+  again if Lever can't account for every edit. The drawer shows up to
+  eight recent tasks and points to earlier work in the conversation.
   If the check ends but Lever cannot refresh the result, the drawer
   keeps the command's outcome and the recovery point. Choose **Review
   again** to check the current instructions and files before proceeding.

@@ -452,8 +452,14 @@ fn goal_integration_the_drawer_distinguishes_proposed_copies_from_the_applied_so
         {"id":"k-used","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-used"},
         {"id":"k-early","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-early"},
         {"id":"k-part","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-part"},
-        {"id":"k-left","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-left"}
+        {"id":"k-left","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-left"},
+        {"id":"k-new","group":"again","thread":"t-1","turn":2,"state":"done","copy":"c-unknown",
+            "child":{"thread":"t-unknown","turn":2},"changed_files":1},
+        {"id":"k-active","group":"now","thread":"t-1","turn":2,"state":"working","copy":"c-active"},
+        {"id":"k-start","group":"now","thread":"t-1","turn":2,"state":"starting","copy":"c-start"},
+        {"id":"k-empty","group":"now","thread":"t-1","turn":2,"state":"done","copy":"c-empty","changed_files":0}
     ]);
+    page["status"]["g-map"]["more_tasks"] = json!(true);
     deliver(&view, win, page);
     let key = expect_request(commands.try_iter(), Action::Inspect { point: "i-map".into() });
     let mut inspection = review();
@@ -461,8 +467,11 @@ fn goal_integration_the_drawer_distinguishes_proposed_copies_from_the_applied_so
     inspection["receipt"]["sources"] = json!([{"copy":"c-used","folder":{"path":"/copies/map","identity":"copy"},
         "start":"initial","task":"k-used","revision":"saved"}]);
     inspection["receipt"]["other_applications"] = json!({
-        "c-early":"applied", "c-part":"interrupted", "c-hidden":"applied"
+        "c-early":"applied", "c-part":"interrupted", "c-hidden":"applied", "c-unknown":"applied"
     });
+    inspection["receipt"]["other_application_tasks"] = json!({"c-early":"k-early","c-part":"k-part"});
+    inspection["receipt"]["more_applications"] = json!(true);
+    inspection["receipt"]["fully_selected_tasks"] = json!({"c-used":"k-used","c-early":"k-early","c-part":"k-part"});
     deliver_event(&view, win, reply(key, inspection, None));
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label()).collect();
@@ -478,6 +487,21 @@ fn goal_integration_the_drawer_distinguishes_proposed_copies_from_the_applied_so
         "{labels:?}"
     );
     assert!(proposal("c-left"), "The second copy still needs review: {labels:?}");
+    assert!(proposal("c-unknown"), "{labels:?}");
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("Check project history for earlier selections")),
+        "{labels:?}"
+    );
+    assert!(
+        !proposal("c-active") && !proposal("c-start") && !proposal("c-empty"),
+        "{labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label.contains("Check earlier copies")),
+        "{labels:?}"
+    );
     assert!(!proposal("c-used"), "{labels:?}");
     assert!(!proposal("c-early") && !proposal("c-part"), "{labels:?}");
     assert!(

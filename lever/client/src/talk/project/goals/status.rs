@@ -81,15 +81,17 @@ pub(super) fn show(status: &GoalStatus) {
         }
         if let Some(copy) = &task.copy {
             println!("  Copy  {}", plain(copy));
-            if status.integration.is_none() {
-                println!("  Proposed in a copy. Review its changes before applying them.");
-            }
         }
         if let Some(reason) = &task.waiting {
             println!("  {}", plain(reason));
         }
     }
+    if status.integration.is_none() {
+        for copy in status.proposed_copies() {
+            println!("  Proposed in copy  {}", plain(copy));
+        }
+    }
     if status.more_tasks {
-        println!("More tasks in the project conversation.");
+        println!("{}", GoalStatus::MORE_TASKS);
     }
 }

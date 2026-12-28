@@ -7102,7 +7102,12 @@ leave the saved state and revision history unchanged.
 - `wait` gives an event and its source. `tasks` holds up to eight
   assignments, active ones first, with group and parent IDs, a child
   turn and copy when available, and a reason for a delayed start.
-  `more_tasks` points to further work in the conversation.
+  For a finished assignment in a copy, `changed_files` counts files
+  when the turn and its comparison are complete. Zero means that
+  assignment added no edits. A missing count leaves the work open for
+  review. Active and queued tasks show their current state.
+  `more_tasks` means earlier assignments and their copies may have
+  changes outside this list.
 
 Only the surface can use `open-goal-source`. Supply the conversation,
 goal ID and revision, and the exact thread, turn and target to visit.
@@ -8008,14 +8013,27 @@ the goal requires. Lever never finishes the goal or starts another act
 on the strength of a pass.
 
 A goal can have several selections. An inspection keeps `sources`
-specific to the requested point. When other points for the same goal
-still have work in the project or need review, `other_applications` maps
+specific to the requested point. It also reads the goal's 64 most recent
+selections. If `more_applications` is true, consult project history for
+older points. When other points in this list still have work in the
+project or need review, `other_applications` maps
 their copy IDs to `applied` or `interrupted`. An interruption takes
 precedence if a copy contributed to several selections. For an assigned
 copy, `other_application_tasks` gives the task ID from its most recent
-such selection. The clients also check the task IDs in `sources`.
-If a later task uses the same copy, its work remains proposed alongside
-the earlier selection. Recovering one selection leaves the others in place.
+such selection when known.
+
+`fully_selected_tasks` identifies copies whose edits at comparison time
+are accounted for by applied selections. Lever matches each edit to its
+copy, starting version, destination, path and exact change. An omitted
+edit needs both a matching application and the edit in the destination
+at that comparison. These records describe the selection. Only a fresh
+destination check can establish verification.
+
+The clients match that evidence to the task in `sources` or
+`other_application_tasks`. A partial selection, a recovered edit, a
+new assignment with changes or missing evidence leaves the copy
+proposed for review. A later assignment with no edits keeps earlier
+proposals in place. Recovering one selection leaves the others in place.
 
 **What can change.** Lever saves a private starting snapshot before it
 publishes a copy, including the working files of a dirty Git project.

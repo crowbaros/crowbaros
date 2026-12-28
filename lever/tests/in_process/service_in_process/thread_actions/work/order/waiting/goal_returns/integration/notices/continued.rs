@@ -99,5 +99,24 @@ fn goal_integration_a_new_task_in_an_earlier_selection_is_still_proposed() {
         fs::read(work.pair.project.join("text")).unwrap(),
         b"from task\nsame\nnew ending\n"
     );
+    assert_eq!(proposals(&mut work.pair, &latest, 3), [first.as_str()]);
+    let journal = rusqlite::Connection::open(work.pair._dir.0.join("state/recovery.db")).unwrap();
+    assert_eq!(
+        journal
+            .execute(
+                "UPDATE integrations SET receipt=json_remove(receipt,'$.sources[0].task') WHERE point=?1",
+                [earlier["point"].as_str().unwrap()],
+            )
+            .unwrap(),
+        1
+    );
+    drop(journal);
+    let legacy = inspect(&mut work.pair, &latest);
+    assert_eq!(legacy["receipt"]["other_applications"][&first], "applied", "{legacy}");
+    assert!(
+        legacy["receipt"]["other_application_tasks"][&first].is_null(),
+        "{legacy}"
+    );
+    assert!(legacy["receipt"]["fully_selected_tasks"][&first].is_null(), "{legacy}");
     assert_eq!(proposals(&mut work.pair, &latest, 3), [first]);
 }

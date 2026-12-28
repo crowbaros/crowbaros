@@ -65,6 +65,29 @@ fn goal_integration_the_point_link_is_durable_before_authorizing_destination_wri
 }
 
 #[test]
+fn goal_integration_inspections_bound_recent_selections_without_truncating_retention() {
+    use crate::project::recovery::integration::RECENT_APPLICATIONS;
+
+    let (store, _, goal, _) = linked_store();
+    let added = RECENT_APPLICATIONS + 2;
+    store
+        .conn
+        .execute(
+            "WITH RECURSIVE points(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM points WHERE n<?1)
+         INSERT INTO goal_integrations(point,goal,revision) SELECT 'i-'||n,?2,1 FROM points",
+            rusqlite::params![added as i64, goal],
+        )
+        .unwrap();
+    let recent = store.goal_application_points(Some(&goal)).unwrap();
+    assert_eq!(recent.len(), RECENT_APPLICATIONS + 1);
+    assert_eq!(recent[0], format!("i-{added}"));
+    assert_eq!(recent[RECENT_APPLICATIONS], "i-2");
+    let retained = store.goal_application_points(None).unwrap();
+    assert_eq!(retained.len(), added + 1);
+    assert!(retained.iter().any(|point| point == "i-book"));
+}
+
+#[test]
 fn goal_integration_a_linked_revision_is_durable_before_a_check_can_record_it() {
     let (store, query, goal, normal) = linked_store();
     let edit = request(

@@ -136,10 +136,16 @@ impl Details<'_> {
                 ));
             }
             body = body.child(muted(crowbar_protocol::lever::GOAL_INTEGRATION_LIMITS.into()));
-        } else if status.tasks.iter().any(|task| task.copy.is_some()) {
-            body = body.child(muted(
-                "Proposed in copies. Review the changes before applying them.".into(),
-            ));
+        } else {
+            for copy in status.proposed_copies() {
+                let label = format!("Proposed in copy {copy}");
+                body = body.child(
+                    muted(label.clone())
+                        .id(format!("goal-proposal-{copy}"))
+                        .role(Role::Status)
+                        .aria_label(label),
+                );
+            }
         }
         if let Some(result) = &status.result {
             let link = GoalLink {
@@ -205,7 +211,12 @@ impl Details<'_> {
             body = body.child(self.task(task, window, cx));
         }
         if status.more_tasks {
-            body = body.child(muted("More tasks in the project conversation.".into()));
+            body = body.child(
+                muted(GoalStatus::MORE_TASKS.into())
+                    .id("goal-more-tasks")
+                    .role(Role::Status)
+                    .aria_label(GoalStatus::MORE_TASKS),
+            );
         }
         body
     }

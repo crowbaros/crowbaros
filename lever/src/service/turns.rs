@@ -3463,7 +3463,7 @@ impl Service {
         let changed = summary
             .as_ref()
             .is_none_or(|change| change.files > 0 || change.incomplete);
-        if changed && summary.is_some() {
+        if summary.is_some() && (changed || self.turns.attached_task_parent(&thread).is_some()) {
             self.turns.goal_work_changed(&thread, turn);
         }
         let overlaps = self.record().file_events(&thread, turn, summary.is_some(), log);

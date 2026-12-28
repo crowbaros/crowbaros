@@ -14,11 +14,13 @@ struct File {
     after: Version,
     original: Version,
     parts: Vec<(String, Option<merge::Hunk>)>,
+    present: BTreeSet<String>,
 }
 
 pub(super) struct Comparison {
     pub(super) shown: CopyComparison,
     files: Vec<File>,
+    record_edits: bool,
     destination_head: String,
     heads: Vec<String>,
     remaining: usize,
@@ -27,12 +29,20 @@ pub(super) struct Comparison {
 pub(super) struct Selection {
     pub(super) preview: IntegrationPreview,
     pub(super) selected: Vec<CopyChange>,
+    pub(super) copy_edits: BTreeMap<String, CopyEdits>,
     pub(super) wanted: Vec<Wanted>,
     pub(super) expected: BTreeMap<String, Version>,
     reads: Vec<(usize, String, Version)>,
     heads: Vec<String>,
     destination_head: String,
     pub(super) destination_revision: String,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct CopyEdits {
+    pub(super) selected: BTreeSet<String>,
+    pub(super) remaining: BTreeSet<String>,
+    pub(super) pending: bool,
 }
 
 pub(super) fn head(folder: &CopyFolder) -> Result<String> {
@@ -175,7 +185,8 @@ fn evidence(book: &Book, item: &Source) -> Result<BTreeMap<String, Change>> {
 }
 
 impl Comparison {
-    pub(super) fn read(book: &mut Book, plan: &Plan) -> Result<Self> {
+    pub(super) fn read(book: &mut Book, job: &Job) -> Result<Self> {
+        let plan = &job.plan;
         let destination = plan.destination()?;
         let scope = scope(destination);
         let places = Places::for_integration(&scope, &plan.registered)?;
@@ -189,6 +200,7 @@ impl Comparison {
                 other_acts: 0,
             },
             heads: Vec::new(),
+            record_edits: plan.goal.is_some() && matches!(job.action, IntegrationAction::Apply { .. }),
             destination_head: head(destination)?,
             files: Vec::new(),
             remaining: MAX_DETAILS,
@@ -325,6 +337,7 @@ impl Comparison {
                 after: incoming,
                 original: Version::observed(&destination_now),
                 parts: Vec::new(),
+                present: BTreeSet::new(),
             };
             let kind = match (before, after) {
                 (None, _) => ChangeKind::Added,
@@ -345,10 +358,24 @@ impl Comparison {
                 None
             };
             let needs_person = personal(&file, source, &evidence, &plan.protected);
+            let mut present = Vec::new();
             let edits = if unavailable {
                 vec![(UNAVAILABLE.to_owned(), None)]
             } else {
-                parts(kept(book, before)?.as_ref(), contents(new)?.as_ref())
+                let base = kept(book, before)?;
+                let edits = parts(base.as_ref(), contents(new)?.as_ref());
+                if self.record_edits
+                    && source.assignment.is_some()
+                    && blocked.is_none()
+                    && !destination_now.holds(before)
+                    && !destination_now.holds(after)
+                    && edits.iter().any(|(_, part)| part.is_some())
+                    && let Now::File(current) = &destination_now
+                    && let (Some(start), Some(now)) = (base.as_ref().and_then(text), text(current))
+                {
+                    present = merge::split(start, now).unwrap_or_default();
+                }
+                edits
             };
             for (detail, hunk) in edits {
                 let line = hunk.as_ref().map(|hunk| hunk.line);
@@ -370,6 +397,17 @@ impl Comparison {
                     break;
                 }
                 self.remaining -= size;
+                if self.record_edits
+                    && blocked.is_none()
+                    && (destination_now.holds(after)
+                        || hunk.as_ref().is_some_and(|edit| {
+                            present
+                                .iter()
+                                .any(|old| old.bytes == edit.bytes && old.replacement == edit.replacement)
+                        }))
+                {
+                    file.present.insert(id.clone());
+                }
                 file.parts.push((id.clone(), hunk));
                 self.shown.changes.push(CopyChange {
                     id,
@@ -392,11 +430,45 @@ impl Comparison {
         Ok(())
     }
 
+    fn copy_edits(&self, chosen: &BTreeSet<&String>) -> BTreeMap<String, CopyEdits> {
+        let mut copies = BTreeMap::<String, CopyEdits>::new();
+        if !self.record_edits || self.shown.incomplete {
+            return copies;
+        }
+        for file in &self.files {
+            let source = &self.shown.sources[file.source];
+            if source.task.is_none() {
+                continue;
+            }
+            let edits = copies.entry(source.copy.clone()).or_default();
+            for (id, hunk) in &file.parts {
+                let version = fingerprint((
+                    &self.shown.destination,
+                    &source.copy,
+                    &source.start,
+                    &file.path,
+                    file.before,
+                    hunk.is_none().then_some(file.after),
+                    hunk.as_ref().map(|edit| (&edit.bytes, &edit.replacement)),
+                ));
+                if chosen.contains(id) {
+                    edits.selected.insert(version);
+                } else {
+                    edits.pending |= !file.present.contains(id);
+                    edits.remaining.insert(version);
+                }
+            }
+        }
+        copies.retain(|_, edits| !edits.selected.is_empty());
+        copies
+    }
+
     pub(super) fn select(self, book: &Book, plan: &Plan, selected: &[String]) -> Result<Selection> {
         let chosen: BTreeSet<_> = selected.iter().collect();
         if chosen.is_empty() || chosen.len() > MAX_SELECTED || chosen.len() != selected.len() {
             return Err(ProjectError::Invalid(NO_SELECTION.into()));
         }
+        let copy_edits = self.copy_edits(&chosen);
         let selected: Vec<_> = self
             .shown
             .changes
@@ -514,6 +586,7 @@ impl Comparison {
         Ok(Selection {
             preview: shown,
             selected,
+            copy_edits,
             wanted,
             expected: stamps.into_iter().map(|(path, now, _)| (path.clone(), now)).collect(),
             reads,

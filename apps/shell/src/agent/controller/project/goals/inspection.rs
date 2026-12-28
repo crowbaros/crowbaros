@@ -69,8 +69,8 @@ impl Application<'_> {
                     .iter()
                     .map(|source| format!("From copy {}", source.copy)),
             );
-            lines.extend(receipt.other_copy_labels(self.tasks));
         }
+        lines.extend(receipt.other_copy_labels(self.tasks));
         lines.extend(
             receipt
                 .proposed_copies(self.tasks)

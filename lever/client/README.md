@@ -420,9 +420,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   deletion.
 
   When you apply selections separately, `project Book --status` names
-  copies used by other applied or interrupted selections. Recovering
-  the last selection leaves earlier applications in place. A copy whose
-  changes were all recovered is available as a proposal again.
+  copies used by other applied or interrupted selections. **Proposed in
+  copy** includes edits left out of a selection, recovered edits and
+  later work in that copy. A finished assignment with no changes adds
+  no proposal. If Lever can't account for every edit, compare the copy
+  again. Check earlier tasks in the conversation or older selections
+  in project history when the status lists only recent work.
 
   An edit also needs its original folder. Switching Git branches can
   remove and recreate it. If it moved, set any replacement aside safely,

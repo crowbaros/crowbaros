@@ -33,6 +33,7 @@ const UNAVAILABLE: &str = "This file is missing, protected, linked or outside th
 const MAX_CHANGES: usize = 256;
 const MAX_SELECTED: usize = 64;
 const MAX_DETAILS: usize = 256 * 1024;
+pub(crate) const RECENT_APPLICATIONS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Assignment {
@@ -335,12 +336,11 @@ impl Job {
         let mut book = self.keeper.open()?;
         let result = match &self.action {
             IntegrationAction::Compare { .. } => {
-                let comparison = compare::Comparison::read(&mut book, &self.plan)?;
+                let comparison = compare::Comparison::read(&mut book, &self)?;
                 Ok(IntegrationResult::Compared(comparison.shown))
             }
             IntegrationAction::Preview { selected, .. } | IntegrationAction::Apply { selected, .. } => {
-                let selection =
-                    compare::Comparison::read(&mut book, &self.plan)?.select(&book, &self.plan, selected)?;
+                let selection = compare::Comparison::read(&mut book, &self)?.select(&book, &self.plan, selected)?;
                 let IntegrationAction::Apply { preview, .. } = &self.action else {
                     return Ok(IntegrationResult::Preview(selection.preview));
                 };

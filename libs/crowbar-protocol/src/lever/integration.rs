@@ -181,6 +181,10 @@ pub struct IntegrationReceipt {
     pub other_applications: BTreeMap<String, IntegrationState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub other_application_tasks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fully_selected_tasks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "super::serde_helpers::is_false")]
+    pub more_applications: bool,
     pub selected: Vec<CopyChange>,
     pub parent: Option<String>,
     pub state: IntegrationState,

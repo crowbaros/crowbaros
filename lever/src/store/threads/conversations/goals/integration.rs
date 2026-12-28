@@ -1,4 +1,5 @@
 use super::{ProjectError, STALE, Store, UNAVAILABLE};
+use crate::project::recovery::integration::RECENT_APPLICATIONS;
 use crowbar_protocol::lever::{GoalState, GoalWork, IntegrationGoal};
 use rusqlite::{OptionalExtension, params};
 
@@ -43,16 +44,17 @@ impl Store {
     }
 
     pub(crate) fn goal_application_points(&self, goal: Option<&str>) -> Result<Vec<String>, ProjectError> {
-        let sql = if goal.is_some() {
-            "SELECT point FROM goal_integrations WHERE goal=?1 ORDER BY sequence"
+        let mut query = self.conn.prepare_cached(if goal.is_some() {
+            "SELECT point FROM goal_integrations WHERE goal=?1 ORDER BY sequence DESC LIMIT ?2"
         } else {
             "SELECT point FROM goal_integrations"
+        })?;
+        let points = |row: &rusqlite::Row<'_>| row.get(0);
+        let rows = match goal {
+            Some(goal) => query.query_map(params![goal, RECENT_APPLICATIONS as i64 + 1], points)?,
+            None => query.query_map([], points)?,
         };
-        Ok(self
-            .conn
-            .prepare_cached(sql)?
-            .query_map(rusqlite::params_from_iter(goal), |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn expire_goal_applications(&self, points: &[String]) -> Result<Vec<(String, String)>, ProjectError> {

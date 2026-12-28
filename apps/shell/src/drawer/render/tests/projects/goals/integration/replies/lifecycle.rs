@@ -122,9 +122,11 @@ fn continued_status(applied: &str, earlier: Option<&str>) -> String {
     inspection["type"] = json!("inspection");
     inspection["receipt"]["sources"] = json!([{"copy":"c-map","folder":{"path":"/copies/map","identity":"copy"},
         "start":"initial","task":applied,"thread":"t-copy","revision":"saved"}]);
+    inspection["receipt"]["fully_selected_tasks"] = json!({"c-map":applied});
     if let Some(task) = earlier {
         inspection["receipt"]["other_applications"] = json!({"c-left":"applied"});
         inspection["receipt"]["other_application_tasks"] = json!({"c-left":task});
+        inspection["receipt"]["fully_selected_tasks"]["c-left"] = json!(task);
     }
     agent.handle_event(reply(key, inspection, None));
     let status = agent.project().goals().unwrap().destination.as_deref().unwrap();

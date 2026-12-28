@@ -64,6 +64,8 @@ pub struct GoalApplication {
 }
 
 impl GoalStatus {
+    pub const MORE_TASKS: &str = "More tasks in the project conversation. Check earlier copies for other changes.";
+
     pub fn request_count(&self) -> usize {
         self.requests.len() + self.desktop_asks.len()
     }
@@ -119,6 +121,8 @@ pub struct GoalTask {
     pub child: Option<TaskChild>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
 }

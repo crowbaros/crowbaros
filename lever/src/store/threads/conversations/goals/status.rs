@@ -319,11 +319,16 @@ impl<'a> Activity<'a> {
                 (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id),
                 EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks r ON r.id=d.prerequisite
                         WHERE d.task=t.id AND r.state<>'done'),
-                EXISTS (SELECT 1 FROM preparing_task_copies x WHERE x.task=t.id)
+                EXISTS (SELECT 1 FROM preparing_task_copies x WHERE x.task=t.id),
+                CASE WHEN h.copy_id IS NOT NULL AND t.state='done' AND child.state='done' AND NOT child.incomplete
+                     AND edits.files IS NOT NULL AND edits.compared_at IS NOT NULL AND NOT edits.incomplete
+                     THEN edits.file_count END
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id
              LEFT JOIN visible c ON c.thread=t.child_thread AND c.turn=t.child_turn AND c.assignment=t.id
              LEFT JOIN threads h ON h.id=c.thread
+             LEFT JOIN turns child ON child.thread_id=c.thread AND child.turn_number=c.turn
+             LEFT JOIN turn_changes edits ON edits.turn_id=child.id AND edits.project=?2
              LEFT JOIN start_needs n ON n.task=t.id
              WHERE w.goal=?1 AND (EXISTS (SELECT 1 FROM visible v WHERE v.thread=g.parent_thread AND v.turn=g.parent_turn)
                    OR EXISTS (SELECT 1 FROM goal_routes r JOIN project_goals p ON p.id=r.goal
@@ -365,6 +370,7 @@ impl<'a> Activity<'a> {
                         purpose: preview(row.get(5)?),
                         child,
                         copy: row.get(8)?,
+                        changed_files: row.get(13)?,
                         waiting,
                     })
                 },

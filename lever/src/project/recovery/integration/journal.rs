@@ -1,3 +1,4 @@
+mod proposals;
 mod resume;
 
 use super::*;
@@ -76,7 +77,13 @@ fn get(book: &Book, project: &str, point: &str) -> Result<IntegrationReceipt> {
     Ok(receipt)
 }
 
-fn begin(book: &mut Book, receipt: &IntegrationReceipt, preview: &str, scope: &Scope) -> Result<()> {
+fn begin(
+    book: &mut Book,
+    receipt: &IntegrationReceipt,
+    preview: &str,
+    scope: &Scope,
+    edits: &BTreeMap<String, compare::CopyEdits>,
+) -> Result<()> {
     let tx = book.conn.transaction()?;
     NewPoint {
         id: &receipt.point,
@@ -91,8 +98,15 @@ fn begin(book: &mut Book, receipt: &IntegrationReceipt, preview: &str, scope: &S
     .insert(&tx)?;
     tx.execute("UPDATE points SET ended=1 WHERE id=?1", [&receipt.point])?;
     if tx.execute(
-        "INSERT INTO integrations(project,point,preview,receipt) VALUES (?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-        params![receipt.project, receipt.point, preview, encoded(receipt)?],
+        "INSERT INTO integrations(project,point,preview,receipt)
+         VALUES (?1,?2,?3,json_set(?4,'$.copy_edits',json(?5))) ON CONFLICT DO NOTHING",
+        params![
+            receipt.project,
+            receipt.point,
+            preview,
+            encoded(receipt)?,
+            serde_json::json!(edits).to_string()
+        ],
     )? != 1
     {
         return Err(lost(
@@ -107,7 +121,8 @@ fn save(book: &mut Book, receipt: &IntegrationReceipt) -> Result<()> {
     let tx = book.conn.unchecked_transaction()?;
     let mut expired = Vec::new();
     if tx.execute(
-        "UPDATE integrations SET receipt=?3 WHERE project=?1 AND point=?2",
+        "UPDATE integrations SET receipt=json_set(?3,'$.copy_edits',receipt->'$.copy_edits')
+         WHERE project=?1 AND point=?2",
         params![receipt.project, receipt.point, encoded(receipt)?],
     )? != 1
     {
@@ -268,39 +283,6 @@ fn advance_expected(
 }
 
 impl Job {
-    fn other_applications(&self, book: &Book, receipt: &mut IntegrationReceipt) -> Result<()> {
-        if self.plan.goal_points.len() <= 1 {
-            return Ok(());
-        }
-        let points = serde_json::to_string(&self.plan.goal_points).map_err(|_| missing())?;
-        let mut query = book.conn.prepare(
-            "SELECT s.value->>'$.copy',s.value->>'$.task',
-                i.receipt->>'$.state'='interrupted' OR EXISTS(
-                    SELECT 1 FROM points p WHERE p.parent=i.point AND (p.ended=0 OR p.id<>('apply-'||i.point)))
-             FROM integrations i, json_each(i.receipt,'$.sources') s
-             WHERE i.project=?1 AND i.point<>?2 AND i.point IN (SELECT value FROM json_each(?3))
-               AND i.receipt->>'$.state' IN ('applied','interrupted')
-             ORDER BY i.number DESC",
-        )?;
-        let mut rows = query.query(params![self.plan.project.id, receipt.point, points])?;
-        while let Some(row) = rows.next()? {
-            let copy: String = row.get(0)?;
-            if !receipt.other_applications.contains_key(&copy)
-                && let Some(task) = row.get(1)?
-            {
-                receipt.other_application_tasks.insert(copy.clone(), task);
-            }
-            let state = receipt
-                .other_applications
-                .entry(copy)
-                .or_insert(IntegrationState::Applied);
-            if row.get::<_, bool>(2)? {
-                *state = IntegrationState::Interrupted;
-            }
-        }
-        Ok(())
-    }
-
     fn check_current(&self, receipt: &IntegrationReceipt, revision: &str) -> bool {
         receipt.check.as_ref().is_some_and(|check| {
             !check.changed
@@ -329,7 +311,7 @@ impl Job {
                 .is_ok_and(|places| verified_result(book, &receipt, &places));
         let check_current = current && self.check_current(&receipt, &self.plan.project.revision()?);
         receipt.goal.clone_from(&self.plan.goal);
-        self.other_applications(book, &mut receipt)?;
+        proposals::inspect(book, &self.plan, &mut receipt)?;
         for change in &mut receipt.selected {
             change.detail.clear();
         }
@@ -368,6 +350,8 @@ impl Job {
             sources: std::mem::take(&mut selection.preview.sources),
             other_applications: BTreeMap::new(),
             other_application_tasks: BTreeMap::new(),
+            fully_selected_tasks: BTreeMap::new(),
+            more_applications: false,
             selected: std::mem::take(&mut selection.selected),
             parent: self.plan.parent.clone(),
             state: IntegrationState::Interrupted,
@@ -378,7 +362,7 @@ impl Job {
             check: None,
             earlier_checks: Vec::new(),
         };
-        begin(book, &receipt, preview, &root)?;
+        begin(book, &receipt, preview, &root, &selection.copy_edits)?;
         if self.plan.goal.is_some() && !permit(Some(&receipt.point)) {
             receipt.state = IntegrationState::Unchanged;
             save(book, &receipt)?;

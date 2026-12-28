@@ -426,6 +426,7 @@ fn continued_status(applied: &str, proposals: usize) {
         "destination":{"path":"/book","identity":"root"},"destination_revision":"saved","at":1,
         "sources":[{"copy":"c-map","folder":{"path":"/copies/map","identity":"copy"},
             "start":"initial","task":applied,"thread":"t-copy","revision":"saved"}],
+        "fully_selected_tasks":{"c-map":applied},
         "selected":[],"written":["map"],"left":[],"other_acts":0,"state":"applied",
         "check":{"goal_revision":1,"script":"proof","name":"Proof","run":"a-run","at":2,
             "status":"succeeded","exit_code":0,"revision":"r","files":"files","changed":false}}}),
@@ -464,8 +465,13 @@ fn status_of_copies(state: &str, outcome: &str) {
             {"id":"k-used","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-used"},
             {"id":"k-early","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-early"},
             {"id":"k-part","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-part"},
-            {"id":"k-left","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-left"}
-        ]}}}),
+            {"id":"k-left","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-left"},
+            {"id":"k-new","group":"again","thread":"t-1","turn":2,"state":"done","copy":"c-unknown",
+                "child":{"thread":"t-unknown","turn":2},"changed_files":1},
+            {"id":"k-active","group":"now","thread":"t-1","turn":2,"state":"working","copy":"c-active"},
+            {"id":"k-start","group":"now","thread":"t-1","turn":2,"state":"starting","copy":"c-start"},
+            {"id":"k-empty","group":"now","thread":"t-1","turn":2,"state":"done","copy":"c-empty","changed_files":0}
+        ],"more_tasks":true}}}),
     );
     let inspect = read_framed(&mut peer);
     assert_eq!(
@@ -491,7 +497,10 @@ fn status_of_copies(state: &str, outcome: &str) {
         "destination":{"path":"/book","identity":"root"},"destination_revision":"saved","at":1,
         "sources":[{"copy":"c-used","folder":{"path":"/copies/map","identity":"copy"},
             "start":"initial","task":"k-used","revision":"saved"}],
-        "other_applications":{"c-early":"applied","c-part":"interrupted","c-hidden":"applied"},
+        "other_applications":{"c-early":"applied","c-part":"interrupted","c-hidden":"applied","c-unknown":"applied"},
+        "other_application_tasks":{"c-early":"k-early","c-part":"k-part"},
+        "more_applications":true,
+        "fully_selected_tasks":{"c-used":"k-used","c-early":"k-early","c-part":"k-part"},
         "selected":[{"copy":"c-used","id":"edit","path":"map","kind":"modified","detail":"-A\n+B\n"}],
         "written":written,"restored":restored,"left":[],"other_acts":0,"state":state}}),
     );
@@ -508,6 +517,13 @@ fn status_of_copies(state: &str, outcome: &str) {
             .any(|line| line.contains(id) && line.to_lowercase().contains("proposed"))
     };
     assert!(proposal("c-left"), "The other copy was never applied: {out}");
+    assert!(proposal("c-unknown"), "{out}");
+    assert!(out.contains("Check project history for earlier selections"), "{out}");
+    assert!(
+        !proposal("c-active") && !proposal("c-start") && !proposal("c-empty"),
+        "{out}"
+    );
+    assert!(out.contains("Check earlier copies"), "{out}");
     assert_eq!(proposal("c-used"), state != "applied", "{out}");
     assert!(!proposal("c-early") && !proposal("c-part"), "{out}");
     assert!(out.contains("Applied in another selection · copy c-early"), "{out}");
