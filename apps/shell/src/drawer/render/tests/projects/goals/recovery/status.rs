@@ -390,6 +390,61 @@ fn goal_status_nested_visits_restore_each_selection_in_the_same_draft(cx: &mut T
 }
 
 #[gpui::test]
+fn goal_status_moving_search_to_a_window_preserves_the_goal_and_draft(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    deliver_event(&d.view, d.win, changed());
+    deliver_current(&mut d);
+    d.keys("i");
+    let AgentCommand::OpenGoalSource(visit) = command(&d.commands) else {
+        panic!("open original instruction")
+    };
+    deliver(&d.view, d.win, history(visit.request, original()));
+    open_hit(&mut d);
+    let model = d.win.update(|w, cx| {
+        let model = d.view.read(cx).model.clone();
+        model.update(cx, |m, _| m.agent_window = Some(w.window_handle()));
+        model
+    });
+    d.keys("ctrl-o");
+    d.win.executor().advance_clock(Duration::from_millis(60));
+    d.win.run_until_parked();
+    let window = model.read_with(d.win, |m, _| {
+        assert!(m.drawer_place.popped);
+        m.agent_window.unwrap()
+    });
+    let commands = d.commands;
+    let mut win = VisualTestContext::from_window(window, cx);
+    win.simulate_resize(size(px(980.), px(800.)));
+    win.run_until_parked();
+    let view = window
+        .downcast::<AgentSurface>()
+        .unwrap()
+        .update(cx, |_, _, cx| cx.entity())
+        .unwrap();
+    let mut d = Drawer {
+        view,
+        win: &mut win,
+        commands,
+    };
+    d.keys("alt-left");
+    let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+        panic!("return to the original message")
+    };
+    deliver(&d.view, d.win, history(request, original()));
+    assert!(has(d.win, Role::Button, "Back to where you left off"));
+    d.keys("alt-left");
+    let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+        panic!("return to the goal")
+    };
+    deliver(&d.view, d.win, history(request, original()));
+    deliver_current(&mut d);
+    focus_is(d.win, "Source · Message 2");
+    d.keys("escape");
+    d.view
+        .read_with(d.win, |v, cx| assert_eq!(v.input.read(cx).text(), "Conversation draft"));
+}
+
+#[gpui::test]
 fn goal_status_a_second_search_under_a_goal_keeps_both_returns(cx: &mut TestAppContext) {
     two_searches(cx, false);
 }

@@ -40,7 +40,7 @@ impl AgentController {
     }
 
     fn reset_ephemeral_drawer_ui(&mut self) {
-        if let Some(Visit::Goals { returning, .. }) = &mut self.in_hand.before_visit {
+        if let Some(Visit::Goals { returning, .. } | Visit::Search { returning, .. }) = &mut self.in_hand.before_visit {
             *returning = None;
         }
         self.asks.drawer_reset(&mut self.composer.drafts);

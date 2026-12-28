@@ -85,6 +85,7 @@ pub(super) enum Visit {
         previous: Option<Box<Visit>>,
         request: Option<super::asks::RequestPlace>,
         unsaved_input: Option<Box<UnsentThreadDraft>>,
+        returning: Option<u64>,
     },
 }
 

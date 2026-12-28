@@ -813,23 +813,34 @@ impl AgentController {
                 }
             }
             ThreadAction::BackFromVisit => {
-                if let Some(Visit::Goals {
-                    origin: (ThreadAction::OpenConversation { thread, project }, _),
-                    returning,
-                    ..
-                }) = &mut self.in_hand.before_visit
-                {
+                let nested = self.history_return();
+                let read = match &mut self.in_hand.before_visit {
+                    Some(Visit::Goals {
+                        origin: (ThreadAction::OpenConversation { thread, project }, _),
+                        returning,
+                        ..
+                    }) => Some((
+                        returning,
+                        crowbar_protocol::lever::HistoryLink {
+                            thread: thread.clone(),
+                            project: Some(project.clone()),
+                            position: None,
+                            point: None,
+                        },
+                    )),
+                    Some(Visit::Search {
+                        previous: Some(_),
+                        returning,
+                        ..
+                    }) => nested.map(|link| (returning, link)),
+                    _ => None,
+                };
+                if let Some((returning, link)) = read {
                     if !self.state.connected() || self.project.is_open() || self.project.saving {
                         return false;
                     }
                     let request = crate::agent::types::next_history_request();
                     *returning = Some(request);
-                    let link = crowbar_protocol::lever::HistoryLink {
-                        thread: thread.clone(),
-                        project: Some(project.clone()),
-                        position: None,
-                        point: None,
-                    };
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenHistory {
                         request,
                         link,
@@ -2200,6 +2211,7 @@ impl AgentController {
             previous: prior_visit,
             request,
             unsaved_input,
+            returning: None,
         });
         if let Some(point) = link.point {
             self.read_turn(link.thread, point.turn, Some(point.message), effects);

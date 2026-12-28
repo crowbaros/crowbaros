@@ -15,8 +15,8 @@ impl AgentController {
                 (true, source)
             }
             HistoryDelivery::Source { request, source, .. }
-                if matches!(&self.in_hand.before_visit, Some(Visit::Goals { returning: Some(key), .. })
-                    if *key == request) =>
+                if matches!(&self.in_hand.before_visit, Some(Visit::Goals { returning: Some(key), .. }
+                    | Visit::Search { returning: Some(key), .. }) if *key == request) =>
             {
                 (false, source)
             }
@@ -32,7 +32,12 @@ impl AgentController {
             if opening {
                 self.visit_goal(source, &mut effects);
             } else if self.can_open_from_launcher() {
-                self.return_to_goal(source, &mut effects);
+                if self.visiting_history() {
+                    self.fetches.reading_history = true;
+                    self.return_history(source, &mut effects);
+                } else {
+                    self.return_to_goal(source, &mut effects);
+                }
             }
             self.composer
                 .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
