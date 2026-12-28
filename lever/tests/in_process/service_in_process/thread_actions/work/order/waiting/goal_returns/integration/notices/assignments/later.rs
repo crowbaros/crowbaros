@@ -320,12 +320,15 @@ fn helper_leaves_copy(edits: bool, delete: bool) {
     assert!(receipt.proposed_copies(&before.tasks).is_empty(), "{before:?} {first}");
     message(&mut work, &helper);
     finish_map(&mut work, &helper, 2, &folder, edits);
+    let helper_task = work.task_id(&helper);
     assert_eq!(
         work.pair
             .db
             .execute(
-                "UPDATE goal_turns SET assignment=?2 WHERE thread=?1 AND turn=2",
-                [&helper, "helper-retry"],
+                "INSERT INTO goal_turns (id,thread,turn,goal,revision,assignment)
+                 SELECT coalesce(max(id),0)+1,thread,2,goal,revision,?2
+                 FROM goal_turns WHERE thread=?1 AND turn=1",
+                [&helper, helper_task.as_str()],
             )
             .unwrap(),
         1
