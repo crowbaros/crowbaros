@@ -548,6 +548,8 @@ Show the desktop sample at a quarter of the width, from 224 to 344px, with the w
 
 On **Lock Screen**, show the lock screen itself in place of the desktop sample: the real one, drawn small, in the shape of the display the window is on, with the time, the person's name and an empty field. Give it about a third of the width, from 240 to 420px, since its parts are small. Set **Layout** above the other controls. Fit and Dim keep their places, and **Follow desktop wallpaper** stands above Tint where Desktop has Keep. While it is on, Fit, Dim and Tint show the desktop's values at 50% opacity and cannot be changed, and the line below the name says that they are the desktop's. A click in the gallery then turns it off and sets the picture in one step. **Lock Now** is a quiet button at the end of the name's row.
 
+Below the wallpaper controls, keep **Dim clock**, **Hide sign-in card** and **Show card with** available with either wallpaper. Preview the clock and date at the chosen brightness. Keep the card visible in the preview so the person can see the whole layout.
+
 In windows with 1600px or more for the content, put the prompt beside the controls, as tall as they are and 960px wide at most, so that the gallery starts higher. With less than 748px, keep a row of the gallery on the first screen: fold Fit, Dim, Tint, Keep and Follow behind a quiet **Adjust**, leave Layout in view, and show the prompt's options only once the prompt is in use.
 
 The prompt grows to three rows before it scrolls. Time and **Cancel** take the place of **Generate** while a picture is made, so nothing below moves. Say what went wrong on its own line below the prompt, with an icon. A finished picture comes forward by itself only if the person is still at the prompt. Otherwise the footer offers **Show it**. The footer is there only while it has something to say.
@@ -653,9 +655,13 @@ The lock screen shows the time, the date and the sign-in controls over a wallpap
 
 **Color and contrast.** Use the applied theme's palette and style. Put the sign-in controls on a themed surface, with the accent for the caret and the enabled submit button. The field's border is the focus color, and danger after an error. Behind the clock and the date, add only as much soft backing as the picture needs, and only where it needs it: 3:1 for the clock and 4.5:1 for the date, or 7:1 for both in a high contrast theme. A calm picture that passes gets none. Their ink is the theme's text color, or its canvas color where that needs clearly less backing.
 
+**Dim clock** softens the ink of the time and date together, from normal at 0% to 50% dimming. Keep the same contrast minimums, adjusting the soft backing where needed. Leave the wallpaper and the card alone.
+
 **Type.** Keep Manrope and the lock screen's own sizes, whatever the person's fonts and text size.
 
 **Controls.** Give the name, the masked field and its submit button one place each. An account without a password gets **Unlock** in place of the field. Below them, keep room for a message of two lines, so an error or the quiet **Caps Lock is on** moves nothing. Caps Lock also has its sign in the field, which stays beside an error. On a small display, keep the time on one line, make the card smaller, and let the date and the avatar drop away before the controls crowd.
+
+**Inactivity.** Show the card on lock. By default it stays visible. When the person chooses a delay, hide the entire card after that much inactivity, leaving the clock and date in place. Keep the card up while the field has text or an unlock is pending. A keypress, mouse movement or a click brings the card back as chosen. Enter can always bring it back. Keep the first typed character on a keyboard reveal. A gesture that reveals the card never submits it.
 
 **Displays.** Draw the wallpaper on every display. The clock and the controls are on the primary one, the display with the bar, and move to another when the person clicks anywhere on it. What was typed, the progress, an error and Caps Lock go with them. When their display goes away, they move to another at once. Every other independent display shows only the wallpaper. A mirror repeats its source, including any sign-in controls on it, centered with black bars where needed to keep the picture in proportion.
 

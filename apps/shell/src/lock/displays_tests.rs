@@ -30,6 +30,8 @@ use std::{
     time::Duration,
 };
 
+mod idle;
+
 const FIRST: u64 = 1;
 const WHOLE: Size<gpui::Pixels> = size(px(1280.), px(800.));
 const PLACE: gpui::Point<gpui::Pixels> = point(px(9.), px(9.));
@@ -270,7 +272,7 @@ fn sign_in_shows_on_a_display_that_opens_as_caps_lock_changes(cx: &mut TestAppCo
         }
         let session = model.read(cx).lock.clone().unwrap();
         session.update(cx, |session, cx| {
-            session.show_on(None);
+            session.show_on(None, cx);
             session.caps_lock_is(true, cx);
         });
     });

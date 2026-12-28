@@ -193,7 +193,7 @@ fn show_sign_in(model: &Entity<Model>, on: Option<DisplayId>, cx: &mut App) {
     let Some(session) = model.read(cx).lock.clone() else {
         return;
     };
-    session.update(cx, |session, _| session.show_on(on));
+    session.update(cx, |session, cx| session.show_on(on, cx));
     let mut screens = screens(cx);
     screens.sort_by_key(|(display, _)| Some(*display) != on);
     for (display, screen) in screens {
