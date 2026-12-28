@@ -305,6 +305,32 @@ class ProjectDesktop(unittest.TestCase):
                              ('stop_when', 'Unexpected'), ('change', 'add')]:
             self.assertFalse(matches(goals=[rows[0], {**rows[1], field: value}]), field)
 
+    def test_review_needs_the_same_goal_order_source_and_result_in_both_clients(self):
+        edit = dict(goal='g-key', revision=2)
+        resumed = dict(goal='g-labels', revision=5)
+        result = dict(thread='t-atlas', turn=9, state='done', revision=2, excerpt='South map key ready')
+        review = dict(kind='review', result=result, requests=[])
+        waiting = dict(kind='waiting', requests=[])
+        rows = {'g-key': review, 'g-labels': waiting}
+        text = ('g-key\nReady to review\nSouth map key ready\ncrowbar-thread://t-atlas#turn-9-reply\n'
+                'crowbar-thread://t-atlas#turn-7\ng-labels\n')
+
+        def matches(status=rows, output=text):
+            page = dict(thread='t-atlas', status=status)
+            return projects.goal_review_matches(page, output, 't-atlas', 9, 7, edit, resumed)
+
+        self.assertTrue(matches())
+        for field, value in [('thread', 't-beacon'), ('turn', 8), ('revision', 1), ('state', 'working'),
+                             ('excerpt', 'No answer')]:
+            other = dict(review, result={**result, field: value})
+            self.assertFalse(matches({**rows, 'g-key': other}))
+        for other in [{}, {**rows, 'g-extra': review}, {**rows, 'g-labels': review},
+                      {**rows, 'g-key': dict(review, requests=[{}])}]:
+            self.assertFalse(matches(other))
+        for other in [text.replace('turn-9-reply', 'turn-9'), text.replace('turn-7', 'turn-77'),
+                      text.replace('Ready to review', 'Waiting'), 'g-labels\n' + text, text + projects.MAP_DRAFT]:
+            self.assertFalse(matches(output=other))
+
     def test_the_script_holds_the_first_goals_tool_call_but_answers_the_other_goal(self):
         script = {'rules': projects.script()}
 

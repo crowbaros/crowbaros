@@ -268,6 +268,12 @@ impl Asks {
         };
         self.chosen = place.chosen.then(|| place.link.clone());
         self.collapsed = place.collapsed.then(|| place.link.clone());
+        if place.collapsed
+            && let Some(saved) = self.saved_question_progress.get_mut(&place.link)
+        {
+            saved.resume_answer = false;
+            saved.collapsed = true;
+        }
     }
 
     pub(super) fn choose(&mut self, request: Option<RequestLink>) {

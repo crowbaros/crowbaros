@@ -1981,10 +1981,21 @@ exercise the choices and verify which prompts reach the harness.
   Returning from **Focus on project** with `Alt+Left` keeps the same
   project and conversation. Reading it starts no harness.
 - Choose **Project goals** or press `Ctrl+Shift+G` in that conversation.
-  Read the current goals in creation order. Up and Down select one.
-  Its source link opens your original message. Press `H` for the goal's
-  history, then Up or Down to read each revision and who saved it.
-  Escape returns to the list. Reading needs no Model.
+  Decisions come first, then results to review, work underway and
+  waits. Finished and stopped goals follow. Each goal has one row
+  with its next step. Ties keep creation order. Reading needs no Model.
+  The drawer refreshes when work changes or Lever reconnects.
+- Up and Down select a goal. Home and End reach the first and last.
+  Press `O` for the first request or the latest result. With neither,
+  it opens your original message. Press `I` for that message directly.
+  Tab through the links and press Enter or Space for a specific
+  assignment, request, change, test command or workspace. A result
+  names the revision it came from. **Back** or `Alt+Left` returns
+  from a thread to the selected goal and link. A link that is no
+  longer available leaves you in the goal list.
+- Press `H` for the goal's history, then Up or Down to read each
+  revision and who saved it. Escape returns to the list. Escape again
+  returns to your conversation draft.
 - Ask a quick question in the conversation or describe several
   results together. With a harness that can verify the main session,
   the Agent can record each goal and give out separate assignments.

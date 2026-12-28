@@ -2471,14 +2471,36 @@ impl Service {
             store_failed(log, &err);
             (false, None)
         });
-        let source = if visible {
-            self.resume_snapshot(&link.thread).unwrap_or_else(|err| {
+        self.history_source(request, visible.then_some(link.thread.as_str()), passage, log)
+    }
+
+    pub(super) fn open_goal_source(
+        &self,
+        query: &crowbar_protocol::lever::OpenGoalSource,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let visible = self.recorded().goal_source_available(query).unwrap_or_else(|error| {
+            if let ProjectError::Storage(err) = error {
+                store_failed(log, &err);
+            }
+            false
+        });
+        self.history_source(query.request, visible.then_some(query.link.thread.as_str()), None, log)
+    }
+
+    fn history_source(
+        &self,
+        request: u64,
+        thread: Option<&str>,
+        passage: Option<crowbar_protocol::lever::HistoryPassage>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let source = thread.and_then(|thread| {
+            self.resume_snapshot(thread).unwrap_or_else(|err| {
                 store_failed(log, &err);
                 None
             })
-        } else {
-            None
-        };
+        });
         RequestOutcome {
             subscribe: source.as_ref().map(|record| record.thread.clone()),
             reply: Some(

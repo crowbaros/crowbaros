@@ -125,7 +125,7 @@ fn setup_delegate_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log
     (svc, handle, log, db_path, thread, auth)
 }
 
-fn drive_turn_prompt(
+pub(super) fn drive_turn_prompt(
     svc: &mut Service,
     handle: &FakeHarnessHandle,
     log: &mut Log,

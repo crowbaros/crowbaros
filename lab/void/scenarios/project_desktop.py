@@ -718,20 +718,54 @@ def project_goals(stub, projects, thread, turn, source):
                  lambda: (v := session.agent_view()) and v['draft'] == draft + ' here again'
                  and completed(v, thread, kept[0]))
     capture(session, '33-other-goal')
+    status = terminal('attention', '--status')
+    session.check('terminal and saved goals agree on the result, its source and what to review first',
+                  goal_review_matches(stub.lever_surface(query), status, thread, kept[0], turn, edit, resumed))
+    session.key('ctrl', 'shift', 'g')
+    selected(edit)
+    result = f'goal-result:{thread}:{kept[0]}'
+    shown(result)
+    capture(session, '34-goal-review')
+
+    def visit(key, number, message):
+        session.key(key)
+        session.wait('the goal link opens the saved conversation with Back and the same draft',
+                     lambda: (v := session.agent_view()) and stub.control(v, 'request-back')
+                     and v['draft'] == draft + ' here again' and v['state']['thread'] == thread
+                     and any(t['turn'] == number and t['message'] == message for t in v['state']['turns']))
+
+    visit('o', kept[0], KEY)
+    capture(session, '35-goal-result')
+    session.key('alt', 'left')
+    shown(result)
+    visit('ret', kept[0], KEY)
+    session.key('alt', 'left')
+    selected(edit)
+    visit('i', turn, source)
+    capture(session, '36-goal-message')
+    session.key('alt', 'left')
+    selected(edit)
+    capture(session, '37-goal-return')
+    session.key('esc')
+    shown('project-goals')
+    session.type(' intact')
+    session.wait('returning from goal links keeps typing in the original draft',
+                 lambda: (v := session.agent_view()) and v['draft'] == draft + ' here again intact'
+                 and completed(v, thread, kept[0]))
     session.check('the late reply set no wait and the stopped queue never reached the Model',
                   stub.lever_surface(waits)['waits'] == [] and only_goal_prompts(turns(stub)[before:]))
     place = next(row for row in stub.lever_surface({'op': 'list'})['threads'] if row['thread'] == thread)
     key_id = edit['goal']
     session.key('ctrl', 'shift', 'g')
+    selected(edit)
     shown('goal-correct')
-    session.key('down')
     shown(f'goal-route:{key_id}:2:0')
     session.key('c')
     shown('goal-text')
     session.key('ctrl', 'a')
     corrected = dict(edit, text='Use the east key', revision=3, actor='drawer', change='correct')
     session.type(corrected['text'])
-    capture(session, '34-correction')
+    capture(session, '38-correction')
     session.key('ctrl', 'ret')
     shown(f'goal-route:{key_id}:3:0')
     siblings = read([resumed, corrected], latest=kept)
@@ -746,8 +780,8 @@ def project_goals(stub, projects, thread, turn, source):
     shown('staged-goal')
     session.type(' later')
     session.wait('Message returns the keyboard to the same unsent draft',
-                 lambda: session.agent_view()['draft'] == draft + ' here again later')
-    capture(session, '35-target')
+                 lambda: session.agent_view()['draft'] == draft + ' here again intact later')
+    capture(session, '39-target')
     click(stub, 'staged-goal')
     shown(f'goal-route:{key_id}:3:0')
     session.key('m')
@@ -779,16 +813,24 @@ def project_goals(stub, projects, thread, turn, source):
     session.check('both earlier destinations need review and the other goal is untouched',
                   after[0] == siblings[0] and goal_routes_match(after[1], place, [(3, last[0], True), (2, kept[0], True)]))
     session.key('ctrl', 'shift', 'g')
-    shown('goal-message')
+    selected(resumed)
     session.key('down')
+    selected(final)
     route = f'goal-route:{key_id}:4:0'
     shown(route)
-    capture(session, '36-review')
+    capture(session, '40-review')
     click(stub, route)
     session.wait('the destination opens on the same thread with the next draft intact',
-                 lambda: (v := session.agent_view()) and stub.control(v, 'project-goals')
+                 lambda: (v := session.agent_view()) and stub.control(v, 'request-back')
                  and completed(v, thread, last[0]) and v['draft'] == draft)
-    capture(session, '37-destination')
+    capture(session, '41-destination')
+    session.key('alt', 'left')
+    shown(route)
+    session.key('esc')
+    shown('project-goals')
+    session.type(' back')
+    session.wait('Back from the assignment restores the selected goal and draft focus',
+                 lambda: session.agent_view()['draft'] == draft + ' back')
     requests = turns(stub)[before:]
     session.check('the drawer sent only the new brief after the two terminal messages',
                   len(requests) == 3 and only_goal_prompts(requests[:2]) and EAST_KEY in requests[-1]['prompt']
@@ -807,6 +849,19 @@ def goal_routes_match(goal, place, expected):
         and not route.get('task') and not route.get('copy') and not route.get('independent')
         and route.get('review', False) == review
         for route, (revision, turn, review) in zip(routes, expected)))
+
+
+def goal_review_matches(page, status, thread, turn, original, edit, resumed):
+    review, waiting = edit['goal'], resumed['goal']
+    rows = page.get('status', {})
+    result = dict(thread=thread, turn=turn, revision=edit['revision'], state='done', excerpt='South map key ready', answered=True)
+    return (page.get('thread') == thread and set(rows) == {review, waiting}
+            and rows[review].get('kind') == 'review' and rows[review].get('result') == result
+            and rows[waiting].get('kind') == 'waiting' and all(row.get('requests') == [] for row in rows.values())
+            and all(text in status for text in [review, waiting, 'Ready to review', result['excerpt'],
+                                                f'crowbar-thread://{thread}#turn-{turn}-reply',
+                                                f'crowbar-thread://{thread}#turn-{original}\n'])
+            and status.index(review) < status.index(waiting) and MAP_DRAFT not in status)
 
 
 def only_goal_prompts(requests):

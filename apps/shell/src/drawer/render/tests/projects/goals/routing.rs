@@ -206,14 +206,42 @@ fn a_reply_links_to_a_goal_and_its_actual_assignment_even_after_correction(cx: &
             })
     }));
     click_drawer_control(&view, win, "goal-route:g-map:2:0");
+    let visit = commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::OpenGoalSource(visit) => Some(visit),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((visit.goal.as_str(), visit.revision), ("g-map", 2));
+    assert_eq!((visit.link.thread.as_str(), visit.link.turn), ("t-2", 3));
+    assert_eq!(
+        visit.link.target,
+        crowbar_protocol::lever::GoalDestination::Route {
+            index: 0,
+            history: false
+        }
+    );
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("t-1")));
+    deliver(
+        &view,
+        win,
+        json!({
+            "reply":"history-source","request":visit.request,
+            "source":{"thread":"t-2","cwd":"/work/Books","turns":[
+                {"turn":3,"state":"done","message":"Check the map","answer":"Checked."}
+            ]}
+        }),
+    );
     model.read_with(win, |m, _| {
         assert_eq!(m.agent.state().thread(), Some("t-2"));
         assert_eq!(m.agent.draft_for("t-1"), Some("Keep this draft"));
         assert!(m.agent.project().goals().is_none());
     });
+    assert!(has(win, Role::Button, "Back to where you left off"));
     assert!(
-        commands
+        !commands
             .try_iter()
-            .any(|cmd| matches!(cmd, AgentCommand::Select {thread:Some(id)} if id == "t-2"))
+            .any(|cmd| matches!(cmd, AgentCommand::Select { .. }))
     );
 }

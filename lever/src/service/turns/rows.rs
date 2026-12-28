@@ -40,10 +40,19 @@ pub(super) struct RowsTold {
     open: HashMap<String, ToldRow>,
     files: HashMap<String, ToldFiles>,
     to_check: BTreeSet<String>,
+    goal_work: BTreeSet<(String, u64)>,
     shares: BTreeSet<(String, u64)>,
 }
 
 impl TurnTracker {
+    pub(in crate::service) fn goal_work_changed(&mut self, thread: &str, turn: u64) {
+        self.rows.goal_work.insert((thread.to_owned(), turn));
+    }
+
+    pub(in crate::service) fn take_goal_work_changes(&mut self) -> BTreeSet<(String, u64)> {
+        std::mem::take(&mut self.rows.goal_work)
+    }
+
     pub(in crate::service) fn check_row_of(&mut self, child: &str) {
         self.rows.to_check.insert(child.to_owned());
     }

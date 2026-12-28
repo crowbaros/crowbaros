@@ -1,0 +1,240 @@
+use super::*;
+
+fn working_goal() -> (Book, String, Value) {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [goal, _] = book.two_goals(&thread);
+    let start = book.goal_work(&thread, &goal, "working", "Check references");
+    assert_eq!(book.call_as(TERMINAL, &start)["turn"], 2);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    (book, thread, goal)
+}
+
+#[test]
+fn goal_status_the_project_hears_about_both_desktop_asks_and_each_answer_on_one_thread() {
+    use crate::common::fake_root_helper::{Answer, FakeRootHelper};
+    use std::sync::mpsc;
+    let (mut book, thread, goal) = working_goal();
+    let (first, one) = mpsc::channel();
+    let (second, two) = mpsc::channel();
+    let mut answers = [one, two].into_iter();
+    let root = FakeRootHelper::spawn(&book.dir.0.join("asks.sock"), move |_| {
+        Answer::Hold(answers.next().unwrap())
+    });
+    book.svc.set_root_helper_socket(root.path.clone());
+    let (auth, session) = mcp_credentials(&book.harness, &thread);
+    let call =
+        json!({"op":"mcp-call","tool":"run_as_root","auth":auth,"session":session,"arguments":{"argv":["true"]}});
+    let query = book.goals(&thread);
+    let check = |book: &mut Book, count: usize| {
+        let page = book.call(query.clone());
+        let row = &page["status"][goal["goal"].as_str().unwrap()];
+        assert_eq!(row["desktop_asks"].as_array().map_or(0, Vec::len), count, "{row}");
+        assert_eq!(row["kind"] == "decision", count != 0);
+    };
+    let changed = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});
+    let mut notices = Vec::new();
+    for count in [1, 2] {
+        let outcome = book
+            .svc
+            .handle_request(20 + count as u64, false, true, &call, &mut book.log);
+        assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+        root.wait_for_requests(count);
+        check(&mut book, count);
+        notices.push(outcome.broadcasts.iter().any(|b| b.message == changed));
+    }
+    let (finish, active) = mpsc::channel();
+    for (send, answer, count) in [
+        (first, Answer::Begin(Box::new(Answer::Hold(active))), 1),
+        (second, Answer::No, 0),
+    ] {
+        send.send(answer).unwrap();
+        let deadline = Instant::now() + LIMIT;
+        let mut noticed = false;
+        loop {
+            let events = book.svc.on_wake(&mut book.log);
+            noticed |= events.broadcasts.iter().any(|b| b.message == changed);
+            if book
+                .db
+                .query_row("SELECT count(*) FROM root_asks", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+                == count as i64
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        check(&mut book, count);
+        notices.push(noticed);
+    }
+    finish.send(Answer::Stopped).unwrap();
+    assert_eq!(notices, [true; 4]);
+}
+
+#[test]
+fn goal_status_a_check_in_an_unvisited_child_updates_the_parent_before_the_turn_ends() {
+    let (mut book, thread, goal) = working_goal();
+    catalog::read_catalog(
+        &mut book.svc,
+        &book.harness,
+        &mut book.log,
+        book.folder.to_str().unwrap(),
+        "example",
+        "high",
+    );
+    let group = json!({"op":"delegate","thread":thread,"turn":2,"key":"check","assignments":[
+        {"instance":"fake","model":"example","effort":"high","brief":"Check this."}]});
+    let given = book
+        .svc
+        .handle_request(31, true, false, &group, &mut book.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut book.svc, &mut book.log, 31));
+    assert_eq!(given["reply"], "delegated", "{given}");
+    let child = given["tasks"][0]["child"].as_str().unwrap().to_owned();
+    book.harness.set_session_effort(
+        "child",
+        EffortSelector {
+            current: "high".into(),
+            options: vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        },
+    );
+    drive_init_and_session(
+        &mut book.svc,
+        &book.harness,
+        &mut book.log,
+        &child,
+        "child",
+        "ask-first",
+    );
+    composer_delegate::drive_turn_prompt(&mut book.svc, &book.harness, &mut book.log, &child, 1);
+    let query = book.goals(&thread);
+    let changed = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});
+    let mut notices = Vec::new();
+    for (call, kind, title, state) in [
+        ("read", "read", "Read the draft", "done"),
+        ("copy", "command", "cp draft backup", "background"),
+        ("copy", "command", "cp draft backup", "done"),
+        ("check", "command", "cargo test", "working"),
+        ("check", "command", "cargo test", "failed"),
+    ] {
+        let start = call == "read" || matches!(state, "background" | "working");
+        book.harness.push_event(HarnessEvent::Act {
+            thread_id: child.clone(),
+            harness_call_id: call.into(),
+            is_new: start,
+            kind: start.then(|| kind.into()),
+            title: start.then(|| title.into()),
+            state: Some(state.into()),
+            detail: None,
+        });
+        let events = book.svc.on_harness_readable(&mut book.log);
+        notices.push(events.broadcasts.iter().any(|b| b.message == changed));
+        let page = book.call(query.clone());
+        let row = &page["status"][goal["goal"].as_str().unwrap()];
+        if call == "check" {
+            assert_eq!(row["check"]["thread"], child, "{row}");
+            assert_eq!(row["check"]["state"], state);
+        } else {
+            assert!(row.get("check").is_none());
+        }
+    }
+    assert_eq!(notices, [false, true, true, true, true]);
+}
+
+fn open(book: &Book, thread: &str, goal: &Value, turn: u64, target: Value) -> Value {
+    json!({
+        "op":"open-goal-source", "version":1, "request":7, "project":book.project, "thread":thread,
+        "goal":goal["goal"], "revision":goal["revision"], "link":{"thread":thread,"turn":turn,"target":target}
+    })
+}
+
+#[test]
+fn goal_status_both_clients_see_one_live_request_but_only_the_surface_can_visit_it() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [first, second] = book.two_goals(&thread);
+    let start = book.goal_work(&thread, &second, "working", "Check references");
+    let sent = book.call_as(TERMINAL, &start);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    book.harness.take_calls();
+    book.harness.push_event(command_request(&thread, 82));
+    let effects = book.svc.on_harness_readable(&mut book.log);
+    let request = effects
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request" && b.message["state"] == "waiting")
+        .unwrap()
+        .message["request"]
+        .clone();
+    let query = book.goals(&thread);
+    let page = book.call_as(TERMINAL, &query);
+    assert_eq!(page, book.call_as(DRAWER, &query));
+    let row = &page["status"][second["goal"].as_str().unwrap()];
+    assert_eq!(row["kind"], "decision");
+    assert_eq!(row["requests"], json!([{"thread":thread,"turn":2,"request":request}]));
+    assert_eq!(page["status"][first["goal"].as_str().unwrap()]["kind"], "waiting");
+    assert!(!page.to_string().contains("printf ready"));
+    let target = json!({"kind":"request","id":request,"share":false});
+    let visit = open(&book, &thread, &second, 2, target.clone());
+    assert_eq!(book.call_as(TERMINAL, &visit)["code"], "unsupported");
+    let denied = book.svc.handle_thread_request(7, false, &thread, &visit, &mut book.log);
+    assert_ne!(denied.reply.unwrap()["reply"], "history-source");
+    for (goal, turn, share) in [(&first, 2, false), (&second, 1, false), (&second, 2, true)] {
+        let mut wrong = open(&book, &thread, goal, turn, target.clone());
+        wrong["link"]["target"]["share"] = json!(share);
+        let reply = book.call(wrong);
+        assert_eq!(reply["reply"], "history-source");
+        assert!(reply["source"].is_null());
+    }
+    let opened = book.call(visit.clone());
+    assert_eq!(opened["request"], 7);
+    assert_eq!(opened["source"]["thread"], thread, "{opened}");
+    assert_eq!(opened["source"]["turns"][1]["requests"][0]["request"], request);
+    assert!(permission_answers(&book.harness).is_empty());
+    book.assert_no_work();
+    let denied = book.call(json!({"op":"answer","thread":thread,"request":request,"answer":"no"}));
+    assert_eq!(denied["reply"], "ok");
+    assert_eq!(permission_answers(&book.harness), [(82, Some("no".into()))]);
+    let late = book.call(visit);
+    assert_eq!(late["reply"], "history-source");
+    assert!(late["source"].is_null());
+    let busy = book.call(query.clone());
+    assert_eq!(busy["status"][second["goal"].as_str().unwrap()]["kind"], "underway");
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let page = book.call(query.clone());
+    let row = &page["status"][second["goal"].as_str().unwrap()];
+    assert_eq!(row["kind"], "review");
+    assert_eq!(row["result"]["excerpt"], "ok-2");
+    let result = open(&book, &thread, &second, 2, json!({"kind":"result","reply":true}));
+    let original = open(&book, &thread, &second, 1, json!({"kind":"source"}));
+    let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+    book.svc = svc;
+    book.harness = harness;
+    book.log = log;
+    assert_eq!(book.call_as(TERMINAL, &query)["status"], page["status"]);
+    assert_eq!(book.call(result.clone())["source"]["turns"][1]["answer"], "ok-2");
+    assert_eq!(
+        book.call(original.clone())["source"]["turns"][0]["message"],
+        "Read the index"
+    );
+    let edit = book.change(
+        &thread,
+        3,
+        json!({"kind":"edit","goal":second["goal"],"expected_revision":1,"text":"Check dates"}),
+    );
+    assert_eq!(book.call(edit)["goal"]["revision"], 2);
+    assert!(book.call(result)["source"].is_null());
+    assert_eq!(book.call(original)["source"]["thread"], thread);
+    let mut history = query;
+    history["goal"] = second["goal"].clone();
+    let saved = book.call(history);
+    assert!(saved.get("status").is_none());
+    assert_eq!(saved["goals"][0]["state"], "open");
+    assert_eq!(book.harness.spawns(), 0);
+    book.assert_no_work();
+}

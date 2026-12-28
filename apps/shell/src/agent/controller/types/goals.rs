@@ -1,5 +1,5 @@
 use super::PasteFailure;
-use crowbar_protocol::lever::{GoalRevision, GoalWork};
+use crowbar_protocol::lever::{GoalDestination, GoalLink, GoalRevision, GoalWork};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,38 @@ impl From<&GoalRevision> for GoalTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GoalPlace {
+    pub(crate) target: GoalTarget,
+    pub(crate) history: bool,
+    pub(crate) link: GoalLink,
+    pub(crate) offset: i32,
+}
+
+impl GoalPlace {
+    pub(crate) fn control(&self) -> String {
+        let GoalLink { thread, turn, target } = &self.link;
+        match target {
+            GoalDestination::Source => format!("goal-source:{}:{}", self.target.id, self.target.revision),
+            GoalDestination::Instruction => format!("goal-request:{}:{}", self.target.id, self.target.revision),
+            GoalDestination::Route { index, .. } => {
+                format!("goal-route:{}:{}:{index}", self.target.id, self.target.revision)
+            }
+            GoalDestination::Work => format!("goal-work:{thread}:{turn}"),
+            GoalDestination::Result { .. } => format!("goal-result:{thread}:{turn}"),
+            GoalDestination::Task { id } => format!("goal-task:{id}"),
+            GoalDestination::DesktopAsk { id } => format!("goal-desktop-ask:{id}"),
+            GoalDestination::Request { id, share } => {
+                let kind = if *share { "share" } else { "request" };
+                format!("goal-{kind}:{thread}:{turn}:{id}")
+            }
+            GoalDestination::Changes => format!("goal-changes:{thread}:{turn}"),
+            GoalDestination::Check { id } => format!("goal-check:{id}"),
+            GoalDestination::Wait { id } => format!("goal-wait:{id}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GoalAction {
     Open,
     View(String),
@@ -48,6 +80,7 @@ pub(crate) enum GoalAction {
     Add(u64),
     Select(GoalTarget),
     Step { up: bool },
+    Follow(Box<GoalPlace>),
     Edit(GoalTarget),
     Correct(GoalTarget),
     Message(GoalTarget),
@@ -93,6 +126,7 @@ impl GoalAction {
             Self::Reload => "goal-reload".into(),
             Self::Retry => "goal-retry".into(),
             Self::Step { .. } => "goal-step".into(),
+            Self::Follow(place) => place.control(),
         }
     }
 }

@@ -2,7 +2,7 @@
 use crate::agent::{AgentRenderSnapshot, AgentState};
 use crate::agent_workspaces::{self, MenuEntry, WindowAction};
 use crate::compositor::{AGENT_WORKSPACE, Request, Snapshot};
-use crowbar_protocol::lever::{TaskSummary, WorkspaceAction};
+use crowbar_protocol::lever::{GoalTask, TaskSummary, WorkspaceAction};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct Assignment {
@@ -84,6 +84,27 @@ pub(super) struct Choice {
 }
 
 impl Choice {
+    pub(super) fn for_goal(state: &AgentState, task: &GoalTask, snapshot: &Snapshot) -> Option<Self> {
+        let parent = state.thread().filter(|thread| *thread == task.thread)?;
+        let current = state
+            .tasks()
+            .find(|t| t.id == task.id && t.group == task.group && t.turn == task.turn && t.child == task.child)?;
+        let assignment = Assignment::current(state, parent, current)?;
+        let action = if snapshot.visiting.as_ref() == Some(&assignment.child) {
+            Action::Return
+        } else {
+            Action::Visit(assignment.windows(snapshot)?.first()?.window.clone())
+        };
+        let choice = Self {
+            assignment,
+            action,
+            home: snapshot.workspace,
+            visiting: snapshot.visiting.clone(),
+        };
+        choice.requests(snapshot)?;
+        Some(choice)
+    }
+
     pub(super) fn requests(&self, snapshot: &Snapshot) -> Option<Vec<Request>> {
         if !available(snapshot) || snapshot.workspace != self.home || snapshot.visiting != self.visiting {
             return None;

@@ -297,10 +297,19 @@ pub(crate) fn format_tool_call(
         "Bash" => {
             let cmd = input_str(input, &["command"]).map(str::to_string);
             let desc = input_str(input, &["description"]).map(|s| bounded_single_line(s, 140));
-            let title = desc
-                .or_else(|| cmd.as_deref().map(|c| bounded_single_line(c, 140)))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Run command".to_string());
+            let command = cmd.as_deref().unwrap_or_default();
+            let mut title = desc.unwrap_or_else(|| bounded_single_line(command, 140));
+            if title.is_empty() {
+                title = "Run command".into();
+            }
+            if let Some(invocation) = crowbar_protocol::lever::test_invocation(command) {
+                let name = invocation.collect::<Vec<_>>().join(" ");
+                if !(title.starts_with(&name) && crowbar_protocol::lever::is_test_command(&title)) {
+                    title = bounded_single_line(&format!("{name} · {title}"), 140);
+                }
+            } else if crowbar_protocol::lever::is_test_command(&title) {
+                title = bounded_single_line(&format!("Run command · {title}"), 140);
+            }
             let detail = cmd.map(|c| crate::format::truncate_detail_lines(c.trim_end()));
             FormattedTool {
                 kind: "command",

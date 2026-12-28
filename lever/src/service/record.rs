@@ -514,7 +514,23 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store.project_goals(query, idle)
+        self.store
+            .read_project_goals(query, idle, &self.goal_requests(), &self.turns.unavailable_history())
+    }
+
+    fn goal_requests(&self) -> Vec<(RequestLink, Option<&str>)> {
+        self.request_links(None)
+            .map(|(link, _, helper)| (link, helper))
+            .collect()
+    }
+
+    pub(super) fn goal_source_available(
+        &self,
+        query: &crowbar_protocol::lever::OpenGoalSource,
+    ) -> Result<bool, ProjectError> {
+        self.check_goal_owner(&query.project, &query.thread)?;
+        self.store
+            .goal_source_available(query, &self.goal_requests(), &self.turns.unavailable_history())
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
@@ -1871,27 +1887,52 @@ impl<'a> Recorded<'a> {
         }
     }
 
-    pub(super) fn pending_requests(&self, thread: &str) -> Vec<PendingRequest> {
-        let requests = self
-            .turns
-            .waiting_requests()
-            .filter(|w| w.thread_id == thread)
-            .map(|w| (w.turn, &w.record.id, false, w.record.title.as_str()));
-        let shares = self
-            .turns
-            .shares()
-            .waiting_shares()
-            .filter(|w| w.thread_id == thread && !w.resolving)
-            .map(|w| (w.turn, &w.id, true, w.record.label.as_deref().unwrap_or(&w.kind)));
-        let mut pending: Vec<_> = requests
+    fn request_links<'r>(
+        &'r self,
+        filter: Option<&'r str>,
+    ) -> impl Iterator<Item = (RequestLink, &'r str, Option<&'r str>)> {
+        let requests = self.turns.waiting_requests().map(|w| {
+            (
+                w.thread_id.as_str(),
+                w.turn,
+                &w.record.id,
+                false,
+                w.record.title.as_str(),
+                w.record.subagent.as_deref(),
+            )
+        });
+        let shares = self.turns.shares().waiting_shares().filter(|w| !w.resolving).map(|w| {
+            (
+                w.thread_id.as_str(),
+                w.turn,
+                &w.id,
+                true,
+                w.record.label.as_deref().unwrap_or(&w.kind),
+                w.subagent_id.as_deref(),
+            )
+        });
+        requests
             .chain(shares)
-            .map(|(turn, id, share, title)| PendingRequest {
-                link: RequestLink {
-                    thread: thread.to_owned(),
-                    turn,
-                    request: id.clone(),
-                    share,
-                },
+            .filter(move |(thread, ..)| filter.is_none_or(|id| id == *thread))
+            .map(|(thread, turn, id, share, title, helper)| {
+                (
+                    RequestLink {
+                        thread: thread.to_owned(),
+                        turn,
+                        request: id.clone(),
+                        share,
+                    },
+                    title,
+                    helper,
+                )
+            })
+    }
+
+    pub(super) fn pending_requests(&self, thread: &str) -> Vec<PendingRequest> {
+        let mut pending: Vec<_> = self
+            .request_links(Some(thread))
+            .map(|(link, title, _)| PendingRequest {
+                link,
                 title: title
                     .lines()
                     .next()
@@ -2449,6 +2490,21 @@ impl<'a> Recorder<'a> {
     pub(super) fn rows_above(&mut self, broadcasts: &[Broadcast], log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
         let mut checked = BTreeSet::new();
+        let mut owners = BTreeSet::new();
+        for (thread, turn) in self.turns.take_goal_work_changes() {
+            match self.store.goal_owner(&thread, turn) {
+                Ok(Some(owner)) => {
+                    owners.insert(owner);
+                }
+                Ok(None) => {}
+                Err(err) => store_failed(log, &err),
+            }
+        }
+        events.extend(
+            owners
+                .into_iter()
+                .map(|(project, thread)| super::wire::goals_changed(project, thread)),
+        );
         for broadcast in broadcasts {
             if let EventFrame::Event(event) = &broadcast.message
                 && let WireEvent::Task { thread, task } = event.as_ref()
@@ -4200,6 +4256,13 @@ impl<'a> Recorder<'a> {
                         .bind_command(patch.thread_id, turn, None, patch.harness_call_id, &act.id);
                 }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
+                if matches!(act.kind.as_str(), "command" | "execute")
+                    && (patch.is_new
+                        || patch.title.is_some()
+                        || patch.state.is_some() && crowbar_protocol::lever::is_test_command(&act.title))
+                {
+                    self.turns.goal_work_changed(patch.thread_id, turn);
+                }
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
                     message: act_event(patch.thread_id, turn, &act),

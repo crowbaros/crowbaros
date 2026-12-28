@@ -2671,6 +2671,9 @@ impl Service {
         state: &ActState,
     ) -> bool {
         let changed = self.turns.note_moved_command(thread, turn, helper, call, state);
+        if changed {
+            self.turns.goal_work_changed(thread, turn);
+        }
         if !changed || *state != ActState::Background {
             return changed;
         }

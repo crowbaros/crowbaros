@@ -111,7 +111,7 @@ impl Service {
         stop: crate::store::GoalStop,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        use crowbar_protocol::lever::{Event, GoalChangeKind};
+        use crowbar_protocol::lever::GoalChangeKind;
         if saved.replayed {
             return Vec::new();
         }
@@ -123,15 +123,7 @@ impl Service {
         } else {
             Vec::new()
         };
-        broadcasts.push(Broadcast {
-            thread_id: super::wire::PROJECTS_SUBSCRIPTION.to_owned(),
-            message: Event::GoalsChanged {
-                version: saved.version,
-                project: saved.project.clone(),
-                thread: saved.thread.clone(),
-            }
-            .into(),
-        });
+        broadcasts.push(super::wire::goals_changed(saved.project.clone(), saved.thread.clone()));
         broadcasts
     }
 

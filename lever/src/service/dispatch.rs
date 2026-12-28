@@ -352,6 +352,7 @@ impl Service {
                 }
                 | ClientRequest::UpdateProject(_)
                 | ClientRequest::ProjectGoals(_)
+                | ClientRequest::OpenGoalSource(_)
                 | ClientRequest::ChangeGoal(_)
                 | ClientRequest::ProjectNotes(_)
                 | ClientRequest::KeepNote(_)
@@ -665,6 +666,7 @@ impl Service {
             } => self.restore_project(&project, &archive, request),
             ClientRequest::UpdateProject(change) => self.update_project(peer_id, is_person, change),
             ClientRequest::ProjectGoals(query) => self.project_goals(query, log),
+            ClientRequest::OpenGoalSource(query) => self.open_goal_source(&query, log),
             ClientRequest::ChangeGoal(request) => self.change_goal(&request, is_person, log),
             ClientRequest::ProjectNotes(query) => self.person_notes(query, log),
             ClientRequest::KeepNote(request) => self.keep_note(request, log),
@@ -984,6 +986,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "open-video"
         | "search-history"
         | "open-history"
+        | "open-goal-source"
         | "task-parent"
         | "task-evidence"
         | "recheck"

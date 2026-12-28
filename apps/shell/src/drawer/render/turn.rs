@@ -945,6 +945,9 @@ impl AgentSurface {
         let mut header = div()
             .id(SharedString::from(control.clone()))
             .relative()
+            .when(controller.goal_check.as_ref() == Some(&act.id), |header| {
+                header.child(view.reading.check_anchor(turn.turn))
+            })
             .w_full()
             .px(px(4.))
             .py(px(2.))
@@ -1423,6 +1426,9 @@ impl AgentSurface {
             div()
                 .id(SharedString::from(id.clone()))
                 .relative()
+                .when(controller.goal_check.as_ref() == Some(&act.id), |header| {
+                    header.child(view.reading.check_anchor(turn.turn))
+                })
                 .w_full()
                 .flex()
                 .items_center()

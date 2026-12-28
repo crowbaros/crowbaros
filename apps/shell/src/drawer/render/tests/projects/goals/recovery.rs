@@ -1,4 +1,5 @@
 mod interrupted;
+mod status;
 
 use super::*;
 use crate::agent::controller::{GoalTarget, GoalWords};

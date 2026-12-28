@@ -1,9 +1,11 @@
+mod status;
+
 use super::{ClientRequest, Connection, Ended, Reply, Result, plain, refused, resolve, retry_key};
 use crate::commands::pending_stop_notice;
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
-    ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalRevision, GoalState, GoalWork, LaunchThread,
-    ProjectGoals, goal_link, message_link, unmatched_helper_notice,
+    ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalRevision, GoalState, GoalStatus, GoalWork,
+    LaunchThread, ProjectGoals, goal_link, message_link, order_goals, unmatched_helper_notice,
 };
 
 #[derive(Debug, PartialEq)]
@@ -214,7 +216,7 @@ fn link(thread: &str, turn: u64) -> String {
     .unwrap_or_default()
 }
 
-fn show(thread: &str, goal: &GoalRevision, current: bool) {
+fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalStatus>) {
     println!(
         "\n{}  {}  Revision {}",
         goal.state.label(),
@@ -222,6 +224,9 @@ fn show(thread: &str, goal: &GoalRevision, current: bool) {
         goal.revision
     );
     println!("{}", plain(&goal.text));
+    if let Some(status) = status {
+        status::show(status);
+    }
     if current {
         println!(
             "History  --goal-history {}  {}",
@@ -297,6 +302,8 @@ fn show(thread: &str, goal: &GoalRevision, current: bool) {
 }
 
 fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
+    let mut goals = Vec::new();
+    let mut status = std::collections::BTreeMap::new();
     loop {
         let reply = lever.request(&ClientRequest::ProjectGoals(query.clone()))?;
         let Reply::ProjectGoals(page) = reply else {
@@ -342,10 +349,19 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
                 println!("Scheduled jobs continue. Stop thread ends them.");
             }
         }
-        for goal in &page.goals {
-            show(&page.thread, goal, query.goal.is_none());
+        if query.goal.is_none() {
+            goals.extend(page.goals);
+            status.extend(page.status);
+        } else {
+            for goal in &page.goals {
+                show(&page.thread, goal, false, None);
+            }
         }
         if page.next.is_none() {
+            order_goals(&mut goals, &status);
+            for goal in &goals {
+                show(&page.thread, goal, true, status.get(&goal.goal));
+            }
             return Ok(Ended::Done);
         }
         query.after = page.next;
@@ -436,7 +452,7 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
             if saved.replayed {
                 eprintln!("Already saved. This is the original receipt. Use --status for current goals.");
             }
-            show(&row.thread, &saved.goal, false);
+            show(&row.thread, &saved.goal, false, None);
             for source in &saved.pending_stops {
                 println!("{}", pending_stop_notice(source));
             }

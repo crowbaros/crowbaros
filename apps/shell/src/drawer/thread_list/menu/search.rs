@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use crate::agent::types::next_history_request as next_request;
 use crate::agent::types::{AgentCommand, HistoryDelivery, ThreadSummary};
 use crate::drawer::focus::{DecisionButton, ListedWork, StopTarget};
 use crowbar_protocol::lever::{
@@ -6,16 +7,10 @@ use crowbar_protocol::lever::{
 };
 use crowbar_ui::{TextInput, TextInputEvent};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 mod panel;
 
 const NAMES: usize = 10;
-
-pub(super) fn next_request() -> u64 {
-    static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-    NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {

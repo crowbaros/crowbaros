@@ -7447,6 +7447,53 @@ fn confirming_detach_by_keyboard_returns_to_the_unfinished_answer(cx: &mut gpui:
     });
 }
 
+#[test]
+fn a_child_request_keeps_the_access_label_clear_of_detach_and_stop_at_large_text() {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","working":true,"instance":"work","model":"example","mode":"read-only+never",
+            "parent":{"access":"commands","thread":"parent","turn":1,"group":"check","task":"test"},
+            "turns":[{"turn":1,"state":"working","message":"Check the references","origin":"assignment",
+                "requests":[{"request":"check","kind":"question","state":"waiting","title":"References",
+                    "questions":[{"id":"which","prompt":"Which edition?"}]}]}]
+        })).unwrap());
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    for width in [360., 396., 440., 760.] {
+        win.simulate_resize(size(px(width), px(720.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let at = |label| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let access = at("Read-only commands");
+        let detach = at("Detach from parent…");
+        let stop = at("Stop task");
+        assert!(access.width() > 0. && access.x0 >= 0.);
+        assert!(
+            access.x1 < detach.x0 || access.y1 <= detach.y0,
+            "{width} {access:?} {detach:?}"
+        );
+        assert!(
+            detach.x1 < stop.x0 && stop.x1 <= f64::from(width) * scale,
+            "{width} {detach:?} {stop:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn a_short_delegate_keeps_its_question_close_to_the_conversation(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};

@@ -2,12 +2,16 @@ mod drafts;
 pub(crate) use drafts::GoalDrafts;
 
 use super::ProjectFormState;
-use crate::agent::controller::{AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalTarget, GoalWords};
-use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, GoalsEvent};
-use crowbar_protocol::lever::{
-    ChangeGoal, GOAL_VERSION, GoalChange, GoalPage, GoalRevision, GoalSource, GoalState, MAX_GOAL_BYTES, ProjectGoals,
+use crate::agent::controller::{
+    AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords,
 };
+use crate::agent::state::AgentState;
+use crate::agent::types::{AgentCommand, GoalsEvent, next_history_request};
+use crowbar_protocol::lever::{
+    ChangeGoal, GOAL_VERSION, GoalChange, GoalPage, GoalRevision, GoalSource, GoalState, GoalStatus, MAX_GOAL_BYTES,
+    OpenGoalSource, ProjectGoals, order_goals,
+};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(crate) fn goal_conversation<'a>(state: &'a AgentState, project: &ProjectFormState) -> Option<(&'a str, &'a str)> {
@@ -139,10 +143,19 @@ impl GoalEdit {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Listing {
+    rows: Vec<GoalRevision>,
+    status: BTreeMap<String, GoalStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GoalsPanel {
     pub(crate) project: String,
     pub(crate) thread: String,
     pub(crate) rows: Arc<[GoalRevision]>,
+    pub(crate) status: Arc<BTreeMap<String, GoalStatus>>,
+    pub(crate) restored: Option<(u64, Box<GoalPlace>)>,
+    opening: Option<(u64, Box<GoalPlace>)>,
     pub(crate) latest: Option<GoalSource>,
     pub(crate) edit: Option<GoalEdit>,
     pub(crate) history: Option<String>,
@@ -153,10 +166,11 @@ pub(crate) struct GoalsPanel {
     pub(crate) retry: bool,
     pub(crate) ready: bool,
     selected: Option<GoalTarget>,
-    opening: Option<String>,
+    opening_goal: Option<String>,
     pending: Option<Box<ChangeGoal>>,
     reading: Option<ProjectGoals>,
-    incoming: Vec<GoalRevision>,
+    incoming: Arc<Listing>,
+    dirty: bool,
     session: u64,
     serial: u64,
 }
@@ -183,12 +197,79 @@ impl GoalsPanel {
             ..Default::default()
         };
         if selected.is_some() {
-            panel.opening = selected;
+            panel.opening_goal = selected;
         } else {
             drafts.open(&mut panel, source);
         }
         panel.read(None, effects);
         panel
+    }
+
+    pub(super) fn restore(
+        project: String,
+        thread: String,
+        place: Box<GoalPlace>,
+        session: u64,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Self {
+        let mut panel = Self {
+            project,
+            thread,
+            session,
+            history: place.history.then(|| place.target.id.clone()),
+            selected: Some(place.target.clone()),
+            restored: Some((session, place)),
+            ..Default::default()
+        };
+        panel.read(None, effects);
+        panel
+    }
+
+    pub(in crate::agent::controller) fn opening(&self, request: u64) -> bool {
+        self.opening.as_ref().is_some_and(|(key, _)| *key == request)
+    }
+
+    pub(in crate::agent::controller) fn take_link(&mut self) -> Option<Box<GoalPlace>> {
+        let (_, place) = self.opening.take()?;
+        self.shows(&place).then_some(place)
+    }
+
+    pub(in crate::agent::controller) fn stale(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.error = Some("This link is no longer available. Check the current goal.".into());
+        self.refresh(effects);
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
+    fn shows(&self, place: &GoalPlace) -> bool {
+        self.ready
+            && self.pending.is_none()
+            && self.edit.is_none()
+            && self.history.is_some() == place.history
+            && self.current().is_some_and(|row| {
+                place.target.matches(row) && place.link.available(&self.thread, row, self.status.get(&row.goal))
+            })
+    }
+
+    fn follow(&mut self, place: Box<GoalPlace>, effects: &mut Vec<AgentEffect>) {
+        if !self.shows(&place) {
+            self.stale(effects);
+            return;
+        }
+        let request = next_history_request();
+        let query = OpenGoalSource {
+            version: GOAL_VERSION,
+            project: self.project.clone(),
+            thread: self.thread.clone(),
+            goal: place.target.id.clone(),
+            revision: place.target.revision,
+            link: place.link.clone(),
+            request,
+        };
+        self.error = None;
+        self.opening = Some((request, place));
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenGoalSource(Box::new(
+            query,
+        ))));
     }
 
     pub(super) fn waiting_for(&self, request: &str) -> bool {
@@ -202,6 +283,10 @@ impl GoalsPanel {
     }
 
     pub(super) fn refresh(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.reading() {
+            self.dirty = true;
+            return;
+        }
         if !self.ready {
             self.error = None;
         }
@@ -222,6 +307,10 @@ impl GoalsPanel {
 
     pub(crate) fn reading(&self) -> bool {
         self.reading.is_some()
+    }
+
+    pub(crate) fn can_stop(&self) -> bool {
+        self.ready && self.pending.is_none() && self.history.is_none() && self.edit.is_none()
     }
 
     pub(crate) fn can_change(&self) -> bool {
@@ -276,7 +365,7 @@ impl GoalsPanel {
                 (at + 1).min(self.rows.len() - 1)
             };
             self.selected = self.rows.get(next).map(GoalTarget::from);
-        } else if !self.rows.is_empty() && self.opening.take().is_some() {
+        } else if !self.rows.is_empty() && self.opening_goal.take().is_some() {
             self.error = None;
             self.selected = if up { self.rows.last() } else { self.rows.first() }.map(GoalTarget::from);
         }
@@ -288,8 +377,10 @@ impl GoalsPanel {
         self.unmatched_helpers = 0;
         self.latest = None;
         self.rows = Arc::default();
+        self.status = Arc::default();
+        self.opening = None;
         self.reading = None;
-        self.incoming.clear();
+        self.incoming = Arc::default();
     }
 
     fn read(&mut self, after: Option<u64>, effects: &mut Vec<AgentEffect>) {
@@ -297,7 +388,8 @@ impl GoalsPanel {
             return;
         }
         if after.is_none() {
-            self.incoming.clear();
+            self.incoming = Arc::default();
+            self.dirty = false;
         }
         self.serial = self.serial.wrapping_add(1);
         let query = ProjectGoals {
@@ -331,17 +423,26 @@ impl GoalsPanel {
             self.error = Some("Could not confirm the conversation. Reopen the project.".into());
             return;
         }
-        self.incoming.extend(page.goals);
+        let incoming = Arc::make_mut(&mut self.incoming);
+        incoming.rows.extend(page.goals);
+        if self.history.is_none() {
+            incoming.status.extend(page.status);
+        }
         if page.next.is_some() {
             self.read(page.next, effects);
             return;
         }
         self.reading = None;
-        self.rows = std::mem::take(&mut self.incoming).into();
-        self.selected = if let Some(id) = &self.opening {
+        let Listing { mut rows, status } = Arc::unwrap_or_clone(std::mem::take(&mut self.incoming));
+        if self.history.is_none() {
+            order_goals(&mut rows, &status);
+        }
+        self.rows = rows.into();
+        self.status = Arc::new(status);
+        self.selected = if let Some(id) = &self.opening_goal {
             let selected = self.rows.iter().find(|row| &row.goal == id).map(GoalTarget::from);
             if selected.is_some() {
-                self.opening = None;
+                self.opening_goal = None;
                 self.error = None;
             } else {
                 self.error = Some("That goal is unavailable in this conversation.".into());
@@ -384,6 +485,9 @@ impl GoalsPanel {
         } else if returning {
             show(effects);
         }
+        if self.dirty {
+            self.read(None, effects);
+        }
     }
 
     fn list(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -423,7 +527,7 @@ impl GoalsPanel {
         if let Some(request) = &self.pending {
             self.error = None;
             self.reading = None;
-            self.incoming.clear();
+            self.incoming = Arc::default();
             self.retry = false;
             effects.push(AgentEffect::Focus(FocusTarget::Surface));
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::ChangeGoal(request.clone())));
@@ -437,7 +541,10 @@ impl GoalsPanel {
         drafts: &mut GoalDrafts,
         effects: &mut Vec<AgentEffect>,
     ) -> bool {
+        self.opening = None;
+        self.restored = None;
         match action {
+            GoalAction::Follow(place) if self.edit.is_none() => self.follow(place, effects),
             GoalAction::Back if self.back() => {
                 drafts.put_away(self, false);
                 self.list(effects);
@@ -454,12 +561,31 @@ impl GoalsPanel {
                 self.error = None;
                 self.read(None, effects);
             }
-            GoalAction::Step { up } if self.edit.is_none() => self.step(up),
+            GoalAction::Step { up } if self.edit.is_none() => {
+                self.step(up);
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
             GoalAction::Select(target) if self.edit.is_none() && self.rows.iter().any(|r| target.matches(r)) => {
-                if self.opening.take().is_some() {
+                if self.opening_goal.take().is_some() {
                     self.error = None;
                 }
                 self.selected = Some(target);
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
+            GoalAction::Stop(target)
+                if self.can_stop()
+                    && self
+                        .current()
+                        .is_some_and(|row| target.matches(row) && row.state == GoalState::Open) =>
+            {
+                self.submit(
+                    GoalChange::Stop {
+                        goal: target.id,
+                        expected_revision: target.revision,
+                    },
+                    key(),
+                    effects,
+                );
             }
             _ if !self.can_change() => return false,
             GoalAction::Save(words) => {
@@ -510,20 +636,6 @@ impl GoalsPanel {
                 self.clear_rows();
                 self.read(None, effects);
                 show(effects);
-            }
-            GoalAction::Stop(target)
-                if self
-                    .current()
-                    .is_some_and(|row| target.matches(row) && row.state == GoalState::Open) =>
-            {
-                self.submit(
-                    GoalChange::Stop {
-                        goal: target.id,
-                        expected_revision: target.revision,
-                    },
-                    key(),
-                    effects,
-                );
             }
             GoalAction::ResumeWork(target)
                 if self
@@ -578,7 +690,7 @@ impl GoalsPanel {
         match event {
             GoalsEvent::Page(page) => self.page(page, effects),
             GoalsEvent::Changed { project, thread } if self.project == project && self.thread == thread => {
-                self.read(None, effects);
+                self.refresh(effects);
             }
             GoalsEvent::Saved(saved)
                 if saved.version == GOAL_VERSION

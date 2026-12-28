@@ -558,6 +558,38 @@ fn always_allow_drops_set_mode_and_forces_session_destination() {
 }
 
 #[test]
+fn test_commands_with_descriptions_keep_only_the_invocation_in_the_label() {
+    let home = Path::new("/work");
+    for invocation in [
+        "cargo test",
+        "go test",
+        "npm test",
+        "python3 -m unittest",
+        "pytest",
+        "vitest",
+    ] {
+        let input = json!({"command":format!("{invocation} private_filter"),"description":"Check the draft"});
+        let act = format_tool_call("Bash", &input, home, None);
+        assert!(crowbar_protocol::lever::is_test_command(&act.title), "{}", act.title);
+        assert!(act.title.contains("Check the draft") && !act.title.contains("private_filter"));
+        assert_eq!(
+            format_permission_request("Bash", &input, home, None).detail.unwrap(),
+            input["command"]
+        );
+    }
+    for command in [
+        "echo pytest",
+        "echo test\ncargo test",
+        "cargo\ntest",
+        "cargo test-example",
+    ] {
+        let input = json!({"command":command, "description":"cargo test results"});
+        let act = format_tool_call("Bash", &input, home, None);
+        assert!(!crowbar_protocol::lever::is_test_command(&act.title), "{}", act.title);
+    }
+}
+
+#[test]
 fn a_shell_permission_keeps_every_line_of_the_command_including_its_last_line() {
     let home = Path::new("/home/person");
     for lines in [1, 399, 400, 401, 402, 450] {

@@ -813,6 +813,29 @@ impl AgentController {
                 }
             }
             ThreadAction::BackFromVisit => {
+                if let Some(Visit::Goals {
+                    origin: (ThreadAction::OpenConversation { thread, project }, _),
+                    returning,
+                    ..
+                }) = &mut self.in_hand.before_visit
+                {
+                    if !self.state.connected() || self.project.is_open() || self.project.saving {
+                        return false;
+                    }
+                    let request = crate::agent::types::next_history_request();
+                    *returning = Some(request);
+                    let link = crowbar_protocol::lever::HistoryLink {
+                        thread: thread.clone(),
+                        project: Some(project.clone()),
+                        position: None,
+                        point: None,
+                    };
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenHistory {
+                        request,
+                        link,
+                    }));
+                    return false;
+                }
                 let Some((previous, place)) = self.in_hand.before_visit.as_ref().map(Visit::origin).cloned() else {
                     return false;
                 };
@@ -2038,7 +2061,7 @@ impl AgentController {
         effects.push(AgentEffect::ScrollToBottom);
     }
 
-    fn read_turn(
+    pub(super) fn read_turn(
         &mut self,
         thread: String,
         turn: u64,
@@ -2157,8 +2180,8 @@ impl AgentController {
         let place = self.in_hand.place(&self.state);
         let request = self.asks.place(&self.state);
         let unsaved_input = self.composer.unsaved_input(&self.state);
-        let activity = match self.in_hand.before_visit.take() {
-            Some(Visit::Activity(origin)) => Some(Box::new(origin)),
+        let prior_visit = match self.in_hand.before_visit.take() {
+            Some(visit @ (Visit::Activity(_) | Visit::Goals { .. })) => Some(Box::new(visit)),
             _ => None,
         };
         self.project.close();
@@ -2167,7 +2190,7 @@ impl AgentController {
         self.in_hand.before_list = before_list;
         self.in_hand.before_visit = Some(Visit::Search {
             origin: (previous, place),
-            activity,
+            previous: prior_visit,
             request,
             unsaved_input,
         });

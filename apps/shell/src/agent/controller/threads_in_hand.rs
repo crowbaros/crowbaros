@@ -72,9 +72,17 @@ type Origin = (ThreadAction, Option<ReadingPlace>);
 #[derive(Debug)]
 pub(super) enum Visit {
     Activity(Origin),
+    Goals {
+        origin: Origin,
+        previous: Option<Box<Visit>>,
+        place: Box<super::GoalPlace>,
+        request: Option<super::asks::RequestPlace>,
+        returning: Option<u64>,
+        detail: bool,
+    },
     Search {
         origin: Origin,
-        activity: Option<Box<Origin>>,
+        previous: Option<Box<Visit>>,
         request: Option<super::asks::RequestPlace>,
         unsaved_input: Option<Box<UnsentThreadDraft>>,
     },
@@ -83,7 +91,7 @@ pub(super) enum Visit {
 impl Visit {
     pub(super) fn origin(&self) -> &Origin {
         match self {
-            Self::Activity(origin) | Self::Search { origin, .. } => origin,
+            Self::Activity(origin) | Self::Goals { origin, .. } | Self::Search { origin, .. } => origin,
         }
     }
 }

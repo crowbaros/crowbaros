@@ -202,11 +202,19 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **Project goals.** Run `crowbar-agent project "My book" --status`.
   It prints the project and conversation IDs, whether the conversation
   is idle, the opening message of the latest turn you started and
-  the current goals in creation order. Steering during the turn leaves
+  one row per goal. Steering during the turn leaves
   that opening message unchanged. Each goal includes its ID, revision, source link and who last changed
   it. Reading starts no work, even if the project has no conversation.
   Use the ID for projects with the same name.
 
+  Decisions come first, followed by results to review, work underway,
+  waits, finished goals and stopped goals. Within a group, the oldest
+  goal comes first. Read the next step and the latest saved result,
+  including the revision it came from. A request names its thread,
+  turn, kind and ID. Answer it in the drawer. Task, group, copy, wait
+  and test command IDs appear when available. Follow the message links
+  to check the source. A command finishing does not establish that
+  the work meets your goal. Repeat `--status` for a fresh read.
   You can also ask in the project conversation. With a harness that
   can verify the main session, the Agent can answer a question there,
   record several goals from one message and give work to separate

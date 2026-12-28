@@ -1635,6 +1635,7 @@ impl AgentSurface {
                 | ThreadAction::Side { .. }
                 | ThreadAction::AddToConversation { .. }
                 | ThreadAction::OpenRequest(_)
+                | ThreadAction::Goal(GoalAction::Follow(_))
                 | ThreadAction::BackFromVisit
                 | ThreadAction::BackFromList
                 | ThreadAction::Fork { .. }
@@ -1986,6 +1987,7 @@ impl AgentSurface {
                     .and_then(LinkedView::composer)
                     .and_then(|peer| peer.draft(&linked.drafts))
                     .map_or_default(|draft| draft.text.clone());
+                let restoring_goals = project.goals().is_some_and(|goals| goals.restored.is_some());
                 let fields = project
                     .goals()
                     .filter(|goals| goals.editing())
@@ -2014,6 +2016,13 @@ impl AgentSurface {
                 self.linked_input()
                     .update(cx, |input, cx| input.begin_note(message, cx));
                 self.goal_form().placed.take();
+                if restoring_goals
+                    && let Some((draft, selection)) = self.goal_form().selection.take()
+                    && gpui::hash(&self.input.read(cx).text()) == draft
+                {
+                    self.input
+                        .update(cx, |input, cx| input.restore_selection(selection, cx));
+                }
                 if let Some((words, paste_errors)) = fields {
                     self.goal_form().fill(words, paste_errors, cx);
                 } else {
@@ -2050,6 +2059,12 @@ impl AgentSurface {
     }
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(action, ThreadAction::Goal(GoalAction::Follow(_))) {
+            let input = self.input.read(cx);
+            self.goal_form()
+                .selection
+                .set(Some((gpui::hash(&input.text()), input.selection())));
+        }
         if let ThreadAction::Goal(GoalAction::Save(words)) = &action
             && (!self.goal_form().can_save(cx) || self.goal_form().words(cx) != *words)
         {

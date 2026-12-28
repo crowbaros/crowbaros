@@ -498,6 +498,7 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         column: f32,
         p: Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
@@ -564,11 +565,36 @@ impl AgentSurface {
             }
             (place, details)
         });
+        let gap = px(if compact { 4. } else { 7. });
+        let mut minimum = px(15.) + gap + p.grow(32.);
+        let compact_access = access.as_ref().is_some_and(|name| name.chars().count() > 20);
+        if let Some(name) = &access {
+            let label = if compact_access {
+                p.grow(60.)
+            } else {
+                let run = TextRun {
+                    len: name.len(),
+                    font: p.interface.font(),
+                    ..Default::default()
+                };
+                window
+                    .text_system()
+                    .shape_line(name.clone().into(), p.interface.px(style::SMALL), &[run], None)
+                    .width()
+                    .ceil()
+            };
+            minimum += gap + px(if compact { 18. } else { 26. }) + label;
+        }
+        if place.is_some() {
+            minimum += gap + px(13.);
+        }
         let metadata = div()
+            .flex_1()
+            .flex_basis(minimum)
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(if compact { 4. } else { 7. }))
+            .gap(gap)
             .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
             .child(thread_list::harness_icon(&mark, 15., p.canvas, p))
@@ -590,11 +616,7 @@ impl AgentSurface {
                         .role(Role::Label)
                         .aria_label(name.clone())
                         .aria_description(description.clone())
-                        .when_else(
-                            name.chars().count() > 20,
-                            gpui::Styled::min_w_0,
-                            gpui::Styled::flex_none,
-                        )
+                        .when_else(compact_access, gpui::Styled::min_w_0, gpui::Styled::flex_none)
                         .flex()
                         .items_center()
                         .gap(px(5.))
@@ -645,15 +667,18 @@ impl AgentSurface {
             .px(px(style::GUTTER))
             .pt(px(10.))
             .flex()
+            .flex_wrap()
             .justify_between()
             .items_center()
-            .gap(px(8.))
+            .gap_x(px(8.))
+            .gap_y(px(2.))
             .child(metadata)
             .children(self.change_view_button(controller, column, p, cx))
             .when(stop || promote.is_some(), |row| {
                 row.child(
                     div()
                         .flex_none()
+                        .ml_auto()
                         .flex()
                         .items_center()
                         .gap(px(if compact { 6. } else { 12. }))

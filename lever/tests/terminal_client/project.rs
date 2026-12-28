@@ -2,6 +2,8 @@
 mod ordering;
 #[path = "project/routing.rs"]
 mod routing;
+#[path = "project/status.rs"]
+mod status;
 
 use super::*;
 

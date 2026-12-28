@@ -9,6 +9,16 @@ use proptest::prelude::*;
 
 const MESSAGE: &str = "Check references and prepare two endings";
 
+impl Store {
+    fn project_goals(
+        &self,
+        query: &ProjectGoals,
+        idle: bool,
+    ) -> Result<crowbar_protocol::lever::GoalPage, crate::project::ProjectError> {
+        self.read_project_goals(query, idle, &[], &[])
+    }
+}
+
 fn conversation(store: &Store, thread: &str, message: &str) -> ProjectGoals {
     store
         .conn

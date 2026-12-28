@@ -547,6 +547,24 @@ fn and_others(first: String, count: u32) -> String {
     }
 }
 
+/// Recognized test invocations. A command's state says nothing about what it covered.
+pub fn is_test_command(title: &str) -> bool {
+    test_invocation(title).is_some()
+}
+
+/// The recognized program and subcommand, without arguments.
+pub fn test_invocation(command: &str) -> Option<impl Iterator<Item = &str>> {
+    let words = command.lines().next()?.split_ascii_whitespace();
+    let mut parts = words.clone();
+    let count = match parts.next()? {
+        "cargo" | "go" | "npm" | "pnpm" | "bun" | "yarn" if parts.next() == Some("test") => 2,
+        "python" | "python3" if parts.next() == Some("-m") && matches!(parts.next(), Some("pytest" | "unittest")) => 3,
+        "pytest" | "jest" | "vitest" => 1,
+        _ => return None,
+    };
+    Some(words.take(count))
+}
+
 /// The heading to show for a turn that brings results back to a parent.
 pub fn task_result_heading(message: &str) -> String {
     message

@@ -1,4 +1,5 @@
 mod routing;
+mod status;
 mod stop;
 
 use super::super::idle_branch;
@@ -6,8 +7,8 @@ use super::{ConversationTarget, ProjectError, Store};
 use crate::store::GoalStop;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalChanged, GoalPage, GoalRevision, GoalSource,
-    GoalState, MAX_GOAL_BYTES, ProjectGoals, note_hides_text,
+    ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalChanged, GoalDestination, GoalPage,
+    GoalRevision, GoalSource, GoalState, MAX_GOAL_BYTES, OpenGoalSource, ProjectGoals, RequestLink, note_hides_text,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -262,7 +263,13 @@ impl Store {
             .query_row([thread], |row| row.get(0))?)
     }
 
-    pub(crate) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
+    pub(crate) fn read_project_goals(
+        &self,
+        query: &ProjectGoals,
+        idle: bool,
+        pending: &[(RequestLink, Option<&str>)],
+        unavailable: &[&str],
+    ) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
         let filter = if query.goal.is_some() {
@@ -288,23 +295,31 @@ impl Store {
         }
         let next = (rows.len() > PAGE).then(|| rows[PAGE - 1].0);
         rows.truncate(PAGE);
-        {
+        let mut status = std::collections::BTreeMap::new();
+        if !rows.is_empty() {
+            let mut activity = query
+                .goal
+                .is_none()
+                .then(|| status::Activity::new(&tx, &query.project, &query.thread, pending, unavailable))
+                .transpose()?;
             let mut work = tx.prepare_cached(
                 "SELECT 1 FROM goal_turns WHERE goal=?1
                  UNION ALL SELECT 1 FROM goal_routes WHERE goal=?1
                  UNION ALL SELECT 1 FROM queued WHERE goal=?1 AND state='queued'",
             )?;
             for (_, goal) in &mut rows {
-                if !work.exists([&goal.goal])? {
-                    continue;
-                }
-                let first = if query.goal.is_some() { goal.revision } else { 1 };
-                self.goal_destinations(&query.thread, goal, first, goal.revision)?;
-                if query.goal.is_none() {
-                    goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
-                    if goal.state == GoalState::Open {
-                        goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
+                if work.exists([&goal.goal])? {
+                    let first = if query.goal.is_some() { goal.revision } else { 1 };
+                    self.goal_destinations(&query.thread, goal, first, goal.revision)?;
+                    if query.goal.is_none() {
+                        goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
+                        if goal.state == GoalState::Open {
+                            goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
+                        }
                     }
+                }
+                if let Some(activity) = &mut activity {
+                    status.insert(goal.goal.clone(), activity.read(goal)?);
                 }
             }
         }
@@ -326,9 +341,63 @@ impl Store {
             idle,
             session_jobs: false,
             unmatched_helpers,
+            status,
             goals: rows.into_iter().map(|(_, goal)| goal).collect(),
             next,
         })
+    }
+
+    pub(crate) fn goal_source_available(
+        &self,
+        query: &OpenGoalSource,
+        pending: &[(RequestLink, Option<&str>)],
+        unavailable: &[&str],
+    ) -> Result<bool, ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.goal_idle(&query.project, &query.thread, false)?;
+        let source = matches!(
+            query.link.target,
+            GoalDestination::Source | GoalDestination::Instruction
+        );
+        let historical = source || matches!(query.link.target, GoalDestination::Route { history: true, .. });
+        let Some(mut goal) = tx
+            .prepare_cached(&format!(
+                "{SELECT} AND g.id=?3 AND r.revision=?4 AND
+                 (?5 OR r.revision=(SELECT max(revision) FROM goal_revisions WHERE goal=g.id))"
+            ))?
+            .query_row(
+                params![
+                    query.project,
+                    query.thread,
+                    query.goal,
+                    query.revision as i64,
+                    historical
+                ],
+                revision,
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        let status = if source {
+            None
+        } else if let GoalDestination::Route { history, .. } = query.link.target {
+            let last = goal.revision;
+            self.goal_destinations(&query.thread, &mut goal, if history { last } else { 1 }, last)?;
+            let activity = status::Activity::new(&tx, &query.project, &query.thread, &[], unavailable)?;
+            if !activity.visible_turn(&goal.goal, &query.link.thread, query.link.turn)? {
+                return Ok(false);
+            }
+            None
+        } else {
+            if goal.state == GoalState::Open {
+                goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
+            }
+            let mut activity = status::Activity::new(&tx, &query.project, &query.thread, pending, unavailable)?;
+            Some(activity.read(&goal)?)
+        };
+        tx.commit()?;
+        Ok(query.link.available(&query.thread, &goal, status.as_ref()))
     }
 
     pub(crate) fn change_goal(

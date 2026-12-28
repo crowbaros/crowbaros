@@ -260,6 +260,19 @@ impl Reading {
         }
     }
 
+    pub(super) fn check_anchor(&self, turn: u64) -> Canvas<()> {
+        let matched = self.matched.clone();
+        let point = ForkPoint {
+            turn,
+            message: crowbar_protocol::lever::ForkMessage::Message,
+        };
+        canvas(move |bounds, _, _| matched.set(Some((point, bounds))), |_, (), _, _| {})
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+    }
+
     pub(super) fn message(&self, point: ForkPoint, row: Div) -> Div {
         let messages = self.messages.clone();
         row.relative().child(
