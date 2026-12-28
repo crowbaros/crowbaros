@@ -707,6 +707,55 @@ fn goal_status_identifies_each_desktop_ask_without_its_title_or_content() {
 }
 
 #[test]
+fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_visible() {
+    let (tree, query, [first, _]) = setup("goal-status-retired");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    for id in ["ra-a", "ra-b"] {
+        let ask = RootAskRecord {
+            id: id.into(),
+            thread_id: "book".into(),
+            turn,
+            request: "Private content".into(),
+            title: "Private title".into(),
+        };
+        store.insert_root_ask(&ask, 11).unwrap();
+    }
+    tree.end("book", &TurnState::Done);
+    let read = || store.project_goals(&query, true).unwrap();
+    let before = read();
+    let row = &before.status[&first];
+    assert_eq!(row.request_count(), 2);
+    let link = source(&query, &first, GoalLink::for_desktop_ask(&row.desktop_asks[0]));
+    assert!(!before.idle);
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(store.forget_root_ask("ra-a").is_err());
+    assert!(!store.goal_source_available(&link, &[], &[]).unwrap());
+    let during = read();
+    let row = &during.status[&first];
+    assert_eq!(row.request_count(), 1);
+    assert_eq!(row.desktop_asks[0].id, "ra-b");
+    assert_eq!(store.root_asks().unwrap().len(), 1);
+    assert_eq!(store.root_asks().unwrap()[0].id, "ra-b");
+    assert!(!during.idle);
+    assert!(store.forget_root_asks_of("book").is_err());
+    let after = read();
+    assert!(after.idle);
+    assert_eq!(after.status[&first].request_count(), 0);
+    assert!(after.goals.iter().find(|g| g.goal == first).unwrap().scope.is_none());
+    assert!(store.root_asks().unwrap().is_empty());
+    store.conn.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    store.forget_root_asks_of("book").unwrap();
+    assert!(store.root_asks().unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
 fn goal_status_old_evidence_cannot_make_an_empty_or_stopped_new_turn_ready_to_review() {
     let (tree, query, [first, _]) = setup("goal-status-generations");
     let turn = start(&tree, &message(&first, 1, "original")).unwrap();

@@ -598,13 +598,14 @@ impl Service {
             let Some(ask) = self.root_asks.asks.remove(&id) else {
                 continue;
             };
-            if let Err(err) = self.store.forget_root_ask(&id) {
+            let removal = self.store.forget_root_ask(&id);
+            if let Err(err) = &removal {
                 let _ = log.write(
                     Event::Error,
                     &format!("could not forget an answered act as root: {err}"),
                 );
             }
-            if ask.running {
+            if ask.running && matches!(removal, Ok(false)) {
                 self.desktop_work_finished(&ask.record.thread_id, ask.record.turn);
             } else {
                 self.desktop_ask_changed(&ask.record.thread_id, ask.record.turn);

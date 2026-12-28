@@ -170,7 +170,7 @@ impl<'a> Activity<'a> {
                         .db
                         .prepare_cached(&format!(
                             "{VISIBLE} SELECT w.thread,w.turn,a.id FROM visible w
-                         JOIN root_asks a ON a.thread_id=w.thread AND a.turn_number=w.turn
+                         JOIN pending_root_asks a ON a.thread_id=w.thread AND a.turn_number=w.turn
                          WHERE w.revision>?4 ORDER BY a.created_at,a.id"
                         ))?
                         .query_map(

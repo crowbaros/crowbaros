@@ -53,7 +53,7 @@ impl Store {
                     EXISTS(SELECT 1 FROM resting_task_copies c WHERE c.task=t.id) AS resting,
                     EXISTS(SELECT 1 FROM project_start_checks c WHERE c.task=t.id AND c.waiting_for IS NULL) AS checking,
                     (SELECT waiting_for FROM project_start_checks WHERE task=t.id) AS deferred,
-                    t.last_start_failed OR t.child_thread IS NULL AS check_progress,
+                    t.last_start_failed,
                     t.child_thread IS NOT NULL AND EXISTS (SELECT 1 FROM tasks_asking a WHERE a.task=t.id) AS asking,
                     t.child_thread, t.child_turn,
                     EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
@@ -86,16 +86,16 @@ impl Store {
                 None
             } else if row.get::<_, bool>("asking").map_err(failed)? {
                 Some("Waiting for you".into())
-            } else if row.get::<_, bool>("check_progress").map_err(failed)? {
-                self.occupied_wait(&task)?
-            } else {
-                let thread: String = row.get("child_thread").map_err(failed)?;
+            } else if let Some(thread) = row.get::<_, Option<String>>("child_thread").map_err(failed)? {
                 let turn = row.get::<_, i64>("child_turn").map_err(failed)? as u64;
                 match progress(&thread, turn) {
                     Some(AssignmentProgress::Saving) => Some("Saving the result".into()),
+                    _ if row.get::<_, bool>("last_start_failed").map_err(failed)? => self.occupied_wait(&task)?,
                     None if row.get::<_, bool>("no_receipt").map_err(failed)? => Some("Waiting to start".into()),
                     _ => None,
                 }
+            } else {
+                self.occupied_wait(&task)?
             };
             if has_place && held_place.is_none() {
                 running += 1;

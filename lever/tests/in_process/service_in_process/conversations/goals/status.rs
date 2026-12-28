@@ -115,6 +115,15 @@ fn working_child() -> (Book, String, Value, String) {
 
 #[test]
 fn project_capacity_an_unanswered_desktop_request_holds_one_place_until_execution() {
+    desktop_execution(false);
+}
+
+#[test]
+fn project_capacity_a_running_desktop_act_has_no_answer_due_when_the_delete_is_delayed() {
+    desktop_execution(true);
+}
+
+fn desktop_execution(delayed: bool) {
     use crate::common::fake_root_helper::{Answer, FakeRootHelper};
     use std::sync::mpsc;
     let (mut book, thread, goal, child) = working_child();
@@ -132,21 +141,38 @@ fn project_capacity_an_unanswered_desktop_request_holds_one_place_until_executio
     assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
     root.wait_for_requests(1);
     let before = book.call(query.clone());
+    if delayed {
+        book.db
+            .execute_batch(
+                "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+    }
     let (finish, active) = mpsc::channel();
     answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
     let deadline = Instant::now() + LIMIT;
-    while book
-        .db
-        .query_row("SELECT count(*) FROM root_asks", [], |row| row.get::<_, i64>(0))
-        .unwrap()
-        != 0
-    {
+    let after = loop {
         book.svc.on_wake(&mut book.log);
-        assert!(Instant::now() < deadline);
+        let page = book.call(query.clone());
+        if page["capacity"]["running"] == 1 {
+            break page;
+        }
+        assert!(Instant::now() < deadline, "{page}");
         std::thread::yield_now();
+    };
+    assert_eq!(
+        book.db
+            .query_row("SELECT count(*) FROM root_asks", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        i64::from(delayed)
+    );
+    if delayed {
+        book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
     }
-    let after = book.call(query);
     finish.send(Answer::Stopped).unwrap();
+    let row = &after["status"][goal["goal"].as_str().unwrap()];
+    assert_ne!(row["kind"], "decision", "{row}");
+    assert!(row["desktop_asks"].as_array().is_none_or(Vec::is_empty));
     assert_eq!(
         before["status"][goal["goal"].as_str().unwrap()]["kind"],
         "decision",

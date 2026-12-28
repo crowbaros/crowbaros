@@ -60,7 +60,7 @@ impl Store {
                         SELECT 1 FROM tasks t JOIN task_arrivals a ON a.task=t.id
                          WHERE t.group_id=g.id AND t.ended_at IS NOT NULL AND t.state<>'refused'
                            AND a.arrival IN ('next','on-hold'))),
-                    (SELECT count(*) FROM work w JOIN root_asks a ON a.thread_id=w.thread AND a.turn_number=w.turn) +
+                    (SELECT count(*) FROM work w JOIN pending_root_asks a ON a.thread_id=w.thread AND a.turn_number=w.turn) +
                     (SELECT count(*) FROM work w JOIN acts a ON a.thread_id=w.thread AND a.turn_number=w.turn
                        WHERE a.state='background') +
                     (SELECT count(*) FROM work w JOIN subagents s ON s.thread_id=w.thread AND s.owner_turn=w.turn

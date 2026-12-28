@@ -166,6 +166,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TRIGGER root_ask_removed AFTER DELETE ON main.root_asks BEGIN
              DELETE FROM retired_root_asks WHERE ask=OLD.id;
          END;
+         CREATE TEMP VIEW pending_root_asks AS
+         SELECT rowid AS position, * FROM main.root_asks
+         WHERE id NOT IN (SELECT ask FROM retired_root_asks);
          CREATE TEMP VIEW tasks_asking AS
          SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND (EXISTS (
              SELECT 1 FROM (
@@ -174,8 +177,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  UNION ALL
                  SELECT turn_number FROM waiting_shares WHERE thread_id=t.child_thread
                  UNION ALL
-                 SELECT turn_number FROM main.root_asks WHERE thread_id=t.child_thread
-                    AND id NOT IN (SELECT ask FROM retired_root_asks)
+                 SELECT turn_number FROM pending_root_asks WHERE thread_id=t.child_thread
              ) q WHERE q.turn_number>=t.child_turn AND NOT EXISTS (
                  SELECT 1 FROM main.turns later WHERE later.thread_id=t.child_thread
                    AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number

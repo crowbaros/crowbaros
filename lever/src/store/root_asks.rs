@@ -44,7 +44,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, thread_id, turn_number, request, title FROM root_asks ORDER BY created_at ASC, rowid ASC",
+                "SELECT id, thread_id, turn_number, request, title FROM pending_root_asks ORDER BY created_at ASC, position ASC",
             )
             .map_err(|e| format!("could not prepare the acts as root query: {e}"))?;
         let rows = stmt
@@ -64,26 +64,29 @@ impl Store {
 
     /// Forgets every act as root of a thread: it was stopped or archived.
     pub fn forget_root_asks_of(&self, thread_id: &str) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM root_asks WHERE thread_id = ?1", params![thread_id])
-            .map_err(|e| format!("could not forget the thread's acts as root: {e}"))?;
-        Ok(())
+        self.retire_asks("thread_id", thread_id, "the thread's acts as root")
+            .map(drop)
     }
 
     /// Forgets an act as root: it was answered, stopped, or its thread went.
-    pub fn forget_root_ask(&self, id: &str) -> Result<(), String> {
+    /// Returns whether this call deleted the persisted ask.
+    pub fn forget_root_ask(&self, id: &str) -> Result<bool, String> {
+        self.retire_asks("id", id, "the act as root")
+            .map(|removed| removed != 0)
+    }
+
+    fn retire_asks(&self, column: &str, value: &str, what: &str) -> Result<usize, String> {
         self.conn
-            .execute("DELETE FROM root_asks WHERE id = ?1", params![id])
+            .execute(&format!("DELETE FROM root_asks WHERE {column}=?1"), [value])
             .map_err(|e| {
-                let err = format!("could not forget the act as root: {e}");
+                let err = format!("could not forget {what}: {e}");
                 match self.conn.execute(
-                    "INSERT OR IGNORE INTO retired_root_asks SELECT id FROM root_asks WHERE id=?1",
-                    params![id],
+                    &format!("INSERT OR IGNORE INTO retired_root_asks SELECT id FROM root_asks WHERE {column}=?1"),
+                    [value],
                 ) {
                     Ok(_) => err,
-                    Err(overlay) => format!("{err}. Could not retire its question: {overlay}"),
+                    Err(overlay) => format!("{err}. Could not retire the question: {overlay}"),
                 }
-            })?;
-        Ok(())
+            })
     }
 }

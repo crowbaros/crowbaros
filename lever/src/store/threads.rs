@@ -51,7 +51,7 @@ fn idle_branch() -> String {
             owners(id) AS (SELECT id FROM roots UNION ALL SELECT child FROM branch)
         SELECT NOT EXISTS(SELECT 1 FROM turns WHERE thread_id IN owners AND state='working')
             AND NOT EXISTS(SELECT 1 FROM requests WHERE thread_id IN owners AND state='waiting')
-            AND NOT EXISTS(SELECT 1 FROM root_asks WHERE thread_id IN owners)
+            AND NOT EXISTS(SELECT 1 FROM pending_root_asks WHERE thread_id IN owners)
             AND NOT EXISTS(SELECT 1 FROM subagents WHERE thread_id IN owners AND state='working')
             AND NOT EXISTS(SELECT 1 FROM queued WHERE thread_id IN owners AND state IN ('queued','steering','confirming'))"
     )

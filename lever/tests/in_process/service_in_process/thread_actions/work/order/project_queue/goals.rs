@@ -447,16 +447,25 @@ fn project_capacity_stops_asking_while_an_answer_waits_to_be_saved() {
 #[test]
 fn project_capacity_notifies_both_desktop_transitions_for_an_independent_parent() {
     for nested in [false, true] {
-        desktop_transitions(nested, false);
+        desktop_transitions(nested, None);
     }
 }
 
 #[test]
 fn project_capacity_refreshes_when_a_desktop_answer_is_retired_on_completion() {
-    desktop_transitions(false, true);
+    for nested in [false, true] {
+        desktop_transitions(nested, Some("RAISE(ABORT,'full')"));
+    }
 }
 
-fn desktop_transitions(nested: bool, delayed: bool) {
+#[test]
+fn project_capacity_refreshes_when_a_desktop_ask_remains_visible_until_completion() {
+    for nested in [false, true] {
+        desktop_transitions(nested, Some("RAISE(IGNORE)"));
+    }
+}
+
+fn desktop_transitions(nested: bool, delay: Option<&str>) {
     use crate::common::fake_root_helper::{Answer, FakeRootHelper};
     use std::sync::mpsc;
     let mut plan = limited(&[assign("fake")]);
@@ -501,16 +510,16 @@ fn desktop_transitions(nested: bool, delayed: bool) {
     let before = book.status(&mut plan);
     let (finish, active) = mpsc::channel();
     let pair = &mut plan.working.pair;
-    if delayed {
+    if let Some(raise) = delay {
         pair.db
-            .execute_batch(
-                "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
-            )
+            .execute_batch(&format!(
+                "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT {raise}; END;"
+            ))
             .unwrap();
     }
     answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
     let deadline = Instant::now() + LIMIT;
-    if delayed {
+    if delay.is_some() {
         loop {
             let events = pair.service.on_wake(&mut pair.log).broadcasts;
             events.iter().for_each(&mut record);
@@ -536,7 +545,7 @@ fn desktop_transitions(nested: bool, delayed: bool) {
         std::thread::yield_now();
     }
     let after = book.status(&mut plan);
-    if !delayed {
+    if delay.is_none() {
         finish.send(Answer::Stopped).unwrap();
     }
     assert_eq!(
@@ -546,8 +555,11 @@ fn desktop_transitions(nested: bool, delayed: bool) {
     );
     assert_eq!(after["capacity"]["running"], 1, "{after}");
     assert_eq!(after["capacity"]["waiting_with_place"], u64::from(nested));
-    if delayed {
-        assert_eq!(changes.last(), Some(&false), "{changes:?}");
+    if let Some(raise) = delay {
+        assert_eq!(changes.last(), Some(&nested), "{changes:?}");
+        if raise == "RAISE(IGNORE)" {
+            assert_eq!(changes, [true, true, nested], "nested={nested}");
+        }
     } else {
         assert_eq!(changes, [true, nested], "nested={nested}");
     }
