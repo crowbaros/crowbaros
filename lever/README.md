@@ -7103,9 +7103,12 @@ leave the saved state and revision history unchanged.
   assignments, active ones first, with group and parent IDs, a child
   turn and copy when available, and a reason for a delayed start.
   For a finished assignment in a copy, `changed_files` counts files
-  when the turn and its comparison are complete. Zero means that
-  assignment added no edits. A missing count leaves the work open for
-  review. Active and queued tasks show their current state.
+  with content changes when one complete turn covers the assignment.
+  Zero requires a complete comparison of the same copy, including its
+  folders, permissions, groups and Git state. Lever omits the count
+  when another turn or a nested assignment could have contributed
+  or when only metadata changed. A missing count leaves the work open
+  for review. Active and queued tasks show their current state.
   `more_tasks` means earlier assignments and their copies may have
   changes outside this list.
 

@@ -2009,8 +2009,9 @@ exercise the choices and verify which prompts reach the harness.
   **Verified in project** applies to that command, the current files
   and the current goal revision. A test in a copy describes that copy.
   **Proposed in copy** includes edits you left out of a selection,
-  recovered edits and new work in the same copy. An assignment that
-  adds no edits leaves earlier proposals in place. Compare the copy
+  recovered edits and new work in the same copy. A final answer
+  without edits leaves earlier work by the child or its helpers
+  available for review. Compare the copy
   again if Lever can't account for every edit. The drawer shows up to
   eight recent tasks and points to earlier work in the conversation.
   If the check ends but Lever cannot refresh the result, the drawer

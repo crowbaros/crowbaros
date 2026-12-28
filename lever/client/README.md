@@ -422,8 +422,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   When you apply selections separately, `project Book --status` names
   copies used by other applied or interrupted selections. **Proposed in
   copy** includes edits left out of a selection, recovered edits and
-  later work in that copy. A finished assignment with no changes adds
-  no proposal. If Lever can't account for every edit, compare the copy
+  later work in that copy. A final answer without edits can still
+  follow changes by the same child or a helper. A complete comparison
+  showing no changes for the whole assignment adds no proposal.
+  If Lever can't account for every edit, compare the copy
   again. Check earlier tasks in the conversation or older selections
   in project history when the status lists only recent work.
 

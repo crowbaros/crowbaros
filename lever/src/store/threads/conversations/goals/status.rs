@@ -320,8 +320,12 @@ impl<'a> Activity<'a> {
                 EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks r ON r.id=d.prerequisite
                         WHERE d.task=t.id AND r.state<>'done'),
                 EXISTS (SELECT 1 FROM preparing_task_copies x WHERE x.task=t.id),
-                CASE WHEN h.copy_id IS NOT NULL AND t.state='done' AND child.state='done' AND NOT child.incomplete
+                CASE WHEN h.copy_id=t.goal_copy_id AND t.state='done' AND child.state='done' AND NOT child.incomplete
+                     AND child.assignment_start='initial' AND edits.base=h.cwd
                      AND edits.files IS NOT NULL AND edits.compared_at IS NOT NULL AND NOT edits.incomplete
+                     AND (edits.file_count>0 OR edits.project_unchanged)
+                     AND NOT EXISTS (SELECT 1 FROM goal_turns other WHERE other.assignment=t.id AND other.id<>c.id)
+                     AND NOT EXISTS (SELECT 1 FROM task_groups nested WHERE nested.within_task=t.id)
                      THEN edits.file_count END
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id

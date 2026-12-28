@@ -1310,6 +1310,7 @@ CREATE TABLE turn_changes (
     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     file_count INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 1,
+    project_unchanged INTEGER NOT NULL DEFAULT 0 CHECK(project_unchanged IN (0,1)),
     files TEXT,
     base TEXT,
     compared_at INTEGER

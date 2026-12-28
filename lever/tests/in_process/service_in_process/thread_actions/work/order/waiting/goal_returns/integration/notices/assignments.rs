@@ -73,6 +73,38 @@ fn goal_integration_changing_only_execute_permission_in_a_copy_keeps_it_proposed
     assert_eq!(status.proposed_copies(), BTreeSet::from([copy.as_str()]), "{status:?}");
 }
 
+#[test]
+fn goal_integration_a_later_turn_of_the_same_assignment_can_edit_after_an_empty_comparison() {
+    let (mut work, thread, child) = chapter();
+    let (copy, folder) = work.copy_of(&child);
+    let reply = work.calls_tool(
+        &child,
+        "set_wait",
+        json!({"on":"file_changed","path":"text","note":"Revise the new ending."}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    work.finishes(&child, 1);
+    let first = compared_turn(&mut work, &child, 1);
+    assert_eq!(first["files"], json!([]), "{first}");
+    let path = Path::new(&folder).join("text");
+    fs::write(&path, "start\nsame\ndraft\n").unwrap();
+    work.prompt_in(&child, 2).unwrap();
+    fs::write(&path, "start\nsame\nrevised ending\n").unwrap();
+    work.finishes(&child, 2);
+    let later = compared_turn(&mut work, &child, 2);
+    assert_eq!(later["files"][0]["path"], "text", "{later}");
+    assert_eq!(
+        work.text(
+            "SELECT count(*)||'' FROM goal_turns WHERE assignment=?1",
+            &work.task_id(&child)
+        ),
+        "2"
+    );
+    let (status, compared) = finished_copy(&mut work, &thread, &child, 1);
+    assert_eq!(compared["changes"][0]["path"], "text", "{compared}");
+    assert_eq!(status.proposed_copies(), BTreeSet::from([copy.as_str()]), "{status:?}");
+}
+
 fn empty_return(work: &mut Working, child: &str, turn: u64, helper_edits: bool) {
     let (_, folder) = work.copy_of(child);
     let edit = || fs::write(Path::new(&folder).join("text"), "from task\nsame\nnew ending\n").unwrap();
@@ -142,6 +174,8 @@ fn goal_integration_an_empty_return_cannot_hide_new_work_in_a_verified_copy() {
     work.prompt_in(child, 2).unwrap();
     empty_return(&mut work, child, 2, false);
     let (status, compared) = finished_copy(&mut work, &thread, child, 3);
+    let original = status.tasks.iter().find(|task| source["task"] == task.id).unwrap();
+    assert_eq!(original.changed_files, Some(1), "{status:?}");
     assert!(
         compared["changes"]
             .as_array()
