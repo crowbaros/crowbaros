@@ -811,40 +811,192 @@ fn decision_back_restores_the_activity_button_only_while_it_is_available(cx: &mu
 #[gpui::test]
 fn opening_the_origin_directly_forgets_sidebar_focus_on_the_next_list_visit(cx: &mut TestAppContext) {
     bind(cx);
+    for opened in [true, false] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, _commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+            m.agent_tx = Some(tx);
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("notes".into())));
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1024., false, cx));
+        win.simulate_resize(size(px(1024.), px(760.)));
+        let origin = json!({"reply":"resumed","thread":"notes","turns":[{"turn":1,"message":"First","state":"done","answer":"Ready"}]});
+        deliver(&view, win, origin.clone());
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[{"thread":"notes","title":"Notes","turns":1,"state":"done"},holder()]}),
+        );
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_keystrokes("ctrl-l down");
+        win.update(|w, cx| assert!(view.read(cx).navigation().sidebar_focused(w, cx)));
+        win.simulate_keystrokes("ctrl-shift-l");
+        assert!(model.read_with(win, |m, _| m.agent.opening_request()));
+        if opened {
+            deliver(&view, win, visit());
+            assert!(has(win, Role::Button, "Resume · Check the list"));
+            click_drawer_control(&view, win, "thread:notes");
+            deliver(&view, win, origin);
+        }
+        assert!(!model.read_with(win, |m, _| m.agent.visiting_activity()));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("/threads");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        assert!(!model.read_with(win, |m, _| m.agent.state().list_view()));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    }
+}
+
+#[gpui::test]
+fn a_decision_returns_to_stop_only_when_it_would_stop_the_same_work(cx: &mut TestAppContext) {
+    bind(cx);
+    for (turn, child, queued) in [(1, false, false), (2, false, false), (1, true, false), (1, false, true)] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+            m.agent_tx = Some(tx);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1024., false, cx));
+        win.simulate_resize(size(px(1024.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let threads = |turn, child: bool, queued| {
+            let mut rows = vec![
+                holder(),
+                json!({"thread":"manual","title":"Outline","working":true,"turns":turn,"queued":queued}),
+            ];
+            if child {
+                rows.push(json!({"thread":"second", "working":true, "turns":1,
+                    "parent":{"thread":"manual","turn":1,"group":"new","task":"part","access":"files-only"}}));
+            }
+            json!({"event":"threads","threads":rows})
+        };
+        deliver(&view, win, threads(1, false, false));
+        win.simulate_keystrokes("ctrl-l");
+        for _ in 0..24 {
+            if focused(win) == "Stop Outline" {
+                break;
+            }
+            win.simulate_keystrokes("down");
+        }
+        assert_eq!(focused(win), "Stop Outline");
+        win.simulate_keystrokes("ctrl-shift-l");
+        deliver(&view, win, visit());
+        assert!(has(win, Role::Button, "Resume · Check the list"));
+        deliver(&view, win, threads(turn, child, queued));
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        let unchanged = turn == 1 && !child && !queued;
+        let returned = focused(win);
+        win.simulate_keystrokes("enter");
+        assert_eq!(
+            commands.try_iter().any(|cmd| matches!(cmd, AgentCommand::Stop { .. })),
+            unchanged,
+            "{turn} {child} {queued} {returned}"
+        );
+        assert_eq!(returned == "Stop Outline", unchanged);
+    }
+}
+
+#[gpui::test]
+fn a_list_opened_from_a_visit_preserves_the_new_selection_for_the_next_decision(cx: &mut TestAppContext) {
+    bind(cx);
     let model = new_thread_before_inventory(cx);
     let (tx, _commands) = CommandSender::capture_commands();
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
         m.agent_tx = Some(tx);
-        m.agent
-            .handle_intent(AgentIntent::Action(ThreadAction::Open("notes".into())));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, json!({"event":"threads","threads":[holder()]}));
+    win.simulate_keystrokes("ctrl-shift-l");
+    deliver(&view, win, visit());
+    assert!(has(win, Role::Button, "Resume · Check the list"));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Make a plan");
+    win.simulate_keystrokes("end shift-left shift-left shift-left shift-left");
+    let mut editor = holder();
+    editor["thread"] = json!("editor");
+    editor["decisions"][0]["link"]["thread"] = json!("editor");
+    let mut source = visit();
+    source["link"]["thread"] = json!("editor");
+    source["source"]["thread"] = json!("editor");
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[editor,{"thread":"reader","title":"Review","state":"done","turns":1}]}),
+    );
+    win.simulate_keystrokes("ctrl-l");
+    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+    win.simulate_keystrokes("ctrl-shift-l");
+    deliver(&view, win, source);
+    assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("editor")));
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Make a plan"
+    );
+    win.simulate_input("summary");
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Make a summary"
+    );
+}
+
+#[gpui::test]
+fn an_empty_filtered_return_cannot_take_focus_when_the_row_reappears(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (tx, _commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+        m.agent_tx = Some(tx);
     });
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1024., false, cx));
     win.simulate_resize(size(px(1024.), px(760.)));
-    let origin = json!({"reply":"resumed","thread":"notes","turns":[{"turn":1,"message":"First","state":"done","answer":"Ready"}]});
-    deliver(&view, win, origin.clone());
-    deliver(
-        &view,
-        win,
-        json!({"event":"threads","threads":[{"thread":"notes","title":"Notes","turns":1,"state":"done"},holder()]}),
-    );
+    let threads = |title| json!({"event":"threads","threads":[holder(), {"thread":"manual","title":title,"turns":1,"state":"done"}]});
+    deliver(&view, win, threads("Bibliography"));
+    win.update(|w, cx| w.focus(&view.read(cx).filter_input.focus_handle(cx), cx));
+    win.simulate_input("Bibliography");
+    win.run_until_parked();
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    win.simulate_keystrokes("ctrl-l down");
-    win.update(|w, cx| assert!(view.read(cx).navigation().sidebar_focused(w, cx)));
+    win.simulate_keystrokes("ctrl-l");
+    let row = |win: &mut VisualTestContext| {
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            v.navigation().place(Some(w), &v.filter_input, cx).focus
+        })
+    };
+    for _ in 0..8 {
+        if row(win).as_deref() == Some("thread:manual") {
+            break;
+        }
+        win.simulate_keystrokes("down");
+    }
+    assert_eq!(row(win).as_deref(), Some("thread:manual"));
     win.simulate_keystrokes("ctrl-shift-l");
     deliver(&view, win, visit());
     assert!(has(win, Role::Button, "Resume · Check the list"));
-    click_drawer_control(&view, win, "thread:notes");
-    deliver(&view, win, origin);
-    assert!(!model.read_with(win, |m, _| m.agent.visiting_activity()));
-    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    win.simulate_input("/threads");
-    win.simulate_keystrokes("enter");
-    win.run_until_parked();
-    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+    deliver(&view, win, threads("References"));
     win.simulate_keystrokes("alt-left");
     win.run_until_parked();
-    assert!(!model.read_with(win, |m, _| m.agent.state().list_view()));
-    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    assert!(control_bounds(&view, win, "thread:manual").is_none());
+    win.update(|w, cx| w.focus(&view.read(cx).filter_input.focus_handle(cx), cx));
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.run_until_parked();
+    assert!(control_bounds(&view, win, "thread:manual").is_some());
+    assert_eq!(row(win).as_deref(), Some("filter"));
 }

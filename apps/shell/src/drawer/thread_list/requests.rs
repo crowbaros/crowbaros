@@ -206,9 +206,6 @@ impl Navigation {
         if !shown {
             self.sidebar_return = None;
             self.clear_activity();
-        } else if let Some(position::SidebarFocus::Row(id)) = &self.sidebar_return {
-            self.restore_focus = Some(id.clone());
-            self.sidebar_return = None;
         }
     }
 
@@ -813,7 +810,10 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<Div>, Option<Div>) {
-        let returning = self.navigation_mut().sidebar_return.take();
+        let returning = self
+            .navigation_mut()
+            .sidebar_return
+            .take_if(|focus| matches!(focus, position::SidebarFocus::Activity(_)));
         if !controller.state.connected() || controller.state.no_harness() {
             self.navigation_mut().clear_activity();
             return (None, None);

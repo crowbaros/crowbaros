@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::drawer::focus::ListedWork;
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) enum SidebarFocus {
     Row(String),
+    Stop(String, ListedWork),
     Activity(requests::Kind),
 }
 
@@ -22,7 +24,7 @@ impl Navigation {
         input: &crate::composer::Composer,
         window: &Window,
         filter: &FocusHandle,
-    ) {
+    ) -> bool {
         let leaving = match intent {
             AgentIntent::Action(ThreadAction::List) => true,
             AgentIntent::VisitHistory { .. }
@@ -35,14 +37,20 @@ impl Navigation {
             _ => false,
         };
         if !leaving || agent.state().list_view() || agent.pending_question().is_some() {
-            return;
+            return false;
         }
         let sidebar = if !self.list_shown || self.in_thread_area {
             None
         } else if self.keeps_focus(filter, window) {
             Some(SidebarFocus::Row("filter".to_owned()))
         } else if let Some(row) = self.rows.iter().find(|row| self.keeps_focus(&row.focus, window)) {
-            Some(SidebarFocus::Row(row.id.clone()))
+            Some(match row.id.strip_prefix("stop-thread:") {
+                Some(owner) => SidebarFocus::Stop(
+                    owner.to_owned(),
+                    ListedWork::current(agent.state().threads(), Some(owner)),
+                ),
+                None => SidebarFocus::Row(row.id.clone()),
+            })
         } else {
             requests::Kind::ALL
                 .into_iter()
@@ -58,6 +66,22 @@ impl Navigation {
             selection: input.selection(),
             sidebar,
         });
+        true
+    }
+
+    pub(super) fn returning_row(&mut self, state: &agent::AgentState) -> Option<String> {
+        let row = self
+            .sidebar_return
+            .take_if(|focus| !matches!(focus, SidebarFocus::Activity(_)))?;
+        match row {
+            SidebarFocus::Row(id) => Some(id),
+            SidebarFocus::Stop(owner, work)
+                if state.connected() && ListedWork::current(state.threads(), Some(&owner)) == work =>
+            {
+                Some(format!("stop-thread:{owner}"))
+            }
+            _ => None,
+        }
     }
 
     pub(in crate::drawer) fn forget_visit(&mut self) {

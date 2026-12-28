@@ -1697,7 +1697,9 @@ impl AgentSurface {
         let agent = &self.model.read(cx).agent;
         let input = self.input.read(cx);
         let filter = self.filter_input.focus_handle(cx);
-        self.navigation_mut()
+        let was_list = agent.state().list_view();
+        let remembered = self
+            .navigation_mut()
             .remember_draft(&intent, agent, input, window, &filter);
         let returning = matches!(
             intent,
@@ -1715,8 +1717,11 @@ impl AgentSurface {
                 self.input
                     .update(cx, |input, cx| input.restore_selection(selection, cx));
             }
-        } else if visiting && !self.model.read(cx).agent.visiting_activity() {
-            self.navigation_mut().forget_visit();
+        } else if !remembered {
+            let agent = &self.model.read(cx).agent;
+            if (visiting && !agent.visiting_activity()) || (!was_list && agent.state().list_view()) {
+                self.navigation_mut().forget_visit();
+            }
         }
         if list_hidden && self.model.read(cx).agent.state().list_view() {
             let effects = self

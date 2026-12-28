@@ -1585,7 +1585,8 @@ impl AgentSurface {
         let in_thread_area = sidebar_width.is_none();
         let nav = self.navigation_mut();
         nav.in_thread_area = in_thread_area;
-        let targets = if nav.query == query && !nav.focus_first && nav.restore_focus.is_none() {
+        let returning = nav.returning_row(state);
+        let targets = if nav.query == query && !nav.focus_first && nav.restore_focus.is_none() && returning.is_none() {
             nav.targets(window)
         } else {
             HashMap::new()
@@ -1612,6 +1613,9 @@ impl AgentSurface {
             visible: Vec::new(),
         };
         let groups = rows::groups(controller, &query);
+        if let Some(id) = returning.filter(|id| id == "filter" || !groups.is_empty()) {
+            nav.restore_focus = Some(id);
+        }
         if groups.is_empty() {
             let says = if !query.is_empty() {
                 format!("No thread has “{query}” in its title or folder.")
