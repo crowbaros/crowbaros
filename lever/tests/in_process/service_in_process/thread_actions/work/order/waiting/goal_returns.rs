@@ -2,6 +2,8 @@ mod integration;
 
 use super::*;
 
+mod admission;
+
 fn configured(dir: &std::path::Path) -> SettingsManager {
     let mut value = two_harnesses(dir);
     let protected = &mut value["instances"][1];

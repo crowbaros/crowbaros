@@ -161,3 +161,29 @@ fn goal_handoff_boundary_a_wait_written_before_any_lookup_does_not_acquire_a_lat
     assert!(tree.store.note_reader("book", turn).unwrap().is_none());
     tree.close();
 }
+
+#[test]
+fn goal_handoff_admission_a_brief_lost_after_planning_cannot_allocate_the_waiting_child() {
+    let (tree, _, [goal, _]) = setup("goal-brief-admission");
+    let note = fact(&tree, MARKER, 4);
+    let turn = start(&tree, &message(&goal, 1, "read")).unwrap();
+    read(&tree, "book", turn, &note);
+    let tasks = tree
+        .try_give_in_order("book", &["first", "later"], &[&[], &[1]], &TaskReport::Group)
+        .unwrap();
+    tree.end("first", &TurnState::Done);
+    let waiting = tree.store.due_task(&tasks[1]).unwrap().unwrap();
+    let wake = GoalWake::Assignment {
+        group: &waiting.task.group,
+        task: &waiting.task.id,
+    };
+    assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), Poll::Ready(None));
+    tree.store.forget_note("p-book", &note.0, note.1).unwrap();
+    let result = tree
+        .store
+        .begin_waiting(&tasks[1], &ordinary("later", "full-access"), 24, PROJECT_LIMIT);
+    assert!(result.is_err_and(|reason| reason.contains("note")));
+    assert!(tree.store.thread_meta("later").unwrap().is_none());
+    assert_eq!(tree.state(&tasks[1]), "starting");
+    tree.close();
+}
