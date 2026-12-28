@@ -22,15 +22,6 @@ use std::sync::Arc;
 
 pub(crate) use journal::Check;
 
-pub(crate) fn stale_goal_proposals(
-    keeper: &Keeper,
-    project: &str,
-    point: &str,
-    later_work: impl FnMut(&str, &str, &str, i64, Option<&str>) -> Result<bool>,
-) -> Result<BTreeSet<String>> {
-    journal::stale_goal_proposals(keeper, project, point, later_work)
-}
-
 type Result<T> = std::result::Result<T, ProjectError>;
 const NO_START: &str = "Lever didn’t keep the starting files of this copy. Keep the copy and compare it by hand.";
 const NO_POINT: &str = "Choose a recovery point from this project’s history.";
@@ -74,6 +65,18 @@ pub(crate) struct Plan {
     pub(crate) sources: Vec<Source>,
     pub(crate) parent: Option<String>,
     pub(crate) protected: BTreeSet<&'static str>,
+}
+
+pub(crate) struct SelectedCopy {
+    pub(crate) copy: String,
+    pub(crate) task: String,
+    pub(crate) path: String,
+    pub(crate) through_turn: i64,
+}
+
+pub(crate) struct Completed {
+    pub(crate) result: IntegrationResult,
+    pub(crate) selected: Vec<SelectedCopy>,
 }
 
 pub(crate) struct Job {
@@ -333,7 +336,7 @@ impl Job {
             })
     }
 
-    pub(crate) fn perform(mut self, mut permit: impl FnMut(Option<&str>) -> bool) -> Result<IntegrationResult> {
+    pub(crate) fn perform(mut self, mut permit: impl FnMut(Option<&str>) -> bool) -> Result<Completed> {
         self.read_reports()?;
         if !self.keeper.settled() {
             return Err(lost("Lever is still saving the files. Try again shortly."));
@@ -344,6 +347,7 @@ impl Job {
             .lock()
             .map_err(|_| lost("Restart Lever to review the saved files."))?;
         let mut book = self.keeper.open()?;
+        let mut selected_copies = Vec::new();
         let result = match &self.action {
             IntegrationAction::Compare { .. } => {
                 let comparison = compare::Comparison::read(&mut book, &self)?;
@@ -352,7 +356,10 @@ impl Job {
             IntegrationAction::Preview { selected, .. } | IntegrationAction::Apply { selected, .. } => {
                 let selection = compare::Comparison::read(&mut book, &self)?.select(&book, &self.plan, selected)?;
                 let IntegrationAction::Apply { preview, .. } = &self.action else {
-                    return Ok(IntegrationResult::Preview(selection.preview));
+                    return Ok(Completed {
+                        result: IntegrationResult::Preview(selection.preview),
+                        selected: Vec::new(),
+                    });
                 };
                 if selection.preview.digest.as_ref() != Some(preview) {
                     return Err(stale());
@@ -360,13 +367,16 @@ impl Job {
                 self.apply(&mut book, selection, preview, &mut permit)
             }
             IntegrationAction::History { before } => journal::history(&book, &self.plan.project.id, before.as_deref()),
-            IntegrationAction::Inspect { point } => self.inspect(&book, point),
+            IntegrationAction::Inspect { point } => self.inspect(&book, point, &mut selected_copies),
             IntegrationAction::Review { point } | IntegrationAction::Recover { point, .. } => {
                 self.review(&mut book, point, &mut || permit(None))
             }
             IntegrationAction::Check { .. } => Err(missing()),
         };
         self.keeper.expired(book.expired_integrations);
-        result
+        result.map(|result| Completed {
+            result,
+            selected: selected_copies,
+        })
     }
 }

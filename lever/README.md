@@ -8038,13 +8038,16 @@ copy, `other_application_tasks` gives the task ID from its most recent
 such selection when known.
 
 `fully_selected_tasks` identifies copies whose edits at comparison time
-are accounted for by applied selections. Lever matches each edit to its
-copy, starting version, destination, path and exact change. An edit left
-out of a selection must already be in the destination. Every edit already
-there needs a matching application that wrote it, even when you select
-it again alongside a new edit in the same file. Recovering the original
-application puts that edit back up for review until you apply it again.
-Only a fresh destination check can establish verification.
+are accounted for by applied selections. Each copy keeps its own task
+and the last turn included in its comparison. Two copies can propose
+the same edit. Lever counts it once when the starting file, destination,
+path and exact change match. An edit left out of a selection must
+already be in the destination. Every edit already there needs a matching
+application that wrote it, even when you select it again alongside a new
+edit. Recovering that application puts the edit back up for review in
+both copies. A later turn in a copy can leave new work there while the
+checked files in the project stay the same. Only a fresh destination
+check can establish verification.
 
 The clients match that evidence to the task in `sources` or
 `other_application_tasks`. A partial selection, a recovered edit, a

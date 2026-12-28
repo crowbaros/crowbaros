@@ -1,58 +1,9 @@
 use super::*;
 use compare::CopyEdits;
 
-struct Proposal {
-    task: String,
-    remaining: BTreeSet<String>,
-}
-
-pub(super) fn stale(
-    book: &Book,
-    project: &str,
-    point: &str,
-    mut later_work: impl FnMut(&str, &str, &str, i64, Option<&str>) -> Result<bool>,
-) -> Result<BTreeSet<String>> {
-    let mut query = book.conn.prepare(
-        "SELECT s.value->>'$.copy',s.value->>'$.task',e.value,s.value->>'$.folder.path'
-         FROM integrations i JOIN json_each(i.receipt,'$.sources') s
-         LEFT JOIN json_each(i.receipt,'$.copy_edits') e ON e.key=s.value->>'$.copy'
-         WHERE i.project=?1 AND i.point=?2",
-    )?;
-    let mut rows = query.query(params![project, point])?;
-    let mut stale = BTreeSet::new();
-    while let Some(row) = rows.next()? {
-        let copy: String = row.get(0)?;
-        let task: Option<String> = row.get(1)?;
-        let path: String = row.get(3)?;
-        let Some(edits) = row
-            .get::<_, Option<String>>(2)?
-            .and_then(|value| serde_json::from_str::<CopyEdits>(&value).ok())
-        else {
-            continue;
-        };
-        let Some(watermark) = edits.turn_watermark else {
-            continue;
-        };
-        if later_work(project, &copy, &path, watermark, task.as_deref())? {
-            stale.insert(copy);
-        }
-    }
-    Ok(stale)
-}
-
-impl Proposal {
-    fn new(task: Option<&str>, edits: Option<&CopyEdits>) -> Option<Self> {
-        let edits = edits.filter(|edits| !edits.pending && edits.turn_watermark.is_some())?;
-        Some(Self {
-            task: task?.to_owned(),
-            remaining: edits.contributed.union(&edits.remaining).cloned().collect(),
-        })
-    }
-}
-
-pub(super) fn inspect(book: &Book, plan: &Plan, receipt: &mut IntegrationReceipt) -> Result<()> {
+pub(super) fn inspect(book: &Book, plan: &Plan, receipt: &mut IntegrationReceipt) -> Result<Vec<SelectedCopy>> {
     if plan.goal_points.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     receipt.more_applications = plan.goal_points.len() > RECENT_APPLICATIONS;
     let recent = &plan.goal_points[..plan.goal_points.len().min(RECENT_APPLICATIONS)];
@@ -62,14 +13,16 @@ pub(super) fn inspect(book: &Book, plan: &Plan, receipt: &mut IntegrationReceipt
             i.receipt->>'$.state' IN ('applied','interrupted'),
             i.receipt->>'$.state'='interrupted' OR EXISTS(
                 SELECT 1 FROM points p WHERE p.parent=i.point AND (p.ended=0 OR p.id<>('apply-'||i.point))),
-            e.value
+            e.value,s.value->>'$.folder.path'
          FROM integrations i JOIN json_each(i.receipt,'$.sources') s
          LEFT JOIN json_each(i.receipt,'$.copy_edits') e ON e.key=s.value->>'$.copy'
          WHERE i.project=?1 AND i.point IN (SELECT value FROM json_each(?3))
          ORDER BY i.number DESC",
     )?;
     let mut rows = query.query(params![plan.project.id, receipt.point, points])?;
-    let mut proposals = BTreeMap::new();
+    let mut latest = BTreeSet::new();
+    let mut proposals = Vec::new();
+    let mut written = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let copy: String = row.get(0)?;
         let task: Option<String> = row.get(1)?;
@@ -97,30 +50,37 @@ pub(super) fn inspect(book: &Book, plan: &Plan, receipt: &mut IntegrationReceipt
                 (1..=MAX_CHANGES).contains(&(edits.contributed.len() + edits.remaining.len()))
                     && edits.contributed.is_disjoint(&edits.remaining)
             });
-        let proposal = proposals
-            .entry(copy)
-            .or_insert_with(|| Proposal::new(task.as_deref(), edits.as_ref()));
-        let Some(pending) = proposal.as_mut().filter(|pending| !pending.remaining.is_empty()) else {
-            continue;
-        };
+        let newest = latest.insert(copy.clone());
         let Some(edits) = edits else {
-            *proposal = None;
             continue;
         };
-        if !pending.remaining.is_disjoint(&edits.contributed) && (!open || interrupted || task.is_none()) {
-            *proposal = None;
-            continue;
+        let applied = open && !interrupted && task.is_some();
+        for version in &edits.contributed {
+            written.entry(version.clone()).or_insert(applied);
         }
-        for edit in edits.contributed {
-            pending.remaining.remove(&edit);
+        if newest
+            && applied
+            && !edits.pending
+            && let (Some(task), Some(through_turn)) = (task, edits.turn_watermark)
+        {
+            let source = SelectedCopy {
+                copy,
+                task,
+                path: row.get(6)?,
+                through_turn,
+            };
+            proposals.push((source, edits));
         }
     }
-    receipt.fully_selected_tasks = proposals
+    Ok(proposals
         .into_iter()
-        .filter_map(|(copy, proposal)| {
-            let proposal = proposal?;
-            proposal.remaining.is_empty().then_some((copy, proposal.task))
+        .filter_map(|(source, edits)| {
+            edits
+                .contributed
+                .iter()
+                .chain(&edits.remaining)
+                .all(|edit| written.get(edit) == Some(&true))
+                .then_some(source)
         })
-        .collect();
-    Ok(())
+        .collect())
 }

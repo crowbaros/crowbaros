@@ -5,9 +5,8 @@ use super::{
     invalid, label, mcp_result, project_error, refused, respond, selected_project,
 };
 use crate::project::ProjectError;
-use crate::project::recovery::Keeper;
 use crate::project::recovery::Settlement;
-use crate::project::recovery::integration::{Check, Job, Plan as Selection, stale_goal_proposals};
+use crate::project::recovery::integration::{Check, Completed, Job, Plan as Selection};
 use crate::service::requests::task_scope;
 use crate::service::thread_access::acts_freely;
 use crate::service::unix_now;
@@ -173,11 +172,10 @@ pub(super) fn prepare(
 
 enum Update {
     Authorize(Option<String>, mpsc::Sender<bool>),
-    Finished(Box<Result<IntegrationResult, ProjectError>>),
+    Finished(Box<Result<Completed, ProjectError>>),
 }
 
 struct Running {
-    keeper: Keeper,
     peer: Option<u64>,
     cancelled: bool,
     may_have_written: bool,
@@ -213,33 +211,12 @@ impl Running {
         self.peer.is_some() && !self.cancelled && self.pending.integration_current(service, &self.folders)
     }
 
-    fn answer(&mut self, service: &mut Service, result: Result<IntegrationResult, ProjectError>) -> RequestOutcome {
+    fn answer(&mut self, service: &mut Service, result: Result<Completed, ProjectError>) -> RequestOutcome {
         let bridge = self.pending.caller.thread().is_some();
-        let mut result = match result {
+        let Completed { mut result, selected } = match result {
             Err(error) => return respond(project_error(error), bridge),
             Ok(result) => result,
         };
-        if let Some(receipt) = match &mut result {
-            IntegrationResult::Inspection { receipt, .. } | IntegrationResult::Review { receipt, .. } => Some(receipt),
-            _ => None,
-        } {
-            let stale = match stale_goal_proposals(
-                &self.keeper,
-                &receipt.project,
-                &receipt.point,
-                |project, copy, path, watermark, task| {
-                    service
-                        .recorded()
-                        .integration_later_work(project, copy, path, watermark, task)
-                },
-            ) {
-                Ok(stale) => stale,
-                Err(error) => return respond(project_error(error), bridge),
-            };
-            for copy in stale {
-                receipt.fully_selected_tasks.remove(&copy);
-            }
-        }
         if (bridge || !matches!(result, IntegrationResult::Receipt(_))) && !self.current(service) {
             let reason = if matches!(result, IntegrationResult::Receipt(_)) {
                 BUSY
@@ -247,6 +224,17 @@ impl Running {
                 INTEGRATION_STALE
             };
             return respond(refused(reason), bridge);
+        }
+        if let IntegrationResult::Inspection { receipt, .. } = &mut result {
+            for source in selected {
+                match service.recorded().integration_later_work(&receipt.project, &source) {
+                    Err(error) => return respond(project_error(error), bridge),
+                    Ok(true) => continue,
+                    Ok(false) => {
+                        receipt.fully_selected_tasks.insert(source.copy, source.task);
+                    }
+                }
+            }
         }
         goals::attach(service, &mut result);
         if let IntegrationResult::Inspection { receipt, .. } | IntegrationResult::Review { receipt, .. } = &result
@@ -481,9 +469,8 @@ impl Service {
             });
             return Ok(RequestOutcome::default());
         }
-        let keeper = self.recovery_keeper().ok_or_else(|| refused(BUSY))?;
         let job = Job {
-            keeper: keeper.clone(),
+            keeper: self.recovery_keeper().ok_or_else(|| refused(BUSY))?,
             settlement: Default::default(),
             reports: plan
                 .sources
@@ -520,7 +507,6 @@ impl Service {
             .into_iter()
             .collect();
         self.mcp.integrations.running.push(Running {
-            keeper,
             peer: Some(peer),
             pending,
             folders: checked.clone(),

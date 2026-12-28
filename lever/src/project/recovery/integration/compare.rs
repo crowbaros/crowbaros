@@ -450,8 +450,6 @@ impl Comparison {
             for (id, hunk) in &file.parts {
                 let version = fingerprint((
                     &self.shown.destination,
-                    &source.copy,
-                    &source.start,
                     &file.path,
                     file.before,
                     hunk.is_none().then_some(file.after),

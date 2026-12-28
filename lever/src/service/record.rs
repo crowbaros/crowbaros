@@ -120,12 +120,9 @@ impl<'a> Recorded<'a> {
     pub(super) fn integration_later_work(
         &self,
         project: &str,
-        copy: &str,
-        path: &str,
-        watermark: i64,
-        task: Option<&str>,
+        source: &crate::project::recovery::integration::SelectedCopy,
     ) -> Result<bool, ProjectError> {
-        self.store.integration_later_work(project, copy, path, watermark, task)
+        self.store.integration_later_work(project, source)
     }
 
     pub(super) fn generated_image_file(

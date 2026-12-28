@@ -1,18 +1,11 @@
 use super::{ProjectCopy, ProjectError, Store, invalid};
-use crate::project::recovery::integration::{Assignment, Source};
+use crate::project::recovery::integration::{Assignment, SelectedCopy, Source};
 use crowbar_protocol::lever::{CopyStart, INTEGRATION_STALE};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
 impl Store {
-    pub(crate) fn integration_later_work(
-        &self,
-        project: &str,
-        copy: &str,
-        path: &str,
-        watermark: i64,
-        task: Option<&str>,
-    ) -> Result<bool, ProjectError> {
+    pub(crate) fn integration_later_work(&self, project: &str, source: &SelectedCopy) -> Result<bool, ProjectError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(
                SELECT 1 FROM turns later JOIN threads h ON h.id=later.thread_id
@@ -20,12 +13,12 @@ impl Store {
                WHERE later.id>?1 AND h.project_id=?2 AND (h.copy_id=?3 OR h.cwd=?4)
                  AND (edits.files IS NULL OR edits.incomplete
                       OR NOT edits.project_unchanged OR edits.file_count>0)
-                 AND (?5 IS NULL OR NOT EXISTS(
+                 AND NOT EXISTS(
                      SELECT 1 FROM goal_turns w
                      WHERE w.thread=later.thread_id AND w.turn=later.turn_number
-                       AND w.assignment IS NOT NULL AND w.assignment<>?5))
+                       AND w.assignment IS NOT NULL AND w.assignment<>?5)
              )",
-            params![watermark, project, copy, path, task],
+            params![source.through_turn, project, source.copy, source.path, source.task],
             |row| row.get(0),
         )?)
     }

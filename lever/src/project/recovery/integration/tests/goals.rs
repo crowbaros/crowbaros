@@ -37,7 +37,7 @@ fn inspect(kit: &Kit, point: &str, expected: (bool, bool, bool)) -> IntegrationR
         current,
         check_current,
         verified,
-    } = kit.job(action).perform(|_| panic!()).unwrap()
+    } = kit.job(action).perform(|_| panic!()).unwrap().result
     else {
         panic!()
     };

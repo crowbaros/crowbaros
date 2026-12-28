@@ -79,7 +79,7 @@ impl IntegrationReceipt {
         let elsewhere = self.other_applications.get(copy).is_some_and(|state| !state.resolved())
             && self.other_application_tasks.get(copy) == Some(selected);
         (here || elsewhere)
-            && (selected == &task.id && (task.changed_files.is_some() || self.fully_selected_tasks.contains_key(copy))
+            && (selected == &task.id
                 || tasks.iter().any(|later| {
                     later.id == *selected
                         && later.copy.as_deref() == Some(copy)
