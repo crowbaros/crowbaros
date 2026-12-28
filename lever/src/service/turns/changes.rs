@@ -2,6 +2,7 @@ use crate::project::history::{self, Comparison, Large, Snapshot, TIME_LIMITS};
 use crate::project::recovery::{Ending, Keeper, KeeperNotice, Start};
 use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
+use crate::sys::WakePipe;
 use std::collections::{BTreeSet, HashMap};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -93,6 +94,7 @@ impl Capture {
 struct Keeping {
     keeper: Keeper,
     notices: Receiver<KeeperNotice>,
+    checking: Option<WakePipe>,
 }
 
 #[derive(Default)]
@@ -116,7 +118,11 @@ impl History {
     pub(super) fn keeper(&mut self, state: &Path) -> Option<&Keeper> {
         if self.keeping.is_none() {
             let (keeper, notices) = Keeper::start(state)?;
-            self.keeping = Some(Keeping { keeper, notices });
+            self.keeping = Some(Keeping {
+                keeper,
+                notices,
+                checking: None,
+            });
         }
         self.keeping.as_ref().map(|keeping| &keeping.keeper)
     }
@@ -125,10 +131,24 @@ impl History {
         self.keeping.is_some()
     }
 
-    pub(super) fn keeping_notices(&self) -> Vec<KeeperNotice> {
-        self.keeping
-            .as_ref()
-            .map_or_default(|keeping| keeping.notices.try_iter().collect())
+    pub(super) fn check_links(&mut self, points: Vec<String>) {
+        if let Some(keeping) = &mut self.keeping {
+            keeping.checking = keeping.keeper.check_links(points);
+        }
+    }
+
+    pub(super) fn checking_fd(&self) -> Option<RawFd> {
+        self.keeping.as_ref()?.checking.as_ref().map(WakePipe::fd)
+    }
+
+    pub(super) fn keeping_notices(&mut self) -> Vec<KeeperNotice> {
+        let Some(keeping) = &mut self.keeping else {
+            return Vec::new();
+        };
+        if keeping.checking.as_ref().is_some_and(WakePipe::drain) {
+            keeping.checking = None;
+        }
+        keeping.notices.try_iter().collect()
     }
 
     pub(super) fn prune(&self, live: BTreeSet<String>) {

@@ -59,6 +59,32 @@ impl Selection {
         self.refresh_goal = true;
     }
 
+    pub(super) fn failed(&mut self, request: &IntegrateCopies, run: Option<&ProjectScriptRun>) {
+        if !matches!(request.action, Action::Review { .. } | Action::Check { .. }) {
+            *self = Self::default();
+            return;
+        }
+        self.changed();
+        self.pending_run = None;
+        let Action::Check {
+            point,
+            script,
+            revision,
+        } = &request.action
+        else {
+            return;
+        };
+        self.check = run
+            .filter(|run| {
+                matches!(self.view.as_deref(), Some(View::Review { receipt, revision: shown, .. })
+                if receipt.project == request.project && receipt.point == *point && shown == revision
+                    && run.project == receipt.project && run.cwd == receipt.destination.path
+                    && run.script_id == *script && !run.setup && run.status.finished())
+            })
+            .cloned()
+            .map(Arc::new);
+    }
+
     pub(super) fn accept(&mut self, request: &IntegrateCopies, view: &View, check: Option<&ProjectScriptRun>) -> bool {
         let matches_goal = |goal: Option<&IntegrationGoal>| {
             request

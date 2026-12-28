@@ -231,9 +231,9 @@ impl FolderPicker {
             (AgentEvent::Disconnected, None) if self.integration.view.is_some() => {
                 self.integration.changed();
             }
-            (AgentEvent::Disconnected, Some(AgentCommand::Integrate { .. })) => {
+            (AgentEvent::Disconnected, Some(AgentCommand::Integrate { request, .. })) => {
                 self.review = None;
-                self.integration = Default::default();
+                self.integration.failed(request, None);
                 self.failed("Connection lost. Check saved results when Lever reconnects.".into());
             }
             (AgentEvent::CopiesChecked { key, result }, Some(AgentCommand::Integrate { key: pending, request }))
@@ -252,26 +252,31 @@ impl FolderPicker {
                         }
                         self.pending = None;
                     } else {
-                        self.integration = Default::default();
+                        if self.project == request.project {
+                            self.integration.failed(request, check.as_deref());
+                        } else {
+                            self.integration = Default::default();
+                        }
                         self.failed("Lever’s result didn’t match this request. Review saved results.".into());
                     }
                 } else {
-                    if request.action.changes_files() || matches!(request.action, IntegrationAction::Preview { .. }) {
+                    let (run, message) = match result {
+                        Ok(CopyResponse::CheckWithoutReview { run, message }) if self.project == request.project => {
+                            (Some(run.as_ref()), message.clone())
+                        }
+                        Err(message) => (None, message.clone()),
+                        _ => (None, "Check the copies again.".into()),
+                    };
+                    if request.action.changes_files()
+                        || matches!(
+                            request.action,
+                            IntegrationAction::Preview { .. } | IntegrationAction::Review { .. }
+                        )
+                    {
                         self.review = None;
-                        self.integration = Default::default();
-                    } else if matches!(
-                        request.action,
-                        IntegrationAction::Review { .. } | IntegrationAction::Check { .. }
-                    ) {
-                        self.integration.changed();
+                        self.integration.failed(request, run);
                     }
-                    self.failed(
-                        result
-                            .as_ref()
-                            .err()
-                            .cloned()
-                            .unwrap_or_else(|| "Check the copies again.".into()),
-                    );
+                    self.failed(message);
                 }
             }
             (_, Some(AgentCommand::Integrate { .. })) => return false,

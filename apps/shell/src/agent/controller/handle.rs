@@ -188,6 +188,7 @@ impl AgentController {
                 | AgentEvent::Projects(..)
         ) && self.in_hand.organization.label(&self.state, &self.project).is_some();
         self.in_hand.organization.observe(&event);
+        let inspection = self.project.goals().and_then(|panel| panel.inspection.clone());
         let mut effects = match event {
             AgentEvent::ProjectArchivePreview(reply) => {
                 let ProjectPanel::ReviewArchive {
@@ -362,11 +363,24 @@ impl AgentController {
             self.in_hand.organization.dismiss();
         }
         self.mark_visible_thread_seen(&mut effects);
+        self.cancel_closed_inspection(inspection, &mut effects);
         self.tend_folders(&mut effects);
         self.composer
             .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
         effects.append(&mut guidance);
         effects
+    }
+
+    fn cancel_closed_inspection(&self, inspection: Option<String>, effects: &mut Vec<AgentEffect>) {
+        if let Some(key) = inspection
+            && self.project.goals().is_none()
+            && !effects.iter().any(|effect| {
+                matches!(effect,
+                AgentEffect::SendLeverCommand(AgentCommand::CancelIntegration(id)) if id == &key)
+            })
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::CancelIntegration(key)));
+        }
     }
 
     fn tend_folders(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -1568,11 +1582,7 @@ impl AgentController {
         }
         let inspection = self.project.goals().and_then(|panel| panel.inspection.clone());
         let mut effects = self.update_intent(intent);
-        if let Some(key) = inspection
-            && self.project.goals().is_none()
-        {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::CancelIntegration(key)));
-        }
+        self.cancel_closed_inspection(inspection, &mut effects);
         if !matches!((&self.in_hand.history.selected, self.state.thread()),
             (Some(selection), Some(current)) if selection.thread() == Some(current) &&
                 selection.conversation() == self.in_hand.conversation.as_ref().map(|(_, project)| project.as_str()))

@@ -403,6 +403,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   the goal or authorizes a push, pull request, merge, publication or
   deletion.
 
+  When you apply selections separately, `project Book --status` names
+  copies used by other applied or interrupted selections. Recovering
+  the last selection leaves earlier applications in place. A copy whose
+  changes were all recovered is available as a proposal again.
+
   An edit also needs its original folder. Switching Git branches can
   remove and recreate it. If it moved, set any replacement aside safely,
   put the original back and reopen the point. If the original is gone,

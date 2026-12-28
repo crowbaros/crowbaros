@@ -2004,6 +2004,9 @@ exercise the choices and verify which prompts reach the harness.
   **Run check** runs the named project command separately.
   **Verified in project** applies to that command, the current files
   and the current goal revision. A test in a copy describes that copy.
+  If the check ends but Lever cannot refresh the result, the drawer
+  keeps the command's outcome and the recovery point. Choose **Review
+  again** to check the current instructions and files before proceeding.
   Check the conditions before continuing. A pass leaves the goal open
   and grants no permission to publish or discard work.
 - Ask a quick question in the conversation or describe several

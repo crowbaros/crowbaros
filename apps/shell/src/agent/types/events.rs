@@ -114,6 +114,10 @@ pub(crate) enum CopyResponse {
         view: Box<crowbar_protocol::lever::IntegrationResult>,
         check: Option<Box<crowbar_protocol::lever::ProjectScriptRun>>,
     },
+    CheckWithoutReview {
+        run: Box<crowbar_protocol::lever::ProjectScriptRun>,
+        message: String,
+    },
     Review(Box<crowbar_protocol::lever::CopyReview>),
     Versions(Box<crowbar_protocol::lever::VersionReview>),
     Removed(Vec<String>),

@@ -3,6 +3,7 @@ pub use goal::*;
 
 use super::{ChangeKind, CopyFolder, GoalWork, ProjectScript, ProjectScriptStatus};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const INTEGRATION_LIMITS: &str = "Only the selected files change. Copies, commits and the Git index stay in place. Recovery can’t recall messages, published work or other effects of commands.";
 pub const INTEGRATION_STALE: &str =
@@ -176,6 +177,8 @@ pub struct IntegrationReceipt {
     pub destination_revision: String,
     pub at: i64,
     pub sources: Vec<IntegrationSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_applications: BTreeMap<String, IntegrationState>,
     pub selected: Vec<CopyChange>,
     pub parent: Option<String>,
     pub state: IntegrationState,

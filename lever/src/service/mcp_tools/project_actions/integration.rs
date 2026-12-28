@@ -152,8 +152,15 @@ pub(super) fn prepare(
         sources.push(source);
     }
     let goal = goals::selection(service, &project.id, request, &sources, caller)?;
+    let goal_points = match (&request.action, &goal) {
+        (IntegrationAction::Inspect { .. }, Some(link)) => record
+            .goal_application_points(Some(&link.goal))
+            .map_err(project_error)?,
+        _ => Vec::new(),
+    };
     Ok(Plan::Integrate(Box::new(Selection {
         goal,
+        goal_points,
         project,
         sources,
         parent,
@@ -170,6 +177,7 @@ enum Update {
 struct Running {
     peer: Option<u64>,
     cancelled: bool,
+    may_have_written: bool,
     pending: PendingProjectAction,
     folders: CheckedActions,
     wake: UnixStream,
@@ -182,7 +190,10 @@ impl Running {
         if !self.current(service) {
             return false;
         }
-        let Some(point) = point else { return true };
+        let Some(point) = point else {
+            self.may_have_written = true;
+            return true;
+        };
         let Plan::Integrate(plan) = &self.pending.plan else {
             return false;
         };
@@ -480,6 +491,7 @@ impl Service {
             pending,
             folders: checked.clone(),
             cancelled: false,
+            may_have_written: false,
             worker,
             wake,
             updates,
@@ -519,6 +531,10 @@ impl Service {
                 Ok(Update::Finished(result)) => job.answer(self, *result),
                 Err(mpsc::TryRecvError::Disconnected) => respond(refused(BUSY), job.pending.caller.thread().is_some()),
             };
+            if job.may_have_written {
+                let thread = job.pending.caller.thread().map(|(thread, _)| thread.to_owned());
+                self.defer_broadcast(crate::service::wire::files_edited(thread));
+            }
             if let (Operation::Integrate(request, _), Plan::Integrate(plan)) =
                 (&job.pending.operation, &job.pending.plan)
                 && request.action.changes_files()

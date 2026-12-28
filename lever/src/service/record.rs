@@ -244,8 +244,8 @@ impl<'a> Recorded<'a> {
         self.store.recovery_points()
     }
 
-    pub(super) fn goal_application_points(&self) -> Result<Vec<String>, ProjectError> {
-        self.store.goal_application_points()
+    pub(super) fn goal_application_points(&self, goal: Option<&str>) -> Result<Vec<String>, ProjectError> {
+        self.store.goal_application_points(goal)
     }
 
     pub(super) fn recovery_point(&self, target: &crate::store::ChangeTarget) -> Result<Option<String>, ProjectError> {
@@ -2225,10 +2225,16 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
-    pub(super) fn expire_goal_applications(&self, points: &[String], log: &mut Log) {
-        if let Err(error) = self.store.expire_goal_applications(points) {
-            store_failed(log, error.message());
-        }
+    pub(super) fn expire_goal_applications(&self, points: &[String], log: &mut Log) -> Vec<Broadcast> {
+        self.store
+            .expire_goal_applications(points)
+            .unwrap_or_else(|error| {
+                store_failed(log, error.message());
+                Vec::new()
+            })
+            .into_iter()
+            .map(|(project, thread)| super::wire::goals_changed(project, thread))
+            .collect()
     }
 
     pub(super) fn link_goal_application(
@@ -2887,7 +2893,7 @@ impl<'a> Recorder<'a> {
             Ok(saved) => {
                 let mut broadcasts = self.file_events(thread, turn, saved.newer_edit, log);
                 if saved.new_file || !paths.is_empty() && self.store.has_goal_applications() {
-                    broadcasts.push(super::wire::files_edited(thread.to_owned()));
+                    broadcasts.push(super::wire::files_edited(Some(thread.to_owned())));
                 }
                 broadcasts
             }

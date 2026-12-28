@@ -286,7 +286,10 @@ impl ProjectActions {
             let command = ClientRequest::IntegrateCopies(request.clone());
             match exchange(&mut stream, &command, deadline) {
                 Some(Reply::ProjectScript(run))
-                    if run.project == request.project && run.script_id == *script && run.status.finished() =>
+                    if run.project == request.project
+                        && run.script_id == *script
+                        && !run.setup
+                        && run.status.finished() =>
                 {
                     check = Some(run);
                 }
@@ -295,10 +298,15 @@ impl ProjectActions {
             }
             request.action = IntegrationAction::Review { point: point.clone() };
         }
-        match exchange(&mut stream, &ClientRequest::IntegrateCopies(request), deadline) {
-            Some(Reply::CopyIntegration(view)) => Ok(CopyResponse::Integration { view, check }),
-            Some(Reply::Error { message, .. }) => Err(message),
-            _ => Err(unknown.into()),
+        let message = match exchange(&mut stream, &ClientRequest::IntegrateCopies(request), deadline) {
+            Some(Reply::CopyIntegration(view)) => return Ok(CopyResponse::Integration { view, check }),
+            Some(Reply::Error { message, .. }) => message,
+            _ if check.is_some() => "Lever didn’t confirm the review. Review the saved result again.".into(),
+            _ => unknown.into(),
+        };
+        match check {
+            Some(run) => Ok(CopyResponse::CheckWithoutReview { run, message }),
+            None => Err(message),
         }
     }
 

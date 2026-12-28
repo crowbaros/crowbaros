@@ -48,7 +48,20 @@ impl IntegrationReceipt {
         tasks
             .iter()
             .filter_map(|task| task.copy.as_deref())
-            .filter(|copy| !self.sources.iter().any(|source| source.copy == *copy))
+            .filter(|copy| self.state.resolved() || !self.sources.iter().any(|source| source.copy == *copy))
+            .filter(|copy| self.other_applications.get(*copy).is_none_or(|state| state.resolved()))
+            .collect()
+    }
+
+    pub fn other_copy_labels(&self, tasks: &[GoalTask]) -> Vec<String> {
+        self.other_applications
+            .iter()
+            .filter(|(copy, _)| tasks.iter().any(|task| task.copy.as_ref() == Some(copy)))
+            .filter_map(|(copy, state)| match state {
+                IntegrationState::Applied => Some(format!("Applied in another selection · copy {copy}")),
+                IntegrationState::Interrupted => Some(format!("Interrupted selection · copy {copy}")),
+                _ => None,
+            })
             .collect()
     }
 

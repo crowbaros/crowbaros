@@ -58,6 +58,7 @@ pub(crate) struct Source {
 pub(crate) struct Plan {
     pub(crate) project: ActionProject,
     pub(crate) goal: Option<Box<IntegrationGoal>>,
+    pub(crate) goal_points: Vec<String>,
     pub(crate) registered: Vec<String>,
     pub(crate) sources: Vec<Source>,
     pub(crate) parent: Option<String>,

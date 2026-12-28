@@ -198,6 +198,16 @@ struct ActiveCheck {
     thread: String,
     goal: String,
     stopping: bool,
+    disconnected: bool,
+}
+
+impl ActiveRun {
+    pub(in crate::service::mcp_tools) fn detach_check(&mut self) -> bool {
+        let Some(check) = &mut self.check else { return false };
+        check.stopping = true;
+        check.disconnected = true;
+        true
+    }
 }
 
 fn action_goal(action: &PendingProjectAction) -> Option<&IntegrationGoal> {
@@ -296,6 +306,7 @@ impl RunPlan {
             thread: goal.thread,
             goal: goal.goal,
             stopping: false,
+            disconnected: false,
         });
         service
             .pending_actions
@@ -524,7 +535,8 @@ impl Service {
                 }
                 continue;
             };
-            let bridge = active.caller.thread().is_some();
+            let disconnected = active.check.as_ref().is_some_and(|check| check.disconnected);
+            let bridge = !disconnected && active.caller.thread().is_some();
             let stale = bridge
                 && (active.settings != self.project_revision()
                     || active.caller.needs_approval(self).is_err()
@@ -541,6 +553,9 @@ impl Service {
                 effects
                     .broadcasts
                     .push(goal_activity(run.project.clone(), check.thread, Some(check.run)));
+            }
+            if disconnected {
+                continue;
             }
             let message = if stale {
                 self.pending_actions.cancel_script(&run.run_id);

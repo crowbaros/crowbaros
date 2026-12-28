@@ -42,21 +42,35 @@ impl Store {
             .unwrap_or(true)
     }
 
-    pub(crate) fn goal_application_points(&self) -> Result<Vec<String>, ProjectError> {
+    pub(crate) fn goal_application_points(&self, goal: Option<&str>) -> Result<Vec<String>, ProjectError> {
+        let sql = if goal.is_some() {
+            "SELECT point FROM goal_integrations WHERE goal=?1 ORDER BY sequence"
+        } else {
+            "SELECT point FROM goal_integrations"
+        };
         Ok(self
             .conn
-            .prepare("SELECT point FROM goal_integrations")?
-            .query_map([], |row| row.get(0))?
+            .prepare_cached(sql)?
+            .query_map(rusqlite::params_from_iter(goal), |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    pub(crate) fn expire_goal_applications(&self, points: &[String]) -> Result<(), ProjectError> {
+    pub(crate) fn expire_goal_applications(&self, points: &[String]) -> Result<Vec<(String, String)>, ProjectError> {
         let ids = serde_json::to_string(points).map_err(|error| ProjectError::Storage(error.to_string()))?;
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let owners = tx
+            .prepare(
+                "SELECT DISTINCT g.project,g.thread FROM goal_integrations i JOIN project_goals g ON g.id=i.goal
+                 WHERE i.point IN (SELECT value FROM json_each(?1))",
+            )?
+            .query_map([&ids], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.execute(
             "DELETE FROM goal_integrations WHERE point IN (SELECT value FROM json_each(?1))",
             [ids],
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(owners)
     }
 
     pub(crate) fn integration_goal(&self, project: &str, id: &str) -> Result<IntegrationGoal, ProjectError> {

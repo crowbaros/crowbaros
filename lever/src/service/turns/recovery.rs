@@ -18,8 +18,8 @@ impl Service {
         let state = self.recorded().state_dir()?.to_owned();
         let opening = !self.turns.changes.keeps() && Keeper::file(&state).exists();
         let keeper = self.turns.changes.keeper(&state)?.clone();
-        if opening && let Ok(points) = self.recorded().goal_application_points() {
-            keeper.check_links(points);
+        if opening && let Ok(points) = self.recorded().goal_application_points(None) {
+            self.turns.changes.check_links(points);
         }
         Some(keeper)
     }
@@ -52,7 +52,10 @@ impl Service {
                 KeeperNotice::Failed(failure) => {
                     let _ = log.write(Event::Error, &format!("recovery points: {failure}"));
                 }
-                KeeperNotice::Expired(points) => self.record().expire_goal_applications(&points, log),
+                KeeperNotice::Expired(points) => {
+                    let events = self.record().expire_goal_applications(&points, log);
+                    self.defer_broadcasts(events);
+                }
             }
         }
     }

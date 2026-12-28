@@ -238,6 +238,8 @@ fn status_of_copies(state: &str, outcome: &str) {
             "state":"open","actor":"terminal","change":"add","changed":1}],
         "status":{"g-one":{"kind":"review","next":"Review","integration":{"point":"i-one","revision":1},"tasks":[
             {"id":"k-used","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-used"},
+            {"id":"k-early","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-early"},
+            {"id":"k-part","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-part"},
             {"id":"k-left","group":"group","thread":"t-1","turn":1,"state":"done","copy":"c-left"}
         ]}}}),
     );
@@ -265,6 +267,7 @@ fn status_of_copies(state: &str, outcome: &str) {
         "destination":{"path":"/book","identity":"root"},"destination_revision":"saved","at":1,
         "sources":[{"copy":"c-used","folder":{"path":"/copies/map","identity":"copy"},
             "start":"initial","task":"k-used","revision":"saved"}],
+        "other_applications":{"c-early":"applied","c-part":"interrupted","c-hidden":"applied"},
         "selected":[{"copy":"c-used","id":"edit","path":"map","kind":"modified","detail":"-A\n+B\n"}],
         "written":written,"restored":restored,"left":[],"other_acts":0,"state":state}}),
     );
@@ -282,4 +285,8 @@ fn status_of_copies(state: &str, outcome: &str) {
     };
     assert!(proposal("c-left"), "The other copy was never applied: {out}");
     assert_eq!(proposal("c-used"), state != "applied", "{out}");
+    assert!(!proposal("c-early") && !proposal("c-part"), "{out}");
+    assert!(out.contains("Applied in another selection · copy c-early"), "{out}");
+    assert!(out.contains("Interrupted selection · copy c-part"), "{out}");
+    assert!(!out.contains("c-hidden"), "{out}");
 }

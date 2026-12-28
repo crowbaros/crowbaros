@@ -104,6 +104,7 @@ impl Kit {
         }
         let plan = Plan {
             goal: None,
+            goal_points: Vec::new(),
             protected: crate::guidance::project_inputs(crate::factory::ALL_HARNESS_SPECS),
             registered: vec![project.primary.identity.clone()],
             project,

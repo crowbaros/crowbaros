@@ -308,9 +308,16 @@ impl Service {
 
     pub(super) fn checked_folders(
         &mut self,
+        job: &FolderJob,
         result: Option<Result<CheckedFolders, ProjectError>>,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let FolderJob::Recovery(job) = job
+            && job.restores()
+            && !matches!(&result, Some(Ok(CheckedFolders::Recovery(Recovery::Preview(_)))))
+        {
+            self.defer_broadcast(super::wire::files_edited(Some(job.thread.clone())));
+        }
         let Some(result) = result else {
             return error_outcome(
                 ErrorCode::ProjectError,

@@ -262,7 +262,7 @@ fn goal_integration_revisiting_a_second_selection_keeps_the_first_applied_copy_o
     let apply = selection(pair, &project, &owner, &json!(a));
     let first = by_person(pair, &apply);
     assert_eq!(first["state"], "applied", "{first}");
-    assert_eq!(proposals(pair, &first), [b.clone()]);
+    assert_eq!(proposals(pair, &first), std::slice::from_ref(&b));
     let apply = selection(pair, &project, &owner, &json!(b));
     let second = by_person(pair, &apply);
     assert_eq!(second["state"], "applied", "{second}");
@@ -272,6 +272,11 @@ fn goal_integration_revisiting_a_second_selection_keeps_the_first_applied_copy_o
         b"from task\nsame\nnew ending\n"
     );
     assert_eq!(inspect(pair, &first)["receipt"]["state"], "applied");
+    assert_eq!(
+        inspect(pair, &second)["receipt"]["other_applications"],
+        json!({(a.clone()):"applied"})
+    );
+    assert!(second.get("other_applications").is_none());
     let combined = proposals(pair, &second);
     let review = by_person(
         pair,
@@ -290,6 +295,7 @@ fn goal_integration_revisiting_a_second_selection_keeps_the_first_applied_copy_o
         b"start\nsame\nnew ending\n"
     );
     let after_recovery = proposals(pair, &back);
+    assert!(inspect(pair, &first)["receipt"].get("other_applications").is_none());
     assert_eq!(
         (combined, after_recovery),
         (vec![], vec![b]),

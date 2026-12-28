@@ -334,7 +334,7 @@ impl Service {
                     let Some(peer) = peer_id else { continue };
                     self.checked_project_action(peer, result.actions, log)
                 }
-                ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
+                ProjectCheck::Folders(job) => self.checked_folders(&job, result.folders, log),
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
                 ProjectCheck::Launch { folders, .. } => {
                     let Some(peer) = peer_id else { continue };

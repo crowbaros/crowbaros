@@ -3402,7 +3402,11 @@ impl Service {
     }
 
     pub(super) fn change_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
-        self.turns.changes.waits().map(|(fd, _)| fd)
+        self.turns
+            .changes
+            .waits()
+            .map(|(fd, _)| fd)
+            .chain(self.turns.changes.checking_fd())
     }
 
     pub(super) fn next_change_wait(&self) -> Option<Duration> {

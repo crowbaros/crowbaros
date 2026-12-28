@@ -230,6 +230,13 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut list = column().gap(px(12.)).px(px(8.));
+        let check_result = |saved: &IntegrationReceipt, label: &str| {
+            receipt(saved, label, p).children(picker.integration.check.as_ref().map(|run| {
+                column()
+                    .child(heading(format!("{} · {}", run.name, run.status.label()), p))
+                    .children(run.diagnostic.clone())
+            }))
+        };
         let mut button =
             |label, action, enabled| self.integration_button(label, action, connected && enabled, p, window, cx);
         match view {
@@ -328,10 +335,9 @@ impl AgentSurface {
                 list = list.child(receipt(saved, saved.destination_outcome(*current, *check_current), p));
             }
             View::Review { receipt: saved, .. } if picker.integration.needs_review => {
-                list = list.child(receipt(
+                list = list.child(check_result(
                     saved,
                     "Review again to check the current goal and project files.",
-                    p,
                 ));
             }
             View::Review {
@@ -343,12 +349,7 @@ impl AgentSurface {
                 revision,
                 ..
             } => {
-                list = list.child(receipt(saved, saved.destination_outcome(*current, *check_current), p));
-                if let Some(run) = &picker.integration.check {
-                    list = list
-                        .child(heading(format!("{} · {}", run.name, run.status.label()), p))
-                        .children(run.diagnostic.clone());
-                }
+                list = list.child(check_result(saved, saved.destination_outcome(*current, *check_current)));
                 if !current && saved.state == IntegrationState::Applied {
                     list = list.child("The files changed. Earlier checks describe only the saved result.");
                 } else if *current && saved.check.is_some() && !check_current {

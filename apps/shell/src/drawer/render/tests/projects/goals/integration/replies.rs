@@ -129,7 +129,7 @@ fn stale(agent: &mut AgentController) {
 #[test]
 fn goal_integration_an_edit_during_the_first_read_supersedes_its_late_pass() {
     let (mut agent, key) = open_review();
-    agent.handle_event(AgentEvent::FilesEdited);
+    agent.handle_event(parse_agent_event(&json!({"event":"files-edited"})).unwrap());
     agent.handle_event(reply(key, review(), None));
     stale(&mut agent);
 }
@@ -449,6 +449,8 @@ fn goal_integration_the_drawer_distinguishes_proposed_copies_from_the_applied_so
     let mut page = goal_page(&goals(&commands));
     page["status"]["g-map"]["tasks"] = json!([
         {"id":"k-used","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-used"},
+        {"id":"k-early","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-early"},
+        {"id":"k-part","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-part"},
         {"id":"k-left","group":"group","thread":"t-1","turn":2,"state":"done","copy":"c-left"}
     ]);
     deliver(&view, win, page);
@@ -457,6 +459,9 @@ fn goal_integration_the_drawer_distinguishes_proposed_copies_from_the_applied_so
     inspection["type"] = json!("inspection");
     inspection["receipt"]["sources"] = json!([{"copy":"c-used","folder":{"path":"/copies/map","identity":"copy"},
         "start":"initial","task":"k-used","revision":"saved"}]);
+    inspection["receipt"]["other_applications"] = json!({
+        "c-early":"applied", "c-part":"interrupted", "c-hidden":"applied"
+    });
     deliver_event(&view, win, reply(key, inspection, None));
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label()).collect();
@@ -473,4 +478,16 @@ fn goal_integration_the_drawer_distinguishes_proposed_copies_from_the_applied_so
     );
     assert!(proposal("c-left"), "The second copy still needs review: {labels:?}");
     assert!(!proposal("c-used"), "{labels:?}");
+    assert!(!proposal("c-early") && !proposal("c-part"), "{labels:?}");
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("Applied in another selection · copy c-early"))
+    );
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("Interrupted selection · copy c-part"))
+    );
+    assert!(!labels.iter().any(|label| label.contains("c-hidden")));
 }

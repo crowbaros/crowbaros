@@ -365,6 +365,9 @@ fn inspect(
         for source in &receipt.sources {
             println!("  From copy  {}", plain(&source.copy));
         }
+        for label in receipt.other_copy_labels(tasks) {
+            println!("  {}", plain(&label));
+        }
         for copy in receipt.proposed_copies(tasks) {
             println!("  Proposed in copy  {}", plain(copy));
         }

@@ -1226,7 +1226,8 @@ pub enum Event {
         project: String,
     },
     FilesEdited {
-        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
     },
     Projects {
         projects: Vec<ProjectSummary>,
