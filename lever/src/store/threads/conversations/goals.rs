@@ -435,7 +435,7 @@ impl Store {
         actor: GoalActor,
         now: i64,
     ) -> Result<(GoalChanged, GoalStop), ProjectError> {
-        self.with_full_sync(|| self.save_goal(request, idle, actor, None, now))
+        self.save_goal(request, idle, actor, None, now)
     }
 
     pub(crate) fn route_goal(
@@ -444,7 +444,7 @@ impl Store {
         turn: u64,
         now: i64,
     ) -> Result<(GoalChanged, GoalStop), ProjectError> {
-        self.with_full_sync(|| self.save_goal(request, false, GoalActor::Agent, Some(turn), now))
+        self.save_goal(request, false, GoalActor::Agent, Some(turn), now)
     }
 
     fn save_goal(
@@ -455,7 +455,37 @@ impl Store {
         agent_turn: Option<u64>,
         now: i64,
     ) -> Result<(GoalChanged, GoalStop), ProjectError> {
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let begin = || rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate);
+        let tx = begin()?;
+        let linked = match &request.change {
+            GoalChange::Add { .. } => false,
+            GoalChange::Edit { goal, .. }
+            | GoalChange::Correct { goal, .. }
+            | GoalChange::Finish { goal, .. }
+            | GoalChange::Stop { goal, .. }
+            | GoalChange::Resume { goal, .. }
+            | GoalChange::Reopen { goal, .. } => tx
+                .prepare_cached("SELECT 1 FROM goal_integrations WHERE goal=?1")?
+                .exists([goal])?,
+        };
+        let save = |tx| self.write_goal(tx, request, idle, actor, agent_turn, now);
+        if linked {
+            tx.rollback()?;
+            self.with_full_sync(|| save(begin()?))
+        } else {
+            save(tx)
+        }
+    }
+
+    fn write_goal(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        request: &ChangeGoal,
+        idle: bool,
+        actor: GoalActor,
+        agent_turn: Option<u64>,
+        now: i64,
+    ) -> Result<(GoalChanged, GoalStop), ProjectError> {
         let idle = self.goal_idle(&request.project, &request.thread, idle)?;
         let mut key = Sha256::new();
         if let Some(turn) = agent_turn {
