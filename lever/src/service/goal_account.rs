@@ -10,7 +10,7 @@ impl super::Service {
     pub(super) fn missing_goal_mode(&self, thread: &str, session: &str) -> bool {
         self.ordinary_slot(thread)
             .and_then(|instance| self.instance_config(instance))
-            .is_some_and(|instance| instance.enabled && instance.kind == crowbar_protocol::lever::HarnessKind::Acp)
+            .is_some_and(|instance| instance.enabled && crate::factory::describe(instance.kind).known_modes.is_empty())
             && self
                 .thread_harness(thread)
                 .is_some_and(|h| !h.capabilities().supports_modes && h.session_current_mode(session).is_none())

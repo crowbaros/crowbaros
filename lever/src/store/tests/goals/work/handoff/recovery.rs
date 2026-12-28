@@ -319,7 +319,7 @@ fn goal_handoff_recovery_a_claimed_report_still_requires_the_original_passage() 
     let pending = tree.store.task_result("book", &page, &["t-source"]).unwrap().unwrap();
     withheld(&pending, &task, text);
     let (turn, claimed) = tree.deliver("book").unwrap();
-    assert_eq!(claimed, [task.clone()]);
+    assert_eq!(claimed.as_slice(), std::slice::from_ref(&task));
     assert!(tree.store.goal_inputs_visible("book", turn, &[]).unwrap());
     assert!(!tree.store.goal_inputs_visible("book", turn, &["t-source"]).unwrap());
     tree.store.delete_thread("t-source", 25).unwrap();
