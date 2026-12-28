@@ -57,7 +57,13 @@ impl AppearanceState {
         let follows = asked.wallpaper == Some(WallpaperChange::Follow) && !wanted.keep;
         let keeps_wallpaper =
             (asked.theme.is_none() || follows) && self.after(&looks, &by_itself).shows_same_wallpaper(&wanted);
-        let wallpaper = asked.wallpaper.clone().filter(|_| !keeps_wallpaper);
+        let wallpaper = match (&asked.wallpaper, &wanted.picture) {
+            _ if keeps_wallpaper => None,
+            (Some(WallpaperChange::Follow), Picture::Theme(name)) if asked.theme.is_none() && before.is_own() => {
+                Some(WallpaperChange::Background((*name).to_owned()))
+            }
+            _ => asked.wallpaper.clone(),
+        };
         let kept_by_itself = before.keep && !is_of_theme(wallpaper.as_ref());
         let trimmed = AppearanceChange {
             preferences: PreferenceEdits::between(&before.preferences, &wanted.preferences),

@@ -110,10 +110,17 @@ impl<'a> Look<'a> {
             Picture::Theme(_) | Picture::Builtin => true,
             Picture::Picked(_) | Picture::Plain(_) | Picture::SavedLock => false,
             Picture::Saved => {
-                let bundled = |info: &Info| info.origin == WallpaperOrigin::Bundled;
-                self.theme() == self.record().theme_id()
-                    && self.record().wallpaper().source.is_none()
-                    && self.record().wallpaper_info().is_none_or(bundled)
+                let saved = self.record();
+                let nameless_builtin = saved.wallpaper_info().is_none()
+                    && self
+                        .desktop
+                        .is_none_or(|desktop| desktop.revision.selected_background().is_none());
+                saved.wallpaper().source.is_none()
+                    && (nameless_builtin
+                        || self.theme() == saved.theme_id()
+                            && saved
+                                .wallpaper_info()
+                                .is_none_or(|info| info.origin == WallpaperOrigin::Bundled))
             }
         };
         own && !self.keep
