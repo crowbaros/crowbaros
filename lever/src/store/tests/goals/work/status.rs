@@ -707,6 +707,47 @@ fn goal_status_identifies_each_desktop_ask_without_its_title_or_content() {
 }
 
 #[test]
+fn project_capacity_only_live_decisions_follow_a_project_rename_while_answers_save() {
+    let (tree, _, [first, _]) = setup("goal-rename-decisions");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let mut questions = ["Check the map", "Check the index"]
+        .map(|title| {
+            store
+                .insert_request(
+                    &NewRequest {
+                        thread_id: "book",
+                        turn_number: turn,
+                        act: None,
+                        subagent: None,
+                        kind: "command",
+                        title,
+                        detail: None,
+                        path: None,
+                        answers: &[("once".into(), "Allow once".into())],
+                        questions: &[],
+                    },
+                    10,
+                )
+                .unwrap()
+                .id
+        })
+        .into_iter();
+    for (name, waiting) in [("Atlas", true), ("Gazetteer", true), ("Guide", false)] {
+        store.take_list_changes().unwrap();
+        store
+            .conn
+            .execute("UPDATE projects SET name=?1 WHERE id='p-book'", [name])
+            .unwrap();
+        assert_eq!(store.take_list_changes().unwrap().contains("book"), waiting);
+        if let Some(id) = questions.next() {
+            store.request_end_pending(&id).unwrap();
+        }
+    }
+    tree.close();
+}
+
+#[test]
 fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_visible() {
     let (mut tree, query, [first, _]) = setup("goal-status-retired");
     let turn = start(&tree, &message(&first, 1, "one")).unwrap();
@@ -767,7 +808,7 @@ fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_vi
 
 #[test]
 fn project_capacity_a_failed_archive_keeps_unanswered_desktop_questions() {
-    let (tree, query, [first, _]) = setup("goal-archive-rollback");
+    let (mut tree, query, [first, _]) = setup("goal-archive-rollback");
     tree.store
         .conn
         .execute_batch("INSERT INTO project_folders(project,path,identity,main) VALUES('p-book','/tmp','folder',1)")
@@ -802,6 +843,7 @@ fn project_capacity_a_failed_archive_keeps_unanswered_desktop_questions() {
         assert!(store.archive_project(&scope, 12).is_err(), "{raise}");
         store.conn.execute_batch("DROP TRIGGER deny_archive").unwrap();
         assert!(store.archive_scope(&query.project).unwrap() == scope);
+        assert_eq!(store.desktop_decisions().unwrap().len(), 1);
         assert_eq!(
             store.root_asks().unwrap().as_slice(),
             std::slice::from_ref(&ask),
@@ -814,7 +856,12 @@ fn project_capacity_a_failed_archive_keeps_unanswered_desktop_questions() {
         assert_eq!(row.desktop_asks[0].id, ask.id);
         assert!(store.change_goal(&finish, true, GoalActor::Drawer, 13).is_err());
     }
-    store.archive_project(&scope, 14).unwrap();
+    tree.reopen();
+    let store = &tree.store;
+    assert_eq!(store.root_asks().unwrap(), [ask]);
+    assert_eq!(store.desktop_decisions().unwrap().len(), 1);
+    assert!(store.change_goal(&finish, true, GoalActor::Drawer, 31).is_err());
+    store.archive_project(&scope, 32).unwrap();
     assert!(store.root_asks().unwrap().is_empty());
     assert!(store.stored_root_ask_threads().unwrap().is_empty());
     tree.close();

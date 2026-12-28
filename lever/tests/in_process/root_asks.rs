@@ -731,6 +731,14 @@ fn stop_without_helper(delayed: bool) {
     let (mut svc, _handle, mut log) = service(&dir.0, &later);
     svc.on_wake(&mut log);
     assert_eq!(kept_root_asks(&dir.0), 1);
+    let decisions = |svc: &mut Service, log: &mut Log| {
+        let list = svc
+            .handle_request(1, true, false, &json!({"op":"decisions","version":1}), log)
+            .reply
+            .unwrap();
+        list["decisions"].as_array().unwrap().len()
+    };
+    assert_eq!(decisions(&mut svc, &mut log), 1);
     if delayed {
         let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
         db.execute_batch(
@@ -739,11 +747,18 @@ fn stop_without_helper(delayed: bool) {
         .unwrap();
         let _ = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
         assert_eq!(kept_root_asks(&dir.0), 1);
+        assert_eq!(decisions(&mut svc, &mut log), 0);
         db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
     }
     let stopped = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
     assert_eq!(stopped.reply.unwrap()["stopped"].as_array().unwrap().len(), 1);
     assert_eq!(kept_root_asks(&dir.0), 0, "the Stop left the kept act to be sent later");
+    assert_eq!(decisions(&mut svc, &mut log), 0);
+    if delayed {
+        drop(svc);
+        (svc, _, log) = service(&dir.0, &later);
+        assert_eq!(decisions(&mut svc, &mut log), 0);
+    }
 
     let after = FakeRootHelper::always_yes(&later);
     for _ in 0..60 {

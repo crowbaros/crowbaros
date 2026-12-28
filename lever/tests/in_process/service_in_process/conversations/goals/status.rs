@@ -152,6 +152,15 @@ fn desktop_execution(delayed: bool) {
     assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
     root.wait_for_requests(1);
     let before = book.call(query.clone());
+    let decisions = json!({"op":"decisions","version":1});
+    let initial = book.call_as(TERMINAL, &decisions);
+    let items = initial["decisions"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item["link"]["thread"], child);
+    assert_eq!(item["link"]["target"]["kind"], "desktop-ask");
+    assert_eq!(item["goal"]["goal"], goal["goal"]);
+    assert!(!initial.to_string().contains("protected-argument"));
     if delayed {
         book.db
             .execute_batch(
@@ -177,6 +186,8 @@ fn desktop_execution(delayed: bool) {
             .unwrap(),
         i64::from(delayed)
     );
+    let running = book.call_as(TERMINAL, &decisions);
+    assert_eq!(running["decisions"], json!([]), "{running}");
     if delayed {
         book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
     }
