@@ -788,7 +788,7 @@ fn pending_question_is_not_repeated(svc: &mut Service, log: &mut Log, dir: &Temp
     let attempted = helper.accept();
     assert!(
         matches!(attempted, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
-        "Lever reconnected a withdrawn question: {attempted:?}"
+        "Lever reconnected a withdrawn question"
     );
     db.execute_batch("DROP TRIGGER deny_delete").unwrap();
     svc.on_wake(log);

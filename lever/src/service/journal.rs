@@ -226,6 +226,14 @@ impl WriteBehindJournal {
         self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
     }
 
+    pub(super) fn desktop_ask_ended(&self, id: &str) -> bool {
+        self.unsaved_ask_ends.contains(id)
+            || self.stops.iter().any(|stop| {
+                matches!(stop, PendingStop::DesktopAsks {ids, ..}
+                if ids.iter().any(|withdrawn| withdrawn==id))
+            })
+    }
+
     pub(super) fn work_stop_pending(&self, thread: &str) -> bool {
         self.stops
             .iter()

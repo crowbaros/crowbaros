@@ -809,6 +809,10 @@ impl<'a> Recorded<'a> {
         self.journal.stop_pending(thread)
     }
 
+    pub(super) fn desktop_ask_ended(&self, id: &str) -> bool {
+        self.journal.desktop_ask_ended(id)
+    }
+
     pub(super) fn work_stop_pending(&self, thread: &str) -> bool {
         self.journal.work_stop_pending(thread)
     }

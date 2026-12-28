@@ -660,7 +660,7 @@ impl Service {
             }
         };
         for record in records {
-            if self.root_asks.asks.contains_key(&record.id) {
+            if self.root_asks.asks.contains_key(&record.id) || self.recorded().desktop_ask_ended(&record.id) {
                 continue;
             }
             let id = record.id.clone();

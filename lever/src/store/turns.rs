@@ -1961,7 +1961,16 @@ impl Store {
             )
             .map_err(|e| format!("could not end request: {e}"))?;
         if changed == 0 {
-            return Ok(None);
+            let waiting = self
+                .conn
+                .prepare_cached("SELECT 1 FROM requests WHERE id=?1 AND state='waiting'")
+                .and_then(|mut query| query.exists([request_id]))
+                .map_err(|err| format!("could not check the request: {err}"))?;
+            return if waiting {
+                Err("The request is still waiting for its answer to be saved.".into())
+            } else {
+                Ok(None)
+            };
         }
         let thread_id: String = self
             .conn
