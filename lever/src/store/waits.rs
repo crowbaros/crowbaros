@@ -17,6 +17,7 @@ pub(crate) struct ReportFolder {
 pub(crate) enum GoalWake<'a> {
     Wait(&'a str),
     Group(&'a str),
+    Report(&'a str),
     Assignment { group: &'a str, task: &'a str },
     Turn(u64),
 }

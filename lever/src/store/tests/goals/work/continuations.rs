@@ -430,6 +430,39 @@ fn goal_continuation_rechecks_authority_at_claim_and_immediately_before_dispatch
 }
 
 #[test]
+fn goal_continuation_a_stopped_claim_explains_earlier_instructions_once() {
+    let (tree, query, [goal, _]) = setup("goal-stopped-claim");
+    start(&tree, &message(&goal, 1, "work")).unwrap();
+    let wait = set_wait(&tree, "book", "event", false);
+    tree.end("book", &TurnState::Done);
+    let turn = tree.store.begin_wait_turn(&wait, "Check it", 23).unwrap();
+    tree.store
+        .change_goal(&stop(&query, &goal, 1), false, GoalActor::Drawer, 24)
+        .unwrap();
+    assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+    let history = ProjectGoals {
+        goal: Some(goal),
+        ..query
+    };
+    let page = tree.store.project_goals(&history, false).unwrap();
+    let original = page.goals.iter().find(|revision| revision.revision == 1).unwrap();
+    let entry = &original.continuations[0];
+    assert_eq!(entry.return_turn, Some(turn));
+    assert_eq!(entry.state, State::Held);
+    assert_eq!(
+        entry
+            .reason
+            .to_ascii_lowercase()
+            .matches("earlier instructions")
+            .count(),
+        1,
+        "{}",
+        entry.reason
+    );
+    tree.close();
+}
+
+#[test]
 fn goal_continuation_a_claimed_group_rechecks_the_harness_before_dispatch() {
     let (tree, query, [goal, _]) = setup("goal-claimed-access");
     tree.store.set_report_harnesses(&["desk".into()]).unwrap();

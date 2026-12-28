@@ -1472,7 +1472,7 @@ impl Store {
 
     pub(crate) fn begin_result_turn(&self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("return the results", || {
-            self.check_goal_wake(&target.parent, crate::store::GoalWake::Group(&target.group))?;
+            self.check_goal_wake(&target.parent, crate::store::GoalWake::Report(&target.group))?;
             let turn = self.create_turn(&target.parent, message, Some(TurnOrigin::TaskResult), now)?;
             let tasks = serde_json::to_string(&target.tasks).map_err(|e| e.to_string())?;
             let claimed = self.conn.execute(

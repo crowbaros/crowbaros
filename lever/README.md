@@ -3811,8 +3811,10 @@ shows the folder hold. Every other hold still prevents the return.
 
 Making a child independent or deleting it keeps the fact that a request
 was declined on the assignment. Deleting the child discards the request
-itself. The dependent work and the report stay on hold. A refusal on a
-later, independent turn belongs to that turn alone.
+itself. The dependent work and the declined assignment’s report stay on
+hold. Reading an interrupted assignment can release the other results
+without returning the declined one. A refusal on a later, independent
+turn belongs to that turn alone.
 
 Only `unsent` can resume in a batch. A saved observation before
 dispatch or evidence of work makes an eligible task `uncertain`. A repeat

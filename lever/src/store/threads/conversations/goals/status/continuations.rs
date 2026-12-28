@@ -197,7 +197,7 @@ fn status(r: &Row<'_>, event: Option<&str>, held: Option<&str>) -> rusqlite::Res
 fn entry(r: &Row<'_>, held: Option<&str>) -> rusqlite::Result<GoalContinuation> {
     let event: Option<String> = r.get("event")?;
     let (state, mut reason) = status(r, event.as_deref(), held)?;
-    if r.get::<_, bool>("past")? && r.get::<_, Option<i64>>("return_turn")?.is_some() {
+    if held != Some("goal") && r.get::<_, bool>("past")? && r.get::<_, Option<i64>>("return_turn")?.is_some() {
         reason.push_str(" This was for earlier instructions. Review what took effect.");
     }
     if let Some(what) = r.get::<_, Option<String>>("what")? {

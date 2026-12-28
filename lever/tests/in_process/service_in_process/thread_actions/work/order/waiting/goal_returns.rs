@@ -751,6 +751,74 @@ fn goal_continuation_declined_interrupted_work_remains_held_after_the_parent_rea
         .find(|item| item["task"] == result["tasks"][0]["task"])
         .unwrap_or_else(|| panic!("{page}"));
     assert!(item["reason"].as_str().unwrap().contains("declined"), "{item}");
+    let corrected = person(
+        &mut work.pair,
+        &json!({"op":"change-goal","version":1,"project":project,"thread":thread,"key":format!("{:032x}",12),
+            "change":{"kind":"correct","goal":page["goals"][0]["goal"],"expected_revision":1,"text":"Prepare a digital proof"}}),
+    );
+    assert_eq!(corrected["goal"]["revision"], 2, "{corrected}");
+    let page = person(
+        &mut work.pair,
+        &json!({"op":"project-goals","version":1,"thread":thread,"project":project}),
+    );
+    let item = page["goals"][0]["continuations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["task"] == result["tasks"][0]["task"])
+        .unwrap_or_else(|| panic!("{page}"));
+    let reason = item["reason"].as_str().unwrap().to_ascii_lowercase();
+    assert_eq!(reason.matches("earlier instructions").count(), 1, "{item}");
+}
+
+#[test]
+fn goal_continuation_reading_a_declined_interruption_releases_only_the_other_reports() {
+    for (report, ends_later) in [("group", false), ("group", true), ("each", false), ("each", true)] {
+        let (mut work, thread) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+        let (middle, _) = work.child_of(&thread, "middle", &assign("fake"));
+        let mut group = request("proof", &[assign("fake"), assign("fake")]);
+        group["report"] = json!(report);
+        let given = receipt(&work.calls_tool(&middle, "delegate", group));
+        let [whole, broken] = [0, 1].map(|n| {
+            let child = given["tasks"][n]["child"].as_str().unwrap();
+            work.opens(child, 1, MODEL);
+            child
+        });
+        if !ends_later {
+            work.finishes(whole, 1);
+        }
+        decline_request(&work, broken);
+        work.breaks_off(broken, 1);
+        assert_eq!(work.reads(&middle, broken).0["state"], "interrupted");
+        work.finishes(&middle, 1);
+        if ends_later {
+            work.finishes(whole, 1);
+        }
+        work.rows_until(|w| {
+            w.pair.count("goal_wakes WHERE held='goal-denied'") == 1
+                || w.pair.count("goal_turns WHERE assignment IS NOT NULL AND wake_turn=1") == 1
+        });
+        assert_eq!(
+            work.pair.count("goal_wakes WHERE held='goal-denied'"),
+            0,
+            "{report} {ends_later}"
+        );
+        let prompt = work.prompt_in(&middle, 2).unwrap();
+        let results = prompt.lines().find(|line| line.starts_with('[')).unwrap();
+        let evidence: Vec<Value> = serde_json::from_str(results).unwrap();
+        assert_eq!(evidence.len(), 1, "{prompt}");
+        assert_eq!(evidence[0]["id"], work.task_id(whole));
+        assert_eq!(evidence[0]["answer"], format!("Answer 1 of {whole}."));
+        assert!(prompt.contains(&work.task_id(broken)), "{prompt}");
+        work.finishes(&middle, 2);
+        assert_eq!(work.task_of(&middle), "done");
+        assert_eq!(work.brings_up(&middle, broken)["reply"], "error");
+        assert_eq!(
+            work.pair
+                .count("tasks WHERE state='interrupted' AND read_turn=1 AND return_turn IS NULL"),
+            1
+        );
+    }
 }
 
 fn review_child(work: &mut Working, thread: &str, copy: bool) -> String {

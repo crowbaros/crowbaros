@@ -16,9 +16,10 @@ impl Store {
         thread: &str,
         wake: GoalWake<'_>,
     ) -> rusqlite::Result<Option<&'static str>> {
+        let report = matches!(wake, GoalWake::Report(_));
         let (wait, group, turn, assignment) = match wake {
             GoalWake::Wait(wait) => (Some(wait), None, None, None),
-            GoalWake::Group(group) => (None, Some(group), None, None),
+            GoalWake::Group(group) | GoalWake::Report(group) => (None, Some(group), None, None),
             GoalWake::Assignment { group, task } => (None, Some(group), None, Some(task)),
             GoalWake::Turn(turn) => (None, None, Some(turn as i64), None),
         };
@@ -57,6 +58,8 @@ impl Store {
                           WHEN ?5 IS NOT NULL THEN g.id=?3 AND EXISTS (
                               SELECT 1 FROM task_prerequisites k WHERE k.task=?5 AND k.prerequisite=a.id)
                           WHEN ?4 IS NOT NULL THEN a.return_turn=?4
+                          WHEN ?6 THEN g.id=?3 AND EXISTS (
+                              SELECT 1 FROM task_arrivals r WHERE r.task=a.id AND r.arrival='next')
                           ELSE g.id=?3 AND a.ended_at IS NOT NULL AND a.return_turn IS NULL
                                AND (a.read_turn IS NULL OR a.state='interrupted')
                       END),
@@ -74,7 +77,7 @@ impl Store {
                     AND q.state IN ('queued','steering','confirming') AND (q.goal IS NULL OR q.goal=s.goal))
              FROM origin s JOIN project_goals g ON g.id=s.goal JOIN projects p ON p.id=g.project
              JOIN threads owner ON owner.id=g.thread JOIN threads t ON t.id=?1"
-        ).and_then(|mut query| query.query_row(params![thread, wait, group, turn, assignment], |r| {
+        ).and_then(|mut query| query.query_row(params![thread, wait, group, turn, assignment, report], |r| {
             Ok(if r.get::<_,bool>(4)? {
                 Some("goal")
             } else if r.get::<_,bool>(0)? {
@@ -112,7 +115,7 @@ impl Store {
     ) -> Result<Option<String>, String> {
         let (wait, group) = match wake {
             GoalWake::Wait(id) => (Some(id), None),
-            GoalWake::Group(id) => (None, Some(id)),
+            GoalWake::Group(id) | GoalWake::Report(id) => (None, Some(id)),
             GoalWake::Assignment { .. } | GoalWake::Turn(_) => {
                 return Err("This work is not waiting for a report or event.".into());
             }

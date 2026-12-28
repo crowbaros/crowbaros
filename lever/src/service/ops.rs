@@ -1220,7 +1220,7 @@ impl Service {
             }
             let mut hold = match self
                 .recorded()
-                .goal_wake_hold(parent, crate::store::GoalWake::Group(&target.group))
+                .goal_wake_hold(parent, crate::store::GoalWake::Report(&target.group))
             {
                 Ok(reason) => reason,
                 Err(err) => {
