@@ -853,8 +853,12 @@ impl<'a> Recorded<'a> {
             .map_or_else(|| self.turns.stop_held(thread), |active| active.stop_asked.is_some())
     }
 
-    pub(super) fn stop_holds_paired_work(&self, thread: &str) -> bool {
+    pub(super) fn stop_held(&self, thread: &str) -> bool {
         self.turns.stop_held(thread)
+    }
+
+    pub(super) fn stop_holds_paired_work(&self, thread: &str) -> bool {
+        self.stop_held(thread)
             || self
                 .turns
                 .working_turn(thread)

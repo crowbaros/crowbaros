@@ -1033,19 +1033,17 @@ impl Protocol {
             .get(sid)
             .is_some_and(|turn| turn.parent_turn == self.turn);
         if !self.children.contains_key(sid) {
+            let restored = self.ended_helpers.get(sid).filter(|_| !claimed);
             self.children.insert(
                 sid.into(),
                 HelperSession {
                     parent: parent.to_owned(),
-                    turn: if let Some(&turn) = self.ended_helpers.get(sid).filter(|_| !claimed) {
-                        turn
-                    } else {
-                        self.sender_turn(parent)
-                    },
+                    turn: restored.copied().unwrap_or_else(|| self.sender_turn(parent)),
                     input: None,
                     pending: self
                         .children
                         .get(parent)
+                        .filter(|_| restored.is_none())
                         .and_then(|helper| helper.pending)
                         .map(|origin| PendingHelper::Inherited(origin.id())),
                     answer_end: AnswerEnd::default(),

@@ -2501,6 +2501,46 @@ fn goal_shutdown_an_early_nested_launch_stays_with_the_accepted_parent() {
 }
 
 #[test]
+fn goal_shutdown_two_competing_launches_stay_with_the_sender_of_the_accepted_branch() {
+    for (ok, fail, owner) in [("dates", "names", 1), ("names", "dates", 2)] {
+        for (first, second) in [("old", fail), (fail, "old")] {
+            let mut earlier = ask_again("old", "Keep checking");
+            earlier["raw_input"]["sessionID"] = json!("ses_nested");
+            let mut nested = ask_again("inner", "Check the page");
+            nested["raw_input"]["sessionID"] = json!("ses_nested");
+            nested["kind"] = json!("subagent_act");
+            nested["subagent"] = json!("ses_check");
+            let turns = launch_history(vec![
+                json!({"match":"Read","steps":[
+                  {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  {"kind":"subagent_start","id":"ses_nested","title":"Details","prompt":"Read details"},
+                  {"kind":"subagent_end","subagent":"ses_nested","status":"completed"},
+                  {"kind":"text","text":"Read."}
+                ]}),
+                json!({"match":"Dates","steps":[ask_again("dates","Check dates"),earlier,{"kind":"text","text":"Waiting."}]}),
+                json!({"match":"Names","steps":[
+                  ask_again("names","Check names"),{"kind":"subagent_end","subagent":"ses_check","status":"running"},
+                  nested,{"kind":"subagent_end","subagent":"ses_nested","status":"running"},
+                  {"kind":"subagent_text","subagent":"ses_nested","text":"Verified."},
+                  {"kind":"act_update","id":first,"status":"failed","content":"Refused"},
+                  {"kind":"act_update","id":second,"status":"failed","content":"Refused"},
+                  {"kind":"act_update","id":ok,"status":"completed","content":"ok"},
+                  {"kind":"text","text":"Next."}
+                ]}),
+            ]);
+            assert_eq!(turns[0]["subagents"].as_array().unwrap().len(), 2, "{turns}");
+            assert_eq!(turns[owner]["subagents"][1]["state"], "working", "{turns}");
+            assert_eq!(
+                turns[owner]["subagents"][1]["messages"][0]["text"], "Verified.",
+                "{turns}"
+            );
+            assert!(turns[3 - owner]["subagents"][0].is_null(), "{turns}");
+        }
+    }
+}
+
+#[test]
 fn goal_shutdown_a_delayed_launch_keeps_its_reply_off_the_later_run() {
     for (ok, fail, owner) in [("dates", "names", 1), ("names", "dates", 2)] {
         let turns = launch_history(vec![

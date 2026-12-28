@@ -40,7 +40,7 @@ use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, ExternalSession, Failure, FirstTitleTiming, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
-    InstructionChannel, PersonSettings, SettingsFiles,
+    InstructionChannel, LaunchLinks, PersonSettings, SettingsFiles,
 };
 use crate::harness_process::HarnessProcess;
 use crate::keyring::Keyring;
@@ -475,6 +475,7 @@ pub(crate) struct AcpHarness {
     /// takes them from, so that none is shown twice.
     child_prompts: HashMap<String, ChildPrompts>,
     child_launchers: HashMap<String, ChildLauncher>,
+    linked_launches: HashMap<String, LaunchLinks>,
 }
 
 impl AcpHarness {
@@ -590,6 +591,7 @@ impl AcpHarness {
             pending_subagent_calls: HashMap::new(),
             child_prompts: HashMap::new(),
             child_launchers: HashMap::new(),
+            linked_launches: HashMap::new(),
         };
 
         let id = harness.transport.send_request(AGENT_METHOD_NAMES.initialize, &init);
@@ -1094,6 +1096,7 @@ impl Harness for AcpHarness {
             self.child_launchers.remove(&cid);
             self.child_retired_turn.remove(&cid);
         }
+        self.linked_launches.remove(thread_id);
         self.retired_root_to_thread.retain(|_, (owner, _)| owner != thread_id);
         self.pending_subagent_calls
             .retain(|_, call| call.thread_id != thread_id);

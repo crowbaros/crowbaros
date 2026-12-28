@@ -749,6 +749,35 @@ impl SubagentLaunch {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct LaunchLinks(HashMap<u64, Vec<u64>>);
+
+impl LaunchLinks {
+    pub(crate) fn resolve(
+        &mut self,
+        thread: &str,
+        pending: u64,
+        parent: Option<u64>,
+        turn: Option<u64>,
+        events: &mut Vec<HarnessEvent>,
+    ) {
+        if parent == Some(pending) {
+            return;
+        }
+        let mut linked = self.0.remove(&pending).unwrap_or_default();
+        linked.push(pending);
+        if let Some(parent) = parent {
+            self.0.entry(parent).or_default().extend(linked);
+        } else {
+            events.extend(linked.into_iter().map(|pending| HarnessEvent::SubagentOwner {
+                thread_id: thread.into(),
+                pending,
+                turn,
+            }));
+        }
+    }
+}
+
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
 /// service layer.
 #[derive(Debug, Clone)]

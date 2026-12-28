@@ -564,6 +564,29 @@ fn the_terminal_names_the_sender_of_launches_turns_steers_and_queued_messages_on
 }
 
 #[test]
+fn goal_shutdown_identifying_a_finished_helper_shows_its_result_once() {
+    let lab = Lab::empty();
+    let turns = json!([
+        {"turn":1,"state":"done","message":"Read","answer":"Reading","subagents":[
+            {"subagent":"s-1","title":"Reader","state":"working"},
+            {"subagent":"s-2","title":"Editor","state":"working"}]},
+        {"turn":2,"state":"done","message":"Continue","answer":"Continuing"}
+    ]);
+    let (mut client, mut stream) = resume_for_links(&lab, turns);
+    for (turn, id, title) in [(1, "s-1", "Reader"), (2, "s-1", "Reader"), (1, "s-2", "Editor")] {
+        write_framed(
+            &mut stream,
+            &json!({"event":"subagent","thread":"t-1","turn":turn,"subagent":id,"title":title,"state":"done"}),
+        );
+    }
+    client.wait_for_err("[subagent] Editor (done)");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let output = client.err.lock().unwrap();
+    assert_eq!(output.matches("[subagent] Reader (done)").count(), 1, "{output}");
+}
+
+#[test]
 fn thread_links_in_a_resumed_subagent_keep_the_open_fence_and_the_partial_label() {
     let lab = Lab::empty();
     let turns = json!([{"turn":1,"state":"done","message":"Read","answer":"Reading","subagents":[

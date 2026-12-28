@@ -776,12 +776,7 @@ impl AcpHarness {
             .or_else(|| self.child_retired_turn.get(session).copied())
     }
 
-    fn pending_launcher(
-        &mut self,
-        thread: &str,
-        child: &str,
-        created_by: Option<&str>,
-    ) -> Option<(String, Option<u64>)> {
+    fn pending_launcher(&mut self, thread: &str, child: &str, created_by: Option<&str>) -> Option<super::LauncherKey> {
         let creator = created_by.map(|p| (p, self.launcher_turn(thread, p)));
         let mut calls = Vec::new();
         for (key, call) in &self.pending_subagent_calls {
@@ -800,17 +795,16 @@ impl AcpHarness {
         if let Some(run) = launcher.runs.last_mut() {
             run.replaced = true;
         }
-        let key = calls.first()?;
-        let parent = key.0.clone();
-        let turn = self.pending_subagent_calls.get(key)?.turn;
+        let key = calls.first()?.clone();
+        let first = self.pending_subagent_calls.get(&key)?;
         let same = calls.iter().all(|other| {
-            other.0 == parent
+            other.0 == key.0
                 && self
                     .pending_subagent_calls
                     .get(other)
-                    .is_some_and(|call| call.turn == turn)
+                    .is_some_and(|call| call.turn == first.turn && call.pending == first.pending)
         });
-        let mut latest = turn;
+        let mut latest = first.turn;
         for id in &calls {
             if let Some(call) = self.pending_subagent_calls.get_mut(id) {
                 call.observed = true;
@@ -831,7 +825,7 @@ impl AcpHarness {
             launcher.pending = Some(pending);
             return None;
         }
-        Some((parent, turn))
+        Some(key)
     }
 
     fn release_launcher(&mut self, key: &super::LauncherKey, events: &mut Vec<HarnessEvent>) {
@@ -844,24 +838,20 @@ impl AcpHarness {
                     && let Some(call) = self.pending_subagent_calls.get_mut(last)
                 {
                     call.assigned = true;
-                    ready.push((child.clone(), last.clone(), call.thread_id.clone(), call.turn));
+                    ready.push((child.clone(), last.clone()));
                 }
             }
             launcher.runs.retain(|run| !run.calls.is_empty());
         }
-        for (child, call, thread, turn) in ready {
-            self.report_launch(&thread, &child, &call, turn, events);
+        for (child, call) in ready {
+            self.report_launch(&child, &call, events);
         }
     }
 
-    fn report_launch(
-        &mut self,
-        thread: &str,
-        child: &str,
-        key: &super::LauncherKey,
-        turn: Option<u64>,
-        events: &mut Vec<HarnessEvent>,
-    ) {
+    fn report_launch(&mut self, child: &str, key: &super::LauncherKey, events: &mut Vec<HarnessEvent>) {
+        let Some(call) = self.pending_subagent_calls.get(key) else {
+            return;
+        };
         let Some(run) = self
             .child_launchers
             .get_mut(child)
@@ -870,12 +860,15 @@ impl AcpHarness {
             return;
         };
         if let Some(pending) = run.waiting.take() {
+            let thread = call.thread_id.clone();
+            let turn = call.turn;
+            let parent = call.pending;
             if !run.replaced {
-                self.set_launcher(thread, child, &key.0, turn);
+                self.set_launcher(&thread, child, &key.0, turn, parent);
             }
             for descendant in self.child_launchers.values_mut().filter(|l| l.pending == Some(pending)) {
                 descendant.turn = turn;
-                descendant.pending = None;
+                descendant.pending = parent;
             }
             for call in self
                 .pending_subagent_calls
@@ -883,18 +876,16 @@ impl AcpHarness {
                 .filter(|c| c.pending == Some(pending))
             {
                 call.turn = turn;
-                call.pending = None;
+                call.pending = parent;
             }
-            events.push(HarnessEvent::SubagentOwner {
-                thread_id: thread.into(),
-                pending,
-                turn,
-            });
+            self.linked_launches
+                .entry(thread.clone())
+                .or_default()
+                .resolve(&thread, pending, parent, turn, events);
         }
     }
 
-    fn set_launcher(&mut self, thread: &str, child: &str, parent: &str, turn: Option<u64>) {
-        let pending = self.child_launchers.get(parent).and_then(|p| p.pending);
+    fn set_launcher(&mut self, thread: &str, child: &str, parent: &str, turn: Option<u64>, pending: Option<u64>) {
         let launch = self.child_launchers.entry(child.into()).or_default();
         if child != parent && self.child_to_thread.get(parent).is_some_and(|owner| owner == thread) {
             launch.parent = Some(parent.into());
@@ -906,6 +897,12 @@ impl AcpHarness {
         }
         launch.turn = turn;
         launch.pending = pending;
+    }
+
+    fn set_creator(&mut self, thread: &str, child: &str, parent: &str) {
+        let turn = self.launcher_turn(thread, parent);
+        let pending = self.child_launchers.get(parent).and_then(|p| p.pending);
+        self.set_launcher(thread, child, parent, turn, pending);
     }
 
     fn child_launch(&self, session: &str) -> SubagentLaunch {
@@ -955,6 +952,7 @@ impl AcpHarness {
                 .get(thread_id)
                 .is_some_and(|ids| ids.contains(&cid));
         let turn = call.turn;
+        let pending = call.pending;
         let prior = self.child_launchers.get(&cid);
         let run = prior.and_then(|launch| launch.runs.iter().find(|run| run.calls.contains(&key)));
         let already_ended = run.is_some_and(|run| run.ended);
@@ -975,7 +973,7 @@ impl AcpHarness {
             return false;
         }
         if run.is_some() {
-            self.report_launch(thread_id, &cid, &key, turn, events);
+            self.report_launch(&cid, &key, events);
             if terminal
                 && let Some(launch) = self.child_launchers.get_mut(&cid)
                 && let Some(index) = launch.runs.iter().position(|r| r.calls.contains(&key))
@@ -1036,7 +1034,7 @@ impl AcpHarness {
                 replaced: false,
                 waiting: None,
             });
-            self.set_launcher(thread_id, &cid, session_id, turn);
+            self.set_launcher(thread_id, &cid, session_id, turn, pending);
             if let Some(call) = self.pending_subagent_calls.get_mut(&key) {
                 call.assigned = true;
             }
@@ -1122,8 +1120,7 @@ impl AcpHarness {
             self.child_retired_turn.entry(child_sid.to_string()).or_insert(turn);
         }
         if !had_child && let Some(parent) = parent_sid {
-            let turn = self.launcher_turn(&thread_id, parent);
-            self.set_launcher(&thread_id, child_sid, parent, turn);
+            self.set_creator(&thread_id, child_sid, parent);
         }
         let effective_title = envelope
             .title
@@ -1141,8 +1138,10 @@ impl AcpHarness {
                             .is_some_and(|launch| std::mem::take(&mut launch.status) != ChildStatus::Active);
                     if starting {
                         let creator = parent_sid.filter(|_| created);
-                        if let Some((parent, turn)) = self.pending_launcher(&thread_id, child_sid, creator) {
-                            self.set_launcher(&thread_id, child_sid, &parent, turn);
+                        if let Some(key) = self.pending_launcher(&thread_id, child_sid, creator)
+                            && let Some(call) = self.pending_subagent_calls.get(&key)
+                        {
+                            self.set_launcher(&thread_id, child_sid, &key.0, call.turn, call.pending);
                             launched = true;
                         } else if self.child_launchers.get(child_sid).is_some_and(|l| {
                             l.pending.is_some()
@@ -1150,8 +1149,7 @@ impl AcpHarness {
                         }) {
                             launched = true;
                         } else if let Some(parent) = creator {
-                            let turn = self.launcher_turn(&thread_id, parent);
-                            self.set_launcher(&thread_id, child_sid, parent, turn);
+                            self.set_creator(&thread_id, child_sid, parent);
                             launched = true;
                         }
                     }

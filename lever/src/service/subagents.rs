@@ -35,7 +35,7 @@ impl Service {
                 return None;
             }
             if self.recorded().launch_pending(thread_id, &record.id) {
-                return self.turns.stop_held(thread_id).then(Instant::now);
+                return self.recorded().stop_held(thread_id).then(Instant::now);
             }
             self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn)
         });
@@ -147,7 +147,12 @@ impl Service {
                 thread_id: thread.into(),
                 message: subagent_event(thread, turn, &record),
             });
-            let Some(stop) = self.stop_for_new_subagent(thread, &session, turn) else {
+            let Some(stop) = self
+                .recorded()
+                .turn_stopped(thread, turn)
+                .then(Instant::now)
+                .or_else(|| self.stop_for_new_subagent(thread, &session, turn))
+            else {
                 continue;
             };
             self.stop_helper_commands(thread, &record.id, stop);

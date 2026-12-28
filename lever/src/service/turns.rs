@@ -4561,11 +4561,13 @@ mod tests {
 
     #[test]
     fn goal_shutdown_a_pending_helper_remains_live_across_an_unrelated_turn_stop() {
-        for owner in [1, 2] {
+        for (stopped, owner) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
             let dir = TempDir::new();
             let (mut service, db) = stopped_launcher(&dir);
-            db.execute("UPDATE turns SET state='done' WHERE turn_number=1", [])
-                .unwrap();
+            if stopped == 2 {
+                db.execute("UPDATE turns SET state='done' WHERE turn_number=1", [])
+                    .unwrap();
+            }
             let mut log = Log::open(dir.0.join("test.log")).unwrap();
             service.stop_timeout = Duration::ZERO;
             let meta = service.recorded().meta("thread").unwrap().unwrap();
@@ -4593,16 +4595,30 @@ mod tests {
                 },
                 &mut log,
             );
-            service.stop_turn("thread", Some(2), true, &mut log);
+            if stopped == 2 {
+                service.stop_turn("thread", Some(2), true, &mut log);
+            }
             let (_, record) = service
                 .ensure_subagent("thread", "reader", None, None, &mut Vec::new(), &mut log)
                 .unwrap();
             assert!(!service.recorded().subagent_stop_asked(&record.id));
             assert!(!service.recorded().request_comes_too_late("thread", Some("reader")));
+            assert!(service.track_command("thread", 1, Some(&record.id), "run", &ActState::Background));
             service.identify_launch("thread", pending, Some(owner), &mut log);
-            assert_eq!(service.recorded().subagent_stop_asked(&record.id), owner == 2);
+            assert_eq!(service.recorded().subagent_stop_asked(&record.id), owner == stopped);
+            assert_eq!(
+                service.recorded().request_comes_too_late("thread", Some("reader")),
+                owner == stopped
+            );
+            assert_eq!(
+                service.turns.moved_commands["thread"]["run"].stop_asked.is_some(),
+                owner == stopped
+            );
             service.turns.take_working_turn("thread");
-            assert_eq!(service.threads_overdue_to_stop_a_subagent().is_empty(), owner == 1);
+            assert_eq!(
+                service.threads_overdue_to_stop_a_subagent().is_empty(),
+                owner != stopped
+            );
         }
     }
 

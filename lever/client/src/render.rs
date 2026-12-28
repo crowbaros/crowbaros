@@ -396,6 +396,7 @@ pub(crate) struct ThreadActivity {
     pub(crate) titles: HashMap<String, String>,
     /// Those still working, by Lever ID, with their thread.
     pub(crate) working: HashMap<String, String>,
+    finished: HashMap<String, (SubagentState, Option<String>)>,
     /// Answers written so far, shown when the subagent ends, by Lever ID.
     answers: HashMap<String, SubagentAnswer>,
     prompted: bool,
@@ -518,12 +519,17 @@ impl ThreadActivity {
             self.subagent_text(answer, &id, &msg.role, &msg.text)?;
         }
         if sub.state == SubagentState::Working && !id.is_empty() {
+            self.finished.remove(id.as_ref());
             if let Some(saved) = self.answers.get_mut(id.as_ref()) {
                 show_subagent_answer(answer, self.titles.get(id.as_ref()).map(String::as_str), &saved.body)?;
                 saved.body.clear();
             }
             Ok(())
         } else {
+            if !id.is_empty() {
+                self.finished
+                    .insert(id.to_string(), (sub.state.clone(), sub.error.clone()));
+            }
             self.finish_subagent_answer(answer, &id)
         }
     }
@@ -586,6 +592,7 @@ impl ThreadActivity {
                     self.titles.insert(id.clone(), title.clone());
                 }
                 if subagent.state == SubagentState::Working {
+                    self.finished.remove(&id);
                     let is_new = self.working.insert(id, thread.clone()).is_none();
                     if is_new {
                         show_subagent_event(answer, subagent)?;
@@ -593,7 +600,11 @@ impl ThreadActivity {
                 } else {
                     self.working.remove(&id);
                     self.finish_subagent_answer(answer, &id)?;
-                    show_subagent_event(answer, subagent)?;
+                    let status = (subagent.state.clone(), subagent.error.clone());
+                    if id.is_empty() || self.finished.get(&id) != Some(&status) {
+                        show_subagent_event(answer, subagent)?;
+                        self.finished.insert(id, status);
+                    }
                 }
                 Ok(true)
             }

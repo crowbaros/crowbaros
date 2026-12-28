@@ -274,6 +274,7 @@ fn goal_shutdown_codex_follows_the_turn_that_gave_a_helper_new_work() {
 #[test]
 fn goal_shutdown_the_launcher_assigns_the_whole_codex_branch_even_after_an_inner_input() {
     let steps = [
+        "mentioned",
         "after",
         "before",
         "unclaimed",
@@ -283,7 +284,7 @@ fn goal_shutdown_the_launcher_assigns_the_whole_codex_branch_even_after_an_inner
         "delayed",
     ];
     for (step, restart) in steps.into_iter().flat_map(|step| [(step, true), (step, false)]) {
-        let reused = matches!(step, "before" | "after" | "delayed");
+        let reused = matches!(step, "mentioned" | "before" | "after" | "delayed");
         let first = if reused {
             "helper starts, nested earlier, helper ends, parent ends"
         } else {
@@ -297,7 +298,9 @@ fn goal_shutdown_the_launcher_assigns_the_whole_codex_branch_even_after_an_inner
             call(&mut peer, json!({"op":"instances"}));
             call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
         }
-        let events = if step == "delayed" {
+        let events = if step == "mentioned" {
+            "helper continues, nested appears, parent follows, nested before, parent ends".into()
+        } else if step == "delayed" {
             "helper continues, nested send, parent follows, nested delayed, parent ends".into()
         } else {
             format!("helper continues, nested {step}, parent follows, parent ends")
@@ -330,12 +333,36 @@ fn goal_shutdown_the_launcher_assigns_the_whole_codex_branch_even_after_an_inner
 }
 
 #[test]
+fn goal_shutdown_watching_a_restored_helper_does_not_claim_its_next_run() {
+    let (dir, mut lever, peer, thread) = helped(&["helper starts, nested earlier, helper ends, parent ends"]);
+    drop(peer);
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let (_, turn) = send(
+        &mut peer,
+        Some(&thread),
+        "network: helper continues, nested watched, parent follows, nested unprompted, parent ends",
+    );
+    turn_events(&mut peer, &thread, turn);
+    let rec = resume(&mut peer, &thread);
+    let earlier = &rec["turns"][0]["subagents"];
+    assert_eq!(earlier[1]["state"], "done", "{rec}");
+    assert_eq!(earlier[1]["messages"][0]["text"], "Read.", "{rec}");
+    assert_eq!(earlier[2]["state"], "working", "{rec}");
+    assert_eq!(earlier[2]["messages"][0]["text"], "Read.", "{rec}");
+    assert_eq!(rec["turns"][1]["subagents"].as_array().unwrap().len(), 1, "{rec}");
+}
+
+#[test]
 fn goal_shutdown_a_helper_can_set_a_wait_only_after_its_sender_is_confirmed() {
     let (_dir, _lever, mut peer, thread) = helped(&["helper starts, helper ends, parent ends"]);
     let (_, turn) = send(
         &mut peer,
         Some(&thread),
-        "network: helper continues, helper schedules, parent follows, helper schedules, parent ends",
+        "network: helper continues, helper lists, helper schedules, parent follows, helper schedules, parent ends",
     );
     let mut asked = 0;
     loop {
@@ -365,7 +392,7 @@ fn goal_shutdown_a_helper_can_set_a_wait_only_after_its_sender_is_confirmed() {
         .map(|m| m["text"].as_str().unwrap())
         .collect();
     assert_eq!(asked, 1, "{history}");
-    assert_eq!(answer, "declinedscheduled", "{history}");
+    assert_eq!(answer, "retrydeclinedscheduled", "{history}");
     assert_eq!(
         call(&mut peer, json!({"op":"waits"}))["waits"]
             .as_array()

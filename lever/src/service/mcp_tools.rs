@@ -727,6 +727,13 @@ impl Service {
                 return mcp_error("Could not identify the calling thread for this tool call.");
             }
         }
+        if is_subagent
+            && let Err(message) =
+                self.recorded()
+                    .tool_caller(&thread_id, true, caller_session, "This turn was stopped.")
+        {
+            return mcp_error(&message);
+        }
         if tool == mcp::TOOL_SET_WAIT {
             if let Err(message) = super::later::parse_wait_note(arguments) {
                 return mcp_error(&message);
