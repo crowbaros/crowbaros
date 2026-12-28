@@ -520,7 +520,7 @@ impl Service {
                     .collect()
             }),
             PendingStop::Queue(thread) => self.drop_queued(thread),
-            PendingStop::DesktopAsks(thread) => self.record().retry_desktop_asks(thread),
+            PendingStop::DesktopAsks { thread, ids } => self.record().retry_desktop_asks(thread, ids),
             PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
             PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),
             PendingStop::Tasks {

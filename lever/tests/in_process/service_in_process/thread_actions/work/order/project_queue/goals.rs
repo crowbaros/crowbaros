@@ -459,7 +459,7 @@ fn project_capacity_refreshes_when_a_desktop_answer_is_retired_on_completion() {
 }
 
 #[test]
-fn project_capacity_refreshes_when_a_desktop_ask_remains_visible_until_completion() {
+fn project_capacity_retires_a_desktop_answer_even_when_storage_skips_the_delete() {
     for nested in [false, true] {
         desktop_transitions(nested, Some("RAISE(IGNORE)"));
     }
@@ -532,9 +532,27 @@ fn desktop_transitions(nested: bool, delay: Option<&str>) {
             std::thread::yield_now();
         }
         assert_eq!(pair.count("root_asks"), 1);
-        pair.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+        let live = by_person(pair, &json!({"op":"decisions","version":1}));
+        let rows = live["decisions"].as_array().unwrap();
+        assert!(
+            rows.iter().all(|row| row["link"]["target"]["kind"] != "desktop-ask"),
+            "{live}"
+        );
+        let interim = book.status(&mut plan);
+        assert_eq!(interim["capacity"]["running"], 1, "{interim}");
+        assert_eq!(
+            interim["capacity"]["waiting_with_place"],
+            u64::from(nested),
+            "{interim}"
+        );
+        plan.working
+            .pair
+            .db
+            .execute_batch("DROP TRIGGER deny_retirement")
+            .unwrap();
         finish.send(Answer::Stopped).unwrap();
     }
+    let pair = &mut plan.working.pair;
     while pair.count("root_asks") != 0 {
         pair.service
             .on_wake(&mut pair.log)
@@ -555,14 +573,7 @@ fn desktop_transitions(nested: bool, delay: Option<&str>) {
     );
     assert_eq!(after["capacity"]["running"], 1, "{after}");
     assert_eq!(after["capacity"]["waiting_with_place"], u64::from(nested));
-    if let Some(raise) = delay {
-        assert_eq!(changes.last(), Some(&nested), "{changes:?}");
-        if raise == "RAISE(IGNORE)" {
-            assert_eq!(changes, [true, true, nested], "nested={nested}");
-        }
-    } else {
-        assert_eq!(changes, [true, nested], "nested={nested}");
-    }
+    assert_eq!(changes, [true, nested], "nested={nested}, delay={delay:?}");
 }
 
 #[test]

@@ -43,7 +43,10 @@ struct RequestEnd {
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
-    DesktopAsks(String),
+    DesktopAsks {
+        thread: String,
+        ids: Vec<String>,
+    },
     Delegate(TaskStop),
     Group(GroupStop),
     Waits(Option<String>),
@@ -60,7 +63,7 @@ impl PendingStop {
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::AllQueues => true,
-            Self::Queue(thread) | Self::DesktopAsks(thread) => thread == id,
+            Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)

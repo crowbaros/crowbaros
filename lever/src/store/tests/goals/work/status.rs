@@ -826,15 +826,16 @@ fn project_capacity_retry_remembers_which_questions_stopped_if_the_temporary_tab
          CREATE TEMP TRIGGER deny_marker BEFORE INSERT ON retired_root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
         )
         .unwrap();
-    let targets = store.root_asks().unwrap();
-    assert_eq!(targets, [ask("ra-1")]);
+    let targets = store.root_asks_to_stop("book").unwrap();
+    assert_eq!(targets, [("ra-1".to_owned(), Some(turn))]);
+    let ids: Vec<_> = targets.into_iter().map(|(id, _)| id).collect();
     assert!(store.forget_root_asks_of("book").is_err());
     store.insert_root_ask(&ask("ra-2"), 12).unwrap();
     store
         .conn
         .execute_batch("DROP TRIGGER deny_delete; DROP TRIGGER deny_marker;")
         .unwrap();
-    store.retry_retired_root_asks("book").unwrap();
+    store.retry_retired_root_asks("book", &ids).unwrap();
     assert_eq!(store.root_asks().unwrap(), [ask("ra-2")]);
     tree.close();
 }

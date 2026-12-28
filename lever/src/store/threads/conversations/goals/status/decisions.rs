@@ -4,6 +4,11 @@ use crowbar_protocol::lever::{Decision, DecisionGoal, DecisionLink, DecisionOrig
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, HashMap};
 
+const ATTACHED_OWNERS: &str = "owners(id) AS (
+    VALUES (?1)
+    UNION SELECT d.parent_thread FROM owners o JOIN delegates d ON d.child_thread=o.id WHERE NOT d.independent
+    UNION SELECT s.parent FROM owners o JOIN thread_sides s ON s.child=o.id WHERE NOT s.independent)";
+
 #[derive(Default)]
 struct Targets<'a> {
     requests: Vec<GoalRequest<'a>>,
@@ -79,16 +84,28 @@ impl Store {
         Ok(owners)
     }
 
+    pub(crate) fn attached_goal_conversations(&self, thread: &str) -> rusqlite::Result<Vec<(String, String)>> {
+        self.conn
+            .prepare_cached(&format!(
+                "{DELEGATE_THREADS}, {ATTACHED_OWNERS}
+                 SELECT c.project,c.thread FROM owners o JOIN project_conversations c ON c.thread=o.id
+                 JOIN projects p ON p.id=c.project JOIN threads t ON t.id=c.thread AND t.project_id=c.project
+                 WHERE p.visibility='visible' AND p.archive_id IS NULL AND NOT t.archived"
+            ))?
+            .query_map([thread], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
     fn attached_project(&self, thread: &str) -> rusqlite::Result<Option<String>> {
-        self.conn.prepare_cached(&format!(
-            "{DELEGATE_THREADS}, owners(id) AS (
-                VALUES (?1)
-                UNION SELECT d.parent_thread FROM owners o JOIN delegates d ON d.child_thread=o.id WHERE NOT d.independent
-                UNION SELECT s.parent FROM owners o JOIN thread_sides s ON s.child=o.id WHERE NOT s.independent)
-             SELECT min(project_id) FROM owners o JOIN threads h ON h.id=o.id
-             WHERE NOT h.archived AND h.project_choices IS NULL AND h.project_state IN ('chosen','matched')
-             HAVING count(DISTINCT project_id)=1"
-        ))?.query_row([thread], |row| row.get(0)).optional()
+        self.conn
+            .prepare_cached(&format!(
+                "{DELEGATE_THREADS}, {ATTACHED_OWNERS}
+                 SELECT min(project_id) FROM owners o JOIN threads h ON h.id=o.id
+                 WHERE NOT h.archived AND h.project_choices IS NULL AND h.project_state IN ('chosen','matched')
+                 HAVING count(DISTINCT project_id)=1"
+            ))?
+            .query_row([thread], |row| row.get(0))
+            .optional()
     }
 
     pub(crate) fn label_decisions(

@@ -101,10 +101,11 @@ impl Store {
     }
 
     pub(super) fn clear_goal_asks(&self, goal: &str, revision: u64) -> Result<(), ProjectError> {
-        self.conn.execute(
-            &format!("{WORK} DELETE FROM root_asks WHERE (thread_id,turn_number) IN (SELECT thread,turn FROM work)"),
+        self.delete_root_asks(
+            &format!("(thread_id,turn_number) IN ({WORK} SELECT thread,turn FROM work)"),
             params![goal, revision as i64],
-        )?;
+        )
+        .map_err(ProjectError::Storage)?;
         Ok(())
     }
 

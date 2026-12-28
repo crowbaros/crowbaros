@@ -62,10 +62,15 @@ impl Store {
             .map_err(|e| format!("could not read an act as root: {e}"))
     }
 
-    pub(crate) fn pending_root_ask_turns(&self, thread: &str) -> rusqlite::Result<Vec<u64>> {
+    pub(crate) fn root_asks_to_stop(&self, thread: &str) -> rusqlite::Result<Vec<(String, Option<u64>)>> {
         self.conn
-            .prepare_cached("SELECT turn_number FROM pending_root_asks WHERE thread_id=?1")?
-            .query_map([thread], |row| Ok(row.get::<_, i64>(0)? as u64))?
+            .prepare_cached(
+                "SELECT id,CASE WHEN r.ask IS NULL THEN turn_number END
+                 FROM root_asks a LEFT JOIN retired_root_asks r ON a.id=r.ask WHERE a.thread_id=?1 ORDER BY id",
+            )?
+            .query_map([thread], |row| {
+                Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?.map(|turn| turn as u64)))
+            })?
             .collect()
     }
 
@@ -89,20 +94,33 @@ impl Store {
             .map(|removed| removed != 0)
     }
 
-    pub(crate) fn retry_retired_root_asks(&self, thread: &str) -> Result<(), String> {
-        self.delete_asks("thread_id=?1 AND id IN (SELECT ask FROM retired_root_asks)", thread)
-            .map(drop)
+    pub(crate) fn retry_retired_root_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
+        if ids.is_empty() {
+            return self
+                .delete_root_asks("thread_id=?1 AND id IN (SELECT ask FROM retired_root_asks)", [thread])
+                .map(drop);
+        }
+        let ids = serde_json::to_string(ids).map_err(|err| err.to_string())?;
+        self.delete_root_asks(
+            "thread_id=?1 AND id IN (SELECT value FROM json_each(?2))",
+            [thread, ids.as_str()],
+        )
+        .map(drop)
     }
 
-    fn delete_asks(&self, predicate: &str, value: &str) -> Result<usize, String> {
+    pub(in crate::store) fn delete_root_asks(
+        &self,
+        predicate: &str,
+        values: impl rusqlite::Params + Copy,
+    ) -> Result<usize, String> {
         let removed = self
             .conn
-            .execute(&format!("DELETE FROM root_asks WHERE {predicate}"), [value])
+            .execute(&format!("DELETE FROM root_asks WHERE {predicate}"), values)
             .map_err(|err| err.to_string())?;
         if self
             .conn
             .prepare_cached(&format!("SELECT 1 FROM root_asks WHERE {predicate}"))
-            .and_then(|mut stmt| stmt.exists([value]))
+            .and_then(|mut stmt| stmt.exists(values))
             .map_err(|err| err.to_string())?
         {
             return Err("Some desktop questions were not removed.".into());
@@ -112,7 +130,7 @@ impl Store {
 
     fn retire_asks(&self, column: &str, value: &str, what: &str) -> Result<usize, String> {
         let predicate = format!("{column}=?1");
-        self.delete_asks(&predicate, value).map_err(|error| {
+        self.delete_root_asks(&predicate, [value]).map_err(|error| {
             let err = format!("could not forget {what}: {error}");
             match self.conn.execute(
                 &format!("INSERT OR IGNORE INTO retired_root_asks SELECT id FROM root_asks WHERE {predicate}"),

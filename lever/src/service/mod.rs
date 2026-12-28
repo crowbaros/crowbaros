@@ -999,10 +999,14 @@ impl Service {
     /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
     fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
         self.withdraw_root_asks_for(thread_id, None, why, log);
-        match self.store.pending_root_ask_turns(thread_id) {
-            Ok(turns) => {
-                for turn in turns {
-                    self.desktop_ask_changed(thread_id, turn);
+        let mut ids = Vec::new();
+        match self.store.root_asks_to_stop(thread_id) {
+            Ok(asks) => {
+                for (id, turn) in asks {
+                    ids.push(id);
+                    if let Some(turn) = turn {
+                        self.desktop_ask_changed(thread_id, turn);
+                    }
                 }
             }
             Err(err) => {
@@ -1013,8 +1017,10 @@ impl Service {
             }
         }
         if let Err(err) = self.record().stop_desktop_asks(thread_id) {
-            self.record()
-                .retry_stop(journal::PendingStop::DesktopAsks(thread_id.into()));
+            self.record().retry_stop(journal::PendingStop::DesktopAsks {
+                thread: thread_id.into(),
+                ids,
+            });
             let _ = log.write(
                 Event::Error,
                 &format!("could not forget a thread's acts as root: {err}"),

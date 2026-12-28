@@ -61,7 +61,9 @@ impl Store {
                 "SELECT id FROM queued WHERE thread_id=?1 AND state='queued' ORDER BY seq",
                 &id,
             )?;
-            let asks = self.archive_ids("SELECT id FROM root_asks WHERE thread_id=?1 ORDER BY id", &id)?;
+            let questions = self.root_asks_to_stop(&id)?;
+            let pending_asks = questions.iter().filter(|(_, turn)| turn.is_some()).count();
+            let asks = questions.into_iter().map(|(ask, _)| ask).collect();
             let reports = self.archive_ids(
                 "SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery IN ('collecting','ready','held') ORDER BY id",
                 &id,
@@ -72,11 +74,6 @@ impl Store {
                 .into_iter()
                 .filter(|wait| wait.held.is_none())
                 .collect();
-            let pending_asks = if asks.is_empty() {
-                0
-            } else {
-                self.pending_root_ask_turns(&id)?.len()
-            };
             threads.push(ArchiveThread {
                 id,
                 title: row.get(4)?,
