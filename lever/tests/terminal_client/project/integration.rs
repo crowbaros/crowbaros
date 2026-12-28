@@ -1,0 +1,209 @@
+use super::*;
+
+#[test]
+fn goal_integration_in_a_plain_folder_keeps_the_selected_document_and_image_distinct_from_a_check() {
+    let lab = books();
+    let mut query = person(&lab);
+    let root = lab.directory.join("home/Notes");
+    let original = b"P6\n1 1\n255\n\0\xff\0";
+    let chosen = b"P6\n1 1\n255\n\0\0\xff";
+    fs::write(root.join("map.ppm"), original).unwrap();
+    fs::write(root.join("guide.txt"), "North\nVia town\nTo the coast\n").unwrap();
+    let opened = query(json!({"op":"open-project","path":root}));
+    let project = opened["project"].as_str().unwrap();
+    assert_eq!(lab.run(&["project", project, "Plan the guide"], "").status, 0);
+    let thread = only_thread(&lab);
+    let add = lab.run(
+        &[
+            "project",
+            project,
+            "--add-goal",
+            "Check the guide",
+            "--from",
+            &thread,
+            "1",
+            "--stop-when",
+            "Wait before publishing",
+        ],
+        "",
+    );
+    assert_eq!(add.status, 0, "{add:?}");
+    let page = query(json!({"op":"project-goals","version":1,"project":project,"thread":thread}));
+    let goal = page["goals"][0]["goal"].as_str().unwrap();
+    let messages = lab.rpc_messages();
+    let [guide, map] = ["guide", "map"].map(|key| {
+        let made = query(json!({"op":"create-project-copy","project":project,"key":key}));
+        assert_eq!(made["reply"], "project-copy", "{made}");
+        made["copy"].clone()
+    });
+    fs::write(
+        Path::new(guide["working"]["path"].as_str().unwrap()).join("guide.txt"),
+        "South\nVia town\nTo the coast\n",
+    )
+    .unwrap();
+    fs::write(
+        Path::new(map["working"]["path"].as_str().unwrap()).join("map.ppm"),
+        chosen,
+    )
+    .unwrap();
+    fs::write(root.join("guide.txt"), "North\nVia town\nTo the sea\n").unwrap();
+    let copies = [guide["id"].as_str().unwrap(), map["id"].as_str().unwrap()];
+    let mut args = vec![
+        "integrate",
+        project,
+        copies[0],
+        copies[1],
+        "--for-goal",
+        goal,
+        "--expect",
+        "1",
+    ];
+    let proposed = lab.run(&args, "");
+    assert_eq!(proposed.status, 0, "{proposed:?}");
+    assert!(proposed.out.contains("Proposed in copies") && proposed.out.contains("Wait before publishing"));
+    let view = query(
+        json!({"op":"integrate-copies","project":project,"goal":{"goal":goal,"expected_revision":1},
+        "action":{"type":"compare","copies":copies}}),
+    );
+    let edits = view["changes"].as_array().unwrap();
+    assert_eq!(edits.len(), 2);
+    for edit in edits {
+        let id = edit["id"].as_str().unwrap();
+        assert!(proposed.out.contains(id));
+        args.extend(["--keep", id]);
+    }
+    let preview = lab.run(&args, "");
+    assert_eq!(preview.status, 0, "{preview:?}");
+    assert_eq!(fs::read(root.join("map.ppm")).unwrap(), original);
+    let digest = preview.out.split("--apply ").nth(1).unwrap().trim();
+    args.extend(["--apply", digest]);
+    let applied = lab.run(&args, "");
+    assert_eq!(applied.status, 0, "{applied:?}");
+    assert!(applied.out.contains("Applied · no project check"));
+    assert_ne!(lab.run(&args, "").status, 0);
+    assert_eq!(fs::read(root.join("map.ppm")).unwrap(), chosen);
+    assert_eq!(
+        fs::read(root.join("guide.txt")).unwrap(),
+        b"South\nVia town\nTo the sea\n"
+    );
+    let saved = query(json!({"op":"integrate-copies","project":project,"action":{"type":"history"}}));
+    assert_eq!(saved["receipts"].as_array().unwrap().len(), 1);
+    let point = saved["receipts"][0]["point"].as_str().unwrap();
+    let current = lab.run(&["project", project, "--status"], "");
+    assert_eq!(current.status, 0, "{current:?}");
+    for text in [
+        "Applied · no project check",
+        "Wait before publishing",
+        point,
+        copies[0],
+        copies[1],
+        "pull request",
+    ] {
+        assert!(current.out.contains(text), "{text}: {current:?}");
+    }
+    assert!(!current.out.contains("Verified in project"));
+    let reviewed = lab.run(&["integration", project, point], "");
+    assert!(
+        reviewed.out.contains("Recovery preview") && reviewed.out.contains("--recover"),
+        "{reviewed:?}"
+    );
+    assert_eq!(lab.rpc_messages(), messages);
+}
+
+#[test]
+fn goal_integration_by_project_name_checks_the_resolved_project_and_exact_run() {
+    for saved in ["a-this", "a-earlier"] {
+        let lab = Lab::empty();
+        let (mut client, mut peer) = project_connection(
+            &lab,
+            &[
+                "integration",
+                "Book",
+                "i-book",
+                "--for-goal",
+                "g-one",
+                "--expect",
+                "2",
+                "--check",
+                "proof",
+                "--revision",
+                "actions",
+            ],
+        );
+        let goal = json!({"goal":"g-one","expected_revision":2});
+        assert_eq!(
+            read_framed(&mut peer),
+            json!({"op":"integrate-copies","project":"Book","goal":goal,
+            "action":{"type":"check","point":"i-book","script":"proof","revision":"actions"}})
+        );
+        write_framed(
+            &mut peer,
+            &json!({"reply":"project-script","project":"p-book",
+            "run_id":"a-this","script_id":"proof","name":"Proof","command":"check","cwd":"/book",
+            "setup":false,"status":"succeeded","exit_code":0,"elapsed_ms":4,"stdout":"","stderr":"",
+            "stdout_truncated":false,"stderr_truncated":false,"stdout_omitted_bytes":0,"stderr_omitted_bytes":0}),
+        );
+        assert_eq!(
+            read_framed(&mut peer),
+            json!({"op":"integrate-copies","project":"p-book","goal":goal,
+            "action":{"type":"inspect","point":"i-book"}})
+        );
+        write_framed(
+            &mut peer,
+            &json!({"reply":"copy-integration","type":"inspection","current":true,
+            "check_current":true,"verified":true,"receipt":{"project":"p-book","point":"i-book",
+            "goal":{"goal":"g-one","revision":1,"current_revision":2,"thread":"t-1","text":"Check the book","state":"open"},
+            "destination":{"path":"/book","identity":"root"},"destination_revision":"saved","at":1,"sources":[],
+            "selected":[],"written":["book.txt"],"left":[],"other_acts":0,"state":"applied",
+            "check":{"goal_revision":2,"script":"proof","name":"Proof","run":saved,"at":2,
+                "status":"succeeded","exit_code":0,"revision":"actions","files":"files","changed":false}}}),
+        );
+        assert_eq!(client.ended(), 0);
+        let out = client.out.lock().unwrap();
+        assert_eq!(out.contains("Verified in project"), saved == "a-this", "{out}");
+        assert_eq!(out.contains("Couldn’t verify"), saved != "a-this", "{out}");
+    }
+}
+
+#[test]
+fn goal_integration_status_uses_only_a_current_project_inspection_even_when_a_child_test_passed() {
+    for (current, checked_for, verified) in [(true, 2, true), (false, 2, false), (true, 1, false)] {
+        let lab = Lab::empty();
+        let (mut client, mut peer) = project_connection(&lab, &["project", "Book", "--status"]);
+        project_list(
+            &mut peer,
+            json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+        );
+        assert_eq!(read_framed(&mut peer)["op"], "project-goals");
+        write_framed(
+            &mut peer,
+            &json!({"reply":"project-goals","project":"book","thread":"t-1","version":1,"idle":true,
+            "goals":[{"goal":"g-one","revision":2,"turn":1,"source":"Read","text":"Check the book",
+                "state":"open","actor":"terminal","change":"edit","changed":2}],
+            "status":{"g-one":{"kind":"review","next":"Review","integration":{"point":"i-one","revision":1},
+                "check":{"thread":"t-child","turn":1,"id":"child-check","state":"done"}}}}),
+        );
+        assert_eq!(
+            read_framed(&mut peer),
+            json!({"op":"integrate-copies","project":"book",
+            "goal":{"goal":"g-one","expected_revision":2},"action":{"type":"inspect","point":"i-one"}})
+        );
+        write_framed(
+            &mut peer,
+            &json!({"reply":"copy-integration","type":"inspection","current":current,
+            "check_current":current,"verified":verified,"receipt":{"project":"book","point":"i-one",
+            "goal":{"goal":"g-one","revision":1,"current_revision":2,"thread":"t-1","text":"Check the book","state":"open"},
+            "destination":{"path":"/book","identity":"root"},"destination_revision":"saved","at":1,"sources":[],
+            "selected":[],"written":["book.txt"],"left":[],"other_acts":0,"state":"applied",
+            "check":{"goal_revision":checked_for,"script":"proof","name":"Proof","run":"a-run","at":2,
+                "status":"succeeded","exit_code":0,"revision":"r","files":"files","changed":false}}}),
+        );
+        assert_eq!(client.ended(), 0);
+        let out = client.out.lock().unwrap();
+        assert!(
+            out.contains("child-check") && out.contains("a-run") && out.contains("i-one"),
+            "{out}"
+        );
+        assert_eq!(out.contains("Verified in project"), verified, "{out}");
+    }
+}

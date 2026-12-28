@@ -7087,6 +7087,11 @@ leave the saved state and revision history unchanged.
   outcome when the turn ends. A stopped
   turn shows that check as stopped. The command’s state makes no claim
   about coverage or integration.
+- `integration` gives the latest [recovery point](#integrate-copies)
+  and the goal revision selected for it. Read `point` with `inspect`
+  for the current destination and check. A point can exist before
+  any files change. The open goal's Stop scope includes its running
+  project actions in `project_actions`.
 - `wait` gives an event and its source. `tasks` holds up to eight
   assignments, active ones first, with group and parent IDs, a child
   turn and copy when available, and a reason for a delayed start.
@@ -7952,15 +7957,40 @@ and surface sockets take a `project` and an `action` object. The reply is
 `copy-integration` with a `type` and the fields below. A check uses the
 ordinary `project-script` reply.
 
+To select work for an open goal, include
+`"goal":{"goal":"g-01a2b3c4d5e6","expected_revision":2}` alongside
+`project` on each comparison, preview and application. Lever checks
+the current conversation and the assignments behind the copies.
+Copies from a single goal revision can supply that target themselves.
+Choose the current goal explicitly when combining its work with an
+independent copy or revisiting an earlier revision. A different goal,
+revision or selection needs a new preview. Normal access rules apply.
+
 | Action type and fields | Result |
 | --- | --- |
 | `compare` with `copies` | `compared` names the original `destination`, each source copy, folder, thread and task where known, starting and current versions and selectable changes. An `incomplete` list leaves some files out. |
 | `preview` with the same `copies` and up to 64 `selected` change IDs | `preview` names the selected sources and shows each combined file, including conflicts and files already in place. Only a conflict-free change has a `digest`. |
 | `apply` with the same lists and that digest as `preview` | `receipt` identifies the recovery `point`, sources, selected edits, original folder and resulting version, files written and files left. The state is `applied`, `interrupted` or `unchanged`. |
 | `history` with optional `before` | `history` lists eight receipts at a time, newest first. Send its `before` value to continue. |
+| `inspect` with `point` | `inspection` checks the saved goal result against the destination and returns `receipt`, `current`, `check_current` and `verified`. It omits edit details, runs no command and makes no recovery changes. |
 | `review` with `point` | `review` includes the full receipt, whether the selected result is still `current`, whether the latest check still covers it (`check_current`), a fresh `recovery` preview and eligible saved checks with the project definition’s `revision`. |
 | `check` with `point`, `script` and `revision` | Runs that saved command in the actual destination under normal project action rules. Reopen the receipt for the run ID, status, exit code and whether the result changed. |
 | `recover` with `point` and the recovery digest as `preview` | A receipt marked `recovered` or `interrupted` lists the files `restored`. This restores only the files this application wrote, merging separate later edits where possible. |
+
+**Reading the goal result.** A comparison or preview shows proposed
+changes in the copies. The saved receipt names what reached the project.
+Its `goal` gives the owning thread, ID, selection `revision` and current
+instructions, state and `current_revision`. Supply the current goal
+and expected revision to guard an inspection, review or check. A check
+after a revision change requires that explicit choice. Read the point
+again after the command. `check.goal_revision` identifies the instructions
+checked and `check.revision` identifies the project action definition.
+Both `inspect` and `review` return `verified` only for the current applied
+result when the latest check passed with full coverage for the current
+open revision. An earlier pass stays in history. A failed check can
+still be current. Review the command and decide whether it tests what
+the goal requires. Lever never finishes the goal or starts another act
+on the strength of a pass.
 
 **What can change.** Lever saves a private starting snapshot before it
 publishes a copy, including the working files of a dirty Git project.

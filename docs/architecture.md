@@ -3260,6 +3260,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   selection, actual destination and recovery point even after the copies
   are gone. A check in that destination uses the ordinary project action
   path and records its own outcome. Applying an edit authorizes no further act.
+- **Verify a goal at its destination.** Bind the preview to the goal
+  and revision. After the recovery store reserves the point, link it to
+  that revision in the conversation before allowing the first write.
+  Keep the instructions in the conversation. An interruption can leave
+  a point with no writes. A status read inspects the saved result without
+  applying it or settling recovery. Only the latest completed check can
+  verify the result, and only while its saved command, project files,
+  destination and open goal revision match. Keep the selection revision
+  when a person checks the result again for new instructions. Stop reaches
+  that goal's application and command. A check in a copy, a file event
+  and an Agent's report carry no evidence of a pass in the project.
 - **Project places are shared by parents.** Count attached assignments under
   the originating thread's project, including work in copies. A delegate
   waiting only for its own delegates yields its project place. Keep parent

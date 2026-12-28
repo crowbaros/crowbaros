@@ -220,6 +220,14 @@ fn original(point: &str) -> String {
     format!("apply-{point}")
 }
 
+fn pending(book: &Book, point: &str) -> Result<bool> {
+    Ok(book.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM points WHERE parent=?1 AND (id<>?2 OR ended=0))",
+        params![point, original(point)],
+        |row| row.get(0),
+    )?)
+}
+
 fn restored(book: &Book, point: &str) -> Result<BTreeSet<String>> {
     Ok(book
         .conn
@@ -256,17 +264,56 @@ fn advance_expected(
 }
 
 impl Job {
+    fn check_current(&self, receipt: &IntegrationReceipt, revision: &str) -> bool {
+        receipt.check.as_ref().is_some_and(|check| {
+            !check.changed
+                && check.status.finished()
+                && check.revision == revision
+                && check.files.is_some()
+                && check.files
+                    == project_files(&receipt.destination, &self.plan.registered)
+                        .as_ref()
+                        .and_then(ProjectFiles::covered)
+        })
+    }
+
+    pub(super) fn inspect(&self, book: &Book, point: &str) -> Result<IntegrationResult> {
+        let mut receipt = get(book, &self.plan.project.id, point)?;
+        if !receipt.state.resolved() && pending(book, point)? {
+            receipt.state = IntegrationState::Interrupted;
+        }
+        if receipt.state == IntegrationState::Interrupted {
+            resume::Remaining::show_pending(book, &mut receipt)?;
+        }
+        let root = scope(&receipt.destination);
+        let current = receipt.state == IntegrationState::Applied
+            && self.plan.owns(&receipt.destination).is_ok()
+            && Places::for_integration(&root, &self.plan.registered)
+                .is_ok_and(|places| verified_result(book, &receipt, &places));
+        let check_current = current && self.check_current(&receipt, &self.plan.project.revision()?);
+        receipt.goal.clone_from(&self.plan.goal);
+        for change in &mut receipt.selected {
+            change.detail.clear();
+        }
+        Ok(IntegrationResult::Inspection {
+            verified: receipt.verified(current, check_current),
+            receipt,
+            current,
+            check_current,
+        })
+    }
+
     pub(super) fn apply(
         &self,
         book: &mut Book,
         mut selection: compare::Selection,
         preview: &str,
-        permit: &mut impl FnMut() -> bool,
+        permit: &mut impl FnMut(Option<&str>) -> bool,
     ) -> Result<IntegrationResult> {
         let destination = self.plan.destination()?;
         let root = scope(destination);
         let places = Places::for_integration(&root, &self.plan.registered)?;
-        if !permit()
+        if !permit(None)
             || !self.reports_current()
             || !selection.matches(&self.plan)
             || !unchanged(&selection.expected, &places)
@@ -274,6 +321,7 @@ impl Job {
             return Err(stale());
         }
         let mut receipt = IntegrationReceipt {
+            goal: None,
             point: format!("i-{}", crate::sys::random_hex(12)),
             project: self.plan.project.id.clone(),
             destination: destination.clone(),
@@ -291,6 +339,11 @@ impl Job {
             earlier_checks: Vec::new(),
         };
         begin(book, &receipt, preview, &root)?;
+        if self.plan.goal.is_some() && !permit(Some(&receipt.point)) {
+            receipt.state = IntegrationState::Unchanged;
+            save(book, &receipt)?;
+            return Err(stale());
+        }
         let restore = Restore {
             id: original(&receipt.point),
             project: &receipt.project,
@@ -302,7 +355,7 @@ impl Job {
         };
         let result = restore.run_checked(book, &places, |path, clear| {
             clear
-                && permit()
+                && permit(None)
                 && self.reports_current()
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
@@ -430,23 +483,22 @@ impl Job {
                 .scripts
                 .iter()
                 .filter(|script| {
-                    current && !script.run_on_copy_create && project.root(script).ok() == Some(&receipt.destination)
+                    current
+                        && self
+                            .plan
+                            .goal
+                            .as_ref()
+                            .is_none_or(|goal| goal.state == crowbar_protocol::lever::GoalState::Open)
+                        && !script.run_on_copy_create
+                        && project.root(script).ok() == Some(&receipt.destination)
                 })
                 .cloned()
                 .collect();
             let revision = project.revision()?;
-            let check_current = current
-                && receipt.check.as_ref().is_some_and(|check| {
-                    !check.changed
-                        && check.status.finished()
-                        && check.revision == revision
-                        && check.files.is_some()
-                        && check.files
-                            == project_files(&receipt.destination, &self.plan.registered)
-                                .as_ref()
-                                .and_then(ProjectFiles::covered)
-                });
+            let check_current = current && self.check_current(&receipt, &revision);
+            receipt.goal.clone_from(&self.plan.goal);
             return Ok(IntegrationResult::Review {
+                verified: receipt.verified(current, check_current),
                 check_current,
                 receipt,
                 recovery,
@@ -508,6 +560,7 @@ pub(crate) struct Check {
     pub(crate) keeper: Keeper,
     pub(crate) point: String,
     pub(crate) parent: Option<String>,
+    pub(crate) goal_revision: Option<u64>,
     pub(crate) registered: Vec<String>,
     pub(crate) revision: String,
     pub(crate) at: i64,
@@ -520,24 +573,34 @@ impl Check {
         let book = self.keeper.open()?;
         let mut receipt = get(&book, &run.project, &self.point)?;
         if receipt.state != IntegrationState::Applied
-            || book.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM points WHERE parent=?1 AND (id<>?2 OR ended=0))",
-                params![self.point, original(&self.point)],
-                |row| row.get::<_, bool>(0),
-            )?
+            || pending(&book, &self.point)?
             || &receipt.destination != destination
             || run.cwd != destination.path
             || run.setup
             || self.parent.is_some() && self.parent != receipt.parent
-            || run.status.finished() && !receipt.check.as_ref().is_some_and(|check| check.run == run.run_id)
+            || run.status.finished()
+                && !receipt.check.as_ref().is_some_and(|check| {
+                    check.run == run.run_id
+                        && !check.status.finished()
+                        && check.script == run.script_id
+                        && check.revision == self.revision
+                        && check.goal_revision == self.goal_revision
+                })
         {
             return Err(stale());
         }
         let root = scope(destination);
         let observed = project_files(destination, &self.registered);
         let finished = run.status.finished();
+        let covered_start = !finished
+            || self.readable_at_start.is_some() && receipt.check.as_ref().is_some_and(|check| check.files.is_some());
+        let files = observed
+            .as_ref()
+            .filter(|_| covered_start)
+            .and_then(ProjectFiles::covered);
         let changed = !Places::for_integration(&root, &self.registered)
             .is_ok_and(|places| verified_result(&book, &receipt, &places))
+            || finished && files.is_some() && receipt.check.as_ref().is_some_and(|check| check.files != files)
             || finished
                 && self
                     .readable_at_start
@@ -547,12 +610,6 @@ impl Check {
         if changed && !finished {
             return Err(stale());
         }
-        let covered_start = !finished
-            || self.readable_at_start.is_some() && receipt.check.as_ref().is_some_and(|check| check.files.is_some());
-        let files = observed
-            .as_ref()
-            .filter(|_| covered_start)
-            .and_then(ProjectFiles::covered);
         if !finished {
             self.readable_at_start = observed.map(Box::new);
             if let Some(earlier) = receipt.check.take() {
@@ -564,6 +621,7 @@ impl Check {
         }
         let invalidated = changed && run.status == ProjectScriptStatus::Succeeded;
         receipt.check = Some(IntegrationCheck {
+            goal_revision: self.goal_revision,
             files,
             run: run.run_id.clone(),
             name: run.name.clone(),

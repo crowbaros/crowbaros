@@ -1996,6 +1996,16 @@ exercise the choices and verify which prompts reach the harness.
 - Press `H` for the goal's history, then Up or Down to read each
   revision and who saved it. Escape returns to the list. Escape again
   returns to your conversation draft.
+- Press `P` for **Compare copies** on an open goal. Select copies,
+  choose edits and review the combined proposal. **Apply selection**
+  saves a recovery point and brings back just those changes. Press
+  `V` on the goal for **Review result** to return to that point,
+  including after a restart. Escape returns to the same goal.
+  **Run check** runs the named project command separately.
+  **Verified in project** applies to that command, the current files
+  and the current goal revision. A test in a copy describes that copy.
+  Check the conditions before continuing. A pass leaves the goal open
+  and grants no permission to publish or discard work.
 - Ask a quick question in the conversation or describe several
   results together. With a harness that can verify the main session,
   the Agent can record each goal and give out separate assignments.

@@ -1,7 +1,7 @@
 import json
 import time
 
-from scenarios import copy_integration, drafts, drawer, side
+from scenarios import copy_integration, drafts, drawer, goal_integration, side
 from desktop_session import frames_differ
 
 ANSWERS = ['Allow once', 'Allow in separate copies', 'Decline']
@@ -134,19 +134,20 @@ def run(session):
         session.check('Lever saves the project', project['reply'] == 'project-saved')
         drafts.open_drawer(session)
         exercise(stub, open_parent(stub, guide, project['project']), guide, project['project'])
+        goal_integration.plain_folder(stub, files)
 
 
 def open_parent(stub, guide, project):
     session = stub.session
-    sent = side.person(stub, op='send', text='Read the chapter', cwd=guide, project=project, instance='fixture')
+    sent = side.person(stub, op='send', text='Read the chapter', cwd=guide, project=project,
+                       conversation=project, draft_key='guide-review', instance='fixture')
     session.check('Lever accepts the first message', sent['reply'] == 'sent')
     parent = sent['thread']
     side.person(stub, op='instances')
     side.person(stub, op='models', instance='fixture', cwd=guide)
     if not session.agent_view()['state']['list_view']:
         session.key('ctrl', 'l')
-    drawer.expand_project(stub, project)
-    stub.click_control('thread:' + parent, click=session.click)
+    stub.click_control('project-heading:' + project, click=session.click)
     session.wait('the parent opens with its answer',
                  lambda: (v := session.agent_view()) and side.visible(v, parent)
                  and [t['state']['kind'] for t in v['state']['turns']] == ['done'])
@@ -209,11 +210,15 @@ def exercise(stub, parent, guide, project):
     session = stub.session
     copies = f'{stub.home}/.local/state/crowbaros/lever/copies'
 
-    def give(key, *assignments, text='Run the council'):
+    def give(key, *assignments, text='Run the council', goal=None):
         request = dict(key=key, purpose='Correct the guide', report='group', assignments=assignments)
         side.fixture_file(stub, 'council', json.dumps(request))
         side.fixture_file(stub, 'plan-' + key, json.dumps(dict(calls=[dict(name='delegate', arguments=request)], then='hold')))
-        sent = side.person(stub, op='send', text=text, thread=parent)
+        scope = {}
+        if goal:
+            scope = dict(conversation=project, draft_key='give-' + key, goal=goal,
+                         expected_mode=side.record(stub, parent)['mode'], workspace=dict(type='root', folder=guide))
+        sent = side.person(stub, op='send', text=text, thread=parent, **scope)
         session.check('Lever accepts the message', sent['reply'] == 'sent')
         ask = session.wait('the card asks about the work',
                            lambda: (v := session.agent_view()) and side.visible(v, parent) and stub.waiting_request(v))
@@ -225,7 +230,9 @@ def exercise(stub, parent, guide, project):
             session.wait('the latest turn is in view', lambda: 'newest' not in side.controls(session.agent_view()))
 
     original = files(stub, guide)
-    turn, ask = give('repair', assignment('Correct the ferry time', REPAIR), assignment('Plan the next chapter', 'part 1'))
+    work = goal_integration.add(stub, project, parent, 'Check the combined chapter')
+    turn, ask = give('repair', assignment('Correct the ferry time', REPAIR),
+                     assignment('Plan the next chapter', 'part 1'), goal=work)
     session.check('the card offers copies as its second answer', [a['name'] for a in ask['answers']] == ANSWERS)
     card = drawer.frame(session, 'copies-01-card', min_canvas=0.05)
     session.key('alt', '2')
@@ -265,7 +272,7 @@ def exercise(stub, parent, guide, project):
                  lambda: in_own_copies(session.agent_view(), parent, ['done', 'done']) and returned(turn + 1, PASSED))
 
     latest()
-    original, point = copy_integration.run(stub, project, guide, repair, plan, files)
+    original, point = copy_integration.run(stub, work, project, guide, repair, plan, files)
     remove_group(stub, parent, repair, plan, copies)
     kept_result = side.person(stub, op='integrate-copies', project=project, action=dict(type='review', point=point))
     session.check('the same recovered selection and its check survive removal of both copies',

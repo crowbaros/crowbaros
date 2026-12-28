@@ -181,6 +181,7 @@ impl Comparison {
         let places = Places::for_integration(&scope, &plan.registered)?;
         let mut comparison = Self {
             shown: CopyComparison {
+                goal: plan.goal.clone(),
                 destination: destination.clone(),
                 sources: Vec::new(),
                 changes: Vec::new(),
@@ -496,9 +497,14 @@ impl Comparison {
             &plan.parent,
             &sources,
         ));
+        let digest = match &plan.goal {
+            Some(goal) => fingerprint((&digest, &goal.thread, &goal.goal, goal.revision)),
+            None => digest,
+        };
         let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, version)| (*path, *version)).collect();
         let destination_revision = fingerprint((&self.destination_head, result));
         let mut shown = preview(destination, files, digest, &places, &wanted);
+        shown.goal.clone_from(&plan.goal);
         shown.other_acts = plan
             .sources
             .iter()

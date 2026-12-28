@@ -81,6 +81,7 @@ impl Store {
                     waits: row.get::<_, i64>(5)? as u64,
                     reports: row.get::<_, i64>(6)? as u64,
                     background: row.get::<_, i64>(7)? as u64,
+                    project_actions: 0,
                 })
             })?;
         Ok((scope != GoalScope::default()).then(|| Box::new(scope)))

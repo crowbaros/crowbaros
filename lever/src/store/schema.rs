@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 72;
+pub(super) const SCHEMA_VERSION: u32 = 73;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -1144,6 +1144,14 @@ CREATE TABLE goal_requests (
     FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE
 );
 CREATE INDEX goal_requests_by_turn ON goal_requests(thread,turn);
+CREATE TABLE goal_integrations (
+    sequence INTEGER PRIMARY KEY,
+    point TEXT NOT NULL UNIQUE,
+    goal TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
+);
+CREATE INDEX integrations_by_goal ON goal_integrations(goal,sequence);
 CREATE TABLE goal_turns (
     id INTEGER PRIMARY KEY,
     thread TEXT NOT NULL,

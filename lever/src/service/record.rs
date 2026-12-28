@@ -39,8 +39,9 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
-    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, GoalWork, LaunchThread, LaunchWorkspace,
-    ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies, SetProjectStart,
+    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, GoalWork, IntegrationGoal, LaunchThread,
+    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies,
+    SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -302,6 +303,28 @@ impl<'a> Recorded<'a> {
         users: &[String],
     ) -> Result<crate::project::recovery::integration::Source, ProjectError> {
         self.store.integration_source(copy, users)
+    }
+
+    pub(super) fn task_goal(&self, task: &str) -> Result<Option<GoalWork>, ProjectError> {
+        self.store.task_goal(task)
+    }
+
+    pub(super) fn integration_turn(&self, thread: &str, turn: u64) -> Result<Option<GoalWork>, ProjectError> {
+        self.store.integration_turn(thread, turn)
+    }
+
+    pub(super) fn integration_goal(&self, project: &str, work: &GoalWork) -> Result<IntegrationGoal, ProjectError> {
+        let goal = self.store.integration_goal(project, &work.goal)?;
+        self.check_goal_work(project, &goal.thread, work)?;
+        Ok(goal)
+    }
+
+    pub(super) fn applied_goal(&self, project: &str, point: &str) -> Result<Option<IntegrationGoal>, ProjectError> {
+        let goal = self.store.applied_goal(project, point)?;
+        if let Some(goal) = &goal {
+            self.check_goal_owner(project, &goal.thread)?;
+        }
+        Ok(goal)
     }
 
     pub(super) fn interrupted_removals(&self) -> Result<Recovery, ProjectError> {
@@ -2198,6 +2221,16 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn link_goal_application(
+        &self,
+        project: &str,
+        point: &str,
+        goal: &IntegrationGoal,
+    ) -> Result<(), ProjectError> {
+        Recorded::new(self.store, self.journal, self.turns).check_goal_owner(project, &goal.thread)?;
+        self.store.link_goal_application(project, point, goal)
+    }
+
     pub(super) fn failed_goal_wait(
         &self,
         id: &str,

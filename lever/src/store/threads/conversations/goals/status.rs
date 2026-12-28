@@ -3,8 +3,8 @@ mod continuations;
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
 use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
 use crowbar_protocol::lever::{
-    ActState, GoalAttention, GoalChanges, GoalCheck, GoalDesktopAsk, GoalResult, GoalStatus, GoalTask, GoalWait,
-    RequestLink, StartNeed, TaskChild, TaskState, TurnState, note_hides_text, task_start_status,
+    ActState, GoalApplication, GoalAttention, GoalChanges, GoalCheck, GoalDesktopAsk, GoalResult, GoalStatus, GoalTask,
+    GoalWait, RequestLink, StartNeed, TaskChild, TaskState, TurnState, note_hides_text, task_start_status,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,6 +140,18 @@ impl<'a> Activity<'a> {
             result: None,
             changes: None,
             check: None,
+            integration: self
+                .db
+                .prepare_cached(
+                    "SELECT point,revision FROM goal_integrations WHERE goal=?1 ORDER BY sequence DESC LIMIT 1",
+                )?
+                .query_row([&goal.goal], |row| {
+                    Ok(GoalApplication {
+                        point: row.get(0)?,
+                        revision: row.get::<_, i64>(1)? as u64,
+                    })
+                })
+                .optional()?,
             wait: None,
             tasks: Vec::new(),
             more_tasks: false,
@@ -394,6 +406,14 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64) -> (GoalAtte
             return (Review, "Check the results waiting to return.".into());
         }
         return (Waiting, "Waiting for task results.".into());
+    }
+    if let Some(application) = &status.integration {
+        let next = if application.revision == goal.revision {
+            "Review the selected changes and the check in the project."
+        } else {
+            "Compare the saved changes with the current instructions."
+        };
+        return (Review, next.into());
     }
     if let Some(result) = &status.result
         && result.revision > closed

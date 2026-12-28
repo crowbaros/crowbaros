@@ -65,6 +65,7 @@ impl Service {
             || self.checking_thread_send(id)
             || self.pending_discovery_send(id)
             || self.project_action_before_start(id)
+            || self.integrating_goal(id)
             || self.untracked_project_action(id)
             || record.holds_work(id)
             || record.end_unsaved(id)
@@ -102,6 +103,7 @@ impl Service {
             Ok(mut page) => {
                 self.check_held_report_folder(Some(&query.thread), "", log);
                 page.session_jobs = self.session_wait(&query.thread).is_some();
+                self.integration_scope(&mut page);
                 RequestOutcome {
                     reply: Some(WireReply::ProjectGoals(page).into()),
                     ..Default::default()

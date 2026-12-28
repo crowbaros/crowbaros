@@ -187,7 +187,7 @@ enum Operation {
     List(ListProjects),
     Update(UpdateProject),
     Run(RunProjectScript),
-    Check(RunProjectScript, String),
+    Check(RunProjectScript, String, Option<crowbar_protocol::lever::GoalWork>),
     Integrate(crowbar_protocol::lever::IntegrateCopies, Option<String>),
 }
 
@@ -310,7 +310,7 @@ impl Service {
             }
             let operation = match point {
                 None => Operation::Run(run),
-                Some(serde_json::Value::String(point)) => Operation::Check(run, point),
+                Some(serde_json::Value::String(point)) => Operation::Check(run, point, None),
                 _ => return respond(invalid("Give the recovery point returned by integrate_task."), true),
             };
             return self.begin_project_action(peer, Caller::Main(source), operation);

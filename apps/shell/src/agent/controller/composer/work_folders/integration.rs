@@ -1,7 +1,10 @@
-use super::{AgentCommand, AgentEffect, AgentEvent, Composer, CopyResponse, FocusTarget, FolderPicker, ReviewCopies};
-use crate::agent::controller::IntegrationChoice as Choice;
+use super::{
+    AgentCommand, AgentEffect, AgentEvent, Composer, CopyResponse, FocusTarget, FolderPicker, Owner, ReviewCopies,
+};
+use crate::agent::controller::{IntegrationChoice as Choice, StagedGoal};
 use crowbar_protocol::lever::{
-    CopyComparison, IntegrateCopies, IntegrationAction as Action, IntegrationResult as View, ProjectScriptRun,
+    CopyComparison, GoalState, GoalWork, IntegrateCopies, IntegrationAction as Action, IntegrationGoal,
+    IntegrationResult as View, ProjectScriptRun,
 };
 use std::sync::Arc;
 
@@ -11,6 +14,7 @@ pub(crate) struct Selection {
     pub(crate) selected: Vec<String>,
     pub(crate) view: Option<Arc<View>>,
     pub(crate) check: Option<Arc<ProjectScriptRun>>,
+    pub(crate) needs_review: bool,
     previous: Option<Arc<View>>,
 }
 
@@ -26,6 +30,21 @@ fn toggle(items: &mut Vec<String>, id: String, max: usize) -> bool {
 }
 
 impl FolderPicker {
+    fn goal_for(&self, action: &Action) -> Option<GoalWork> {
+        if matches!(action, Action::History { .. }) {
+            return None;
+        }
+        self.goal.as_ref().map(|scope| scope.work.clone()).or_else(|| {
+            match self.integration.view.as_deref()? {
+                View::Compared(view) => view.goal.as_deref(),
+                View::Preview(view) => view.goal.as_deref(),
+                View::Receipt(receipt) | View::Review { receipt, .. } => receipt.goal.as_deref(),
+                _ => None,
+            }
+            .map(IntegrationGoal::work)
+        })
+    }
+
     pub(crate) fn integration_status(&self) -> Option<&'static str> {
         let AgentCommand::Integrate { request, .. } = self.pending.as_ref()? else {
             return None;
@@ -34,7 +53,7 @@ impl FolderPicker {
             Action::Compare { .. } => "Comparing the copies…",
             Action::Preview { .. } => "Checking the selection…",
             Action::Apply { .. } => "Saving and applying changes…",
-            Action::History { .. } | Action::Review { .. } => "Checking saved results…",
+            Action::History { .. } | Action::Review { .. } | Action::Inspect { .. } => "Checking saved results…",
             Action::Recover { .. } => "Putting files back…",
             Action::Check { .. } => "Running the check…",
         })
@@ -44,7 +63,7 @@ impl FolderPicker {
         Some(match self.integration.view.as_deref()? {
             View::Compared(_) => "Choose changes",
             View::Preview(_) => "Review selected changes",
-            View::Receipt(_) => "Saved result",
+            View::Receipt(_) | View::Inspection { .. } => "Saved result",
             View::History { .. } => "Saved results",
             View::Review { .. } => "Check or recover files",
         })
@@ -75,22 +94,59 @@ impl FolderPicker {
             }
             return Err(reason);
         };
+        let matches_goal = |goal: Option<&IntegrationGoal>| {
+            request
+                .goal
+                .as_ref()
+                .is_none_or(|work| goal.is_some_and(|link| link.work() == *work))
+        };
         let valid = match (&request.action, view.as_ref()) {
             (Action::Compare { copies }, View::Compared(comparison)) => {
-                comparison.sources.iter().map(|s| &s.copy).eq(copies)
+                matches_goal(comparison.goal.as_deref()) && comparison.sources.iter().map(|s| &s.copy).eq(copies)
             }
-            (Action::Preview { .. }, View::Preview(preview)) => {
-                matches!(self.integration.view.as_deref(), Some(View::Compared(comparison))
-                    if comparison.destination == preview.destination)
+            (Action::Preview { selected, .. }, View::Preview(preview)) => {
+                matches_goal(preview.goal.as_deref())
+                    && matches!(self.integration.view.as_deref(), Some(View::Compared(comparison))
+                    if comparison.destination == preview.destination && comparison.goal == preview.goal
+                    && comparison.sources.iter().filter(|source| comparison.changes.iter().any(|change|
+                        change.copy == source.copy && selected.contains(&change.id))).eq(&preview.sources))
             }
             (Action::Apply { selected, .. }, View::Receipt(receipt)) => {
                 receipt.project == self.project
+                    && matches_goal(receipt.goal.as_deref())
+                    && matches!(self.integration.view.as_deref(), Some(View::Preview(preview))
+                        if preview.destination == receipt.destination && preview.sources == receipt.sources)
                     && receipt.selected.len() == selected.len()
                     && receipt.selected.iter().all(|edit| selected.contains(&edit.id))
             }
-            (Action::Recover { point, .. }, View::Receipt(receipt))
-            | (Action::Review { point } | Action::Check { point, .. }, View::Review { receipt, .. }) => {
-                receipt.project == self.project && receipt.point == *point
+            (Action::Recover { point, .. }, View::Receipt(receipt)) => {
+                receipt.project == self.project && receipt.point == *point && matches_goal(receipt.goal.as_deref())
+            }
+            (
+                Action::Review { point } | Action::Check { point, .. },
+                View::Review {
+                    receipt,
+                    current,
+                    check_current,
+                    verified,
+                    ..
+                },
+            ) => {
+                receipt.project == self.project
+                    && receipt.point == *point
+                    && matches_goal(receipt.goal.as_deref())
+                    && *verified == receipt.verified(*current, *check_current)
+                    && match (&request.action, check) {
+                        (Action::Review { .. }, None) => true,
+                        (Action::Check { script, revision, .. }, Some(run)) => {
+                            run.script_id == *script
+                                && (receipt.checked_run(run, revision)
+                                    || receipt.goal.is_none()
+                                        && run.cwd == receipt.destination.path
+                                        && run.status != crowbar_protocol::lever::ProjectScriptStatus::Succeeded)
+                        }
+                        _ => false,
+                    }
             }
             (Action::History { .. }, View::History { receipts, .. }) => {
                 receipts.iter().all(|receipt| receipt.project == self.project)
@@ -112,6 +168,7 @@ impl FolderPicker {
         }
         selection.view = Some(Arc::new((**view).clone()));
         selection.check = check.as_deref().cloned().map(Arc::new);
+        selection.needs_review = false;
         Ok(true)
     }
 
@@ -123,6 +180,9 @@ impl FolderPicker {
     }
 
     fn selection_action(&self, choice: Choice) -> Option<Action> {
+        if self.integration.needs_review && matches!(choice, Choice::Check { .. } | Choice::Recover { .. }) {
+            return None;
+        }
         let view = self.integration.view.as_deref();
         let copies = self.integration.copies.clone();
         let selected = self.integration.selected.clone();
@@ -190,7 +250,8 @@ impl FolderPicker {
                 revision,
             } if matches!(view, Some(View::Review {
                 receipt, current: true, checks, revision: shown, ..
-            }) if receipt.point == point && *shown == revision && checks.iter().any(|s| s.id == script)) =>
+            }) if receipt.point == point && *shown == revision && checks.iter().any(|s| s.id == script)
+                && receipt.goal.as_ref().is_none_or(|goal| goal.state == GoalState::Open)) =>
             {
                 Action::Check {
                     point,
@@ -204,6 +265,57 @@ impl FolderPicker {
 }
 
 impl Composer {
+    pub(in crate::agent::controller) fn invalidate_reviews(
+        &mut self,
+        owner: Option<(&str, &str)>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        for picker in &mut self.folders.pickers {
+            if !picker.busy()
+                && !picker.integration.needs_review
+                && let Some(View::Review { receipt, .. }) = picker.integration.view.as_deref()
+                && let Some(goal) = &receipt.goal
+                && owner.is_none_or(|(project, thread)| project == picker.project && thread == goal.thread)
+            {
+                picker.integration.needs_review = true;
+                effects.push(AgentEffect::NotifyDrawer);
+            }
+        }
+    }
+
+    pub(in crate::agent::controller) fn goal_copies(
+        &mut self,
+        thread: String,
+        scope: StagedGoal,
+        point: Option<String>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let project = scope.project.clone();
+        let mut picker = FolderPicker::new(Owner::Thread(thread), project.clone(), None, None);
+        self.folders.next_review = self.folders.next_review.wrapping_add(1);
+        let key = self.folders.next_review.to_string();
+        let command = match point {
+            Some(point) => AgentCommand::Integrate {
+                key,
+                request: Box::new(IntegrateCopies {
+                    project,
+                    goal: Some(scope.work.clone()),
+                    action: Action::Review { point },
+                }),
+            },
+            None => AgentCommand::ManageCopies {
+                key,
+                target: ReviewCopies::Project { project, before: None },
+                confirmation: None,
+            },
+        };
+        picker.goal = Some(scope);
+        picker.managing = true;
+        picker.request(command, effects);
+        self.folders.keep(picker);
+        effects.push(AgentEffect::Focus(FocusTarget::Surface));
+    }
+
     pub(super) fn integrate(
         &mut self,
         choice: Choice,
@@ -251,6 +363,7 @@ impl Composer {
                 self.folders.next_review = self.folders.next_review.wrapping_add(1);
                 let request = IntegrateCopies {
                     project: picker.project.clone(),
+                    goal: picker.goal_for(&action),
                     action,
                 };
                 picker.request(

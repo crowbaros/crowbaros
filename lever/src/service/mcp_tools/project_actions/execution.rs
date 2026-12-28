@@ -5,9 +5,10 @@ use super::{
 use super::{label, selected_project, stale};
 use crate::actions::project::{Printed, Script};
 use crate::service::thread_access::acts_freely;
-use crate::service::wire::{Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, ok_reply};
+use crate::service::wire::{Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, goals_changed, ok_reply};
 use crowbar_protocol::lever::{
-    CopyFolder, Event, ProjectCopy, ProjectScript, ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
+    CopyFolder, Event, GoalAttention, GoalPage, GoalState, GoalWork, IntegrationGoal, ProjectCopy, ProjectScript,
+    ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
 };
 
 const MODE: &str =
@@ -29,6 +30,7 @@ pub(super) struct RunPlan {
     instance: Option<String>,
     setup: bool,
     integration: Option<String>,
+    goal: Option<Box<IntegrationGoal>>,
 }
 
 pub(in crate::service::mcp_tools) fn supported(mode: &str) -> bool {
@@ -150,6 +152,7 @@ pub(super) fn prepare_run(
         instance,
         setup: request.setup,
         integration: None,
+        goal: None,
     })))
 }
 
@@ -158,6 +161,7 @@ pub(super) fn prepare_check(
     caller: &Caller,
     request: &RunProjectScript,
     point: &str,
+    expected: Option<&GoalWork>,
 ) -> Result<Plan, RequestOutcome> {
     let Plan::Run(mut run) = prepare_run(service, caller, request)? else {
         return Err(refused(UNAVAILABLE));
@@ -178,6 +182,7 @@ pub(super) fn prepare_check(
             "Wait for the project action or file changes to finish before checking this result.",
         ));
     }
+    run.goal = super::integration::goals::check(service, caller, &run.project, point, expected)?;
     run.integration = Some(point.into());
     Ok(Plan::Run(run))
 }
@@ -185,6 +190,13 @@ pub(super) fn prepare_check(
 pub(in crate::service::mcp_tools) struct ActiveRun {
     caller: Caller,
     settings: u64,
+    check: Option<ActiveCheck>,
+}
+
+struct ActiveCheck {
+    run: String,
+    thread: String,
+    goal: String,
 }
 
 pub(in crate::service::mcp_tools) fn progress(run: &ProjectScriptRun) -> Broadcast {
@@ -203,6 +215,12 @@ impl RunPlan {
         ];
         if let Some(copy) = &self.copy {
             lines.push(format!("Managed copy    {}", copy.id));
+        }
+        if let Some(goal) = &self.goal {
+            lines.push(goal.label());
+            if let Some(stop) = &goal.stop_when {
+                lines.push(format!("Stop when    {stop}"));
+            }
         }
         lines.push(format!("Run in    {}", self.destination.path));
         lines.push(format!("Command    {}", self.script.command));
@@ -245,6 +263,7 @@ impl RunPlan {
                     point,
                     self.revision,
                     caller.thread().map(|(thread, _)| thread.to_owned()),
+                    self.goal.as_ref().map(|goal| goal.current_revision),
                 )
             })
             .transpose()?;
@@ -256,14 +275,29 @@ impl RunPlan {
             self.thread,
             self.setup,
         )?;
-        let event = progress(&script.run);
+        let mut broadcasts = vec![progress(&script.run)];
+        if let Some(goal) = &self.goal {
+            broadcasts.push(goals_changed(script.run.project.clone(), goal.thread.clone()));
+        }
+        let check_scope = self.goal.map(|goal| ActiveCheck {
+            run: script.run.run_id.clone(),
+            thread: goal.thread,
+            goal: goal.goal,
+        });
         service
             .pending_actions
             .start_checked_script(peer, script, turn, check)
             .map_err(refused)?;
-        service.mcp.project_runs.insert(peer, ActiveRun { caller, settings });
+        service.mcp.project_runs.insert(
+            peer,
+            ActiveRun {
+                caller,
+                settings,
+                check: check_scope,
+            },
+        );
         Ok(RequestOutcome {
-            broadcasts: vec![event],
+            broadcasts,
             ..Default::default()
         })
     }
@@ -335,12 +369,72 @@ impl Service {
             })
     }
 
+    fn integration_goals(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.mcp
+            .integrations
+            .writing_goals()
+            .chain(
+                self.mcp
+                    .project_actions
+                    .values()
+                    .filter_map(|action| match &action.plan {
+                        Plan::Run(run) => run.goal.as_deref(),
+                        _ => action.writing_goal(),
+                    }),
+            )
+            .map(|goal| (goal.thread.as_str(), goal.goal.as_str()))
+            .chain(self.mcp.project_runs.values().filter_map(|active| {
+                active
+                    .check
+                    .as_ref()
+                    .map(|check| (check.thread.as_str(), check.goal.as_str()))
+            }))
+    }
+
+    pub(in crate::service) fn integration_scope(&self, page: &mut GoalPage) {
+        if page.goal.is_some() {
+            return;
+        }
+        for (_, id) in self.integration_goals().filter(|(thread, _)| *thread == page.thread) {
+            if let Some(goal) = page
+                .goals
+                .iter_mut()
+                .find(|goal| goal.goal == id && goal.state == GoalState::Open)
+            {
+                goal.scope.get_or_insert_default().project_actions += 1;
+                if let Some(status) = page.status.get_mut(id)
+                    && status.kind != GoalAttention::Decision
+                {
+                    status.kind = GoalAttention::Underway;
+                    status.next = "Review the project action or stop this goal.".into();
+                }
+            }
+        }
+    }
+
+    pub(in crate::service) fn integrating_goal(&self, thread: &str) -> bool {
+        self.integration_goals().any(|(owner, _)| owner == thread)
+    }
+
     pub(in crate::service) fn project_action_before_start(&self, thread: &str) -> bool {
         self.pending_actions.has_initial_script(thread)
             || self.mcp.project_actions.values().any(|action| {
                 matches!(action.caller, Caller::Person)
                     && matches!(&action.plan, Plan::Run(run) if run.thread.as_deref() == Some(thread))
             })
+    }
+
+    pub(in crate::service) fn stop_integration_checks(&self, thread: &str, goal: Option<&str>) {
+        for check in self
+            .mcp
+            .project_runs
+            .values()
+            .filter_map(|active| active.check.as_ref())
+        {
+            if check.thread == thread && goal.is_none_or(|id| id == check.goal) {
+                self.pending_actions.cancel_script(&check.run);
+            }
+        }
     }
 
     pub(in crate::service) fn cancel_project_script(&self, id: &str) -> RequestOutcome {
@@ -358,6 +452,10 @@ impl Service {
         self.mcp.integrations.cancel(thread, turn);
         if thread.is_none() {
             self.pending_actions.cancel_scripts();
+        } else if turn.is_none()
+            && let Some(thread) = thread
+        {
+            self.stop_integration_checks(thread, None);
         }
         let pending: Vec<_> = self
             .mcp
@@ -371,7 +469,8 @@ impl Service {
                     Caller::Main(main) => main.thread == thread && turn.is_none_or(|n| main.caller.turn == n),
                     Caller::Person | Caller::Shell => {
                         turn.is_none()
-                            && matches!(&action.plan, Plan::Run(run) if run.thread.as_deref() == Some(thread))
+                            && (matches!(&action.plan, Plan::Run(run) if run.thread.as_deref() == Some(thread) || run.goal.as_ref().is_some_and(|goal| goal.thread == thread))
+                                || action.writing_goal().is_some_and(|goal| goal.thread == thread))
                     }
                     Caller::Reader(_) => false,
                 }
@@ -414,7 +513,13 @@ impl Service {
             if !stale && !run.status.finished() {
                 continue;
             }
-            self.mcp.project_runs.remove(&peer_id);
+            if let Some(check) = self.mcp.project_runs.remove(&peer_id).and_then(|active| active.check)
+                && self.recorded().is_goal_conversation(&check.thread)
+            {
+                effects
+                    .broadcasts
+                    .push(goals_changed(run.project.clone(), check.thread));
+            }
             let message = if stale {
                 self.pending_actions.cancel_script(&run.run_id);
                 mcp_result(

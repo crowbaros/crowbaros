@@ -1,5 +1,6 @@
 mod checks;
 mod finished;
+mod goals;
 mod interruption;
 mod layout;
 mod partial;
@@ -26,6 +27,12 @@ struct Kit {
     state: PathBuf,
     keeper: Keeper,
     plan: Plan,
+}
+
+impl Job {
+    fn run(self, mut permit: impl FnMut() -> bool) -> Result<IntegrationResult> {
+        self.perform(|_| permit())
+    }
 }
 
 impl Drop for Kit {
@@ -96,6 +103,7 @@ impl Kit {
             .unwrap();
         }
         let plan = Plan {
+            goal: None,
             protected: crate::guidance::project_inputs(crate::factory::ALL_HARNESS_SPECS),
             registered: vec![project.primary.identity.clone()],
             project,
@@ -667,6 +675,7 @@ fn only_an_assigned_reported_edit_with_matching_turn_evidence_can_be_selected_by
 
 fn checking(kit: &Kit, applied: &IntegrationReceipt) -> (Check, ProjectScriptRun) {
     let check = Check {
+        goal_revision: kit.plan.goal.as_ref().map(|goal| goal.current_revision),
         keeper: kit.keeper.clone(),
         point: applied.point.clone(),
         parent: None,

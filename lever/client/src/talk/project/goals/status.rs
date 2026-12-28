@@ -38,7 +38,7 @@ pub(super) fn show(status: &GoalStatus) {
         if let Some(task) = &result.task {
             println!("From task  {}", plain(task));
         }
-    } else {
+    } else if status.integration.is_none() {
         println!("No result saved.");
     }
     if let Some(change) = &status.changes {
@@ -81,6 +81,9 @@ pub(super) fn show(status: &GoalStatus) {
         }
         if let Some(copy) = &task.copy {
             println!("  Copy  {}", plain(copy));
+            if status.integration.is_none() {
+                println!("  Proposed in a copy. Review its changes before applying them.");
+            }
         }
         if let Some(reason) = &task.waiting {
             println!("  {}", plain(reason));

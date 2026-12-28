@@ -119,6 +119,25 @@ impl Details<'_> {
                 .child(self.link(GoalLink::for_desktop_ask(ask), label, window, cx))
                 .child(muted(format!("{} · {}", ask.thread, ask.id)));
         }
+        if let Some(saved) = &status.integration {
+            body = body.child(muted(format!(
+                "Recovery point {} · Selected for revision {}",
+                saved.point, saved.revision
+            )));
+            if let Some(destination) = &self.goals.destination {
+                body = body.child(
+                    line(destination.clone(), p.text, p)
+                        .id("goal-destination")
+                        .role(Role::Status)
+                        .aria_label(destination.clone()),
+                );
+            }
+            body = body.child(muted(crowbar_protocol::lever::GOAL_INTEGRATION_LIMITS.into()));
+        } else if status.tasks.iter().any(|task| task.copy.is_some()) {
+            body = body.child(muted(
+                "Proposed in copies. Review the changes before applying them.".into(),
+            ));
+        }
         if let Some(result) = &status.result {
             let link = GoalLink {
                 thread: result.thread.clone(),
@@ -135,7 +154,7 @@ impl Details<'_> {
             if let Some(task) = &result.task {
                 body = body.child(muted(format!("From task {task}")));
             }
-        } else {
+        } else if status.integration.is_none() {
             body = body.child(muted("No result saved.".into()));
         }
         if let Some(changes) = &status.changes {

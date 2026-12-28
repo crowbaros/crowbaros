@@ -98,6 +98,7 @@ pub(crate) struct FolderPicker {
     pub(crate) copies: Vec<ProjectCopyStatus>,
     pub(crate) managing: bool,
     pub(crate) integration: integration::Selection,
+    pub(crate) goal: Option<crate::agent::controller::StagedGoal>,
     pub(crate) review: Option<Box<CopyReview>>,
     pub(crate) versions: Option<VersionPicker>,
     pub(crate) removed: Option<String>,
@@ -158,6 +159,7 @@ impl FolderPicker {
             copies: Vec::new(),
             managing: false,
             integration: Default::default(),
+            goal: None,
             review: None,
             versions: None,
             removed: None,
@@ -822,8 +824,16 @@ impl Composer {
                 },
                 None,
             ),
-            FolderAction::Review(target) => (target, None),
+            FolderAction::Review(target)
+                if picker.goal.is_none()
+                    || matches!(&target, ReviewCopies::Project { project, .. } if *project == picker.project) =>
+            {
+                (target, None)
+            }
             FolderAction::ConfirmRemoval { confirmation, discard } => {
+                if picker.goal.is_some() {
+                    return false;
+                }
                 let Some(review) = &picker.review else { return false };
                 if review.confirmation.as_ref() != Some(&confirmation)
                     || review.discard != discard

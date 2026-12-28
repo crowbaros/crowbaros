@@ -173,6 +173,34 @@ fn revision_actions(
             GoalAction::History(target.clone()),
             true,
         ));
+        if let Some(saved) = goals
+            .status
+            .get(&row.goal)
+            .and_then(|status| status.integration.as_ref())
+        {
+            actions = actions.child(
+                control(
+                    "goal-review-result",
+                    "Review result",
+                    "V",
+                    GoalAction::Copies(target.clone(), Some(saved.point.clone())),
+                    true,
+                )
+                .aria_description("Inspect the destination, its last project check and recovery choices."),
+            );
+        }
+        if row.state == GoalState::Open {
+            actions = actions.child(
+                control(
+                    "goal-copies",
+                    "Compare copies",
+                    "P",
+                    GoalAction::Copies(target.clone(), None),
+                    true,
+                )
+                .aria_description("Choose changes for this goal. The project stays unchanged until you apply them."),
+            );
+        }
         actions = match row.state {
             GoalState::Open => actions
                 .child(control(
@@ -335,6 +363,7 @@ fn row(
     if goals.history.is_none()
         && goal.routes.is_empty()
         && goal.continuations.is_empty()
+        && activity.is_none_or(|row| row.integration.is_none())
         && goal.scope.is_none()
         && goal.state == GoalState::Open
     {

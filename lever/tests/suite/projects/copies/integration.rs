@@ -1,5 +1,7 @@
 use super::*;
 
+mod goals;
+
 fn call(peer: &mut UnixStream, project: &Value, action: Value) -> Value {
     ask_lever(peer, json!({"op":"integrate-copies","project":project,"action":action}))
 }

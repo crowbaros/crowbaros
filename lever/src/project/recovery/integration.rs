@@ -11,8 +11,8 @@ use crate::project::actions::ActionProject;
 use crate::project::{Folder, copies};
 use crowbar_protocol::lever::{
     ChangeKind, CopyChange, CopyComparison, CopyFolder, INTEGRATION_STALE, IntegrationAction, IntegrationFile,
-    IntegrationPreview, IntegrationReceipt, IntegrationResult, IntegrationSource, IntegrationState, ProjectCopy,
-    ProjectScriptRun, UpdateProject,
+    IntegrationGoal, IntegrationPreview, IntegrationReceipt, IntegrationResult, IntegrationSource, IntegrationState,
+    ProjectCopy, ProjectScriptRun, UpdateProject,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -57,6 +57,7 @@ pub(crate) struct Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub(crate) project: ActionProject,
+    pub(crate) goal: Option<Box<IntegrationGoal>>,
     pub(crate) registered: Vec<String>,
     pub(crate) sources: Vec<Source>,
     pub(crate) parent: Option<String>,
@@ -253,6 +254,7 @@ fn preview(
     }
     let ready = files.iter().any(|file| !file.unchanged) && files.iter().all(|file| file.conflict.is_none());
     IntegrationPreview {
+        goal: None,
         destination: destination.clone(),
         sources: Vec::new(),
         other_acts: 0,
@@ -318,7 +320,7 @@ impl Job {
             })
     }
 
-    pub(crate) fn run(mut self, mut permit: impl FnMut() -> bool) -> Result<IntegrationResult> {
+    pub(crate) fn perform(mut self, mut permit: impl FnMut(Option<&str>) -> bool) -> Result<IntegrationResult> {
         self.read_reports()?;
         if !self.keeper.settled() {
             return Err(lost("Lever is still saving the files. Try again shortly."));
@@ -346,8 +348,9 @@ impl Job {
                 self.apply(&mut book, selection, preview, &mut permit)
             }
             IntegrationAction::History { before } => journal::history(&book, &self.plan.project.id, before.as_deref()),
+            IntegrationAction::Inspect { point } => self.inspect(&book, point),
             IntegrationAction::Review { point } | IntegrationAction::Recover { point, .. } => {
-                self.review(&mut book, point, &mut permit)
+                self.review(&mut book, point, &mut || permit(None))
             }
             IntegrationAction::Check { .. } => Err(missing()),
         }

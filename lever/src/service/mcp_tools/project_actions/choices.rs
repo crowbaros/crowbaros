@@ -100,7 +100,9 @@ impl Operation {
         match self {
             Self::List(query) => list(service, caller, query),
             Self::Run(run) => super::execution::prepare_run(service, caller, run),
-            Self::Check(run, point) => super::execution::prepare_check(service, caller, run, point),
+            Self::Check(run, point, goal) => {
+                super::execution::prepare_check(service, caller, run, point, goal.as_ref())
+            }
             Self::Integrate(request, task) => super::integration::prepare(service, caller, request, task.as_deref()),
             Self::Update(change) => {
                 validate(change)?;

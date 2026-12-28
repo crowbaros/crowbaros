@@ -275,6 +275,7 @@ fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalSt
     if current
         && goal.routes.is_empty()
         && goal.continuations.is_empty()
+        && status.is_none_or(|row| row.integration.is_none())
         && goal.scope.is_none()
         && goal.state == GoalState::Open
     {
@@ -384,6 +385,9 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
             order_goals(&mut goals, &status);
             for goal in &goals {
                 show(&page.thread, goal, true, status.get(&goal.goal));
+                if let Some(saved) = status.get(&goal.goal).and_then(|row| row.integration.as_ref()) {
+                    crate::integration::status(lever, &page.project, &page.thread, goal, saved)?;
+                }
             }
             return Ok(Ended::Done);
         }

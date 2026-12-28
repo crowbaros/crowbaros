@@ -40,6 +40,8 @@ pub struct GoalScope {
     pub waits: u64,
     pub reports: u64,
     pub background: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub project_actions: u32,
 }
 
 impl GoalScope {
@@ -58,6 +60,7 @@ impl GoalScope {
             (self.starting, "waiting to start", "waiting to start"),
             (self.waits, "wait", "waits"),
             (self.background, "background job", "background jobs"),
+            (u64::from(self.project_actions), "project action", "project actions"),
             (self.reports, "pending report", "pending reports"),
         ] {
             if count > 0 {

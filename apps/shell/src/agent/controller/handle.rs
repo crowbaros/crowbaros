@@ -902,9 +902,18 @@ impl AgentController {
             }
             AgentEvent::FilesEdited => {
                 self.composer.files_edited();
+                self.composer.invalidate_reviews(None, &mut effects);
+                self.project.goal_files_edited(&mut effects);
+                return effects;
+            }
+            AgentEvent::CopiesChecked { key, result } if key.starts_with("goal-result-") => {
+                self.project.goal_inspected(&key, result, &mut effects);
                 return effects;
             }
             AgentEvent::Goals(event) => {
+                if let GoalsEvent::Changed { project, thread } = &event {
+                    self.composer.invalidate_reviews(Some((project, thread)), &mut effects);
+                }
                 self.project.hear_goals(event, &self.state, &mut effects);
                 return effects;
             }

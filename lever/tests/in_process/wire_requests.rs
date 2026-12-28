@@ -529,6 +529,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         }),
         ClientRequest::IntegrateCopies(crowbar_protocol::lever::IntegrateCopies {
             project: "project".into(),
+            goal: None,
             action: crowbar_protocol::lever::IntegrationAction::History { before: None },
         }),
         ClientRequest::RemoveCopies(crowbar_protocol::lever::RemoveCopies {

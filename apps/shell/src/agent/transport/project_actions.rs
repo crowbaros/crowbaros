@@ -588,6 +588,7 @@ pub(crate) mod tests {
         let control = Arc::new(IntegrationControl::default());
         let apply = IntegrateCopies {
             project: "book".into(),
+            goal: None,
             action: IntegrationAction::Apply {
                 copies: vec!["c-first".into()],
                 selected: vec!["a".repeat(24)],

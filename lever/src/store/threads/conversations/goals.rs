@@ -1,3 +1,4 @@
+mod integration;
 mod routing;
 mod status;
 mod stop;

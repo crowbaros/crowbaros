@@ -1,4 +1,5 @@
 mod drafts;
+mod inspection;
 pub(crate) use drafts::GoalDrafts;
 
 use super::ProjectFormState;
@@ -154,6 +155,8 @@ pub(crate) struct GoalsPanel {
     pub(crate) thread: String,
     pub(crate) rows: Arc<[GoalRevision]>,
     pub(crate) status: Arc<BTreeMap<String, GoalStatus>>,
+    pub(crate) destination: Option<String>,
+    inspection: Option<String>,
     pub(crate) restored: Option<(u64, Box<GoalPlace>)>,
     opening: Option<(u64, Box<GoalPlace>)>,
     pub(crate) latest: Option<GoalSource>,
@@ -381,6 +384,8 @@ impl GoalsPanel {
         self.latest = None;
         self.rows = Arc::default();
         self.status = Arc::default();
+        self.destination = None;
+        self.inspection = None;
         self.opening = None;
         self.reading = None;
         self.incoming = Arc::default();
@@ -391,6 +396,7 @@ impl GoalsPanel {
             return;
         }
         if after.is_none() {
+            self.cancel_inspection(effects);
             self.incoming = Arc::default();
             self.dirty = false;
         }
@@ -490,6 +496,8 @@ impl GoalsPanel {
         }
         if self.dirty {
             self.read(None, effects);
+        } else {
+            self.inspect(effects);
         }
     }
 
@@ -566,6 +574,7 @@ impl GoalsPanel {
             }
             GoalAction::Step { up } if self.edit.is_none() => {
                 self.step(up);
+                self.inspect(effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             GoalAction::Select(target) if self.edit.is_none() && self.rows.iter().any(|r| target.matches(r)) => {
@@ -575,6 +584,7 @@ impl GoalsPanel {
                     self.error = None;
                 }
                 self.selected = Some(target);
+                self.inspect(effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             GoalAction::Stop(target)

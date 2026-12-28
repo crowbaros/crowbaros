@@ -1,0 +1,96 @@
+use super::{ProjectError, STALE, Store, UNAVAILABLE};
+use crowbar_protocol::lever::{GoalState, GoalWork, IntegrationGoal};
+use rusqlite::{OptionalExtension, params};
+
+impl Store {
+    pub(crate) fn integration_turn(&self, thread: &str, turn: u64) -> Result<Option<GoalWork>, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT goal,revision FROM goal_turns WHERE thread=?1 AND turn=?2")?
+            .query_row(params![thread, turn as i64], |row| {
+                Ok(GoalWork {
+                    goal: row.get(0)?,
+                    expected_revision: row.get::<_, i64>(1)? as u64,
+                })
+            })
+            .optional()?)
+    }
+
+    pub(crate) fn task_goal(&self, task: &str) -> Result<Option<GoalWork>, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT w.goal,w.revision FROM tasks t JOIN goal_group_origins w ON w.group_id=t.group_id
+             WHERE t.id=?1",
+            )?
+            .query_row([task], |row| {
+                Ok(GoalWork {
+                    goal: row.get(0)?,
+                    expected_revision: row.get::<_, i64>(1)? as u64,
+                })
+            })
+            .optional()?)
+    }
+
+    pub(crate) fn integration_goal(&self, project: &str, id: &str) -> Result<IntegrationGoal, ProjectError> {
+        let goal = self
+            .conn
+            .prepare_cached(
+                "SELECT g.thread,g.id,r.revision,r.state,r.text,r.done_when,r.stop_when
+             FROM project_goals g JOIN goal_revisions r ON r.goal=g.id
+             WHERE g.project=?1 AND g.id=?2 ORDER BY r.revision DESC LIMIT 1",
+            )?
+            .query_row(params![project, id], |row| {
+                let revision = row.get::<_, i64>(2)? as u64;
+                Ok(IntegrationGoal {
+                    thread: row.get(0)?,
+                    goal: row.get(1)?,
+                    revision,
+                    current_revision: revision,
+                    state: GoalState::from(row.get::<_, String>(3)?),
+                    text: row.get(4)?,
+                    done_when: row.get(5)?,
+                    stop_when: row.get(6)?,
+                })
+            })
+            .optional()?
+            .ok_or(UNAVAILABLE)?;
+        self.goal_idle(project, &goal.thread, false)?;
+        Ok(goal)
+    }
+
+    pub(crate) fn applied_goal(&self, project: &str, point: &str) -> Result<Option<IntegrationGoal>, ProjectError> {
+        let saved = self
+            .conn
+            .prepare_cached(
+                "SELECT i.goal,i.revision FROM goal_integrations i JOIN project_goals g ON g.id=i.goal
+             WHERE i.point=?1 AND g.project=?2",
+            )?
+            .query_row(params![point, project], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+            })
+            .optional()?;
+        let Some((id, revision)) = saved else { return Ok(None) };
+        let mut goal = self.integration_goal(project, &id)?;
+        goal.revision = revision;
+        Ok(Some(goal))
+    }
+
+    pub(crate) fn link_goal_application(
+        &self,
+        project: &str,
+        point: &str,
+        goal: &IntegrationGoal,
+    ) -> Result<(), ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        if goal.state != GoalState::Open || self.integration_goal(project, &goal.goal)? != *goal {
+            return Err(STALE);
+        }
+        tx.execute(
+            "INSERT INTO goal_integrations(point,goal,revision) VALUES(?1,?2,?3)",
+            params![point, goal.goal, goal.revision as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}

@@ -35,7 +35,10 @@ impl Service {
         let meta = self
             .project_thread(thread, None, recovering_folder, log)
             .map_err(|(_, text)| ProjectError::Invalid(text))?;
-        if self.project_action_before_start(thread) || self.cgroups.project_action_running(thread) {
+        if self.project_action_before_start(thread)
+            || self.integrating_goal(thread)
+            || self.cgroups.project_action_running(thread)
+        {
             return Err(ProjectError::Invalid(
                 "Wait for the project action to finish or stop it before moving this thread.".into(),
             ));

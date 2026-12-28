@@ -1,3 +1,5 @@
+pub(super) mod goals;
+
 use super::{
     Caller, CheckedActions, McpCall, Operation, PendingProjectAction, Plan, RequestOutcome, Service, WireReply,
     invalid, label, mcp_result, project_error, refused, respond, selected_project,
@@ -44,11 +46,13 @@ pub(super) fn check(
     point: String,
     revision: String,
     parent: Option<String>,
+    goal_revision: Option<u64>,
 ) -> Result<Check, RequestOutcome> {
     Ok(Check {
         keeper: service.recovery_keeper().ok_or_else(|| refused(BUSY))?,
         point,
         parent,
+        goal_revision,
         registered: registered(service)?,
         revision,
         at: unix_now(),
@@ -74,7 +78,7 @@ fn valid(action: &IntegrationAction) -> bool {
             !copies.is_empty() && (1..=64).contains(&selected.len()) && selected.iter().all(|id| hex(id, 24))
         }
         IntegrationAction::History { before } => before.as_ref().is_none_or(|id| label(id, 128)),
-        IntegrationAction::Review { point } => label(point, 128),
+        IntegrationAction::Review { point } | IntegrationAction::Inspect { point } => label(point, 128),
         IntegrationAction::Recover { point, preview } => label(point, 128) && hex(preview, 64),
         IntegrationAction::Check { .. } => false,
     }
@@ -146,7 +150,9 @@ pub(super) fn prepare(
         }
         sources.push(source);
     }
+    let goal = goals::selection(service, &project.id, request, &sources, caller)?;
     Ok(Plan::Integrate(Box::new(Selection {
+        goal,
         project,
         sources,
         parent,
@@ -156,7 +162,7 @@ pub(super) fn prepare(
 }
 
 enum Update {
-    Authorize(mpsc::Sender<bool>),
+    Authorize(Option<String>, mpsc::Sender<bool>),
     Finished(Box<Result<IntegrationResult, ProjectError>>),
 }
 
@@ -171,6 +177,22 @@ struct Running {
 }
 
 impl Running {
+    fn authorize(&mut self, service: &mut Service, point: Option<&str>) -> bool {
+        if !self.current(service) {
+            return false;
+        }
+        let Some(point) = point else { return true };
+        let Plan::Integrate(plan) = &self.pending.plan else {
+            return false;
+        };
+        plan.goal.as_deref().is_some_and(|goal| {
+            service
+                .record()
+                .link_goal_application(&plan.project.id, point, goal)
+                .is_ok()
+        })
+    }
+
     fn current(&mut self, service: &Service) -> bool {
         self.peer.is_some()
             && !self.cancelled
@@ -185,7 +207,7 @@ impl Running {
 
     fn answer(&mut self, service: &mut Service, result: Result<IntegrationResult, ProjectError>) -> RequestOutcome {
         let bridge = self.pending.caller.thread().is_some();
-        let result = match result {
+        let mut result = match result {
             Err(error) => return respond(project_error(error), bridge),
             Ok(result) => result,
         };
@@ -197,6 +219,7 @@ impl Running {
             };
             return respond(refused(reason), bridge);
         }
+        goals::attach(service, &mut result);
         let reply = if let Some((thread, _)) = self.pending.caller.thread() {
             let Ok(value) = serde_json::to_value(&result) else {
                 return respond(refused(PERSON), true);
@@ -239,6 +262,9 @@ impl Integrations {
             if thread.is_none()
                 || matches!(&job.pending.caller, Caller::Main(main)
                 if thread == Some(main.thread.as_str()) && turn.is_none_or(|turn| turn == main.caller.turn))
+                || turn.is_none()
+                    && matches!(&job.pending.plan, Plan::Integrate(plan)
+                    if plan.goal.as_ref().is_some_and(|goal| Some(goal.thread.as_str()) == thread))
             {
                 job.cancelled = true;
             }
@@ -253,6 +279,10 @@ impl Integrations {
         })
     }
 
+    pub(super) fn writing_goals(&self) -> impl Iterator<Item = &crowbar_protocol::lever::IntegrationGoal> {
+        self.0.iter().filter_map(|job| job.pending.writing_goal())
+    }
+
     pub(super) fn in_project(&self, project: &str) -> bool {
         self.0
             .iter()
@@ -264,6 +294,17 @@ impl Integrations {
             matches!(&job.pending.plan, Plan::Integrate(plan)
             if plan.sources.iter().any(|source| source.copy.id == copy))
         })
+    }
+}
+
+impl PendingProjectAction {
+    pub(super) fn writing_goal(&self) -> Option<&crowbar_protocol::lever::IntegrationGoal> {
+        match (&self.operation, &self.plan) {
+            (Operation::Integrate(request, _), Plan::Integrate(plan)) if request.action.changes_files() => {
+                plan.goal.as_deref()
+            }
+            _ => None,
+        }
     }
 }
 
@@ -289,6 +330,7 @@ impl Service {
                     setup: false,
                 },
                 point,
+                request.goal,
             ),
             _ => Operation::Integrate(request, None),
         };
@@ -342,6 +384,7 @@ impl Service {
         };
         let request = IntegrateCopies {
             project: row.copy.project.clone(),
+            goal: None,
             action,
         };
         self.begin_project_action(peer, Caller::Main(source), Operation::Integrate(request, Some(task)))
@@ -380,15 +423,20 @@ impl Service {
         let worker = std::thread::Builder::new()
             .name("copy-integration".into())
             .spawn(move || {
-                let result = job.run(|| {
+                let result = job.perform(|point| {
                     let (send, answer) = mpsc::channel();
-                    tx.send(Update::Authorize(send)).is_ok()
+                    tx.send(Update::Authorize(point.map(str::to_owned), send)).is_ok()
                         && signal.write_all(&[1]).is_ok()
                         && answer.recv_timeout(Duration::from_secs(10)).unwrap_or(false)
                 });
                 let _ = tx.send(Update::Finished(Box::new(result)));
             })
             .map_err(|_| refused(BUSY))?;
+        let broadcasts = pending
+            .writing_goal()
+            .map(|goal| crate::service::wire::goals_changed(plan.project.id.clone(), goal.thread.clone()))
+            .into_iter()
+            .collect();
         self.mcp.integrations.0.push(Running {
             peer: Some(peer),
             pending,
@@ -398,7 +446,10 @@ impl Service {
             wake,
             updates,
         });
-        Ok(RequestOutcome::default())
+        Ok(RequestOutcome {
+            broadcasts,
+            ..Default::default()
+        })
     }
 
     pub(in crate::service) fn stop_integrations(&mut self) {
@@ -417,8 +468,8 @@ impl Service {
         for mut job in std::mem::take(&mut self.mcp.integrations.0) {
             let _ = job.wake.read(&mut [0; 64]);
             let outcome = match job.updates.try_recv() {
-                Ok(Update::Authorize(send)) => {
-                    let _ = send.send(job.current(self));
+                Ok(Update::Authorize(point, send)) => {
+                    let _ = send.send(job.authorize(self, point.as_deref()));
                     self.mcp.integrations.0.push(job);
                     continue;
                 }
@@ -429,6 +480,17 @@ impl Service {
                 Ok(Update::Finished(result)) => job.answer(self, *result),
                 Err(mpsc::TryRecvError::Disconnected) => respond(refused(BUSY), job.pending.caller.thread().is_some()),
             };
+            if let (Operation::Integrate(request, _), Plan::Integrate(plan)) =
+                (&job.pending.operation, &job.pending.plan)
+                && request.action.changes_files()
+                && let Some(goal) = &plan.goal
+                && self.recorded().is_goal_conversation(&goal.thread)
+            {
+                self.defer_broadcast(crate::service::wire::goals_changed(
+                    plan.project.id.clone(),
+                    goal.thread.clone(),
+                ));
+            }
             if let Some(peer) = job.peer {
                 replies.push((peer, outcome));
             }

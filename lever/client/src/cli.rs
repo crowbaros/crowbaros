@@ -43,13 +43,15 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               keep, correct or forget a note
        crowbar-agent copies PROJECT [--folder DIR]
                                               show folders, copies, disk use and unique work
-       crowbar-agent integrate PROJECT COPY [COPY]... [--keep CHANGE]... [--apply PREVIEW]
+       crowbar-agent integrate PROJECT COPY [COPY]... [--for-goal GOAL --expect N]
+                     [--keep CHANGE]... [--apply PREVIEW]
                                               compare copies, preview or apply the selection
        crowbar-agent integrations PROJECT [--before POINT]
                                               list saved results and recovery points
        crowbar-agent integration PROJECT POINT [--recover PREVIEW]
                                               review the result or put those files back
-       crowbar-agent integration PROJECT POINT --check SCRIPT --revision REV
+       crowbar-agent integration PROJECT POINT [--for-goal GOAL --expect N]
+                     --check SCRIPT --revision REV
                                               run a saved check in the destination
        crowbar-agent remove-copy PROJECT COPY
        crowbar-agent remove-copy --group GROUP

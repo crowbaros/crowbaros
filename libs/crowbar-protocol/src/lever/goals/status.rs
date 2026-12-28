@@ -47,11 +47,20 @@ pub struct GoalStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<GoalCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integration: Option<GoalApplication>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<GoalWait>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<GoalTask>,
     #[serde(default, skip_serializing_if = "super::super::serde_helpers::is_false")]
     pub more_tasks: bool,
+}
+
+/// The newest recovery point for this goal. Inspect the destination before relying on its checks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalApplication {
+    pub point: String,
+    pub revision: u64,
 }
 
 impl GoalStatus {
