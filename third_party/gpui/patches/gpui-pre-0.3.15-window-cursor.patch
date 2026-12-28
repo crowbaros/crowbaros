@@ -1,0 +1,186 @@
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -74,6 +74,7 @@
+     presentations: usize,
+     layer_margin: Option<(Pixels, Pixels, Pixels, Pixels)>,
+     layer_keyboard: Option<KeyboardInteractivity>,
++    cursor_hidden: bool,
+ }
+
+ #[derive(Clone)]
+@@ -168,6 +169,7 @@
+             presentations: 0,
+             layer_margin: None,
+             layer_keyboard,
++            cursor_hidden: false,
+         })))
+     }
+     pub fn simulate_close(&self) {
+@@ -829,6 +831,14 @@
+         self.0.lock().layer_keyboard
+     }
+
++    fn set_cursor_hidden(&self, hidden: bool) {
++        self.0.lock().cursor_hidden = hidden;
++    }
++
++    fn cursor_hidden(&self) -> bool {
++        self.0.lock().cursor_hidden
++    }
++
+     fn set_layer_mapped(&self, mapped: bool) {
+         self.0.lock().layer_mapped = mapped;
+     }
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1516,6 +1516,10 @@
+     fn layer_keyboard_interactivity(&self) -> Option<layer_shell::KeyboardInteractivity> {
+         None
+     }
++    fn set_cursor_hidden(&self, _hidden: bool) {}
++    fn cursor_hidden(&self) -> bool {
++        false
++    }
+     fn set_layer_mapped(&self, _mapped: bool) {}
+     fn is_layer_mapped(&self) -> bool {
+         true
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2930,6 +2930,16 @@
+         self.platform_window.layer_keyboard_interactivity()
+     }
+
++    /// Hide the cursor over this Wayland window until explicitly restored.
++    pub fn set_cursor_hidden(&self, hidden: bool) {
++        self.platform_window.set_cursor_hidden(hidden);
++    }
++
++    /// Whether this window explicitly hides the cursor, independent of typing.
++    pub fn cursor_hidden(&self) -> bool {
++        self.platform_window.cursor_hidden()
++    }
++
+     /// Show or hide a Wayland layer-shell window without destroying its
+     /// surface or GPU renderer. Unmapping attaches no buffer and drops
+     /// keyboard interactivity; mapping again restores keyboard interactivity
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -136,6 +136,7 @@
+     handle: AnyWindowHandle,
+     active: bool,
+     hovered: bool,
++    cursor_hidden: bool,
+     redraw_requested: bool,
+     presentation: PresentationState,
+     presentations: usize,
+@@ -706,6 +707,7 @@
+             handle,
+             active: false,
+             hovered: false,
++            cursor_hidden: false,
+             redraw_requested: false,
+             presentation: PresentationState::Unpresented,
+             presentations: 0,
+@@ -998,6 +1000,10 @@
+             state.inset(),
+             state.tiling,
+         )
++    }
++
++    pub(super) fn cursor_hidden(&self) -> bool {
++        self.state.borrow().cursor_hidden
+     }
+
+     pub fn ptr_eq(&self, other: &Self) -> bool {
+@@ -2432,6 +2438,21 @@
+         }
+     }
+
++    fn set_cursor_hidden(&self, hidden: bool) {
++        let mut state = self.borrow_mut();
++        if state.cursor_hidden == hidden {
++            return;
++        }
++        state.cursor_hidden = hidden;
++        let client = state.client.get_client();
++        drop(state);
++        client.borrow_mut().sync_cursor_visibility(&self.0);
++    }
++
++    fn cursor_hidden(&self) -> bool {
++        self.0.cursor_hidden()
++    }
++
+     fn set_layer_mapped(&self, mapped: bool) {
+         let mut state = self.borrow_mut();
+         let state = &mut *state;
+diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -843,6 +843,18 @@
+ }
+
+ impl WaylandClientState {
++    pub(super) fn sync_cursor_visibility(&mut self, window: &WaylandWindowStatePtr) {
++        if !self.mouse_focused_window.as_ref().is_some_and(|w| w.ptr_eq(window)) {
++            return;
++        }
++        if window.cursor_hidden() {
++            self.hide_cursor_until_mouse_moves();
++        } else {
++            self.cursor_style.get_or_insert(CursorStyle::Arrow);
++            self.restore_cursor_after_hide();
++        }
++    }
++
+     fn hide_cursor_until_mouse_moves(&mut self) {
+         if self.cursor_hidden_window.is_some() {
+             return;
+@@ -861,6 +873,9 @@
+     }
+
+     fn restore_cursor_after_hide(&mut self) {
++        if self.mouse_focused_window.as_ref().is_some_and(WaylandWindowStatePtr::cursor_hidden) {
++            return;
++        }
+         if self.cursor_hidden_window.take().is_none() {
+             return;
+         }
+@@ -2477,6 +2492,13 @@
+                     state.mouse_focused_window = Some(window.clone());
+
+                     state.enter_token = None;
++                    if window.cursor_hidden() {
++                        state.cursor_hidden_window = None;
++                        state.hide_cursor_until_mouse_moves();
++                        drop(state);
++                        window.set_hovered(true);
++                        return;
++                    }
+                     state.restore_cursor_after_hide();
+                     if let Some(style) = state.cursor_style {
+                         if let Some(cursor_shape_device) = &state.cursor_shape_device {
+@@ -2528,11 +2550,17 @@
+                 if state.mouse_focused_window.is_none() {
+                     return;
+                 }
+-                state.mouse_location = Some(point(px(surface_x as f32), px(surface_y as f32)));
++                let position = point(px(surface_x as f32), px(surface_y as f32));
++                if state.mouse_location == Some(position)
++                    && state.mouse_focused_window.as_ref().is_some_and(WaylandWindowStatePtr::cursor_hidden)
++                {
++                    return;
++                }
++                state.mouse_location = Some(position);
+                 state.restore_cursor_after_hide();
+
+                 if let Some(window) = state.mouse_focused_window.clone() {
+-                    if window.is_blocked() {
++                    if window.is_blocked() && !window.cursor_hidden() {
+                         let default_style = CursorStyle::Arrow;
+                         if state.cursor_style != Some(default_style) {
+                             let serial = state.serial_tracker.get(SerialKind::MouseEnter);

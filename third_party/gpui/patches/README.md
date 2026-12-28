@@ -358,6 +358,17 @@ commits, and an unmapped layer has it once it maps again.
 keeps it, so the shell's tests can assert which lock surface asks for the
 keyboard.
 
+### window-cursor
+
+`Window::set_cursor_hidden` keeps the pointer hidden over a Wayland window
+until that window asks for it back. Only the window under the pointer can
+change the cursor. An entry over a hidden window sends no synthetic move,
+and a focus refresh at the same coordinates leaves the pointer still. Real
+motion and button presses still reach the window. The lock screen uses this
+on every display, so the pointer can stay hidden during keyboard-only
+reveal and come back with the card even when the mouse stays still.
+`Window::cursor_hidden` reports that choice on Wayland and in tests.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node

@@ -415,6 +415,42 @@ fn a_layer_asks_for_the_keyboard_once_its_interactivity_is_set() {
     assert!(place("wayland_keyboard_interactivity(keyboard)") < place("state.surface.commit();"));
 }
 
+#[test]
+fn a_hidden_wayland_cursor_waits_for_its_own_window_to_restore_it() {
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    let set = between(&window, "fn set_cursor_hidden(", "fn cursor_hidden(");
+    assert!(set.contains("state.cursor_hidden = hidden;"));
+    assert!(set.contains("sync_cursor_visibility(&self.0)"));
+
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let sync = between(
+        &client,
+        "fn sync_cursor_visibility(",
+        "fn hide_cursor_until_mouse_moves(",
+    );
+    assert!(sync.contains("w.ptr_eq(window)"));
+    assert!(sync.contains("self.hide_cursor_until_mouse_moves();"));
+    assert!(sync.contains("self.restore_cursor_after_hide();"));
+    let restore = between(
+        &client,
+        "fn restore_cursor_after_hide(",
+        "self.cursor_hidden_window.take()",
+    );
+    assert!(restore.contains("WaylandWindowStatePtr::cursor_hidden"));
+    let enter = between(&client, "wl_pointer::Event::Enter {", "wl_pointer::Event::Leave {");
+    let hidden = between(
+        enter,
+        "if window.cursor_hidden() {",
+        "state.restore_cursor_after_hide();",
+    );
+    assert!(hidden.contains("state.hide_cursor_until_mouse_moves();"));
+    assert!(hidden.contains("return;"));
+    let motion = between(&client, "wl_pointer::Event::Motion {", "wl_pointer::Event::Button {");
+    assert!(motion.contains("state.mouse_location == Some(position)"));
+    assert!(motion.contains("WaylandWindowStatePtr::cursor_hidden"));
+    assert!(motion.contains("window.handle_input(input);"));
+}
+
 /// `patches/gpui-pre-0.3.15-presentations.patch`: a scene counts once the
 /// renderer gave it to the compositor, and one it could not present does not.
 #[test]
