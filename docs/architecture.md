@@ -574,7 +574,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, `crowbar-remote`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | `/run/crowbar-recorder/surface` | The recorder, for the shell's account | The shell | `crowbar_protocol::recorder` |
-| `/run/user/<uid>/crowbar-remote/control` | `crowbar-remote`, for the person outside Lever and the buses | `crowbar-actions` for `crowbar remote` | One versioned, length-prefixed request and reply, [local control](../libs/crowbar-protocol/src/remote/control.rs) |
+| `/run/user/<uid>/crowbar-remote/control` | `crowbar-remote`, for the person outside Lever and the buses | `crowbar-actions` for `crowbar remote` and Studio Settings | One versioned, length-prefixed request and reply, [local control](../libs/crowbar-protocol/src/remote/control.rs) |
 | `127.0.0.1`, on the configured TCP port | `crowbar-remote`, disabled by default | Paired clients through the person's HTTPS proxy | HTTP/1.1 and WebSocket with key-bound authorization, [remote v1](../libs/crowbar-protocol/fixtures/remote/v1/README.md) |
 | `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a thread's process and a program one of the person's buses started, and takes from Lever only what a ticket of Fulcrum's stands for | `crowbar record`, through `crowbar-actions`, and Lever | `crowbar_protocol::recorder` |
 | `/run/user/<uid>/crowbar-studio-settings/socket` | [Studio Settings](../apps/studio-settings/README.md), for the person's account | Later invocations of `crowbaros-studio-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The first process locks `socket.lock` before removing a stale socket on `ECONNREFUSED`. |
@@ -3459,7 +3459,10 @@ proposed work from what Lever supports today.
 The [remote access plan](development/remote-access.md) and
 [delivery checks](development/remote-access-issues.md) describe the
 [host service](../lever/remote/README.md) and the work that follows it.
-The [local command](../lever/remote/README.md#use-remote-access) sets up Serve. The mobile client lives in a separate repository.
+[Studio Settings](../apps/studio-settings/README.md#remote-access) and the
+[local command](../lever/remote/README.md#use-remote-access) use the same
+person-only actions to set up Serve and manage paired devices. The mobile
+client lives in a separate repository.
 
 - **Dedicated companion service.** Remote access runs as a separate service,
   `crowbar-remote`, under the person's account rather than adding HTTP,

@@ -582,6 +582,31 @@ elsewhere. Wi-Fi may be off, or its adapter may have changed.
 | --- | --- | --- |
 | ![Connected Ethernet adapter with IPv4 and IPv6 addresses in One Light](docs/assets/network-status.webp) | ![Disconnect and Forget for the current StudioNet network in One Dark](docs/assets/network-current.webp) | ![Workshop and Conference Rooms above the empty passphrase field and its controls in One Light](docs/assets/network-passphrase.webp) |
 
+## Remote Access
+
+Open **Remote Access** in Studio Settings or search for **Pair device**
+in the launcher. Install Tailscale in Software and sign in on both devices
+on the same Tailscale network. The page shows any remaining setup steps.
+
+Choose the **HTTPS port** before turning on **Remote access**. The default
+is 8443. If another service uses that port, choose a free one. To change
+ports, turn access off first. Enter a **Machine name** and press Enter or
+choose **Save name** to change what paired devices call this machine.
+
+Choose **Pair device** to let a device read and operate Lever threads
+and answer secret requests. For viewing alone, turn on **Read only**
+before pairing. Scan the QR code or use **Copy link**. For manual pairing,
+use the HTTPS address shown on the page and **Copy code**. Keep the link
+and code private. They work once, for five minutes. **Dismiss** or Escape
+hides the code. A copy remains valid until used or expired.
+
+The list shows each device’s permissions, last use and ID. Choose
+**Revoke** and **Confirm revoke** to disconnect just that device. It must
+pair again to reconnect. Turning off remote access disconnects all devices
+and cancels unused codes. The list stays available so you can still revoke
+a device. See [remote access to Lever](../../lever/remote/README.md)
+for Tailscale requirements and terminal commands.
+
 ## Sound
 
 Sound lists outputs, then microphones. The default device comes first

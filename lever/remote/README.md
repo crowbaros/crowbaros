@@ -8,6 +8,9 @@ lock. While off, it has no TCP listener or connection to Lever.
 
 ## Use remote access
 
+Open [Remote Access in Studio Settings](../../apps/studio-settings/README.md#remote-access)
+to set up access and manage devices, or use the commands below.
+
 Install Tailscale in Software and sign in. The phone must be on the same
 tailnet. Enable MagicDNS and HTTPS certificates in the tailnet's DNS
 settings. The person's account must be the Tailscale operator. The
