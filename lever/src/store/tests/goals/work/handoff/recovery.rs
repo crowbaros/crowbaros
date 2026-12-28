@@ -3,6 +3,7 @@ use crowbar_protocol::lever::RESULT_EXCERPT_BYTES;
 
 mod continued;
 mod messages;
+mod snapshots;
 
 fn interrupted_move(after_command: bool, state: TurnState, prompted: bool, incomplete: bool) {
     let (mut tree, _, [goal, _]) = setup("goal-deferred-end");
