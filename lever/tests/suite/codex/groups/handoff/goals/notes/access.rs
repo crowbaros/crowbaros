@@ -4,6 +4,7 @@ mod continued;
 mod discussion;
 mod labels;
 mod linked;
+mod replay;
 
 fn plan(dir: &Path, name: &str, data: Value) {
     fs::write(dir.join(format!("plan-{name}")), data.to_string()).unwrap();
