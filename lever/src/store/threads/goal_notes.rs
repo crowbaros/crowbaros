@@ -8,6 +8,14 @@ use std::collections::BTreeSet;
 const TRACKED: usize = 5;
 pub(super) const WITHHELD: &str = "This answer is withheld because Lever cannot verify all the project notes it used. Check the sources before relying on this result.";
 
+fn can_read_notes(db: &Connection, project: &str, caller: &str, unavailable: &[&str]) -> rusqlite::Result<bool> {
+    Ok(!unavailable.contains(&caller)
+        && Store::agent_notes_project_on(db, caller)?.flatten().as_deref() == Some(project)
+        && !db
+            .prepare_cached("SELECT 1 FROM thread_sides WHERE child=?1 AND NOT independent")?
+            .exists([caller])?)
+}
+
 pub(super) fn readable_source(
     db: &Connection,
     project: &str,
@@ -15,20 +23,15 @@ pub(super) fn readable_source(
     source: Option<&str>,
     unavailable: &[&str],
 ) -> rusqlite::Result<bool> {
-    if unavailable.contains(&caller)
-        || Store::agent_notes_project_on(db, caller)?.flatten().as_deref() != Some(project)
-        || db
-            .prepare_cached("SELECT 1 FROM thread_sides WHERE child=?1 AND NOT independent")?
-            .exists([caller])?
-    {
+    if !can_read_notes(db, project, caller, unavailable)? {
         return Ok(false);
     }
     let Some(source) = source else { return Ok(true) };
     match NoteSource::parse(source) {
         Some(NoteSource::Passage(thread, point)) => Ok(!unavailable.contains(&thread)
             && db
-                .prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?1 AND c.project=?2"))?
-                .exists([thread, project])?
+                .prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?2 AND t.project=?3"))?
+                .exists([caller, thread, project])?
             && has_message(db, project, thread, point)?),
         Some(NoteSource::File(_) | NoteSource::Web(_)) => Ok(true),
         None => Ok(false),
@@ -104,11 +107,10 @@ impl Store {
                 return Ok(Some(false));
             }
             let source = row.get::<_, Option<String>>(2)?;
-            let readers = std::iter::once(recipient).chain((reader != recipient).then_some(reader.as_str()));
-            for caller in readers {
-                if !readable_source(db, &project, caller, source.as_deref(), unavailable)? {
-                    return Ok(Some(false));
-                }
+            if !readable_source(db, &project, recipient, source.as_deref(), unavailable)?
+                || reader != recipient && !can_read_notes(db, &project, &reader, unavailable)?
+            {
+                return Ok(Some(false));
             }
             visible = Some(true);
         }

@@ -32,6 +32,8 @@ impl Project {
         fs::create_dir(&folder).unwrap();
         let lever = start_with_instances(dir, vec![destination]);
         let mut peer = handshake(&lever.person);
+        let instances = call(&mut peer, json!({"op":"instances"}));
+        assert_eq!(instances["reply"], "instances", "{instances}");
         let project = call(&mut peer, json!({"op":"open-project","path":folder}))["project"].clone();
         for instance in ["fixture", "other"] {
             call(&mut peer, json!({"op":"models","instance":instance,"cwd":folder}));

@@ -5558,10 +5558,12 @@ activity and answer excerpts.
 
 Reports, prerequisites and every page of `task_result` can include the
 answer while the reader and recipient can still see the same notes
-and their linked messages. Lever checks again before an automatic
-return. If a note changed, a source is unavailable or a turn used more
-than five distinct note revisions, the result explains why Lever
-withheld the answer. You can open the original child thread.
+and the recipient can open any linked messages. A goal shows a note
+link only when the thread that looked it up can read the source.
+Lever checks again before an automatic return. If a note changed,
+a source is unavailable or a turn used more than five distinct note
+revisions, the result explains why Lever withheld the answer. You can
+open the original child thread.
 
 Each finished group still gets its [result turn](#what-a-report-holds) once,
 after queued messages. That report can include the original result of a
