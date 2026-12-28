@@ -938,7 +938,7 @@ impl AcpHarness {
                         .as_ref()
                         .filter(|call| call.child_session_id.as_ref().is_none_or(|named| named == child))
                 {
-                    if failed && run.end.is_none() {
+                    if failed && (run.end.is_none() || run.stop_asked && run.end == Some(RunEnd::Unsuccessful)) {
                         events.push(HarnessEvent::Launch {
                             thread_id: call.thread_id.clone(),
                             event: LaunchEvent::UncertainFailure {

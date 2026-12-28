@@ -3853,6 +3853,51 @@ fn goal_shutdown_a_reply_naming_a_session_cannot_choose_between_two_runs_of_it()
 }
 
 #[test]
+fn goal_shutdown_a_stop_cannot_disqualify_a_possible_sender_of_the_interrupted_run() {
+    use crate::harness::LaunchEvent;
+    for interrupted_first in [false, true] {
+        let mut launches = Launches::new();
+        launches.told(launch("first", "Read", None, "completed"));
+        let mut events = Vec::new();
+        let status = |h: &mut AcpHarness, state: &str, events: &mut Vec<HarnessEvent>| {
+            let body = json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+            h.handle_child_update_notification(Some(&body), events);
+        };
+        status(&mut launches.harness, "completed", &mut events);
+        let mut dates = launch("dates", "Dates", Some("kid"), "failed");
+        let failed = dates.pop().unwrap();
+        launches.told(dates);
+        for id in ["names1", "names2"] {
+            let mut names = launch(id, "Names", Some("kid"), "completed");
+            names.pop();
+            launches.told(names);
+        }
+        status(&mut launches.harness, "running", &mut events);
+        let started = observed_run(&events, "kid");
+        launches.harness.cancel_session("kid");
+        events.clear();
+        if interrupted_first {
+            status(&mut launches.harness, "interrupted", &mut events);
+        }
+        handle_message(
+            &mut launches.harness,
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":failed}}),
+            &mut events,
+        );
+        if !interrupted_first {
+            status(&mut launches.harness, "interrupted", &mut events);
+        }
+        assert!(
+            events.iter().any(
+                |e| matches!(e,HarnessEvent::Launch{event:LaunchEvent::UncertainFailure{run,..},..} if *run==started)
+            ),
+            "{events:?}"
+        );
+        launches.end();
+    }
+}
+
+#[test]
 fn goal_shutdown_an_unplaced_acceptance_expires_when_a_distinct_call_starts() {
     use crate::harness::LaunchEvent;
     for late in [false, true] {

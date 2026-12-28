@@ -89,7 +89,11 @@ impl SessionLaunches {
             if !seen.insert(run) {
                 continue;
             }
-            let Some(calls) = self.candidates.get(&run).filter(|calls| !calls.is_empty()) else {
+            let Some(calls) = self
+                .candidates
+                .get(&run)
+                .filter(|calls| calls.iter().any(|candidate| candidate.call.is_some()))
+            else {
                 return false;
             };
             for candidate in calls {
@@ -131,6 +135,14 @@ impl SessionLaunches {
             return;
         };
         self.runs.insert(run, source);
+    }
+
+    fn close_matches(&mut self, run: u64) {
+        if let Some(candidates) = self.candidates.get_mut(&run) {
+            for candidate in candidates {
+                candidate.call = None;
+            }
+        }
     }
 
     pub(super) fn observe(&mut self, event: LaunchEvent) -> Vec<(u64, Source)> {
@@ -195,17 +207,15 @@ impl SessionLaunches {
                     }
                 }
             }
-            LaunchEvent::Unresolved { run } => {
-                self.candidates.remove(&run);
-            }
+            LaunchEvent::Unresolved { run } => self.close_matches(run),
             LaunchEvent::Finished { call, unresolved } => {
                 self.calls.remove(&call);
                 for run in unresolved {
-                    self.candidates.remove(&run);
+                    self.close_matches(run);
                 }
                 self.candidates.retain(|_, calls| {
                     calls.retain(|candidate| candidate.call != Some(call));
-                    calls.iter().any(|candidate| candidate.call.is_some())
+                    !calls.is_empty()
                 });
             }
         }
@@ -399,6 +409,84 @@ mod tests {
                 }
                 for run in [3, 6, 9] {
                     assert_eq!(launches.owner(run), Some(Source::Known(owner)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn goal_shutdown_a_failed_ancestor_keeps_its_possible_senders_for_a_live_descendant() {
+        for owner in [1, 2] {
+            for last in [
+                LaunchEvent::Unresolved { run: 6 },
+                Finished {
+                    call: 4,
+                    unresolved: vec![6],
+                },
+                LaunchEvent::UncertainFailure { run: 6, call: 5 },
+            ] {
+                for late in [false, true] {
+                    let mut launches = SessionLaunches::default();
+                    for event in [
+                        Sent {
+                            call: 1,
+                            sender: LaunchSender::Turn(1),
+                        },
+                        Sent {
+                            call: 2,
+                            sender: LaunchSender::Turn(2),
+                        },
+                        Started {
+                            run: 3,
+                            calls: vec![1, 2],
+                        },
+                        Sent {
+                            call: 4,
+                            sender: LaunchSender::Turn(1),
+                        },
+                        Sent {
+                            call: 5,
+                            sender: LaunchSender::Helper(3),
+                        },
+                        Started {
+                            run: 6,
+                            calls: vec![4, 5],
+                        },
+                        Sent {
+                            call: 7,
+                            sender: LaunchSender::Helper(6),
+                        },
+                        Started { run: 8, calls: vec![7] },
+                        LaunchEvent::UncertainFailure { run: 6, call: 4 },
+                    ] {
+                        assert!(launches.observe(event).is_empty());
+                    }
+                    let parent = Matched { run: 3, call: owner };
+                    assert!(launches.all_senders(6, |_| true));
+                    if !late {
+                        launches.observe(parent.clone());
+                    }
+                    launches.observe(last.clone());
+                    assert!(!launches.all_senders(6, |_| true));
+                    launches.stop(Some(1));
+                    for call in [4, 5] {
+                        assert!(launches.observe(Matched { run: 6, call }).is_empty());
+                        launches.observe(Finished {
+                            call,
+                            unresolved: Vec::new(),
+                        });
+                    }
+                    if late {
+                        launches.observe(parent);
+                    }
+                    let expected = if owner == 1 {
+                        Source::Known(1)
+                    } else {
+                        Source::Pending { display: 2, run: 6 }
+                    };
+                    for run in [6, 8] {
+                        assert_eq!(launches.owner(run), Some(expected), "{owner} {last:?} {late}");
+                    }
                 }
             }
         }
