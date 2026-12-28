@@ -864,6 +864,8 @@ def project_goals(stub, projects, thread, turn, source):
                   wait in waiting_status and PROOF_NOTE in waiting_status and 'Waiting · proof.txt' in waiting_status
                   and len(turns(stub)) == before + 5)
     session.key('ctrl', 'shift', 'g')
+    selected(resumed)
+    session.key('end')
     selected(final)
     shown(f'goal-return:{key_id}:4:{wait}:{requested}')
     capture(session, '42-waiting')
