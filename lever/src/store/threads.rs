@@ -2602,7 +2602,7 @@ impl Store {
                 detail,
                 *seq,
                 act.at.map(|at| place_in_kept(answer, kept, at) as i64),
-                super::turns::test_command(&act.kind, &title),
+                test_command(&act.kind, &title),
             ];
             insert
                 .execute(&values[..columns])

@@ -1549,6 +1549,10 @@ pub struct ActRecord {
     pub seq: Option<u64>,
 }
 
+pub(super) fn test_command(kind: &str, title: &str) -> bool {
+    matches!(kind, "command" | "execute") && crowbar_protocol::lever::is_test_command(title)
+}
+
 /// Fields carried when creating or updating an act in Lever's record.
 #[derive(Debug, Clone)]
 pub struct ActPatch<'a> {

@@ -38,10 +38,6 @@ type ExistingAct = (
     Option<u64>,
 );
 
-pub(super) fn test_command(kind: &str, title: &str) -> bool {
-    matches!(kind, "command" | "execute") && crowbar_protocol::lever::is_test_command(title)
-}
-
 type ExistingCompaction = (String, String, i64, u64, u64);
 type ThreadCompactionRow = (u64, String, i64, u64, u64);
 

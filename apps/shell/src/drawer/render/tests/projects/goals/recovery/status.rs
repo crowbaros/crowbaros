@@ -424,7 +424,7 @@ fn return_from_result(d: &mut Drawer<'_>, visit: &OpenGoalSource) {
 
 #[gpui::test]
 fn goal_status_an_unavailable_assignment_keeps_its_receipt_without_a_dead_link(cx: &mut TestAppContext) {
-    let mut d = Drawer::open(cx);
+    let d = Drawer::open(cx);
     deliver_event(&d.view, d.win, changed());
     let AgentCommand::ProjectGoals(query) = command(&d.commands) else {
         panic!("read goals")
