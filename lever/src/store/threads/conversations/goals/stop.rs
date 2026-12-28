@@ -60,7 +60,7 @@ impl Store {
                         SELECT 1 FROM tasks t JOIN task_arrivals a ON a.task=t.id
                          WHERE t.group_id=g.id AND t.ended_at IS NOT NULL AND t.state<>'refused'
                            AND a.arrival IN ('next','on-hold'))),
-                    (SELECT count(*) FROM work w JOIN root_asks a ON a.thread_id=w.thread AND a.turn_number=w.turn) +
+                    (SELECT count(*) FROM work w JOIN pending_root_asks a ON a.thread_id=w.thread AND a.turn_number=w.turn) +
                     (SELECT count(*) FROM work w JOIN acts a ON a.thread_id=w.thread AND a.turn_number=w.turn
                        WHERE a.state='background') +
                     (SELECT count(*) FROM work w JOIN subagents s ON s.thread_id=w.thread AND s.owner_turn=w.turn
@@ -99,6 +99,15 @@ impl Store {
             )?
             .query_map([goal], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn clear_goal_asks(&self, goal: &str, revision: u64) -> Result<(), ProjectError> {
+        self.delete_root_asks(
+            &format!("(thread_id,turn_number) IN ({WORK} SELECT thread,turn FROM work)"),
+            params![goal, revision as i64],
+        )
+        .map_err(ProjectError::Storage)?;
+        Ok(())
     }
 
     pub(super) fn stop_goal_work(&self, goal: &str, revision: u64, now: i64) -> Result<GoalStop, ProjectError> {
@@ -146,10 +155,7 @@ impl Store {
                 waits.push(wait);
             }
         }
-        self.conn.execute(
-            &format!("{WORK} DELETE FROM root_asks WHERE (thread_id,turn_number) IN (SELECT thread,turn FROM work)"),
-            params![goal, revision as i64],
-        )?;
+        self.clear_goal_asks(goal, revision)?;
         let mut queued = Vec::new();
         let mut query = self
             .conn

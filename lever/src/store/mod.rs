@@ -7,6 +7,7 @@
 //! real SQLite.
 
 mod catalogs;
+mod connection;
 mod folders;
 mod records;
 mod root_asks;
@@ -518,10 +519,14 @@ fn trailing_magic_prefix_len(s: &str) -> usize {
 pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
-    conn: Connection,
+    conn: connection::StoreConnection,
 }
 
 impl Store {
+    pub(crate) fn request_end_pending(&self, id: &str) {
+        self.conn.request_end_pending(id, true);
+    }
+
     fn with_full_sync<T, E: From<rusqlite::Error>>(&self, write: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         let synchronous: i64 = self.conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
         self.conn.pragma_update(None, "synchronous", "FULL")?;
@@ -578,6 +583,7 @@ impl Store {
 
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
         conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
+        let conn = connection::StoreConnection::new(conn)?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
         let store = Self {
@@ -593,7 +599,7 @@ impl Store {
         let path = self.path;
         self.conn
             .close()
-            .map_err(|(_, e)| format!("could not close database {}: {e}", path.display()))?;
+            .map_err(|e| format!("could not close database {}: {e}", path.display()))?;
         tighten_permissions(&path)?;
         Ok(())
     }

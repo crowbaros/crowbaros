@@ -1,6 +1,8 @@
+mod capacity;
 mod continuations;
 mod links;
 mod status;
+pub use capacity::*;
 pub use links::*;
 pub use status::*;
 
@@ -142,7 +144,9 @@ impl GoalRoute {
     }
 
     pub fn label(&self) -> String {
-        let delivery = if self.sent {
+        let delivery = if self.state == TaskState::Refused {
+            "Refused · Nothing queued"
+        } else if self.sent {
             "Sent"
         } else if self.uncertain {
             "May have been sent"
@@ -279,6 +283,8 @@ pub struct GoalPage {
     pub session_jobs: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unmatched_helpers: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<Box<ProjectQueue>>,
     pub goals: Vec<GoalRevision>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub status: BTreeMap<String, GoalStatus>,

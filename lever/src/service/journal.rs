@@ -43,6 +43,11 @@ struct RequestEnd {
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
+    FindDesktopAsks(Option<String>),
+    DesktopAsks {
+        thread: String,
+        ids: Vec<String>,
+    },
     Delegate(TaskStop),
     Group(GroupStop),
     Waits(Option<String>),
@@ -59,12 +64,14 @@ impl PendingStop {
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::AllQueues => true,
-            Self::Queue(thread) => thread == id,
+            Self::Queue(thread) | Self::DesktopAsks { thread, .. } => thread == id,
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
             }
-            Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
+            Self::FindDesktopAsks(thread) | Self::Waits(thread) | Self::NewWaits(thread) => {
+                thread.as_deref().is_none_or(|t| t == id)
+            }
             Self::Tasks { thread, children, .. } => {
                 thread.as_deref().is_none_or(|t| t == id) || children.iter().any(|c| c == id)
             }
@@ -81,6 +88,7 @@ pub(super) struct WriteBehindJournal {
     unsaved_subagent_endings: Vec<SubagentEnding>,
     /// Ends of requests the database did not take, tried again on each wake.
     unsaved_request_ends: Vec<RequestEnd>,
+    unsaved_ask_ends: BTreeSet<String>,
     task_endings: BTreeSet<(String, u64)>,
     retry_tasks: bool,
     returns: Vec<(TaskReturn, Option<Instant>)>,
@@ -105,6 +113,7 @@ impl WriteBehindJournal {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
             || !self.unsaved_request_ends.is_empty()
+            || !self.unsaved_ask_ends.is_empty()
             || !self.incomplete_turns.is_empty()
             || !self.stops.is_empty()
             || !self.withdrawals.is_empty()
@@ -220,6 +229,20 @@ impl WriteBehindJournal {
         self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
     }
 
+    pub(super) fn finding_desktop_asks(&self, thread: &str) -> bool {
+        self.stops
+            .iter()
+            .any(|stop| matches!(stop, PendingStop::FindDesktopAsks(_)) && stop.covers(thread))
+    }
+
+    pub(super) fn desktop_ask_ended(&self, id: &str) -> bool {
+        self.unsaved_ask_ends.contains(id)
+            || self.stops.iter().any(|stop| {
+                matches!(stop, PendingStop::DesktopAsks { ids, .. }
+                    if ids.iter().any(|withdrawn| withdrawn == id))
+            })
+    }
+
     pub(super) fn work_stop_pending(&self, thread: &str) -> bool {
         self.stops
             .iter()
@@ -228,6 +251,14 @@ impl WriteBehindJournal {
 
     pub(super) fn task_pending(&self, thread: &str) -> bool {
         self.task_endings.iter().any(|(t, _)| t == thread) || self.stop_pending(Some(thread))
+    }
+
+    pub(super) fn saving_assignment(&self, thread: &str, turn: u64) -> bool {
+        self.turn_ending(thread, turn).is_some()
+            || self
+                .task_endings
+                .iter()
+                .any(|(id, number)| id == thread && *number == turn)
     }
 
     pub(super) fn keep_task_ending(&mut self, thread: String, turn: u64, retry: bool) {
@@ -316,8 +347,19 @@ impl WriteBehindJournal {
         });
     }
 
+    pub(super) fn end_desktop_ask(&mut self, store: &Store, id: &str) -> Result<bool, String> {
+        let result = store.forget_root_ask(id);
+        if result.is_err() {
+            self.unsaved_ask_ends.insert(id.to_owned());
+        } else {
+            self.unsaved_ask_ends.remove(id);
+        }
+        result
+    }
+
     pub(super) fn flush(&mut self, store: &Store) {
         let now = unix_now();
+        self.unsaved_ask_ends.retain(|id| store.forget_root_ask(id).is_err());
         self.unsaved_request_ends.retain(|end| {
             store
                 .end_request(

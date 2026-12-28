@@ -27,6 +27,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Ten `drawer-recovery-*.png` frames, a visit from another project's draft, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
+| [Project capacity](#review-project-capacity) | `lab/void/desktop_check.py --only project-capacity` | Six `drawer-capacity-*.png` frames, two goals sharing one place with another parent, Stop, correction and terminal status |
 | [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
@@ -423,6 +424,25 @@ checks the refusal in the tool result and that no share remains active.
 This route checks explicit targeting. The scripted Claude Code suite
 exercises the main session's routing tools. Neither measures a live
 Model's judgment about which goal to choose.
+
+### Review project capacity
+
+Run `lab/void/desktop_check.py --only project-capacity` on its own.
+The [scenario](scenarios/project_capacity.py) runs Lever, the drawer
+and `crowbar-agent project Atlas --status` with a
+[scripted Codex app server](../../lever/tests/suite/codex_stub.py).
+It restores the guest's Lever settings on exit. No account or live Model
+is needed. Check the six `drawer-capacity-*.png` captures in order.
+
+| Input | Frames | What to check |
+| --- | --- | --- |
+| Give an independent parent Atlas's only place. Send messages for two goals in the terminal and assign a task from each turn. Open Project goals with Ctrl+Shift+G and press Down. | 01–02 | One running, two waiting, the limit of one from the project setting and unknown cost. Check each reason, position and Stop condition. |
+| Press Up, S and Home. Correct the remaining goal in the terminal, repeat the command with the same key and give the new revision a task. | 03–04 | The ending moves to position one. Only the new revision waits after the correction. The index keeps running. |
+| Release the index, then the new ending. Remove the project setting and press Escape. Type in the conversation. | 05–06 | One running, none waiting, then both counts zero and a default limit of two. Check the original draft takes the next keystroke. |
+
+Check `results.json` for the two prompts that reached delegates, the
+replayed receipt and the matching terminal counts and order. The service
+tests cover restart, a second project and changes to access or folders.
 
 ### Review project archives
 

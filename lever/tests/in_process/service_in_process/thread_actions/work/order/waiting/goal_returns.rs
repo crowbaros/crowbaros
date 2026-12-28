@@ -541,6 +541,119 @@ fn claimed_reader() -> (Working, String, String) {
 }
 
 #[test]
+fn project_capacity_a_delegate_reclaims_its_place_before_its_return_prompt_is_sent() {
+    let (mut work, thread, reader) = claimed_reader();
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let query = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    let before = person(&mut work.pair, &query);
+    let waiting = &before["capacity"];
+    assert_eq!(waiting["running"], 0, "{waiting}");
+    assert_eq!(waiting["waiting"], 1);
+    assert_eq!(waiting["waiting_with_place"], 1);
+    assert_eq!(
+        waiting["tasks"][0]["waiting_for"],
+        "Holding a project place · Waiting to start"
+    );
+    work.opens(&reader, 2, "gpt");
+    let after = person(&mut work.pair, &query);
+    let running = &after["capacity"];
+    assert_eq!(running["running"], 1, "{running}");
+    assert_eq!(running["waiting"], 0);
+    assert_eq!(running["tasks"][0]["task"], waiting["tasks"][0]["task"]);
+    assert!(running["tasks"][0].get("waiting_for").is_none());
+}
+
+#[test]
+fn project_capacity_an_unsaved_return_is_waiting_for_storage() {
+    let (mut work, thread, reader) = claimed_reader();
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let query = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER deny_ending BEFORE UPDATE OF state ON turns WHEN NEW.state != 'working'
+         BEGIN SELECT RAISE(ABORT,'full'); END;
+         CREATE TRIGGER lose_prompt_receipt BEFORE UPDATE OF prompted ON turns
+         WHEN NEW.prompted AND NOT OLD.prompted BEGIN SELECT RAISE(ABORT,'lost'); END;",
+        )
+        .unwrap();
+    work.opens(&reader, 2, "gpt");
+    assert_eq!(person(&mut work.pair, &query)["capacity"]["running"], 1);
+    work.pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: reader.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Done,
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+    assert_eq!(work.turn_state(&reader, 2), "working");
+    let page = person(&mut work.pair, &query);
+    let capacity = &page["capacity"];
+    assert_eq!(capacity["waiting_with_place"], 1, "{page}");
+    assert_eq!(
+        capacity["tasks"][0]["waiting_for"],
+        "Holding a project place · Saving the result"
+    );
+    work.pair
+        .db
+        .execute_batch("DROP TRIGGER deny_ending; DROP TRIGGER lose_prompt_receipt")
+        .unwrap();
+    work.rows_until(|w| w.turn_state(&reader, 2) == "done");
+    assert_eq!(person(&mut work.pair, &query)["capacity"]["waiting_with_place"], 0);
+}
+
+#[test]
+fn project_capacity_a_delayed_report_does_not_hide_the_dispatched_return() {
+    let (mut work, thread, reader) = claimed_reader();
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let query = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER lose_prompt_receipt BEFORE UPDATE OF prompted ON turns
+         WHEN NEW.prompted AND NOT OLD.prompted BEGIN SELECT RAISE(ABORT,'lost'); END;",
+        )
+        .unwrap();
+    work.opens(&reader, 2, "gpt");
+    assert_eq!(
+        work.text(
+            "SELECT prompted||'' FROM turns WHERE thread_id=?1 AND turn_number=2",
+            &reader
+        ),
+        "0"
+    );
+    let before = person(&mut work.pair, &query);
+    assert_eq!(before["capacity"]["running"], 1, "{before}");
+    work.pair.harness.report_own_turns();
+    work.pair.harness.push_event(HarnessEvent::OwnTurnBegan {
+        thread_id: reader.clone(),
+        message: String::new(),
+        source: crowbar_lever::harness::OwnTurnSource::Report {
+            turn: 1,
+            reference: "report-1".into(),
+        },
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+    assert_eq!(work.turn_state(&reader, 3), "working");
+    assert_eq!(work.turn_state(&reader, 2), "working");
+    let during = person(&mut work.pair, &query);
+    assert_eq!(during["capacity"]["running"], 1, "{during}");
+    assert_eq!(during["capacity"]["waiting"], 0);
+    assert_eq!(
+        during["capacity"]["tasks"][0]["task"],
+        before["capacity"]["tasks"][0]["task"]
+    );
+    work.pair.harness.push_event(HarnessEvent::OwnTurnFinished {
+        thread_id: reader.clone(),
+        outcome: TurnOutcome::Done,
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+    assert_eq!(work.turn_state(&reader, 3), "done");
+    let after = person(&mut work.pair, &query);
+    assert_eq!(after["capacity"]["running"], 1, "{after}");
+    assert_eq!(after["capacity"]["waiting"], 0);
+}
+
+#[test]
 fn goal_continuation_a_read_only_child_receives_only_its_own_return_and_marks_the_attempt_before_sending() {
     let (mut work, thread, reader) = claimed_reader();
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);

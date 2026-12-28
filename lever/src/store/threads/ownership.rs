@@ -1,6 +1,6 @@
 mod continuation;
 
-use super::{GoalTurn, Store};
+use super::{GoalTurn, Store, WaitingTask};
 use crate::project::ProjectError;
 use crowbar_protocol::lever::GoalWork;
 use rusqlite::{OptionalExtension, params};
@@ -22,6 +22,32 @@ impl Store {
                     .optional()
             })
             .map_err(failed)
+    }
+
+    pub(crate) fn waiting_goal_current(&self, waiting: &WaitingTask) -> Result<bool, String> {
+        let origin = self
+            .conn
+            .prepare_cached(
+                "SELECT g.thread, g.project IS ?2 AND r.state='open'
+                   AND NOT EXISTS (SELECT 1 FROM goal_revisions later
+                     WHERE later.goal=w.goal AND later.revision>w.revision
+                       AND (later.state<>'open' OR later.action='correct'))
+                 FROM goal_group_origins w JOIN project_goals g ON g.id=w.goal
+                 JOIN goal_revisions r ON r.goal=w.goal AND r.revision=w.revision
+                 WHERE w.group_id=?1",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_row(params![waiting.task.group, waiting.project], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+                    })
+                    .optional()
+            })
+            .map_err(failed)?;
+        let Some((thread, open)) = origin else {
+            return Ok(true);
+        };
+        Ok(open && self.lineage(&waiting.parent)?.origin == thread)
     }
 
     pub(crate) fn check_goal_work(&self, project: &str, thread: &str, work: &GoalWork) -> Result<(), ProjectError> {

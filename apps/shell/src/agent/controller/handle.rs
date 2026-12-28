@@ -1183,7 +1183,8 @@ impl AgentController {
         );
         let goal_work = matches!(
             event,
-            AgentEvent::Queued { .. }
+            AgentEvent::Instances(_)
+                | AgentEvent::Queued { .. }
                 | AgentEvent::TurnChanges { .. }
                 | AgentEvent::Task { .. }
                 | AgentEvent::TaskParent { .. }

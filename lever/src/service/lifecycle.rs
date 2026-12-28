@@ -96,10 +96,10 @@ impl Service {
     }
 
     pub(super) fn project_goals(&mut self, query: ProjectGoals, log: &mut Log) -> RequestOutcome {
-        match self
-            .conversation_idle(&query.thread)
-            .and_then(|idle| self.recorded().project_goals(&query, idle, self.goal_confirmations()))
-        {
+        match self.conversation_idle(&query.thread).and_then(|idle| {
+            self.recorded()
+                .project_goals(&query, idle, self.goal_confirmations(), self.delegation_settings())
+        }) {
             Ok(mut page) => {
                 self.check_held_report_folder(Some(&query.thread), "", log);
                 page.session_jobs = self.session_wait(&query.thread).is_some();

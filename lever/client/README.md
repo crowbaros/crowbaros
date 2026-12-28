@@ -218,6 +218,17 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   and test command IDs appear when available. Follow the message links
   to check the source. A command finishing does not establish that
   the work meets your goal. Repeat `--status` for a fresh read.
+
+  **Project delegates** counts running and waiting assignments across
+  all parents. It shows the project limit and whether the project or
+  the default in Lever Settings sets it. Estimated cost is unknown.
+  Look above the goals for other work and under each goal for its tasks,
+  the revision that gave them and any reason for waiting. The summary
+  says how many waiting tasks still hold a place, for example while
+  Lever waits for another machine to confirm a start. Queue positions
+  put ready tasks in order across the project. A refusal has no place
+  in line. You can send a message even when every place is taken.
+
   You can also ask in the project conversation. With a harness that
   can verify the main session, the Agent can answer a question there,
   record several goals from one message and give work to separate

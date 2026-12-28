@@ -1,8 +1,30 @@
+mod status;
+
 use super::Store;
 use super::order::{HELD_BACK, ready_to_start};
 use crowbar_protocol::lever::ProjectCapacity;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
+
+const PROJECT_TASKS: &str = "FROM tasks t CROSS JOIN task_groups g ON g.id=t.group_id
+    JOIN threads parent ON parent.id=g.parent_thread
+    LEFT JOIN meta b ON b.key='task_project:'||g.id
+    WHERE t.ended_at IS NULL AND (b.value=?1 OR b.value IS NULL)";
+
+const ATTACHED: &str = "(t.child_thread IS NOT NULL OR t.id IN (
+        SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent')))
+    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)";
+
+const YIELDED: &str = "EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task=t.id)";
+
+fn ready_for_place() -> String {
+    let ready = ready_to_start();
+    format!(
+        "{ready} AND {HELD_BACK}='free'
+         AND NOT EXISTS (SELECT 1 FROM start_needs n WHERE n.task=t.id)
+         AND NOT EXISTS (SELECT 1 FROM resting_task_copies r WHERE r.task=t.id)"
+    )
+}
 
 fn failed(error: rusqlite::Error) -> String {
     format!("could not check the project's assignment queue: {error}")
@@ -58,21 +80,14 @@ impl Store {
     }
 
     pub(crate) fn project_capacity(&self, project: &str, limit: u8) -> Result<ProjectCapacity, String> {
-        let ready = ready_to_start();
+        let ready = ready_for_place();
         let mut query = self
             .conn
             .prepare_cached(&format!(
                 "SELECT g.parent_thread, b.value,
-                count(*) FILTER (WHERE (t.child_thread IS NOT NULL OR t.id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent')))
-                  AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-                  AND NOT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task=t.id)),
-                count(*) FILTER (WHERE {ready} AND {HELD_BACK}='free'
-                  AND NOT EXISTS (SELECT 1 FROM start_needs n WHERE n.task=t.id)
-                  AND NOT EXISTS (SELECT 1 FROM resting_task_copies r WHERE r.task=t.id))
-             FROM tasks t CROSS JOIN task_groups g ON g.id=t.group_id
-             JOIN threads parent ON parent.id=g.parent_thread
-             LEFT JOIN meta b ON b.key='task_project:'||g.id
-             WHERE t.ended_at IS NULL AND (b.value=?1 OR b.value IS NULL)
+                count(*) FILTER (WHERE {ATTACHED} AND NOT {YIELDED}),
+                count(*) FILTER (WHERE {ready})
+             {PROJECT_TASKS}
              GROUP BY g.parent_thread,b.value"
             ))
             .map_err(failed)?;
@@ -127,6 +142,43 @@ impl Store {
             .map_err(failed)?;
         let Some((task, group)) = result else { return Ok(None) };
         Ok(self.group_project(&group, child)?.map(|project| (task, project)))
+    }
+
+    pub(crate) fn set_project_checks(&self, checks: &BTreeMap<String, Option<&str>>) -> Result<(), String> {
+        let mut current: BTreeMap<String, Option<String>> = self
+            .conn
+            .prepare_cached("SELECT task,waiting_for FROM project_start_checks")
+            .and_then(|mut query| query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+            .map_err(failed)?;
+        let changed: Vec<_> = checks
+            .iter()
+            .filter(|(task, reason)| current.remove(task.as_str()).as_ref().map(Option::as_deref) != Some(**reason))
+            .collect();
+        if changed.is_empty() && current.is_empty() {
+            return Ok(());
+        }
+        self.all_or_none("note the assignment start checks", || {
+            for (task, reason) in changed {
+                self.conn
+                    .execute(
+                        "INSERT OR REPLACE INTO project_start_checks SELECT task,?2 FROM waiting_tasks WHERE task=?1",
+                        params![task, reason],
+                    )
+                    .map_err(failed)?;
+                self.conn
+                    .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                    .map_err(failed)?;
+            }
+            for task in current.keys() {
+                self.conn
+                    .execute("DELETE FROM project_start_checks WHERE task=?1", [task])
+                    .map_err(failed)?;
+                self.conn
+                    .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                    .map_err(failed)?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn set_answer_waits(&self, waits: &BTreeMap<String, u8>) -> Result<(), String> {

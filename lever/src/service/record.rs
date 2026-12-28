@@ -23,15 +23,15 @@ use crate::project::copies::version::StartingPaths;
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, CheckedFolder, CommitThreadMove,
-    CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
-    DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult, LeftAct, NewNotice,
-    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate,
-    PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead,
-    RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
-    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
-    ViewedFiles, WaitRecord, WaitingTask,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
+    CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
+    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult,
+    LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask,
+    PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord,
+    RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice,
+    Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult,
+    TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
+    TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -585,20 +585,31 @@ impl<'a> Recorded<'a> {
         query: &ProjectGoals,
         idle: bool,
         confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+        settings: Option<&crowbar_protocol::lever::DelegationSettings>,
     ) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store.read_project_goals(
+        self.store.goal_page(
             query,
             idle,
-            &self.goal_requests(confirmations),
+            Some(&self.goal_requests(confirmations)),
             &self.turns.unavailable_history(),
+            settings,
+            |thread, turn| {
+                if self.journal.saving_assignment(thread, turn) && !self.turns.has_live_session_work(thread) {
+                    return Some(AssignmentProgress::Saving);
+                }
+                self.turns
+                    .working_prompt(thread, turn)
+                    .filter(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
+                    .map(|_| AssignmentProgress::Dispatched)
+            },
         )
     }
 
     pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store
-            .goal_page(query, false, None, &self.turns.unavailable_history())
+            .goal_page(query, false, None, &self.turns.unavailable_history(), None, |_, _| None)
     }
 
     fn goal_requests(
@@ -831,6 +842,14 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
         self.journal.stop_pending(thread)
+    }
+
+    pub(super) fn finding_desktop_asks(&self, thread: &str) -> bool {
+        self.journal.finding_desktop_asks(thread)
+    }
+
+    pub(super) fn desktop_ask_ended(&self, id: &str) -> bool {
+        self.journal.desktop_ask_ended(id)
     }
 
     pub(super) fn work_stop_pending(&self, thread: &str) -> bool {
@@ -1470,6 +1489,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn due_task(&self, task: &str) -> Result<Option<WaitingTask>, String> {
         self.store.due_task(task)
+    }
+
+    pub(super) fn waiting_goal_current(&self, waiting: &WaitingTask) -> Result<bool, String> {
+        self.store.waiting_goal_current(waiting)
     }
 
     pub(super) fn prerequisite_results(&self, task: &str) -> Result<Vec<PrerequisiteResult>, String> {
@@ -2599,6 +2622,14 @@ impl<'a> Recorder<'a> {
         self.store.save_changes(target, result, compared_at)
     }
 
+    pub(super) fn end_desktop_ask(&mut self, id: &str) -> Result<bool, String> {
+        self.journal.end_desktop_ask(self.store, id)
+    }
+
+    pub(super) fn stop_desktop_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
+        self.store.retire_root_asks(thread, ids)
+    }
+
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
         self.journal.retry_stop(stop);
     }
@@ -2653,6 +2684,16 @@ impl<'a> Recorder<'a> {
         let mut checked = BTreeSet::new();
         let mut owners = BTreeSet::new();
         for (thread, turn) in self.turns.take_goal_work_changes() {
+            let Some(turn) = turn else {
+                match self.store.attached_goal_conversations(&thread) {
+                    Ok(attached) => owners.extend(attached),
+                    Err(err) => {
+                        store_failed(log, &err.to_string());
+                        self.turns.desktop_stop_changed(&thread);
+                    }
+                }
+                continue;
+            };
             match self.store.goal_owner(&thread, turn) {
                 Ok(Some(owner)) => {
                     owners.insert(owner);
@@ -2696,9 +2737,9 @@ impl<'a> Recorder<'a> {
                 Err(err) => store_failed(log, &err),
             }
         }
-        while let Some(child) = self.turns.next_row_to_check() {
+        while let Some((child, desktop_ask_changed)) = self.turns.next_row_to_check() {
             let row = self.store.active_task_for_child(&child).and_then(|row| {
-                let changed = row.filter(|(_, task)| !self.turns.told_row(task));
+                let changed = row.filter(|(_, task)| desktop_ask_changed || !self.turns.told_row(task));
                 self.store.with_changes(changed)
             });
             match row {
@@ -2769,6 +2810,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn set_start_needs(&mut self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
         self.store.set_start_needs(needs)
+    }
+
+    pub(super) fn set_project_checks(&mut self, checks: &BTreeMap<String, Option<&str>>) -> Result<(), String> {
+        self.store.set_project_checks(checks)
     }
 
     pub(super) fn set_preparing_copies(
@@ -4644,6 +4689,7 @@ impl<'a> Recorder<'a> {
                 store_failed(log, &err);
                 self.journal
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer, question_answers);
+                self.store.request_end_pending(request_id);
                 let mut record = waiting.record;
                 crate::store::answer_questions(&mut record.questions, question_answers);
                 record.secret = None;

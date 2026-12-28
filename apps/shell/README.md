@@ -1999,6 +1999,14 @@ exercise the choices and verify which prompts reach the harness.
 - Press `H` for the goal's history, then Up or Down to read each
   revision and who saved it. Escape returns to the list. Escape again
   returns to your conversation draft.
+- **Project delegates** shows running and waiting counts, the limit
+  and whether it comes from this project or the default in Lever Settings.
+  Estimated cost is unknown. Select a goal to see the revision for each
+  assignment and why it waits. The summary says how many waiting tasks
+  still hold a place, for example during a retry. Queue positions count
+  ready starts across the project. A refused task never joins the queue.
+  Use Page Down to read **Other work in this project** and Page Up to
+  return. You can still ask a question while every place is in use.
 - Press `P` for **Compare copies** on an open goal. Select copies,
   choose edits and review the combined proposal. **Apply selection**
   saves a recovery point and brings back just those changes. Press

@@ -930,8 +930,8 @@ impl Service {
     /// cannot be read.
     fn may_have_root_ask(&self, thread: &str) -> bool {
         self.store
-            .root_asks()
-            .map_or(true, |asks| asks.iter().any(|ask| ask.thread_id == thread))
+            .stored_root_ask_threads()
+            .map_or(true, |owners| owners.iter().any(|owner| owner == thread))
     }
 
     fn remote_status(&self) -> crowbar_protocol::lever::RemoteStatus {
@@ -988,24 +988,45 @@ impl Service {
 
     /// The threads that have an act as root waiting on the person, on its
     /// way or kept for a root helper that is not there yet.
-    fn root_ask_thread_ids(&self) -> Vec<String> {
-        self.root_asks
-            .thread_ids()
-            .chain(
-                self.store
-                    .root_asks()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|r| r.thread_id),
-            )
-            .collect()
+    fn root_ask_thread_ids(&mut self, log: &mut Log) -> Vec<String> {
+        let stored = self.store.stored_root_ask_threads().unwrap_or_else(|err| {
+            let _ = log.write(Event::Error, &format!("could not find the pending desktop asks: {err}"));
+            self.record().retry_stop(journal::PendingStop::FindDesktopAsks(None));
+            Vec::new()
+        });
+        self.root_asks.thread_ids().chain(stored).collect()
     }
 
     /// Withdraws every act as root of `thread_id`: the root helper cancels
     /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
     fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
         self.withdraw_root_asks_for(thread_id, None, why, log);
-        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
+        let mut ids = Vec::new();
+        match self.store.root_asks_to_stop(thread_id) {
+            Ok(asks) if asks.is_empty() => return,
+            Ok(asks) => {
+                for (id, turn) in asks {
+                    ids.push(id);
+                    if let Some(turn) = turn {
+                        self.desktop_ask_changed(thread_id, turn);
+                    }
+                }
+            }
+            Err(err) => {
+                let _ = log.write(
+                    Event::Error,
+                    &format!("could not find the thread's pending desktop asks: {err}"),
+                );
+                self.record()
+                    .retry_stop(journal::PendingStop::FindDesktopAsks(Some(thread_id.into())));
+                return;
+            }
+        }
+        if let Err(err) = self.record().stop_desktop_asks(thread_id, &ids) {
+            self.record().retry_stop(journal::PendingStop::DesktopAsks {
+                thread: thread_id.into(),
+                ids,
+            });
             let _ = log.write(
                 Event::Error,
                 &format!("could not forget a thread's acts as root: {err}"),
@@ -1013,14 +1034,22 @@ impl Service {
         }
     }
 
-    fn desktop_ask_changed(&mut self, thread_id: &str, turn: u64) {
-        self.turns.goal_work_changed(thread_id, turn);
+    fn desktop_ask_changed(&mut self, thread: &str, turn: u64) {
+        self.turns.desktop_ask_changed(thread, turn);
+    }
+
+    fn desktop_stop_changed(&mut self, thread: &str) {
+        self.turns.desktop_stop_changed(thread);
+    }
+
+    fn desktop_work_finished(&mut self, thread: &str, turn: u64) {
+        self.turns.goal_work_changed(thread, turn);
     }
 
     fn withdraw_root_asks_for(&mut self, thread_id: &str, turn: Option<u64>, why: &str, log: &mut Log) {
         for (record, peer, running) in self.root_asks.withdraw_thread(thread_id, turn) {
             self.desktop_ask_changed(&record.thread_id, record.turn);
-            if let Err(err) = self.store.forget_root_ask(&record.id) {
+            if let Err(err) = self.record().end_desktop_ask(&record.id) {
                 let _ = log.write(
                     Event::Error,
                     &format!("could not forget a withdrawn act as root: {err}"),

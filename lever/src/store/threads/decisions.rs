@@ -10,7 +10,7 @@ fn failed(error: rusqlite::Error) -> String {
 impl Store {
     pub(crate) fn desktop_decisions(&self) -> Result<Vec<DecisionLink>, String> {
         self.conn
-            .prepare_cached("SELECT thread_id,turn_number,id FROM root_asks ORDER BY created_at,rowid")
+            .prepare_cached("SELECT thread_id,turn_number,id FROM pending_root_asks ORDER BY created_at,position")
             .and_then(|mut q| {
                 q.query_map([], |row| {
                     Ok(DecisionLink {

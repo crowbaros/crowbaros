@@ -25,6 +25,10 @@ use std::time::{Duration, Instant};
 /// helper at `root`.
 fn service(dir: &Path, root: &Path) -> (Service, FakeHarnessHandle, Log) {
     let store = Store::open(&dir.join("lever.db"), unix_now()).unwrap();
+    service_with_store(dir, root, store)
+}
+
+fn service_with_store(dir: &Path, root: &Path, store: Store) -> (Service, FakeHarnessHandle, Log) {
     let log = Log::open(dir.join("lever.log")).unwrap();
     let handle = FakeHarnessHandle::new(HarnessCapabilities {
         supports_modes: true,
@@ -705,6 +709,20 @@ fn an_act_that_has_begun_is_kept_no_more_and_is_never_asked_for_again_after_a_re
 
 #[test]
 fn a_stop_withdraws_a_kept_act_that_waits_for_the_root_helper_to_come_back() {
+    stop_without_helper(None);
+}
+
+#[test]
+fn project_capacity_stop_all_retries_retired_asks_after_storage_recovers() {
+    stop_without_helper(Some("ABORT,'full'"));
+}
+
+#[test]
+fn project_capacity_stop_all_retries_a_skipped_desktop_delete() {
+    stop_without_helper(Some("IGNORE"));
+}
+
+fn parked_question() -> TempDir {
     let dir = TempDir::new();
     let first_root = dir.0.join("root-1.sock");
     let (_hold_tx, hold_rx) = mpsc::channel();
@@ -718,13 +736,205 @@ fn a_stop_withdraws_a_kept_act_that_waits_for_the_root_helper_to_come_back() {
     }
     before.wait_for_withdrawn(1);
 
+    dir
+}
+
+#[test]
+fn project_capacity_an_unrelated_parked_question_keeps_its_retry_after_a_read_error() {
+    let dir = parked_question();
+    let later = dir.0.join("later.sock");
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    let stopped_thread: String = db
+        .query_row("SELECT thread_id FROM root_asks", [], |r| r.get(0))
+        .unwrap();
+    let kept_thread = {
+        let (mut svc, handle, mut log) = service(&dir.0, &later);
+        svc.on_wake(&mut log);
+        let (_send, hold) = mpsc::channel();
+        let mut hold = Some(hold);
+        let root = FakeRootHelper::spawn(&dir.0.join("second.sock"), move |_| Answer::Hold(hold.take().unwrap()));
+        svc.set_root_helper_socket(root.path.clone());
+        let turn = working_turn(&mut svc, &handle, &mut log);
+        assert_ne!(turn.thread, stopped_thread);
+        assert!(call(&mut svc, &mut log, &turn, "run_as_root", json!({ "argv": ["true"] })).is_none());
+        root.wait_for_requests(1);
+        drop(svc);
+        root.wait_for_withdrawn(1);
+        turn.thread
+    };
+    assert_eq!(kept_root_asks(&dir.0), 2);
+    let (mut svc, _, mut log) = service(&dir.0, &later);
+    svc.on_wake(&mut log);
+    db.execute_batch("ALTER TABLE root_asks RENAME TO parked").unwrap();
+    let result = svc.handle_request(1, true, false, &json!({"op":"stop","thread":stopped_thread}), &mut log);
+    assert_eq!(result.reply.unwrap()["code"], "storage-error");
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(&mut log);
+    db.execute_batch("ALTER TABLE parked RENAME TO root_asks").unwrap();
+    let root = FakeRootHelper::spawn(&later, |_| Answer::No);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while root.requests().is_empty() {
+        svc.on_wake(&mut log);
+        assert!(Instant::now() < deadline, "the other thread lost its automatic retry");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let requests = root.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["thread_id"], kept_thread);
+}
+
+#[test]
+fn project_capacity_a_thread_stop_recovers_an_unreadable_parked_question() {
+    unreadable_parked_question(false);
+}
+
+#[test]
+fn project_capacity_stop_all_recovers_unreadable_parked_questions() {
+    unreadable_parked_question(true);
+}
+
+fn unreadable_parked_question(all: bool) {
+    use std::os::unix::net::UnixListener;
+    let dir = parked_question();
+    let later = dir.0.join("later.sock");
+    let (mut svc, _, mut log) = service(&dir.0, &later);
+    svc.on_wake(&mut log);
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    let thread: String = db
+        .query_row("SELECT thread_id FROM root_asks", [], |row| row.get(0))
+        .unwrap();
+    db.execute_batch("ALTER TABLE root_asks RENAME TO parked").unwrap();
+    let request = if all {
+        json!({"op":"stop-all"})
+    } else {
+        json!({"op":"stop","thread":thread})
+    };
+    let stopped = svc.handle_request(1, true, false, &request, &mut log);
+    let helper = UnixListener::bind(&later).unwrap();
+    helper.set_nonblocking(true).unwrap();
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(&mut log);
+    db.execute_batch(
+        "ALTER TABLE parked RENAME TO root_asks;
+                      CREATE TRIGGER deny_delete BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(&mut log);
+    let list = svc
+        .handle_request(1, true, false, &json!({"op":"decisions","version":1}), &mut log)
+        .reply
+        .unwrap();
+    assert!(list["decisions"].as_array().unwrap().is_empty(), "{list}");
+    db.execute_batch("DROP TRIGGER deny_delete").unwrap();
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(&mut log);
+    let stored: i64 = db
+        .query_row("SELECT count(*) FROM root_asks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        stored,
+        0,
+        "an unrecorded Stop was dropped: {stopped:?}",
+        stopped = stopped.reply
+    );
+    assert_eq!(stopped.reply.unwrap()["code"], "storage-error");
+    assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn project_capacity_a_question_cannot_return_with_the_helper_while_storage_refuses_stop() {
+    let dir = parked_question();
+    let later = dir.0.join("later.sock");
+    let path = dir.0.join("lever.db");
+    let store = Store::open(&path, unix_now()).unwrap();
+    let (mut svc, _, mut log) = service_with_store(&dir.0, &later, store);
+    svc.on_wake(&mut log);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER deny_delete BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    let stopped = svc.handle_request(1, true, false, &json!({"op":"stop-all"}), &mut log);
+    assert_eq!(stopped.reply.unwrap()["code"], "storage-error");
+    assert_eq!(kept_root_asks(&dir.0), 1);
+    pending_question_is_not_repeated(&mut svc, &mut log, &dir, &db);
+}
+
+#[test]
+fn project_capacity_a_declined_ask_is_not_sent_again_while_storage_refuses_deletion() {
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.db");
+    let store = Store::open(&path, unix_now()).unwrap();
+    let root = FakeRootHelper::spawn(&dir.0.join("original.sock"), |_| Answer::No);
+    let (mut svc, handle, mut log) = service_with_store(&dir.0, &root.path, store);
+    let turn = working_turn(&mut svc, &handle, &mut log);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER deny_delete BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    assert!(call(&mut svc, &mut log, &turn, "run_as_root", json!({ "argv": ["true"] })).is_none());
+    let answer = answer_of_call(&mut svc, &mut log);
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(root.requests().len(), 1);
+    assert_eq!(kept_root_asks(&dir.0), 1);
+    pending_question_is_not_repeated(&mut svc, &mut log, &dir, &db);
+}
+
+fn pending_question_is_not_repeated(svc: &mut Service, log: &mut Log, dir: &TempDir, db: &rusqlite::Connection) {
+    use std::os::unix::net::UnixListener;
+    let later = dir.0.join("reconnected.sock");
+    let helper = UnixListener::bind(&later).unwrap();
+    svc.set_root_helper_socket(later);
+    helper.set_nonblocking(true).unwrap();
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(log);
+    let attempted = helper.accept();
+    assert!(
+        matches!(attempted, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "Lever reconnected a withdrawn question"
+    );
+    db.execute_batch("DROP TRIGGER deny_delete").unwrap();
+    svc.on_wake(log);
+    assert_eq!(kept_root_asks(&dir.0), 0);
+    assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+fn stop_without_helper(failure: Option<&str>) {
+    let dir = parked_question();
     let later = dir.0.join("root-2.sock");
     let (mut svc, _handle, mut log) = service(&dir.0, &later);
     svc.on_wake(&mut log);
     assert_eq!(kept_root_asks(&dir.0), 1);
-    let stopped = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
-    assert_eq!(stopped.reply.unwrap()["stopped"].as_array().unwrap().len(), 1);
+    let decisions = |svc: &mut Service, log: &mut Log| {
+        let list = svc
+            .handle_request(1, true, false, &json!({"op":"decisions","version":1}), log)
+            .reply
+            .unwrap();
+        list["decisions"].as_array().unwrap().len()
+    };
+    assert_eq!(decisions(&mut svc, &mut log), 1);
+    if let Some(raise) = failure {
+        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE({raise}); END;"
+        ))
+        .unwrap();
+        let failure = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
+        assert_eq!(kept_root_asks(&dir.0), 1);
+        assert_eq!(decisions(&mut svc, &mut log), 0);
+        db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+        svc.on_wake(&mut log);
+        assert_eq!(kept_root_asks(&dir.0), 0, "the Stop must retry without another request");
+        assert_eq!(failure.reply.unwrap()["code"], "storage-error");
+    } else {
+        let stopped = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
+        assert_eq!(stopped.reply.unwrap()["stopped"].as_array().unwrap().len(), 1);
+    }
     assert_eq!(kept_root_asks(&dir.0), 0, "the Stop left the kept act to be sent later");
+    assert_eq!(decisions(&mut svc, &mut log), 0);
+    if failure.is_some() {
+        drop(svc);
+        (svc, _, log) = service(&dir.0, &later);
+        assert_eq!(decisions(&mut svc, &mut log), 0);
+    }
 
     let after = FakeRootHelper::always_yes(&later);
     for _ in 0..60 {

@@ -61,7 +61,9 @@ impl Store {
                 "SELECT id FROM queued WHERE thread_id=?1 AND state='queued' ORDER BY seq",
                 &id,
             )?;
-            let asks = self.archive_ids("SELECT id FROM root_asks WHERE thread_id=?1 ORDER BY id", &id)?;
+            let questions = self.root_asks_to_stop(&id)?;
+            let pending_asks = questions.iter().filter(|(_, turn)| turn.is_some()).count();
+            let asks = questions.into_iter().map(|(ask, _)| ask).collect();
             let reports = self.archive_ids(
                 "SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery IN ('collecting','ready','held') ORDER BY id",
                 &id,
@@ -80,6 +82,7 @@ impl Store {
                 working: row.get(3)?,
                 queued,
                 asks,
+                pending_asks,
                 reports,
                 waits,
             });
@@ -110,7 +113,9 @@ impl Store {
                 );
             }
             tx.execute("UPDATE threads SET waits_stopped=1 WHERE id=?1", [&thread.id])?;
-            self.forget_root_asks_of(&thread.id).map_err(ProjectError::Storage)?;
+            if tx.execute("DELETE FROM root_asks WHERE thread_id=?1", [&thread.id])? != thread.asks.len() {
+                return Err(changed());
+            }
             for wait in &thread.waits {
                 stop.held.push(
                     self.hold_wait(&wait.id, "stop", now)

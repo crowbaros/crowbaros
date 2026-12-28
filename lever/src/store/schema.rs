@@ -110,6 +110,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE start_needs (task TEXT PRIMARY KEY, need TEXT NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE preparing_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE resting_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE project_start_checks (task TEXT PRIMARY KEY, waiting_for TEXT) WITHOUT ROWID;
          CREATE TEMP TABLE answer_waits (task TEXT PRIMARY KEY, project_limit INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN
@@ -126,6 +127,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              DELETE FROM start_needs WHERE task=NEW.id;
              DELETE FROM preparing_task_copies WHERE task=NEW.id;
              DELETE FROM resting_task_copies WHERE task=NEW.id;
+             DELETE FROM project_start_checks WHERE task=NEW.id;
          END;
          CREATE TEMP TRIGGER prerequisite_changed AFTER UPDATE OF state ON main.tasks
          WHEN NEW.state<>OLD.state
@@ -152,12 +154,20 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
          CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, PRIMARY KEY(thread_id,turn_number)) WITHOUT ROWID;
+         CREATE TEMP VIEW pending_requests AS
+         SELECT thread_id,turn_number FROM main.requests
+         WHERE state='waiting' AND NOT request_ended(id);
+         CREATE TEMP VIEW pending_root_asks AS
+         SELECT rowid AS position, * FROM main.root_asks
+         WHERE NOT desktop_ask_ended(id);
          CREATE TEMP VIEW tasks_asking AS
          SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND (EXISTS (
              SELECT 1 FROM (
-                 SELECT turn_number FROM main.requests WHERE thread_id=t.child_thread AND state='waiting'
+                 SELECT turn_number FROM pending_requests WHERE thread_id=t.child_thread
                  UNION ALL
                  SELECT turn_number FROM waiting_shares WHERE thread_id=t.child_thread
+                 UNION ALL
+                 SELECT turn_number FROM pending_root_asks WHERE thread_id=t.child_thread
              ) q WHERE q.turn_number>=t.child_turn AND NOT EXISTS (
                  SELECT 1 FROM main.turns later WHERE later.thread_id=t.child_thread
                    AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
@@ -410,7 +420,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;
          CREATE TEMP VIEW decision_threads(id) AS
-             SELECT thread_id FROM requests WHERE state='waiting'
+             SELECT thread_id FROM pending_requests
              UNION SELECT thread_id FROM waiting_shares
              UNION SELECT parent_thread FROM task_groups WHERE delivery='held'
              UNION SELECT g.parent_thread FROM start_needs n JOIN tasks t ON t.id=n.task

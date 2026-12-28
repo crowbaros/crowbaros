@@ -213,6 +213,45 @@ fn goal_integration_reopening_a_retained_review_after_unreported_edits_needs_fre
 }
 
 #[test]
+fn goal_integration_inconsistent_capacity_pages_cannot_restore_a_pending_inspection() {
+    let (mut agent, _, key) = pending_goal();
+    agent.handle_intent(AgentIntent::DraftChanged("Keep my draft".into()));
+    let refresh = agent.handle_event(changed());
+    let mut sent = commands(refresh);
+    assert_eq!(sent.next(), Some(AgentCommand::CancelIntegration(key.clone())));
+    let Some(AgentCommand::ProjectGoals(mut query)) = sent.next() else {
+        panic!("expected a fresh listing")
+    };
+    assert_eq!(sent.next(), None);
+    for retry in [false, true] {
+        let mut first = goal_page(&query);
+        first["next"] = json!(32);
+        first["capacity"] = json!({"running":0,"waiting":1,"source":"default","tasks":[],"limit":2});
+        first["goals"].as_array_mut().unwrap().pop();
+        first["status"].as_object_mut().unwrap().remove("g-key");
+        let next = read(agent.handle_event(parse_agent_event(&first).unwrap()));
+        assert_eq!(next.after, Some(32));
+        let mut end = goal_page(&next);
+        end["goals"].as_array_mut().unwrap().remove(0);
+        end["status"].as_object_mut().unwrap().remove("g-map");
+        end["capacity"] = first["capacity"].clone();
+        end["capacity"]["waiting"] = json!(0);
+        let effects = agent.handle_event(parse_agent_event(&end).unwrap());
+        if !retry {
+            query = read(effects);
+            assert_eq!(query.after, None);
+        } else {
+            assert_eq!(commands(effects).next(), None);
+        }
+    }
+    assert!(agent.handle_event(response(key, "inspection", true)).is_empty());
+    let view = agent.project().goals().unwrap();
+    assert!(view.capacity.is_none() && view.current().is_none() && view.error.is_some());
+    assert!(view.destination.is_none());
+    assert_eq!(agent.current_draft(), "Keep my draft");
+}
+
+#[test]
 fn goal_integration_switching_to_history_cancels_the_superseded_inspection() {
     let (mut agent, target, key) = pending_goal();
     let sent: Vec<_> = commands(act(&mut agent, GoalAction::History(target))).collect();

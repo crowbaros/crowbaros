@@ -482,6 +482,11 @@ impl Service {
         self.root_asks.in_turn_wait = wait;
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn retry_parked_questions_for_test(&mut self) {
+        self.root_asks.resume_retry_at = Some(Instant::now());
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn expire_root_asks_in_turn_for_test(&mut self) {
         for in_turn in self.root_asks.asks.values_mut().filter_map(|ask| ask.in_turn.as_mut()) {
@@ -506,6 +511,9 @@ impl Service {
             subscribe: None,
             broadcasts: Vec::new(),
         };
+        if self.recorded().finding_desktop_asks(thread_id) {
+            return mcp_error("Lever is still saving a Stop. Try again when it finishes.");
+        }
         if self.root_asks.count_for_thread(thread_id) >= MAX_ROOT_ASKS_PER_THREAD {
             return mcp_error(&format!(
                 "This thread already has {MAX_ROOT_ASKS_PER_THREAD} acts as root waiting for the person. Wait for their answers first."
@@ -556,7 +564,7 @@ impl Service {
             deadline: since + self.root_asks.in_turn_wait,
         };
         if let Err(err) = self.root_asks.start(record, Some(in_turn)) {
-            let _ = self.store.forget_root_ask(&id);
+            let _ = self.record().end_desktop_ask(&id);
             return mcp_error(&err);
         }
         self.desktop_ask_changed(thread_id, turn);
@@ -582,14 +590,13 @@ impl Service {
         while let Ok((id, news)) = self.root_asks.rx.try_recv() {
             let outcome = match news {
                 WorkerNews::Running => {
-                    // Delete persisted ask once running so a restart cannot re-prompt or re-run it.
                     if let Some(ask) = self.root_asks.asks.get_mut(&id) {
                         ask.running = true;
                         let (thread, turn) = (ask.record.thread_id.clone(), ask.record.turn);
-                        self.desktop_ask_changed(&thread, turn);
-                        if let Err(err) = self.store.forget_root_ask(&id) {
+                        if let Err(err) = self.record().end_desktop_ask(&id) {
                             let _ = log.write(Event::Error, &format!("could not forget a running act as root: {err}"));
                         }
+                        self.desktop_ask_changed(&thread, turn);
                     }
                     continue;
                 }
@@ -598,13 +605,18 @@ impl Service {
             let Some(ask) = self.root_asks.asks.remove(&id) else {
                 continue;
             };
-            if let Err(err) = self.store.forget_root_ask(&id) {
+            let removal = self.record().end_desktop_ask(&id);
+            if let Err(err) = &removal {
                 let _ = log.write(
                     Event::Error,
                     &format!("could not forget an answered act as root: {err}"),
                 );
             }
-            self.desktop_ask_changed(&ask.record.thread_id, ask.record.turn);
+            if ask.running && matches!(removal, Ok(false)) {
+                self.desktop_work_finished(&ask.record.thread_id, ask.record.turn);
+            } else {
+                self.desktop_ask_changed(&ask.record.thread_id, ask.record.turn);
+            }
             match ask.in_turn {
                 Some(in_turn) => {
                     let (ok, text) = outcome_text(&ask.record.title, &outcome);
@@ -647,11 +659,15 @@ impl Service {
                     Event::Error,
                     &format!("could not read the acts as root that wait: {err}"),
                 );
+                self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
                 return;
             }
         };
         for record in records {
-            if self.root_asks.asks.contains_key(&record.id) {
+            if self.root_asks.asks.contains_key(&record.id)
+                || self.recorded().finding_desktop_asks(&record.thread_id)
+                || self.recorded().desktop_ask_ended(&record.id)
+            {
                 continue;
             }
             let id = record.id.clone();
@@ -664,7 +680,7 @@ impl Service {
                     self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
                     continue;
                 }
-                let _ = self.store.forget_root_ask(&id);
+                let _ = self.record().end_desktop_ask(&id);
                 self.desktop_ask_changed(&thread_id, turn);
                 let outcome = RootOutcome::Failed {
                     message: err,

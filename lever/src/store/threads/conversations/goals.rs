@@ -5,7 +5,7 @@ mod stop;
 
 use super::super::idle_branch;
 use super::{ConversationTarget, ProjectError, Store};
-use crate::store::{GoalRequest, GoalStop};
+use crate::store::{AssignmentProgress, GoalRequest, GoalStop};
 use crate::sys;
 use crowbar_protocol::lever::{
     ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalChanged, GoalDestination, GoalPage,
@@ -250,7 +250,7 @@ impl Store {
             Ok(ConversationTarget::Bound(id)) if id == thread => Ok(idle
                 && self
                     .conn
-                    .prepare_cached(&idle_branch())?
+                    .prepare_cached(&idle_branch("pending_root_asks"))?
                     .query_row([thread], |row| row.get(0))?),
             Err(e @ ProjectError::Storage(_)) => Err(e),
             _ => Err(UNAVAILABLE),
@@ -268,25 +268,25 @@ impl Store {
             .query_row([thread], |row| row.get(0))?)
     }
 
-    pub(crate) fn read_project_goals(
-        &self,
-        query: &ProjectGoals,
-        idle: bool,
-        pending: &[GoalRequest<'_>],
-        unavailable: &[&str],
-    ) -> Result<GoalPage, ProjectError> {
-        self.goal_page(query, idle, Some(pending), unavailable)
-    }
-
     pub(crate) fn goal_page(
         &self,
         query: &ProjectGoals,
         idle: bool,
         pending: Option<&[GoalRequest<'_>]>,
         unavailable: &[&str],
+        settings: Option<&crowbar_protocol::lever::DelegationSettings>,
+        progress: impl Fn(&str, u64) -> Option<AssignmentProgress>,
     ) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
+        let capacity = if query.goal.is_none() && pending.is_some() {
+            Some(Box::new(
+                self.project_queue(&query.project, settings, unavailable, progress)
+                    .map_err(ProjectError::Storage)?,
+            ))
+        } else {
+            None
+        };
         let filter = if query.goal.is_some() {
             "AND g.id=?4 AND r.revision>?3 ORDER BY r.revision"
         } else {
@@ -338,7 +338,7 @@ impl Store {
                     }
                 }
                 if query.goal.is_none() && pending.is_some() {
-                    status.insert(goal.goal.clone(), activity.read(goal)?);
+                    status.insert(goal.goal.clone(), activity.read(goal, capacity.as_deref())?);
                 }
             }
         }
@@ -361,6 +361,7 @@ impl Store {
             session_jobs: false,
             unmatched_helpers,
             status,
+            capacity,
             goals: rows.into_iter().map(|(_, goal)| goal).collect(),
             next,
         })
@@ -422,7 +423,7 @@ impl Store {
                 goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
             }
             let mut activity = status::Activity::new(&tx, &query.project, &query.thread, pending, unavailable)?;
-            Some(activity.read(&goal)?)
+            Some(activity.read(&goal, None)?)
         };
         tx.commit()?;
         Ok(query.link.available(&query.thread, &goal, status.as_ref()))
@@ -513,10 +514,13 @@ impl Store {
                 .ok_or(KEY_USED)?
         } else {
             let mut entry = change(&tx, request, idle, actor, now)?;
-            if entry.change == GoalChangeKind::Finish && self.goal_scope(&entry.goal, entry.revision)?.is_some() {
-                return Err(ProjectError::Refused(
-                    "This goal still has work attached. Check its tasks, waits and reports first.",
-                ));
+            if entry.change == GoalChangeKind::Finish {
+                if self.goal_scope(&entry.goal, entry.revision)?.is_some() {
+                    return Err(ProjectError::Refused(
+                        "This goal still has work attached. Check its tasks, waits and reports first.",
+                    ));
+                }
+                self.clear_goal_asks(&entry.goal, entry.revision)?;
             }
             tx.execute(
                 "INSERT INTO goal_revisions(goal,revision,text,done_when,stop_when,state,actor,action,changed,key_hash,digest)

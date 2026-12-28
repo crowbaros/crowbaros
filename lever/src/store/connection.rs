@@ -1,0 +1,66 @@
+use rusqlite::Connection;
+use std::collections::BTreeSet;
+use std::ops::Deref;
+use std::sync::{Arc, Mutex, PoisonError};
+
+pub(super) struct StoreConnection {
+    db: Connection,
+    request_ends: PendingEnds,
+    desktop_ends: PendingEnds,
+}
+
+impl StoreConnection {
+    pub(super) fn new(db: Connection) -> Result<Self, String> {
+        let request_ends = PendingEnds::register(&db, "request_ended")?;
+        let desktop_ends = PendingEnds::register(&db, "desktop_ask_ended")?;
+        Ok(Self {
+            db,
+            request_ends,
+            desktop_ends,
+        })
+    }
+
+    pub(super) fn request_end_pending(&self, id: &str, pending: bool) {
+        self.request_ends.set(id, pending);
+    }
+
+    pub(super) fn desktop_end_pending(&self, id: &str, pending: bool) {
+        self.desktop_ends.set(id, pending);
+    }
+
+    pub(super) fn close(self) -> rusqlite::Result<()> {
+        self.db.close().map_err(|(_, err)| err)
+    }
+}
+
+impl Deref for StoreConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.db
+    }
+}
+
+struct PendingEnds(Arc<Mutex<BTreeSet<String>>>);
+
+impl PendingEnds {
+    fn register(conn: &Connection, name: &str) -> Result<Self, String> {
+        let ids = Arc::new(Mutex::new(BTreeSet::<String>::new()));
+        let pending = Arc::clone(&ids);
+        conn.create_scalar_function(name, 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8, move |ctx| {
+            let id = ctx.get_raw(0).as_str()?;
+            Ok(pending.lock().unwrap_or_else(PoisonError::into_inner).contains(id))
+        })
+        .map_err(|err| format!("could not track pending answers: {err}"))?;
+        Ok(Self(ids))
+    }
+
+    fn set(&self, id: &str, pending: bool) {
+        let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending {
+            ids.insert(id.to_owned());
+        } else {
+            ids.remove(id);
+        }
+    }
+}

@@ -323,7 +323,7 @@ impl Store {
             .collect()
     }
 
-    fn assigned_task(&self, task: &str) -> Result<(String, TaskSummary), String> {
+    pub(super) fn assigned_task(&self, task: &str) -> Result<(String, TaskSummary), String> {
         self.conn
             .query_row(
                 &format!(
@@ -372,6 +372,9 @@ impl Store {
             let Some(waiting) = self.due_task(task)? else {
                 return Ok(None);
             };
+            if !self.waiting_goal_current(&waiting)? {
+                return Ok(None);
+            }
             self.check_goal_wake(
                 &waiting.parent,
                 crate::store::GoalWake::Assignment {
@@ -495,6 +498,9 @@ impl Store {
                     "DELETE FROM resting_task_copies WHERE task=?1"
                 };
                 self.conn.execute(sql, [task]).map_err(failed)?;
+                self.conn
+                    .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                    .map_err(failed)?;
             }
             for task in current.symmetric_difference(preparing) {
                 let sql = if preparing.contains(task) {

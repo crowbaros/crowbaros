@@ -10,7 +10,7 @@ fn location(thread: &str, turn: u64, reply: bool) -> String {
     message_link(thread, ForkPoint { turn, message }).unwrap_or_else(|| format!("{} · Turn {turn}", plain(thread)))
 }
 
-pub(super) fn show(status: &GoalStatus) {
+pub(super) fn show(status: &GoalStatus, queue: Option<&super::ProjectQueue>, goal: &str) {
     println!("{}  {}", status.kind.label(), plain(&status.next));
     for request in &status.requests {
         let label = if request.share { "Share request" } else { "Request" };
@@ -66,15 +66,21 @@ pub(super) fn show(status: &GoalStatus) {
         );
     }
     for task in &status.tasks {
-        println!(
-            "Task  {}  ·  {}  ·  Group {}  {}",
-            plain(&task.id),
-            plain(task.state.as_str()),
-            plain(&task.group),
-            location(&task.thread, task.turn, false)
-        );
-        if let Some(purpose) = &task.purpose {
-            println!("  {}", plain(purpose));
+        let assigned = queue.and_then(|q| q.for_goal(Some(goal)).find(|a| a.task == task.id));
+        let source = location(&task.thread, task.turn, false);
+        if let Some(assignment) = assigned {
+            super::assignment(assignment);
+            println!("  Group {}  {source}", plain(&task.group));
+        } else {
+            println!(
+                "Task  {}  ·  {}  ·  Group {}  {source}",
+                plain(&task.id),
+                plain(task.state.as_str()),
+                plain(&task.group)
+            );
+            if let Some(purpose) = &task.purpose {
+                println!("  {}", plain(purpose));
+            }
         }
         if let Some(child) = &task.child {
             println!("  Assignment  {}", location(&child.thread, child.turn, false));
@@ -82,7 +88,9 @@ pub(super) fn show(status: &GoalStatus) {
         if let Some(copy) = &task.copy {
             println!("  Copy  {}", plain(copy));
         }
-        if let Some(reason) = &task.waiting {
+        if assigned.is_none()
+            && let Some(reason) = &task.waiting
+        {
             println!("  {}", plain(reason));
         }
     }

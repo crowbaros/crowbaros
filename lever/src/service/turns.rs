@@ -2439,7 +2439,8 @@ impl Service {
 
     /// Every thread a Stop of all of them stops: each with something that
     /// works, waits, or is on its way.
-    pub(super) fn threads_to_stop(&self, queued: Vec<String>) -> Vec<String> {
+    pub(super) fn threads_to_stop(&mut self, queued: Vec<String>, log: &mut Log) -> Vec<String> {
+        let desktop = self.root_ask_thread_ids(log);
         let mut threads: Vec<String> = self
             .turns
             .threads_at_work()
@@ -2456,7 +2457,7 @@ impl Service {
             .chain(self.turns.shares().queued_shares().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers().map(|s| s.thread_id.clone()))
             .chain(self.discovery.pending_send_thread_ids())
-            .chain(self.root_ask_thread_ids())
+            .chain(desktop)
             .chain(self.pending_actions.active_thread_ids())
             .chain(self.active_harness_image_thread_ids())
             .collect();

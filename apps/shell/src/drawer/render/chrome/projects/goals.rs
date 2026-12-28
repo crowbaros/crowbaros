@@ -1,3 +1,4 @@
+mod capacity;
 mod details;
 
 use super::*;
@@ -275,6 +276,10 @@ fn row(
     if !goal.pending_stops.is_empty() {
         label.push_str(" · Stop pending");
     }
+    if !on && let Some(summary) = capacity::counts(goals, &goal.goal) {
+        label.push_str(" · ");
+        label.push_str(&summary);
+    }
     let mut item = div()
         .id(SharedString::from(id.clone()))
         .role(Role::ListItem)
@@ -325,6 +330,13 @@ fn row(
         item = item.child(line(goal.text.clone(), p.text, p));
     }
     if goals.history.is_none() {
+        if let Some(queue) = &goals.capacity {
+            for task in queue.for_goal(Some(&goal.goal)) {
+                if !activity.is_some_and(|s| s.tasks.iter().any(|detail| detail.id == task.task)) {
+                    item = item.child(capacity::assignment(surface, task, p));
+                }
+            }
+        }
         for thread in &goal.pending_stops {
             let notice = format!(
                 "Stop is pending on another machine. Run crowbar-agent tasks {thread} and use fleet sync for each task marked “Stop requested”."
@@ -739,6 +751,14 @@ pub(super) fn panel(
             .flex_col()
             .gap(px(3.));
         if !history {
+            if let Some(queue) = &goals.capacity {
+                let summary = capacity::summary(surface, queue, p);
+                if window.viewport_size().height >= p.grow(520.) {
+                    parts.push(summary.into_any_element());
+                } else {
+                    list = list.child(summary);
+                }
+            }
             if let Some(source) = &goals.latest {
                 let label = format!("Latest turn you started · {}\n{}", source.turn, source.message);
                 list = list.child(
@@ -791,6 +811,9 @@ pub(super) fn panel(
         }
         if end < goals.rows.len() {
             list = list.child(another_page(surface, goals, end, false, p, window, cx));
+        }
+        if !history && let Some(queue) = &goals.capacity {
+            list = capacity::other_work(surface, list, queue, p);
         }
         parts.push(surface.scrolling_form(list, p).into_any_element());
         if !history {

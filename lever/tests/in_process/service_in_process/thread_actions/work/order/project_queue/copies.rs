@@ -494,7 +494,7 @@ fn retry_while_another_copy_is_in_progress(checking: bool) {
     let committed = copying(&json!({"branch":"draft","start":{"revision":"HEAD"}}));
     let members = [assign("fake"), copy(), committed];
     let mut plan = Plan::on(working, "group", &members);
-    plan.open(0);
+    let book = goals::Conversation::open(&mut plan);
     let hour = Duration::from_secs(3600);
     plan.working.pair.service.set_start_again_after(hour);
     plan.working.pair.service.hold_copies_for_test(true);
@@ -519,6 +519,7 @@ fn retry_while_another_copy_is_in_progress(checking: bool) {
         plan.wake();
     }
     assert_eq!(plan.row(2)["copy"]["preparing"], true);
+    plan.told.clear();
     let pair = &mut plan.working.pair;
     pair.service.advance_waiting_tasks_after(hour, &mut pair.log);
     pair.service.advance_waiting_tasks_after(Duration::ZERO, &mut pair.log);
@@ -526,6 +527,24 @@ fn retry_while_another_copy_is_in_progress(checking: bool) {
     let younger = plan.row(2);
     assert_eq!(younger["copy"]["preparing"], true, "{older} {younger}");
     assert_eq!(older["copy"], json!({}));
+    let page = book.status(&mut plan);
+    let queue = &page["capacity"]["tasks"];
+    assert_eq!(queue[0]["task"], plan.ids[1], "{page}");
+    assert_eq!(queue[1]["task"], plan.ids[2]);
+    assert_eq!(queue[1]["position"], 1, "{queue}");
+    assert_eq!(queue[0]["position"], 2, "{queue}");
+    assert!(
+        queue[0]["waiting_for"]
+            .as_str()
+            .unwrap()
+            .contains("place in this project")
+    );
+    plan.wake();
+    assert!(
+        plan.told.iter().any(|task| task["id"] == plan.ids[1]),
+        "{:?}",
+        plan.told
+    );
     plan.working.pair.service.hold_copies_for_test(false);
     plan.open(2);
     let again = plan.give(&request("group", &members));
