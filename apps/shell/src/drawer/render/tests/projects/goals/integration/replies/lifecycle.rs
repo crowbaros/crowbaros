@@ -102,6 +102,48 @@ fn goal_integration_losing_the_project_cancels_the_inspection_when_the_panel_clo
     closed(agent, key, effects);
 }
 
+fn continued_status(applied: &str) -> String {
+    let mut agent = conversation();
+    let query = read(act(&mut agent, GoalAction::Open));
+    let mut page = goal_page(&query);
+    page["status"]["g-map"]["tasks"] = json!([
+        {"id":"k-next","group":"again","thread":"t-1","turn":2,"state":"done","copy":"c-map",
+            "child":{"thread":"t-copy","turn":2}},
+        {"id":"k-left-2","group":"again","thread":"t-1","turn":2,"state":"done","copy":"c-left",
+            "child":{"thread":"t-left","turn":2}},
+        {"id":"k-first","group":"first","thread":"t-1","turn":2,"state":"done","copy":"c-map",
+            "child":{"thread":"t-copy","turn":1}},
+        {"id":"k-left-1","group":"first","thread":"t-1","turn":2,"state":"done","copy":"c-left",
+            "child":{"thread":"t-left","turn":1}}
+    ]);
+    let effects = agent.handle_event(parse_agent_event(&page).unwrap());
+    let key = expect_request(commands(effects), Action::Inspect { point: "i-map".into() });
+    let mut inspection = review();
+    inspection["type"] = json!("inspection");
+    inspection["receipt"]["sources"] = json!([{"copy":"c-map","folder":{"path":"/copies/map","identity":"copy"},
+        "start":"initial","task":applied,"thread":"t-copy","revision":"saved"}]);
+    agent.handle_event(reply(key, inspection, None));
+    let status = agent.project().goals().unwrap().destination.as_deref().unwrap();
+    assert!(
+        status.contains("Verified in project") && status.contains("From copy c-map"),
+        "{status}"
+    );
+    assert_eq!(status.matches("Proposed in copy c-left").count(), 1, "{status}");
+    status.to_owned()
+}
+
+#[test]
+fn goal_integration_the_drawer_shows_a_newer_proposal_alongside_a_verified_selection() {
+    let status = continued_status("k-first");
+    assert_eq!(status.matches("Proposed in copy c-map").count(), 1, "{status}");
+}
+
+#[test]
+fn goal_integration_the_drawer_lists_each_proposal_once_and_omits_already_applied_tasks() {
+    let status = continued_status("k-next");
+    assert!(!status.contains("Proposed in copy c-map"), "{status}");
+}
+
 #[test]
 fn goal_integration_revisiting_a_recovered_or_unchanged_receipt_keeps_the_copy_proposed() {
     for (state, outcome) in [("recovered", "Recovered"), ("unchanged", "No files changed")] {

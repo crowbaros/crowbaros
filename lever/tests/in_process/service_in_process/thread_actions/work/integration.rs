@@ -11,10 +11,10 @@ pub(super) fn proposed() -> Value {
 }
 
 pub(super) fn report(work: &mut Working, child: &str, path: &Path) {
-    report_text(work, child, path, "from task\nsame\nlast\n");
+    report_text(work, child, 1, path, "from task\nsame\nlast\n");
 }
 
-pub(super) fn report_text(work: &mut Working, child: &str, path: &Path, text: &str) {
+pub(super) fn report_text(work: &mut Working, child: &str, turn: u64, path: &Path, text: &str) {
     let file = path.join("text");
     fs::write(&file, text).unwrap();
     work.pair.harness.push_event(HarnessEvent::FilesEdited {
@@ -22,14 +22,12 @@ pub(super) fn report_text(work: &mut Working, child: &str, path: &Path, text: &s
         paths: vec![file],
     });
     work.pair.service.on_harness_readable(&mut work.pair.log);
-    work.done(child, 1);
-    work.rows_until(|work| {
-        work.text(
-            "SELECT EXISTS(SELECT 1 FROM turn_changes c JOIN turns t ON t.id=c.turn_id
-                WHERE t.thread_id=?1 AND c.compared_at IS NOT NULL)||''",
-            child,
-        ) == "1"
-    });
+    work.done(child, turn);
+    let compared = format!(
+        "SELECT EXISTS(SELECT 1 FROM turn_changes c JOIN turns t ON t.id=c.turn_id
+                WHERE t.thread_id=?1 AND t.turn_number={turn} AND c.compared_at IS NOT NULL)||''"
+    );
+    work.rows_until(|work| work.text(&compared, child) == "1");
 }
 
 fn integrate(pair: &mut Pair, args: Value) -> Value {

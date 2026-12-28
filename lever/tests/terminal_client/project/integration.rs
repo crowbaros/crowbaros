@@ -223,6 +223,73 @@ fn goal_integration_status_keeps_the_copy_available_when_the_selection_changed_n
     status_of_copies("unchanged", "No files changed");
 }
 
+#[test]
+fn goal_integration_terminal_status_shows_a_newer_proposal_alongside_a_verified_selection() {
+    continued_status("k-first", 1);
+}
+
+#[test]
+fn goal_integration_terminal_status_lists_each_proposal_once_and_omits_already_applied_tasks() {
+    continued_status("k-next", 0);
+}
+
+fn continued_status(applied: &str, proposals: usize) {
+    let lab = Lab::empty();
+    let (mut client, mut peer) = project_connection(&lab, &["project", "Book", "--status"]);
+    project_list(
+        &mut peer,
+        json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+    );
+    assert_eq!(read_framed(&mut peer)["op"], "project-goals");
+    write_framed(
+        &mut peer,
+        &json!({"reply":"project-goals","project":"book","thread":"t-1","version":1,"idle":true,
+        "goals":[{"goal":"g-one","revision":1,"turn":1,"source":"Read","text":"Check the book",
+            "state":"open","actor":"terminal","change":"add","changed":1}],
+        "status":{"g-one":{"kind":"review","next":"Review","integration":{"point":"i-one","revision":1},"tasks":[
+            {"id":"k-next","group":"again","thread":"t-1","turn":2,"state":"done","copy":"c-map",
+                "child":{"thread":"t-copy","turn":2}},
+            {"id":"k-left-2","group":"again","thread":"t-1","turn":2,"state":"done","copy":"c-left",
+                "child":{"thread":"t-left","turn":2}},
+            {"id":"k-first","group":"first","thread":"t-1","turn":2,"state":"done","copy":"c-map",
+                "child":{"thread":"t-copy","turn":1}},
+            {"id":"k-left-1","group":"first","thread":"t-1","turn":2,"state":"done","copy":"c-left",
+                "child":{"thread":"t-left","turn":1}}
+        ]}}}),
+    );
+    assert_eq!(
+        read_framed(&mut peer)["action"],
+        json!({"type":"inspect","point":"i-one"})
+    );
+    write_framed(
+        &mut peer,
+        &json!({"reply":"copy-integration","type":"inspection","current":true,
+        "check_current":true,"verified":true,"receipt":{"project":"book","point":"i-one",
+        "goal":{"goal":"g-one","revision":1,"current_revision":1,"thread":"t-1","text":"Check the book","state":"open"},
+        "destination":{"path":"/book","identity":"root"},"destination_revision":"saved","at":1,
+        "sources":[{"copy":"c-map","folder":{"path":"/copies/map","identity":"copy"},
+            "start":"initial","task":applied,"thread":"t-copy","revision":"saved"}],
+        "selected":[],"written":["map"],"left":[],"other_acts":0,"state":"applied",
+        "check":{"goal_revision":1,"script":"proof","name":"Proof","run":"a-run","at":2,
+            "status":"succeeded","exit_code":0,"revision":"r","files":"files","changed":false}}}),
+    );
+    assert_eq!(client.ended(), 0);
+    let out = client.out.lock().unwrap();
+    assert!(out.contains("Verified in project") && out.contains("a-run"), "{out}");
+    assert!(
+        out.lines()
+            .any(|line| line.contains("From copy") && line.contains("c-map")),
+        "{out}"
+    );
+    let count = |id: &str| {
+        out.lines()
+            .filter(|line| line.contains("Proposed in copy") && line.contains(id))
+            .count()
+    };
+    assert_eq!(count("c-left"), 1, "{out}");
+    assert_eq!(count("c-map"), proposals, "{out}");
+}
+
 fn status_of_copies(state: &str, outcome: &str) {
     let lab = Lab::empty();
     let (mut client, mut peer) = project_connection(&lab, &["project", "Book", "--status"]);

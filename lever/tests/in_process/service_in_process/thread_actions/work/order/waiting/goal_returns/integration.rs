@@ -1,6 +1,6 @@
 mod notices;
 
-use super::super::super::super::integration::{proposed, report};
+use super::super::super::super::integration::{proposed, report, report_text};
 use super::*;
 use std::fs;
 use std::path::Path;
@@ -58,6 +58,27 @@ fn goal_integration_a_continued_copy_keeps_its_owning_goal() {
 }
 
 fn ready_to_check(command: &str) -> (Working, String, Value, Value) {
+    ready_with_scripts(json!([{"id":"proof","name":"Proof","command":command}]))
+}
+
+fn prepare_script_group(pair: &Pair, thread: &str) {
+    let group = pair
+        ._dir
+        .0
+        .join("simulated-groups/threads")
+        .join(thread)
+        .join("project-action");
+    fs::create_dir_all(&group).unwrap();
+    for (name, value) in [
+        ("cgroup.procs", ""),
+        ("cgroup.events", "populated 0\n"),
+        ("cgroup.kill", ""),
+    ] {
+        fs::write(group.join(name), value).unwrap();
+    }
+}
+
+fn ready_with_scripts(scripts: Value) -> (Working, String, Value, Value) {
     let (mut work, thread, goal, child) = assigned_copy();
     let task = work.task_id(&child);
     let session = work.turn_to(&thread);
@@ -75,24 +96,10 @@ fn ready_to_check(command: &str) -> (Working, String, Value, Value) {
     assert_eq!(saved["state"], "applied", "{saved}");
     assert_eq!(saved["goal"]["goal"], goal, "{saved}");
     let project = &saved["project"];
-    let group = pair
-        ._dir
-        .0
-        .join("simulated-groups/threads")
-        .join(&thread)
-        .join("project-action");
-    fs::create_dir_all(&group).unwrap();
-    for (name, value) in [
-        ("cgroup.procs", ""),
-        ("cgroup.events", "populated 0\n"),
-        ("cgroup.kill", ""),
-    ] {
-        fs::write(group.join(name), value).unwrap();
-    }
+    prepare_script_group(pair, &thread);
     let update = by_person(
         pair,
-        &json!({"op":"update-project","project":project,"scripts":[
-        {"id":"proof","name":"Proof","command":command}]}),
+        &json!({"op":"update-project","project":project,"scripts":scripts}),
     );
     assert_eq!(update["reply"], "project-updated", "{update}");
     let call = tool(

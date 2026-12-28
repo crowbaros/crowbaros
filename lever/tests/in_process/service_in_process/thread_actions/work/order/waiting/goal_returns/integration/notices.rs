@@ -1,3 +1,6 @@
+mod continued;
+mod settlement;
+
 use super::*;
 use crowbar_lever::service::Broadcast;
 use crowbar_protocol::lever::{GoalStatus, IntegrationReceipt};
@@ -71,6 +74,71 @@ fn verify(pair: &mut Pair, saved: &Value, call: &Value) {
     let result = inspect(pair, saved);
     assert_eq!(result["verified"], true, "{result}");
     assert_eq!(result["receipt"]["destination"]["path"], json!(pair.project));
+}
+
+fn edit_checked_dependency(exit: i32, status: &str) {
+    let (mut work, thread, saved, call) = ready_with_scripts(json!([
+        {"id":"proof","name":"Proof","command":"grep -qx 'from task' text && grep -qx original dependency"},
+        {"id":"edit","name":"Edit","command":format!("printf changed > dependency; exit {exit}")}
+    ]));
+    let pair = &mut work.pair;
+    let project = &saved["project"];
+    let launched = by_person(
+        pair,
+        &json!({"op":"launch-thread","project":project,"instance":"fake","model":MODEL,"mode":"ask-first"}),
+    );
+    assert_eq!(launched["reply"], "thread-launched", "{launched}");
+    let editor = launched["thread_id"].as_str().unwrap();
+    assert_ne!(editor, thread);
+    prepare_script_group(pair, editor);
+    let dependency = pair.project.join("dependency");
+    fs::write(&dependency, "original\n").unwrap();
+    verify(pair, &saved, &call);
+    let review = json!({"op":"integrate-copies","project":project,
+        "action":{"type":"review","point":saved["point"]}});
+    let drawer = 41;
+    let opening = pair
+        .service
+        .handle_request(drawer, false, false, &review, &mut pair.log);
+    assert!(opening.reply.is_none(), "{:?}", opening.reply);
+    let visible = project_reply(&mut pair.service, &mut pair.log, drawer);
+    assert_eq!(visible["verified"], true, "{visible}");
+    let request = json!({"op":"run-project-script","project":project,"script_id":"edit",
+        "thread_id":editor,"expected_revision":call["arguments"]["expected_revision"]});
+    let (run, notices) = write_and_watch(pair, &request);
+    assert_eq!(run["status"], status, "{run}");
+    assert_eq!(run["exit_code"], exit, "{run}");
+    assert_eq!(run["cwd"], json!(pair.project), "{run}");
+    assert_eq!(fs::read(dependency).unwrap(), b"changed");
+    assert!(notices.iter().any(|event| event.thread_id == "@projects"
+        && event.message["event"] == "project-script"
+        && event.message["run_id"] == run["run_id"]
+        && event.message["status"] == status));
+    let after = inspect(pair, &saved);
+    assert_eq!(after["receipt"]["check"], visible["receipt"]["check"], "{after}");
+    assert_eq!(after["current"], true, "{after}");
+    assert_eq!(after["check_current"], false, "{after}");
+    assert_eq!(after["verified"], false, "{after}");
+    assert!(
+        notices.iter().any(|event| event.thread_id == "@projects"
+            && (event.message["event"] == "files-edited"
+                || event.message["event"] == "goals-changed"
+                    && event.message["project"] == *project
+                    && event.message["thread"] == thread
+                    && event.message["check_run"] != visible["receipt"]["check"]["run"])),
+        "A saved command changed the checked dependency without invalidating the drawer’s pass: {:?}",
+        notices.iter().map(|event| &event.message).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn goal_integration_an_ordinary_saved_command_invalidates_a_visible_pass_after_editing_a_dependency() {
+    edit_checked_dependency(0, "succeeded");
+}
+
+#[test]
+fn goal_integration_a_failed_saved_command_invalidates_a_visible_pass_after_editing_a_dependency() {
+    edit_checked_dependency(7, "failed");
 }
 
 enum Owner {
@@ -190,9 +258,7 @@ fn goal_integration_another_goals_write_to_a_shared_folder_invalidates_a_visible
     another_write(Owner::SharedFolder, false);
 }
 
-#[test]
-fn goal_integration_restoring_a_turn_invalidates_another_turns_visible_pass() {
-    let (mut work, thread, saved, call) = ready_to_check("grep -qx 'from task' text");
+fn add_index_in_another_turn(work: &mut Working) -> PathBuf {
     let other = work.pair.target.clone();
     let index = work.pair.project.join("index");
     fs::write(&index, "An entry in the index\n").unwrap();
@@ -209,6 +275,14 @@ fn goal_integration_restoring_a_turn_invalidates_another_turns_visible_pass() {
             &other,
         ) == "1"
     });
+    index
+}
+
+#[test]
+fn goal_integration_restoring_a_turn_invalidates_another_turns_visible_pass() {
+    let (mut work, thread, saved, call) = ready_to_check("grep -qx 'from task' text");
+    let index = add_index_in_another_turn(&mut work);
+    let other = work.pair.target.clone();
     let pair = &mut work.pair;
     verify(pair, &saved, &call);
     let preview = by_person(pair, &json!({"op":"preview-recovery-point","thread":other,"turn":1}));
@@ -228,7 +302,7 @@ fn goal_integration_restoring_a_turn_invalidates_another_turns_visible_pass() {
     );
 }
 
-fn proposals(pair: &mut Pair, saved: &Value) -> Vec<String> {
+fn proposals(pair: &mut Pair, saved: &Value, tasks: usize) -> Vec<String> {
     let link = &saved["goal"];
     let page = by_person(
         pair,
@@ -238,7 +312,8 @@ fn proposals(pair: &mut Pair, saved: &Value) -> Vec<String> {
     let status = &page["status"][link["goal"].as_str().unwrap()];
     assert_eq!(status["integration"]["point"], saved["point"], "{page}");
     let status: GoalStatus = serde_json::from_value(status.clone()).unwrap();
-    assert_eq!(status.tasks.len(), 2, "{status:?}");
+    assert_eq!(status.tasks.len(), tasks, "{status:?}");
+    assert!(status.tasks.iter().all(|task| task.copy.is_some()), "{status:?}");
     let result = inspect(pair, saved);
     let receipt: IntegrationReceipt = serde_json::from_value(result["receipt"].clone()).unwrap();
     receipt
@@ -250,19 +325,18 @@ fn proposals(pair: &mut Pair, saved: &Value) -> Vec<String> {
 
 #[test]
 fn goal_integration_revisiting_a_second_selection_keeps_the_first_applied_copy_out_of_proposals() {
-    use super::super::super::super::super::integration::report_text;
     let (mut work, thread, goal, first) = assigned_copy();
     let (second, _) = work.child_of(&thread, "ending", &proposed());
     let (a, _) = work.copy_of(&first);
     let (b, folder) = work.copy_of(&second);
-    report_text(&mut work, &second, Path::new(&folder), "start\nsame\nnew ending\n");
+    report_text(&mut work, &second, 1, Path::new(&folder), "start\nsame\nnew ending\n");
     let project = json!(work.text("SELECT project_id FROM threads WHERE id=?1", &thread));
     let owner = json!({"goal":goal,"expected_revision":1});
     let pair = &mut work.pair;
     let apply = selection(pair, &project, &owner, &json!(a));
     let first = by_person(pair, &apply);
     assert_eq!(first["state"], "applied", "{first}");
-    assert_eq!(proposals(pair, &first), std::slice::from_ref(&b));
+    assert_eq!(proposals(pair, &first, 2), std::slice::from_ref(&b));
     let apply = selection(pair, &project, &owner, &json!(b));
     let second = by_person(pair, &apply);
     assert_eq!(second["state"], "applied", "{second}");
@@ -277,7 +351,7 @@ fn goal_integration_revisiting_a_second_selection_keeps_the_first_applied_copy_o
         json!({(a.clone()):"applied"})
     );
     assert!(second.get("other_applications").is_none());
-    let combined = proposals(pair, &second);
+    let combined = proposals(pair, &second, 2);
     let review = by_person(
         pair,
         &json!({"op":"integrate-copies","project":project,
@@ -294,7 +368,7 @@ fn goal_integration_revisiting_a_second_selection_keeps_the_first_applied_copy_o
         fs::read(Path::new(&folder).join("text")).unwrap(),
         b"start\nsame\nnew ending\n"
     );
-    let after_recovery = proposals(pair, &back);
+    let after_recovery = proposals(pair, &back, 2);
     assert!(inspect(pair, &first)["receipt"].get("other_applications").is_none());
     assert_eq!(
         (combined, after_recovery),
