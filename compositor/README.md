@@ -391,8 +391,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   the shell request or `--lock-after` seconds without input lock the session, unless
   a shown surface inhibits idle. Locked, the shell's lock screen (its layer
   surfaces of namespace `crowbaros-lock`, at most one for each display) is all
-  that is drawn, a display without one is blank, and input goes to it alone, at once:
-  the person types their password with nothing first. The pointer reaches the
+  that is drawn, a display without one is blank, and input goes to it alone.
+  Enter shows a hidden sign-in card. The key that reveals it never enters a
+  password character or submits the form. The pointer reaches the
   lock surface under it. The keyboard goes to the one that asks for exclusive
   keyboard interactivity. Where several ask, that is the last mapped as the
   session locks, and then the one that asked or was clicked last. Where none

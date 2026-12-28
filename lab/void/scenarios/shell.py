@@ -38,8 +38,7 @@ def boot_lock_and_base_checks(session, built):
     session.unlock('wrong')
     session.wait('a wrong password is answered', lambda: shell_log().count('SHELL unlock ok=false') > answered)
     session.capture('00-wrong-password')
-    session.check('the lock screen takes a password with no chord first, and a wrong one leaves the session locked',
-                  session.snapshot()['locked'])
+    session.check('a wrong password leaves the session locked', session.snapshot()['locked'])
     refused = session.shell_unlock()
     session.check("the shell's own word does not unlock",
                   '"reply":"error"' in refused and session.snapshot()['locked'], refused.strip())
@@ -267,14 +266,11 @@ def launcher_popovers_and_locks(session):
     session.capture('01-locked')
     session.check("the bar's lock button shows the lock screen",
                   session.count('session locked by=shell') > bar_locks and session.snapshot()['locked'])
-    # Type the real password first so Ctrl+Alt+Enter would unlock if Enter leaked to the lock screen.
-    session.wait('the lock screen is shown', session.lock_screen_shown)
-    session.type('crowbar')
+    session.type_lock_password()
     session.key('ctrl', 'alt', 'ret')
     time.sleep(1)
     session.check('Ctrl+Alt+Enter does not unlock, nor send a typed password', session.snapshot()['locked'])
-    session.key('esc')
-    session.unlock()
+    session.key('ret')
     session.wait('the password unlocks', lambda: not session.snapshot().get('locked'))
     session.check('the lock screen unlocks, and the window has the keyboard back',
                   session.snapshot()['active']['address'] == terminal['address'])

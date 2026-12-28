@@ -49,7 +49,7 @@ The shell's log is `/var/log/crowbar-shell/current`, the apps' `/var/log/crowbar
 
 Then each row:
 
-1. **The desktop flow:** at the lock screen, type a wrong password first, then yours. Tap Super for the launcher, and open `foot` and Studio Settings. Arrange them: move and resize with Super and the left and right mouse buttons, maximize with Super+Up, fullscreen with Super+F, snap with Super+Left and Right. Fullscreen keeps its frame inside the display's edge. Copy text in one and paste it in the other. Save a theme in Settings, `sudo reboot`, unlock, and find the theme kept.
+1. **The desktop flow.** At the lock screen, press Enter if the sign-in card is hidden. Try a wrong password first, then yours. Tap Super for the launcher, and open `foot` and Studio Settings. Arrange them: move and resize with Super and the left and right mouse buttons, maximize with Super+Up, fullscreen with Super+F, snap with Super+Left and Right. Fullscreen keeps its frame inside the display's edge. Copy text in one and paste it in the other. Save a theme in Settings, `sudo reboot`, unlock, and find the theme kept.
 2. **GPU clients:** `vkcube` spins smoothly in its window, and `eglgears_wayland` turns. On NVIDIA, watch for tearing and stalls.
 3. **Displays:** unplug a monitor and plug it in again. The log says `output disconnected` and `output connected`. Windows that were on it are on a display again, and a mode or scale set through the display bridge comes back. As the person, in `foot`:
 
@@ -64,7 +64,7 @@ Then each row:
    - Suspend with `sudo zzz`, then resume.
    - The displays show the desktop again, the `frames=` count grows when something moves, and the pointer is drawn.
    - Also switch to the first console with Ctrl+Alt+F1 and back with Ctrl+Alt+F2, which seatd handles the same way.
-6. **Lock:** zzz's suspend hook locks the desktop before the machine sleeps. With a second monitor attached, suspend and resume: every display shows the lock screen or black, and no app hears a key before you unlock. Repeat it with the second monitor unplugged while the machine sleeps, and again with it plugged in while the machine sleeps: no display shows the desktop, and you can still type your password and unlock. Super+L locks too, and Ctrl+Alt+Enter neither locks nor unlocks.
+6. **Lock:** zzz's suspend hook locks the desktop before the machine sleeps. With a second monitor attached, suspend and resume: every display shows the lock screen or black, and no app hears a key before you unlock. Repeat it with the second monitor unplugged while the machine sleeps, and again with it plugged in while the machine sleeps: no display shows the desktop, and you can still show the sign-in card and unlock with your password. Super+L locks too, and Ctrl+Alt+Enter neither locks nor unlocks.
 
 To stop or restart the compositor, from SSH as root: `sv restart crowbar-compositor`. It comes back locked.
 

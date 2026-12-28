@@ -397,11 +397,17 @@ class DesktopSession:
                                "-e 'session unlocked' -e 'lock screen shown'", check=False).stdout.splitlines()
         return bool(lines) and 'lock screen shown' in lines[-1]
 
-    def unlock(self, password='crowbar'):
-        """The person's password, typed with nothing first, as the lock screen
-        sends it to the unlock helper, once the lock screen is shown."""
+    def type_lock_password(self, password='crowbar'):
         self.wait('the lock screen is shown', self.lock_screen_shown)
-        self.type(password)
+        if password:
+            self.key('ret')
+            self.type(password)
+        else:
+            self.key('esc')
+            self.click(0, 0)
+
+    def unlock(self, password='crowbar'):
+        self.type_lock_password(password)
         self.key('ret')
 
     def capture(self, name, head=0):

@@ -993,9 +993,23 @@ class LockScreen(unittest.TestCase):
         with patch.object(desktop_session.time, 'sleep'):
             session.unlock()
         self.assertEqual(typed_before_shown, [0, 0, 0])
-        self.assertEqual(pressed, [*'crowbar', 'ret'])
+        self.assertEqual(pressed, ['ret', *'crowbar', 'ret'])
         self.assertIn("grep -e 'session locked by=' -e 'session unlocked' -e 'lock screen shown'",
                       session.guest.calls[0][1])
+
+    def test_the_wake_key_precedes_the_password_and_submission_can_wait(self):
+        pressed = []
+        session = self.make_session(lambda user, command: (0, self.SHOWN, ''), pressed)
+        with patch.object(desktop_session.time, 'sleep'):
+            session.type_lock_password('wrong')
+        self.assertEqual(pressed, ['ret', *'wrong'])
+
+    def test_passwordless_sign_in_reveals_without_sending_an_extra_enter(self):
+        pressed = []
+        session = self.make_session(lambda user, command: (0, self.SHOWN, ''), pressed)
+        with patch.object(session, 'click', side_effect=lambda x, y: pressed.append((x, y))):
+            session.unlock('')
+        self.assertEqual(pressed, ['esc', (0, 0), 'ret'])
 
     def test_only_a_lock_screen_shown_since_the_last_lock_counts(self):
         for log, shown in (('', False), (self.LOCKED, False), (self.SHOWN + self.LOCKED, False),

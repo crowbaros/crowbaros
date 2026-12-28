@@ -1506,13 +1506,14 @@ line, the compositor's service restarting, and kernel messages) and reports
 each in `desktop.log` and `results.json`, exercises the desktop, and powers
 the guest off.
 
-The check drives real QEMU keyboard/pointer events for unlock at boot (a
-wrong password, then the right one, with nothing typed first), launch, focus,
-workspaces, the bar's lock button, Ctrl+Alt+Enter neither
-locking nor unlocking, the suspend hook's lock, a restart of the compositor's
-service mid-session that comes back locked behind the lock screen, with an
-app's window behind it hearing none of the keys typed, a theme
-chosen and undone in Settings, and relaunch. It visits all ten system pages by keyboard
+At boot the check presses Enter to show the sign-in card, tries a wrong
+password, then unlocks with the right one. It uses real QEMU keyboard and
+pointer events for sign-in, launch, focus, workspaces and the bar's lock
+button. With the password typed, Ctrl+Alt+Enter leaves the desktop locked
+and a plain Enter unlocks it. The check also covers the suspend hook's lock
+and a compositor restart mid-session. The desktop comes back locked and
+the app behind it hears none of the keys typed. The check chooses a theme
+in Settings, undoes it and relaunches. It visits all ten system pages by keyboard
 in Dark before choosing Light, then in Light after reboot. Each capture waits
 for that page to load. The Light pass also checks volume and mute in Sound.
 The check verifies that the saved appearance and a file in the person’s home
