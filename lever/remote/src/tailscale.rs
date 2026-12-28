@@ -170,7 +170,7 @@ impl Route {
         let port = self.port;
         if Serve::parse(&call(SERVE)?)?.occupies(port) {
             return Err(format!(
-                "Tailscale Serve already uses port {port}. Choose another with crowbar remote enable --port <port>."
+                "Tailscale Serve already uses port {port}. Choose a different HTTPS port."
             ));
         }
         reserve()?;
