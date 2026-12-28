@@ -1,10 +1,10 @@
 use super::{Broadcast, Log, START_RETRY, Service, Unsaved, WaitRecord, store_failed, unix_now};
-use crate::project::{FolderFingerprint, open_unfollowed};
+use crate::project::FolderFingerprint;
 use crate::project_files::FileChange;
-use crate::service::machine_events::{MachineEvent, format_machine_event_json};
+use crate::service::machine_events::{MachineEvent, format_machine_event_json, project_root};
 use crate::store::GoalWake;
 use crowbar_protocol::lever::{DirectoryIdentity, GoalEvidence, GoalEvidenceKind, GoalEvidenceState, GoalPage};
-use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
 use serde_json::{Value, json};
 use std::fs::File;
@@ -45,25 +45,38 @@ fn observed(state: &Value) -> Value {
     }
 }
 
-fn open_root(path: &Path) -> Result<(File, String), String> {
-    let dir = open_unfollowed(path).map_err(|_| CHECK_FOLDER)?;
-    let id = DirectoryIdentity::of(&dir).map_err(|_| CHECK_FOLDER)?;
-    Ok((dir, id.0))
-}
-
-pub(super) fn remember_file(spec: &mut Value, root: &Path, rel: Option<&str>, repeat: bool) -> Result<(), String> {
-    let (dir, id) = open_root(root)?;
-    spec["goal_root"] = json!(id);
-    if let Some(rel) = rel {
-        let state = file_state(&dir, rel)?;
-        if !repeat && state["folder"] != true {
-            spec["goal_file"] = state;
-        }
-    }
-    Ok(())
-}
-
 impl Service {
+    fn open_goal_root(&self, thread: &str) -> Result<(File, String), String> {
+        let cwd = self.recorded().meta(thread)?.ok_or(CHECK_FOLDER)?.cwd;
+        let path = Path::new(&cwd);
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let dir =
+            File::from(openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).map_err(|_| CHECK_FOLDER)?);
+        if project_root(&cwd)? != path {
+            return Err(CHECK_FOLDER.into());
+        }
+        let id = DirectoryIdentity::of(&dir).map_err(|_| CHECK_FOLDER)?;
+        Ok((dir, id.0))
+    }
+
+    pub(super) fn remember_goal_file(
+        &self,
+        thread: &str,
+        spec: &mut Value,
+        rel: Option<&str>,
+        repeat: bool,
+    ) -> Result<(), String> {
+        let (dir, id) = self.open_goal_root(thread)?;
+        spec["goal_root"] = json!(id);
+        if let Some(rel) = rel {
+            let state = file_state(&dir, rel)?;
+            if !repeat && state["folder"] != true {
+                spec["goal_file"] = state;
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::service) fn check_goal_files(&self, page: &mut GoalPage) {
         for entry in page.status.values_mut().flat_map(|row| &mut row.evidence) {
             if entry.kind == GoalEvidenceKind::File {
@@ -120,8 +133,7 @@ impl Service {
     }
 
     fn goal_file_root(&self, thread: &str, spec: &Value) -> Result<File, String> {
-        let root = self.thread_project_root(thread)?;
-        let (dir, id) = open_root(&root)?;
+        let (dir, id) = self.open_goal_root(thread)?;
         if spec["goal_root"] != id {
             return Err(CHECK_FOLDER.into());
         }

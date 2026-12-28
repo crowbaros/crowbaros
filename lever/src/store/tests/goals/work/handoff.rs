@@ -69,17 +69,35 @@ fn select_move(tree: &Tree, target: &str) -> ThreadMeta {
 }
 
 fn begin_move(tree: &Tree, goal: &str, target: &str, verified: bool) -> u64 {
+    begin_move_with_message(tree, goal, target, verified, "Read the chapter")
+}
+
+fn begin_move_with_message(tree: &Tree, goal: &str, target: &str, verified: bool, text: &str) -> u64 {
     let before = select_move(tree, target);
     let mut choice = message(goal, 1, target);
     choice.goal = None;
-    let turn = start(tree, &choice).unwrap();
+    let turn = tree
+        .store
+        .begin_turn_with_attachments(
+            "book",
+            None,
+            text,
+            None,
+            TurnAttachments {
+                from_person: true,
+                conversation: Some(&choice),
+                ..Default::default()
+            },
+            6,
+        )
+        .unwrap();
     let commit = CommitThreadMove {
         new_instance: target,
         new_harness_name: "Reviewer",
         new_continuation_key: None,
         new_session_id: target,
         retire_old_session: None,
-        handoff: None,
+        handoff: Some((HandoffKind::Harness, Some(&before.harness_name))),
         move_record: NewThreadMove {
             turn_number: turn,
             from_instance: &before.harness_instance,
@@ -102,6 +120,76 @@ fn begin_move(tree: &Tree, goal: &str, target: &str, verified: bool) -> u64 {
         .commit_move_with_access("book", &commit, None, verified, 11)
         .unwrap();
     turn
+}
+
+#[test]
+fn goal_handoff_deferred_waits_survive_restart_but_no_drift_or_interruption() {
+    for (mode, model, session, interrupted) in [
+        (STARTING_MODE, "review", "second", false),
+        (STARTING_MODE, "unselected", "second", false),
+        ("full-access", "review", "second", false),
+        (STARTING_MODE, "review", "different", false),
+        (STARTING_MODE, "review", "second", true),
+    ] {
+        let same_choice = mode == STARTING_MODE && model == "review";
+        let drift = !same_choice || session != "second";
+        let follows = !drift && !interrupted;
+        let (mut tree, _, [first, _]) = setup("goal-deferred-wait");
+        start(&tree, &message(&first, 1, "initial")).unwrap();
+        let ready = wait(&tree, "book", "check");
+        let wake = GoalWake::Wait(&ready.id);
+        tree.end("book", &TurnState::Done);
+        let command = begin_move_with_message(&tree, &first, "second", true, "/custom");
+        tree.store.prompt_sent("book", command).unwrap();
+        tree.end("book", &TurnState::Done);
+        tree.reopen();
+        assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), Poll::Pending);
+        assert_eq!(tree.store.deferred_goal_move_matches("book").unwrap(), Some(true));
+        if drift {
+            let set = |values| {
+                tree.store
+                    .conn
+                    .execute(
+                        "UPDATE threads SET mode=?1,model=?2,harness_session_id=?3 WHERE id='book'",
+                        values,
+                    )
+                    .unwrap()
+            };
+            set([mode, model, session]);
+            assert_eq!(
+                tree.store.poll_goal_wake("book", wake).unwrap(),
+                Poll::Ready(Some("goal-access"))
+            );
+            assert_eq!(
+                tree.store.deferred_goal_move_matches("book").unwrap(),
+                Some(same_choice)
+            );
+            set([STARTING_MODE, "review", "second"]);
+        }
+        let mut choice = message(&first, 1, "ordinary");
+        choice.goal = None;
+        let turn = start(&tree, &choice).unwrap();
+        tree.store.deliver_goal_handoff("book", turn).unwrap();
+        tree.store.prompt_sent("book", turn).unwrap();
+        tree.store.clear_needs_handoff("book").unwrap();
+        if interrupted {
+            tree.reopen();
+            choice.key = Some("later".into());
+            start(&tree, &choice).unwrap();
+        }
+        tree.end("book", &TurnState::Done);
+        assert_eq!(tree.store.deferred_goal_move_matches("book").unwrap(), None);
+        assert_eq!(
+            tree.text("SELECT instance FROM goal_recipients WHERE wait_id=?1", "check"),
+            if follows { "second" } else { "desk" }
+        );
+        assert_eq!(
+            tree.text("SELECT instance FROM goal_wakes WHERE wait_id=?1", "check"),
+            "desk"
+        );
+        assert_eq!(tree.store.begin_wait_turn(&ready, "Check", 22).is_ok(), follows);
+        tree.close();
+    }
 }
 
 #[test]
@@ -255,6 +343,90 @@ fn goal_handoff_a_restart_during_a_partial_group_keeps_the_original_hold_and_ass
     let page = tree.store.project_goals(&query, false).unwrap();
     assert_eq!(page.status[&first].tasks.len(), 2);
     assert!(page.goals[0].continuations.iter().all(|row| row.return_turn.is_none()));
+    tree.close();
+}
+
+#[test]
+fn goal_handoff_detaching_a_reader_cannot_restore_the_assigned_answer_preview() {
+    let (mut tree, query, [goal, _]) = setup("goal-independent-reader");
+    let text = "Trail by the old mill";
+    let note = tree
+        .store
+        .add_note(
+            "p-book",
+            NoteDraft {
+                kind: NoteKind::Fact,
+                text: text.into(),
+                source: None,
+            },
+            false,
+            4,
+        )
+        .unwrap();
+    start(&tree, &message(&goal, 1, "map")).unwrap();
+    let task = tree.give("book", &["reader"]).remove(0);
+    tree.store
+        .remember_goal_notes("reader", 1, &[(note.id.clone(), note.revision)])
+        .unwrap();
+    tree.store
+        .conn
+        .execute(
+            "UPDATE turns SET answer=?1 WHERE thread_id='reader' AND turn_number=1",
+            [text],
+        )
+        .unwrap();
+    tree.end("book", &TurnState::Done);
+    tree.end("reader", &TurnState::Done);
+    assert_eq!(
+        tree.store.project_goals(&query, false).unwrap().status[&goal].evidence[0]
+            .note
+            .as_ref(),
+        Some(&note.id)
+    );
+    tree.store.forget_note("p-book", &note.id, note.revision).unwrap();
+    assert!(!tree.store.promote("reader", &task).unwrap().is_empty());
+    tree.reopen();
+    assert!(matches!(tree.store.goal_turn("reader", 1), Ok(GoalTurn::Unscoped)));
+    let result = tree
+        .store
+        .task_result("book", &TaskResultPage { task, offset: 0 })
+        .unwrap()
+        .unwrap();
+    assert!(result.answer.is_none() && result.partial.is_none());
+    assert!(result.task.excerpt.is_none() && result.next_task_result.is_none());
+    assert_eq!(
+        tree.text(
+            "SELECT answer FROM turns WHERE thread_id=?1 AND turn_number=1",
+            "reader"
+        ),
+        text
+    );
+    tree.close();
+}
+
+#[test]
+fn goal_handoff_omits_the_existence_of_earlier_note_lookups() {
+    let (tree, query, [first, _]) = setup("goal-private-lookup-count");
+    let turn = start(&tree, &message(&first, 1, "read")).unwrap();
+    let sources = (1..=6)
+        .map(|id| {
+            let draft = NoteDraft {
+                kind: NoteKind::Fact,
+                text: format!("Entry {id}"),
+                source: None,
+            };
+            let note = tree.store.add_note("p-book", draft, false, id).unwrap();
+            (note.id, note.revision)
+        })
+        .collect::<Vec<_>>();
+    tree.store.remember_goal_notes("book", turn, &sources).unwrap();
+    tree.end("book", &TurnState::Done);
+    let page = tree.store.project_goals(&query, false).unwrap();
+    assert_eq!(page.status[&first].evidence.len(), 4);
+    assert!(page.status[&first].earlier_evidence);
+    let account = tree.store.goal_page(&query, false, &[], &[], Some(8)).unwrap();
+    assert!(account.status[&first].evidence.is_empty());
+    assert!(!account.status[&first].earlier_evidence);
     tree.close();
 }
 

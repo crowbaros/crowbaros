@@ -96,12 +96,27 @@ fn goal_handoff_removing_the_project_keeps_the_thread_movable_without_its_goals(
     ordinary_history(true);
 }
 
-#[test]
-fn goal_handoff_a_selected_destination_pins_the_project_even_with_no_children() {
+fn pinned_project(select_first: bool) {
     let dir = TempDir::new();
     let other = TempDir::new();
     let mut project = Project::new(&dir.0, receiver(&other.0));
+    if select_first {
+        let finished = call(
+            &mut project.peer,
+            json!({"op":"change-goal","version":1,"project":project.project,"thread":project.parent,
+                "key":format!("{:032x}",2),"change":{"kind":"finish","goal":project.goal,"expected_revision":1}}),
+        );
+        assert_eq!(finished["goal"]["state"], "finished", "{finished}");
+    }
     select(&mut project.peer, &project.parent, "other", "fixture");
+    if select_first {
+        let reopened = call(
+            &mut project.peer,
+            json!({"op":"change-goal","version":1,"project":project.project,"thread":project.parent,
+                "key":format!("{:032x}",3),"change":{"kind":"reopen","goal":project.goal,"expected_revision":2}}),
+        );
+        assert_eq!(reopened["goal"]["state"], "open", "{reopened}");
+    }
     let target = dir.0.join("Different");
     let moved = call(
         &mut project.peer,
@@ -114,6 +129,49 @@ fn goal_handoff_a_selected_destination_pins_the_project_even_with_no_children() 
     assert!(history["pending_move"].is_object());
     assert_eq!(project.page()["goals"][0]["goal"], project.goal);
     assert!(!other.0.join("parent-prompts").exists());
+}
+
+#[test]
+fn goal_handoff_a_selected_destination_pins_the_project_even_with_no_children() {
+    pinned_project(false);
+}
+
+#[test]
+fn goal_handoff_reopening_a_goal_after_selection_also_pins_the_project() {
+    pinned_project(true);
+}
+
+#[test]
+fn goal_handoff_planning_on_either_side_preserves_the_original_access() {
+    for source in [true, false] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let mut project = Project::new(&dir.0, receiver(&other.0));
+        if source {
+            let sent = call(
+                &mut project.peer,
+                json!({"op":"send","thread":project.parent,"text":"/plan on"}),
+            );
+            let turn = sent["turn"].as_u64().unwrap();
+            assert!(text_of(&turn_events(&mut project.peer, &project.parent, turn)).contains("Planning on"));
+            let selected = call(
+                &mut project.peer,
+                json!({"op":"set-model","thread":project.parent,"instance":"other","model":"fixture"}),
+            );
+            assert_eq!(selected["code"], "refused", "{selected}");
+            assert!(selected.to_string().contains("planning"), "{selected}");
+        } else {
+            fs::write(other.0.join("opens-planning"), "").unwrap();
+            let turn = open(&mut project.peer, &project.parent);
+            let events = turn_events(&mut project.peer, &project.parent, turn);
+            assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+            assert!(events.last().unwrap().to_string().contains("same access"), "{events:?}");
+        }
+        assert!(!other.0.join("parent-prompts").exists());
+        let history = resume(&mut project.peer, &project.parent);
+        assert_eq!(history["session_instance"], "fixture", "{history}");
+        assert_eq!(history["pending_move"].is_object(), !source);
+    }
 }
 
 #[test]
@@ -202,6 +260,7 @@ fn goal_handoff_a_childs_forgotten_note_stays_out_of_the_move_and_the_automatic_
     assert_eq!(results.len(), 2);
     assert_eq!(results[0]["answer"], "Checked recovery");
     assert_eq!(results[1]["id"], tasks[1]["task"]);
+    assert!(results[1]["answer"].is_null() && results[1]["next_task_result"].is_null());
     let received = prompts(&other.0);
     assert_eq!(received.len(), 2);
     for prompt in received {
@@ -210,6 +269,71 @@ fn goal_handoff_a_childs_forgotten_note_stays_out_of_the_move_and_the_automatic_
     }
     assert_eq!(before["evidence"][0]["state"], "unavailable");
     assert!(!before.to_string().contains(marker) && !before.to_string().contains(note));
+    let read = send_calls(
+        &other.0,
+        &mut project.peer,
+        &project.parent,
+        json!([{"name":"task_result","arguments":{"task":tasks[1]["task"]}}]),
+    );
+    let result = tool_results(&mut project.peer, &project.parent, read);
+    assert_eq!(result["replies"][0]["id"], tasks[1]["task"], "{result}");
+    assert!(!result.to_string().contains(marker) && !result.to_string().contains(note));
+    assert_eq!(resume(&mut project.peer, reader)["turns"][0]["answer"], marker);
+}
+
+#[test]
+fn goal_handoff_a_pending_decision_keeps_its_identity_without_replaying_a_childs_note() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let marker = "Which atlas shows the ford at Cedar?";
+    let kept = call(
+        &mut project.peer,
+        json!({"op":"keep-note","project":project.project,"draft":{"kind":"fact","text":marker}}),
+    );
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let note = kept["note"]["note"].as_str().unwrap();
+    let mut request = give("pending", &["Ask about the atlas entry"]);
+    request["arguments"]["assignments"][0]["access"] = json!("parent");
+    fs::write(dir.0.join("tool-calls"), json!([request]).to_string()).unwrap();
+    let n = project.linked("question", "Use the review tools");
+    let receipt = tool_results(&mut project.peer, &project.parent, n);
+    let task = &receipt["replies"][0]["tasks"][0];
+    let child = task["child"].as_str().unwrap();
+    wait_until("the child to ask about the note", || {
+        project.status()["requests"][0]["thread"] == child
+    });
+    let decision = project.status()["requests"][0].clone();
+    assert_eq!(resume(&mut project.peer, child)["turns"][0]["answer"], marker);
+    let forgotten = call(
+        &mut project.peer,
+        json!({"op":"forget-note","project":project.project,"note":note,"expected_revision":1}),
+    );
+    assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    let turn = open(&mut project.peer, &project.parent);
+    let events = turn_events(&mut project.peer, &project.parent, turn);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    let received = prompts(&other.0);
+    let prompt = &received[0];
+    let assignments: Vec<Value> =
+        serde_json::from_str(prompt.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    let held = &assignments[0];
+    assert_eq!(held["id"], task["task"]);
+    assert_eq!(held["decisions"][0]["request"], decision["request"]);
+    assert_eq!(held["decisions"][0]["questions"], json!([]));
+    assert!(held["decisions"][0]["title"].is_null());
+    assert_eq!(held["decisions_truncated"], true);
+    assert!(held["progress"].is_null() && held["activity"].is_null());
+    assert!(!prompt.contains(marker) && !prompt.contains(note));
+    let answer = call(
+        &mut handshake(&project.lever.surface),
+        json!({"op":"answer","thread":child,"request":decision["request"],"answer":"reply","responses":{"part":"Recovery"}}),
+    );
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    let results = report(&mut project.peer, &project.parent, turn);
+    assert_eq!(results[0]["id"], task["task"]);
+    assert!(!results[0].to_string().contains(marker));
+    assert_eq!(project.status()["decisions"][0], decision);
 }
 
 fn slash(project: &mut Project) -> u64 {

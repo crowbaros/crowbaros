@@ -563,8 +563,8 @@ impl Service {
                 to_harness,
             },
         };
-        if self.recorded().has_project_goals(thread_id).unwrap_or(true) {
-            return Some(super::goal_account::HANDOFF.into());
+        if self.recorded().has_open_goals(thread_id).unwrap_or(true) {
+            return None;
         }
         let att_dir = self.recorded().attachments_dir(thread_id);
         let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
@@ -3596,6 +3596,9 @@ impl Service {
         let (move_commit, existing_session_id) = if let Some(from_id) =
             meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str())
         {
+            if !requested_different_target {
+                self.check_goal_move_source(tid, &meta, log)?;
+            }
             let old_sid = meta.harness_session_id.clone().filter(|s| !s.is_empty());
             let shared_resume =
                 shared_continuation_key && old_sid.is_some() && matches!(handoff_kind, None | Some(HandoffKind::Tasks));
@@ -5014,7 +5017,10 @@ impl Service {
         }
 
         let is_slash = handoff::is_harness_slash_command(&request.text);
-        let handoff_prompt = if target.new_thread || is_slash {
+        let defer_goals = target.needs_handoff
+            && !origin.is_person_message()
+            && self.recorded().has_open_goals(&target.thread_id).unwrap_or(true);
+        let handoff_prompt = if target.new_thread || is_slash || defer_goals {
             None
         } else if let Some(ref mc) = target.move_commit {
             if mc.shared_resume {
@@ -5063,7 +5069,7 @@ impl Service {
             request.recheck.is_some() && matches!(self.recorded().read_only_thread(&target.thread_id), Ok(None));
         let task_context = if ordinary || rechecks {
             Some(TaskContext::Delegate)
-        } else if (target.move_commit.is_some() || target.needs_handoff)
+        } else if (target.move_commit.is_some() || target.needs_handoff && !defer_goals)
             && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
@@ -5076,6 +5082,7 @@ impl Service {
         };
         let handoff_pending = handoff_prompt.is_some()
             || !is_slash
+                && !defer_goals
                 && (target.handoff_kind == Some(HandoffKind::Tasks) || task_context == Some(TaskContext::Handoff));
         self.clear_idle_since(&thread_key);
         if origin.uses_surface() || !attached.audits.is_empty() {

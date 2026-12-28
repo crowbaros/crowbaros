@@ -9,18 +9,29 @@ const DIFFERENT: ProjectError =
 const PERSON: ProjectError =
     ProjectError::Refused("Only the project conversation can route a message from the person.");
 const RECENT: usize = 8;
+const CONVERSATION: &str = "SELECT c.project FROM project_conversations c JOIN projects p ON p.id=c.project
+    JOIN threads t ON t.id=c.thread AND t.project_id=c.project
+    WHERE c.thread=?1 AND p.visibility='visible' AND p.archive_id IS NULL AND NOT t.archived
+      AND t.project_choices IS NULL AND t.project_state IN ('chosen','matched')";
 
 impl Store {
     pub(crate) fn goal_conversation(&self, thread: &str) -> Result<Option<String>, ProjectError> {
         Ok(self
             .conn
-            .prepare_cached(
-                "SELECT c.project FROM project_conversations c JOIN projects p ON p.id=c.project
-             JOIN threads t ON t.id=c.thread AND t.project_id=c.project
-             WHERE c.thread=?1 AND p.visibility='visible' AND p.archive_id IS NULL AND NOT t.archived",
-            )?
+            .prepare_cached(CONVERSATION)?
             .query_row([thread], |row| row.get(0))
             .optional()?)
+    }
+
+    pub(crate) fn has_open_goals(&self, thread: &str) -> Result<bool, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT 1 FROM project_goals g WHERE g.thread=?1 AND g.project=({CONVERSATION})
+               AND (SELECT state FROM goal_revisions WHERE goal=g.id ORDER BY revision DESC LIMIT 1)
+                   IN ('open','awaiting-review')"
+            ))?
+            .exists([thread])?)
     }
 
     pub(crate) fn routing_source(&self, thread: &str, turn: u64) -> Result<(String, Option<GoalWork>), ProjectError> {

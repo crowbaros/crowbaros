@@ -20,8 +20,11 @@ impl Store {
                 "SELECT w.id,g.project FROM goal_turns w JOIN project_goals g ON g.id=w.goal
              JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
              JOIN threads h ON h.id=w.thread AND h.project_id=g.project
-             WHERE w.thread=?1 AND w.turn=?2 AND g.thread=w.thread AND w.assignment IS NULL
-               AND t.state='working' AND t.sent_by IS NULL AND NOT h.archived AND h.project_choices IS NULL
+             WHERE w.thread=?1 AND w.turn=?2 AND t.state='working'
+               AND (g.thread=w.thread AND w.assignment IS NULL AND t.sent_by IS NULL OR EXISTS (
+                  SELECT 1 FROM tasks a WHERE a.id=w.assignment AND a.child_thread=w.thread AND a.limited_to='parent'
+                    AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=w.thread)))
+               AND NOT h.archived AND h.project_choices IS NULL
                AND h.project_state IN ('matched','chosen')
                AND NOT EXISTS(SELECT 1 FROM thread_sides WHERE child=w.thread AND NOT independent)
                AND NOT EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=w.goal AND r.revision>w.revision
@@ -48,6 +51,10 @@ impl Store {
             "DELETE FROM goal_note_sources WHERE work=?1 AND sequence IN (
                 SELECT sequence FROM goal_note_sources WHERE work=?1 ORDER BY sequence DESC LIMIT -1 OFFSET ?2)",
             params![work, (RECENT + 1) as i64],
+        )?;
+        tx.execute(
+            "UPDATE tasks SET used_goal_notes=1 WHERE id=(SELECT assignment FROM goal_turns WHERE id=?1)",
+            [work],
         )?;
         tx.commit()
     }
@@ -114,18 +121,13 @@ impl Activity<'_> {
         }
     }
 
-    pub(super) fn evidence(&self, goal: &str, status: &mut GoalStatus) -> rusqlite::Result<()> {
+    pub(super) fn file_evidence(&self, goal: &str, status: &mut GoalStatus) -> rusqlite::Result<()> {
         let mut files = self.db.prepare_cached(&format!(
             "{VISIBLE} SELECT v.thread,v.turn,v.revision,w.wake_event->>'$.file.path' FROM visible v
              JOIN goal_turns w ON w.id=v.id
              WHERE w.wake_wait IS NOT NULL AND CASE WHEN json_valid(w.wake_event) THEN
                 w.wake_event->>'$.event'='file_changed' AND json_type(w.wake_event,'$.file.path')='text' END
              ORDER BY v.id DESC LIMIT ?4"
-        ))?;
-        let mut sources = self.db.prepare_cached(&format!(
-            "{VISIBLE} SELECT v.thread,v.turn,v.revision,n.id,s.revision,n.revision,n.source FROM visible v
-             JOIN goal_note_sources s ON s.work=v.id LEFT JOIN project_notes n ON n.id=s.note AND n.project=?2
-             ORDER BY s.sequence DESC LIMIT ?4"
         ))?;
         let args = params![goal, self.project, self.unavailable, (RECENT + 1) as i64];
         let mut rows = files.query(args)?;
@@ -146,7 +148,16 @@ impl Activity<'_> {
                 note_revision: None,
             });
         }
-        let mut notes = sources.query(args)?;
+        Ok(())
+    }
+
+    pub(super) fn note_evidence(&self, goal: &str, status: &mut GoalStatus) -> rusqlite::Result<()> {
+        let mut sources = self.db.prepare_cached(&format!(
+            "{VISIBLE} SELECT v.thread,v.turn,v.revision,n.id,s.revision,n.revision,n.source FROM visible v
+             JOIN goal_note_sources s ON s.work=v.id LEFT JOIN project_notes n ON n.id=s.note AND n.project=?2
+             ORDER BY s.sequence DESC LIMIT ?4"
+        ))?;
+        let mut notes = sources.query(params![goal, self.project, self.unavailable, (RECENT + 1) as i64])?;
         let mut count = 0;
         while let Some(row) = notes.next()? {
             if count == RECENT {

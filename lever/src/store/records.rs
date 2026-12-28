@@ -753,6 +753,8 @@ pub(crate) struct TaskProgress {
     pub result: TaskResult,
     pub progress: Option<String>,
     pub activity: Option<String>,
+    #[serde(skip)]
+    pub used_goal_notes: bool,
     pub report_suppressed: bool,
 }
 

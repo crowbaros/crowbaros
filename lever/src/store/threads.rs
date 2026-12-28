@@ -353,7 +353,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit,
                     coalesce((SELECT summary FROM fleet_outbox WHERE task=t.id),
                              (SELECT summary FROM fleet_inbox WHERE task=t.id)) AS fleet,
-                    t.stop_scope IS NOT NULL AS stopping";
+                    t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -487,6 +487,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             *state = FleetTaskState::Stopping;
         }
     }
+    let used_goal_notes: bool = r.get("used_goal_notes")?;
     Ok(TaskSummary {
         fleet,
         access: limited_to(r)?,
@@ -517,10 +518,18 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         error,
         group_purpose: r.get(14)?,
         purpose: r.get(15)?,
-        activity: first_line_preview(r.get(18)?),
+        activity: if used_goal_notes {
+            None
+        } else {
+            first_line_preview(r.get(18)?)
+        },
         progress_turn: r.get::<_, Option<i64>>("progress_turn")?.map(|turn| turn as u64),
         prompt_may_have_been_sent: maybe_sent,
-        excerpt: single_line_preview(r.get(19)?),
+        excerpt: if used_goal_notes {
+            None
+        } else {
+            single_line_preview(r.get(19)?)
+        },
         at: Some(r.get::<_, i64>(20)? as u64),
         seq: Some(r.get::<_, i64>(21)? as u64),
         group_stopped,
@@ -1797,8 +1806,8 @@ impl Store {
                 };
 
             let movement = self.upsert_thread_move_unguarded(thread_id, &commit.move_record, now)?;
-            if goal_handoff {
-                self.stage_goal_move(thread_id, &movement.id)?;
+            if goal_handoff && self.has_open_goals(thread_id).map_err(|error| error.message().to_owned())? {
+                self.stage_goal_move(thread_id, &movement.id, commit.new_session_id)?;
             }
             self.conn
                 .execute(
@@ -3059,7 +3068,7 @@ impl Store {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
     ) -> Result<(), String> {
-        self.register_session(thread_id, session_id, peer_instances, continuation_key, false)
+        self.register_session(thread_id, session_id, peer_instances, continuation_key, false, false)
     }
 
     pub(crate) fn register_session(
@@ -3069,6 +3078,7 @@ impl Store {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
+        fresh_goals: bool,
     ) -> Result<(), String> {
         let both = self
             .conn
@@ -3092,6 +3102,9 @@ impl Store {
                 return Err("The fork no longer matches the requested session.".into());
             }
             self.clear_needs_handoff(thread_id)?;
+        }
+        if fresh_goals {
+            self.mark_handoff_in_transaction(thread_id, HandoffKind::Harness, None)?;
         }
         let (instance_id, stored_ck) = self.thread_session_scope(thread_id)?;
         let effective_ck = continuation_key.or(stored_ck.as_deref());

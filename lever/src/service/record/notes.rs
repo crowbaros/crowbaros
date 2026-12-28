@@ -143,7 +143,7 @@ impl Recorder<'_> {
     pub(in crate::service) fn find_notes_mcp(
         &self,
         caller: &str,
-        turn: Option<u64>,
+        turn: u64,
         search: &NoteSearch,
     ) -> Result<String, String> {
         let record = Recorded::new(self.store, self.journal, self.turns);
@@ -179,11 +179,9 @@ impl Recorder<'_> {
             last = Some(id);
         }
         let text = serde_json::to_string(&page).map_err(|_| UNREAD)?;
-        if let Some(turn) = turn {
-            self.store
-                .remember_goal_notes(caller, turn, &sources)
-                .map_err(|_| UNREAD)?;
-        }
+        self.store
+            .remember_goal_notes(caller, turn, &sources)
+            .map_err(|_| UNREAD)?;
         Ok(text)
     }
 

@@ -342,8 +342,8 @@ impl Store {
             .execute(
                 "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND
                  (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2)
-                  OR EXISTS(SELECT 1 FROM thread_moves m JOIN goal_wakes w ON w.pending_move=m.id
-                            WHERE m.thread_id=?1 AND m.turn_number=?2))",
+                  OR from_person AND EXISTS(SELECT 1 FROM goal_handoffs d WHERE d.thread=?1
+                            AND (d.delivery_turn=?2 OR d.delivery_turn IS NULL)))",
                 params![thread, turn as i64],
             )
             .map_err(|e| format!("could not record that the message was sent: {e}"))?;

@@ -3011,9 +3011,7 @@ impl Service {
                 error: None,
             },
         };
-        let goal_handoff = active.task_context == Some(TaskContext::Handoff)
-            && active.from_person
-            && !crate::handoff::is_harness_slash_command(&active.message);
+        let goal_handoff = active.task_context == Some(TaskContext::Handoff) && active.from_person;
         match self
             .record()
             .commit_thread_move(thread_id, &commit_payload, goal_handoff)
@@ -3680,7 +3678,10 @@ impl Service {
                 Err(error) => return self.fail_turn(thread_id, turn, error.message().to_owned(), log),
             };
             self.check_goal_files(&mut page);
-            Some(super::goal_account::handoff(page))
+            if let Err(reason) = self.record().deliver_goal_handoff(thread_id, turn) {
+                return self.fail_turn(thread_id, turn, reason, log);
+            }
+            Some(super::goal_account::handoff(page, self.offers_main_tools(thread_id)))
         } else {
             handoff_prompt
         };

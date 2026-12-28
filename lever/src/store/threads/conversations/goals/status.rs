@@ -138,6 +138,7 @@ impl<'a> Activity<'a> {
         &mut self,
         goal: &GoalRevision,
         queue: Option<&crowbar_protocol::lever::ProjectQueue>,
+        include_notes: bool,
     ) -> Result<GoalStatus, ProjectError> {
         let mut status = GoalStatus {
             kind: GoalAttention::Unknown,
@@ -222,7 +223,10 @@ impl<'a> Activity<'a> {
             status.changes = self.changes(&goal.goal)?;
             status.check = self.check(&goal.goal)?;
             self.instructions(goal, &mut status)?;
-            self.evidence(&goal.goal, &mut status)?;
+            self.file_evidence(&goal.goal, &mut status)?;
+            if include_notes {
+                self.note_evidence(&goal.goal, &mut status)?;
+            }
             status.tasks = self.tasks(&goal.goal, closed)?;
             status.more_tasks = status.tasks.len() > TASKS;
             status.tasks.truncate(TASKS);
@@ -248,6 +252,7 @@ impl<'a> Activity<'a> {
                 ORDER BY w.revision>?4 DESC,(w.revision<=?4 AND t.state='stopped'),w.completed DESC,t.ended_at DESC,t.id DESC LIMIT 1)
              SELECT l.thread,l.turn,l.revision,l.assignment,l.state,
                     CASE WHEN l.state='done' AND NOT EXISTS(SELECT 1 FROM goal_note_sources WHERE work=l.work)
+                         AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=l.assignment AND used_goal_notes)
                          THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>''
                     ,coalesce(l.latest_application >= (SELECT max(sequence) FROM goal_integrations WHERE goal=?1),0)
              FROM latest l JOIN turns t ON t.id=l.id"

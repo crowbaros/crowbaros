@@ -881,7 +881,7 @@ impl Service {
                 None,
             );
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                active.handoff_pending = handoff.is_some();
+                active.handoff_pending |= handoff.is_some();
                 active.handoff_prompt = handoff;
             }
         }
@@ -942,7 +942,7 @@ impl Service {
                         Some(&mc.from_harness_name),
                     );
                     if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                        active.handoff_pending = rendered.is_some();
+                        active.handoff_pending |= rendered.is_some();
                         active.handoff_prompt = rendered;
                     }
                 }
@@ -998,10 +998,14 @@ impl Service {
                 && self
                     .thread_harness(thread_id)
                     .is_some_and(|h| h.forked_session(session_id));
-            if let Err(err) =
-                self.record()
-                    .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt, native_fork)
-            {
+            if let Err(err) = self.record().harness_session_for_peers(
+                thread_id,
+                session_id,
+                &peer_refs,
+                ck_opt,
+                native_fork,
+                fresh_goals,
+            ) {
                 store_failed(log, &err);
                 self.dispute_session(thread_id, scope_instance, session_id);
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -1035,7 +1039,7 @@ impl Service {
                 {
                     active.task_context = Some(super::turns::TaskContext::Handoff);
                     active.handoff_pending = true;
-                    active.handoff_prompt = Some(super::goal_account::HANDOFF.into());
+                    active.handoff_prompt = None;
                 }
                 let after_turn = !self.turns.has_working_turn(thread_id);
                 effects.broadcasts.extend(self.record_note(
@@ -1148,7 +1152,7 @@ impl Service {
             };
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.existing_session_id = None;
-                active.handoff_pending = handoff_prompt.is_some();
+                active.handoff_pending |= handoff_prompt.is_some();
                 active.handoff_prompt = handoff_prompt;
                 if let Some(mc) = active.move_commit.as_mut() {
                     mc.shared_resume = false;

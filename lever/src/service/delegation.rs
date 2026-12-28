@@ -221,7 +221,8 @@ fn evidence_json(data: &impl serde::Serialize) -> Result<String, String> {
 struct Decision<'a> {
     request: &'a str,
     kind: &'a str,
-    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<&'a str>,
     questions: Vec<&'a str>,
 }
 
@@ -269,7 +270,8 @@ pub(super) fn check_delegate_change(
         ));
     }
     if let Some(parent) = project_change
-        && record.needs_task_handoff(thread).map_err(storage)?
+        && (record.needs_task_handoff(thread).map_err(storage)?
+            || parent.has_pending_move() && record.has_open_goals(thread).map_err(storage)?)
     {
         return Err(folder_refusal(parent));
     }
@@ -956,15 +958,35 @@ impl Service {
                             && super::thread_access::has_full_access(kind, &active.mode)
                 })
             });
-            if !active.from_person || !same_access || !record.is_goal_conversation(thread) {
+            if !same_access && pending.and_then(|p| p.from_kind).is_some_and(|old| old != kind) {
+                return Err("Lever can match only Full access across these harnesses. Select the original harness to keep your access.".into());
+            }
+            if !active.from_person
+                || !same_access
+                || !record.is_goal_conversation(thread)
+                || self.access_now(thread, &parent.mode) != active.mode
+                || self.session_disputed(instance, session)
+            {
                 return Err(
                     "Choose a harness with the same access for this project or select the original harness.".into(),
                 );
             }
-            if !self.offers_main_tools(thread) {
+            let deferred = record.deferred_goal_move_matches(thread)?;
+            if deferred == Some(false) {
+                return Err(
+                    "Choose the Model and access you selected for this move before continuing the project.".into(),
+                );
+            }
+            let moving = pending.is_some() || deferred.is_some();
+            if moving && !self.offers_main_tools(thread) {
                 return Err("This harness cannot identify the main session for project goals. Choose another harness or return to the original one.".into());
             }
-            if pending.is_some_and(|pending| parent.model != pending.to_model)
+            if moving && parent.model.is_none()
+                || pending.is_some_and(|pending| parent.model != pending.to_model)
+                || active
+                    .desired_model
+                    .as_ref()
+                    .is_some_and(|model| Some(model) != parent.model.as_ref())
                 || harness.session_current_model(session) != parent.model.as_deref()
             {
                 return Err("The harness did not confirm the chosen Model. Choose an available Model or return to the original harness.".into());
@@ -1005,13 +1027,17 @@ impl Service {
                 let requests = record.task_decisions(child);
                 decisions_truncated = requests.len() > MAX_DECISION_ITEMS;
                 for request in requests.into_iter().take(MAX_DECISION_ITEMS) {
-                    decisions_truncated |= request.questions.len() > MAX_DECISION_ITEMS;
+                    let questions = if task.used_goal_notes {
+                        &[]
+                    } else {
+                        request.questions.as_slice()
+                    };
+                    decisions_truncated |= task.used_goal_notes || questions.len() > MAX_DECISION_ITEMS;
                     decisions.push(Decision {
                         request: &request.id,
                         kind: &request.kind,
-                        title: excerpt(&request.title, &mut decisions_truncated),
-                        questions: request
-                            .questions
+                        title: (!task.used_goal_notes).then(|| excerpt(&request.title, &mut decisions_truncated)),
+                        questions: questions
                             .iter()
                             .take(MAX_DECISION_ITEMS)
                             .map(|q| excerpt(&q.prompt, &mut decisions_truncated))

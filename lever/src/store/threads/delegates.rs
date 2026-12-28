@@ -27,8 +27,10 @@ const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
-const RESULT_COLUMNS: &str = "coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id)) AS done_when,
-    coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id)) AS stop_when,t.person_chose,
+const RESULT_COLUMNS: &str = "coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id),
+        (SELECT assignment->>'$.done_when' FROM waiting_tasks WHERE task=t.id)) AS done_when,
+    coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id),
+        (SELECT assignment->>'$.stop_when' FROM waiting_tasks WHERE task=t.id)) AS stop_when,t.person_chose,
     t.ended_at IS NOT NULL AND coalesce(c.state,CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN t.state END) IS NOT 'done' AS unfinished,
     CASE WHEN t.ended_at IS NOT NULL AND t.id IN (SELECT task FROM waiting_tasks) THEN 0
          WHEN t.state IN ('failed','stopped') AND t.child_thread IS NOT NULL THEN NOT EXISTS (
@@ -124,7 +126,12 @@ pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
 }
 
 fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskResult> {
-    let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
+    let used_goal_notes: bool = row.get("used_goal_notes")?;
+    let bytes = if used_goal_notes {
+        None
+    } else {
+        row.get::<_, Option<Vec<u8>>>("excerpt")?
+    };
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > RESULT_EXCERPT_BYTES);
     let mut task = task_summary(row)?;
     let mut answer = bytes.map(|mut bytes| {
@@ -136,7 +143,11 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskRes
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
-    let activity = task.activity.take().or(first_line_preview(row.get("failed_act")?));
+    let activity = if used_goal_notes {
+        None
+    } else {
+        task.activity.take().or(first_line_preview(row.get("failed_act")?))
+    };
     let partial = if row.get::<_, bool>("unfinished")? {
         answer.take().filter(|text| !text.is_empty()).or(activity)
     } else {
@@ -1405,6 +1416,7 @@ impl Store {
                 params![parent, RESULT_EXCERPT_BYTES as i64 + 1, (limit + 1) as i64],
                 |row| {
                     let mut result = read_result(row, 0)?;
+                    let used_goal_notes = row.get("used_goal_notes")?;
                     let progress = if result.task.ended.is_none() {
                         result.answer.take()
                     } else {
@@ -1415,7 +1427,8 @@ impl Store {
                         TaskProgress {
                             result,
                             progress,
-                            activity: row.get("activity")?,
+                            activity: if used_goal_notes { None } else { row.get("activity")? },
+                            used_goal_notes,
                             report_suppressed: matches!(row.get("arrival")?, Arrival::OnHold | Arrival::Never),
                         },
                     ))

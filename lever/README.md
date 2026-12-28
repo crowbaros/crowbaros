@@ -3097,10 +3097,11 @@ no turn or Model call for one.
   can read, a web address, or a file that is in the project now. Lever holds
   the suggestion in memory and saves only that it asked and how you answered.
   The thread's record says that `find_notes` and `keep_note` ran, without what
-  they were given or returned. When the main session looks up notes
-  during a project goal turn, the goal keeps bounded references to the
-  note IDs and revisions, without text or search terms. Its result
-  links to the answer without previewing it. Lever refuses a suggestion
+  they were given or returned. When a goal turn looks up notes, the goal
+  keeps bounded references to the note IDs and revisions, without text
+  or search terms. This includes a native helper's lookups and those of
+  a child assigned to the goal with its parent's access. The goal links
+  to the answer without previewing it. Lever refuses a suggestion
   with characters you could not see. A suggestion without a source links to
   the message the turn answers. Only the main session of a turn you started
   can suggest one, or the main session of a child with its parent's access
@@ -5478,26 +5479,35 @@ original instance. Only the person can choose access or change the
 pending destination, Model or effort until the move settles.
 An unsuccessful check sends no assignment text to the new session.
 
-For a project conversation with open goals, choose a harness that can
-identify its main session and confirm the selected Model and the same
-access. A compatible move carries the current goals, the latest linked
-messages and outstanding decisions. The new session gets links to the
-work and can ask for details. Lever sends no project transcript or note
-text with that account. A different access policy, unavailable Model
-or missing capability leaves the choice with you. Check the failure
-before sending again. Lever never chooses another provider for you.
+For a project conversation with open goals, the receiving harness must
+identify its main session and confirm the chosen Model and access.
+Between instances of the same kind that share access modes, choose the
+same mode. Across kinds, Lever can match only Full access on both
+sides. Finish planning first if it limits access. An ACP harness
+cannot identify the main session for this move. Check a refusal before
+sending again or select the original instance. Lever never chooses
+another provider or increases access for you.
 
-The receiving message must succeed before active goal waits and reports
+A fresh session on the original instance can also pick up open goals,
+even on ACP. The first ordinary message you send carries the current
+goals, links to work and later instructions, and outstanding decisions.
+Slash commands and automatic turns leave that account for your next
+message. It stays pending if the turn stops or fails before delivery.
+Lever sends no transcript or note text with the account. With no open
+goals or with the project removed from the list, the ordinary history
+handoff applies.
+
+The receiving message must succeed before live goal waits and reports
 can return there. The source, assignment IDs and conditions stay with
-the original work. Changing settings alone cannot move a return.
+the original work. A change of settings alone cannot redirect a return.
 Held reports and interrupted work stay put. Check what took effect
 before deciding how to continue.
 
 The scripted project checks cover a move between two Codex instances
-with Full access while a child has command access. They also cover an
-ACP destination that cannot identify the main session. These checks
-use local fixtures. Support for a particular account and Model depends
-on what the running harness confirms.
+with Full access while a child has command access. They also cover
+recovery on the original ACP instance with Ask first and refusal of an
+ACP destination. These checks use local fixtures. Support for a
+particular account and Model depends on what the running harness confirms.
 
 Lever checks the receiving harness’s main session, the actual project
 folder and that Lever knows its access mode. Lever compares the folder’s
@@ -5521,8 +5531,8 @@ The first ordinary message carries the attached assignments in groups
 where at least one attached child is still working. Each entry shows
 any [assignment conditions](#assignment-conditions), recent progress,
 an available answer and open questions from that assigned turn.
-A task that waits to start is listed with what it waits for. It can start once
-the move has settled, if its access still fits.
+A task that waits to start keeps its conditions and lists what it waits
+for. It can start once the move has settled, if its access still fits.
 Lever limits each progress or answer excerpt to 4,096 bytes. Only a
 finished answer can include `next_task_result`. Lever leaves out briefs,
 raw errors, personal follow-ups and work the person made independent.
@@ -5531,6 +5541,10 @@ Lever summarizes up to eight open requests per assignment and eight
 questions per request. It marks any omissions and limits titles and
 questions to 512 bytes each. The full questions and choices stay in
 the child that asked them. Only the person can answer.
+For an assignment that looked up project notes on a goal turn, Lever
+keeps the request IDs and leaves out the titles, questions, activity
+and answer excerpts. The same limit on excerpts applies to reports,
+prerequisites and `task_result`. You can open the original child thread.
 
 Each finished group still gets its [result turn](#what-a-report-holds) once,
 after queued messages. That report can include the original result of a
@@ -7209,7 +7223,7 @@ leave the saved state and revision history unchanged.
   change time under the observed root. A missing file, a link or a
   replaced root is unavailable. A file's `path` comes from the return.
   An available `note` and `note_revision` identify a note returned by
-  `find_notes` to the main session in the goal turn. The revision check
+  `find_notes` during that goal turn. The revision check
   concerns the note itself. Lever does not fetch a referenced web page
   or read a document to verify a note. A hidden, moved or deleted
   source message withholds the reference. Forgetting the note leaves

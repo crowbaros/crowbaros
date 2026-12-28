@@ -923,12 +923,10 @@ impl<'a> Recorded<'a> {
         Ok(self.store.task_handoff_pending(thread)? || self.delegate_count(thread)? != 0)
     }
 
-    pub(super) fn has_project_goals(&self, thread: &str) -> Result<bool, String> {
-        self.store.has_project_goals(thread, false)
-    }
-
     pub(super) fn has_open_goals(&self, thread: &str) -> Result<bool, String> {
-        self.store.has_project_goals(thread, true)
+        self.store
+            .has_open_goals(thread)
+            .map_err(|error| error.message().to_owned())
     }
 
     pub(super) fn goal_file_observation(&self, thread: &str, turn: u64) -> Option<(String, serde_json::Value)> {
@@ -937,6 +935,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn needs_parent_handoff(&self, thread: &str) -> Result<bool, String> {
         Ok(self.needs_task_handoff(thread)? || self.has_open_goals(thread)?)
+    }
+
+    pub(super) fn deferred_goal_move_matches(&self, thread: &str) -> Result<Option<bool>, String> {
+        self.store.deferred_goal_move_matches(thread)
     }
 
     pub(super) fn tasks_running(&self, thread: &str) -> Result<bool, String> {
@@ -3105,6 +3107,10 @@ impl<'a> Recorder<'a> {
         self.store.begin_goal_dispatch(thread, turn)
     }
 
+    pub(super) fn deliver_goal_handoff(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.deliver_goal_handoff(thread, turn)
+    }
+
     pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64, log: &mut Log) {
         if let Err(err) = self.store.prompt_sent(thread, turn) {
             store_failed(log, &err);
@@ -4000,9 +4006,16 @@ impl<'a> Recorder<'a> {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
+        fresh_goals: bool,
     ) -> Result<(), String> {
-        self.store
-            .register_session(thread_id, session_id, peer_instances, continuation_key, native_fork)
+        self.store.register_session(
+            thread_id,
+            session_id,
+            peer_instances,
+            continuation_key,
+            native_fork,
+            fresh_goals,
+        )
     }
 
     /// Enters or retargets an uncommitted cross-harness move.

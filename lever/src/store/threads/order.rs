@@ -456,7 +456,11 @@ impl Store {
             ))
             .map_err(failed)?
             .query_map(params![task, PREREQUISITE_ANSWER_BYTES as i64 + 1], |row| {
-                let answer: Option<Vec<u8>> = row.get("answer_start")?;
+                let answer: Option<Vec<u8>> = if row.get("used_goal_notes")? {
+                    None
+                } else {
+                    row.get("answer_start")?
+                };
                 Ok(PrerequisiteResult {
                     task: task_summary(row)?,
                     truncated: answer

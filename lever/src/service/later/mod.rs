@@ -1089,7 +1089,7 @@ impl Service {
                     Ok(rel) => rel,
                     Err(msg) => return fail(msg),
                 };
-                if linked && let Err(msg) = goals::remember_file(&mut spec, &root, rel.as_deref(), new.repeat) {
+                if linked && let Err(msg) = self.remember_goal_file(thread_id, &mut spec, rel.as_deref(), new.repeat) {
                     return fail(msg);
                 }
                 if let Err(msg) = self.add_file_scope(&id, thread_id, rel.as_deref()) {

@@ -361,7 +361,10 @@ impl Store {
                     }
                 }
                 if query.goal.is_none() && pending.is_some() {
-                    status.insert(goal.goal.clone(), activity.read(goal, capacity.as_deref())?);
+                    status.insert(
+                        goal.goal.clone(),
+                        activity.read(goal, capacity.as_deref(), handoff_limit.is_none())?,
+                    );
                 }
             }
         }
@@ -446,7 +449,7 @@ impl Store {
                 goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
             }
             let mut activity = status::Activity::new(&tx, &query.project, &query.thread, pending, unavailable)?;
-            Some(activity.read(&goal, None)?)
+            Some(activity.read(&goal, None, true)?)
         };
         tx.commit()?;
         Ok(query.link.available(&query.thread, &goal, status.as_ref()))

@@ -18,18 +18,30 @@ const SELECTED_WAKES: &str = "SELECT d.wake FROM goal_recipients d JOIN movable_
       AND h.cwd=d.cwd AND h.copy_id IS d.copy_id";
 
 impl Store {
-    pub(crate) fn has_project_goals(&self, thread: &str, open_only: bool) -> Result<bool, String> {
-        self.conn
-            .prepare_cached(
-                "SELECT 1 FROM project_goals g WHERE g.thread=?1 AND (NOT ?2 OR
-                    (SELECT state FROM goal_revisions WHERE goal=g.id ORDER BY revision DESC LIMIT 1)
-                    IN ('open','awaiting-review'))",
+    pub(in crate::store::threads) fn stage_goal_move(
+        &self,
+        thread: &str,
+        movement: &str,
+        session: &str,
+    ) -> Result<(), String> {
+        let (turn, mode, message): (i64, String, String) = self
+            .conn
+            .query_row(
+                "SELECT t.turn_number,t.mode,t.message FROM thread_moves m
+             JOIN turns t ON t.thread_id=m.thread_id AND t.turn_number=m.turn_number
+             WHERE m.thread_id=?1 AND m.id=?2 AND NOT m.failed AND t.state='working'
+               AND t.from_person AND t.sent_by IS NULL",
+                params![thread, movement],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .and_then(|mut query| query.exists(params![thread, open_only]))
-            .map_err(failed)
-    }
-
-    pub(in crate::store::threads) fn stage_goal_move(&self, thread: &str, movement: &str) -> Result<(), String> {
+            .map_err(failed)?;
+        let delivery = (!crate::excerpts::is_harness_slash_command(&message)).then_some(turn);
+        self.conn
+            .execute(
+                "INSERT INTO goal_handoffs(thread,movement,session,mode,delivery_turn) VALUES (?1,?2,?3,?4,?5)",
+                params![thread, movement, session, mode, delivery],
+            )
+            .map_err(failed)?;
         self.conn
             .execute(
                 &format!("UPDATE goal_wakes SET pending_move=?2 WHERE rowid IN (
@@ -42,6 +54,27 @@ impl Store {
             )
             .map(|_| ())
             .map_err(failed)
+    }
+
+    pub(crate) fn deferred_goal_move_matches(&self, thread: &str) -> Result<Option<bool>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT h.mode=d.mode AND h.model IS m.to_model AND h.harness_instance=m.to_instance
+             FROM goal_handoffs d JOIN thread_moves m ON m.id=d.movement JOIN threads h ON h.id=d.thread
+             WHERE d.thread=?1 AND d.delivery_turn IS NULL",
+            )
+            .and_then(|mut query| query.query_row([thread], |row| row.get(0)).optional())
+            .map_err(failed)
+    }
+
+    pub(crate) fn deliver_goal_handoff(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn.execute(
+            "UPDATE goal_handoffs SET delivery_turn=?2 WHERE thread=?1 AND delivery_turn IS NULL
+             AND EXISTS (SELECT 1 FROM thread_moves m JOIN turns t ON t.thread_id=m.thread_id AND t.turn_number=m.turn_number
+                         WHERE m.id=goal_handoffs.movement AND m.turn_number<?2 AND NOT m.failed
+                           AND t.state='done' AND t.prompted AND NOT t.incomplete)",
+            params![thread,turn as i64],
+        ).map(|_| ()).map_err(failed)
     }
 
     pub(crate) fn poll_goal_wake(
