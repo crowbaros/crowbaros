@@ -416,7 +416,7 @@ impl AgentController {
             return;
         }
         if let Some(goal) = &target
-            && (goal_conversation(&self.state, &self.project)
+            && (goal_conversation(&self.state, self.project())
                 .is_none_or(|(project, thread)| project != goal.project || self.state.thread() != Some(thread))
                 || self.state.takes_text_only())
         {

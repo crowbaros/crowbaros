@@ -6995,6 +6995,9 @@ goal in its owning conversation.
 
 `routes` lists up to eight recent local destinations. A history entry
 shows just its revision. A correction receipt shows earlier work.
+Replaying a correction keeps the saved instructions and revision.
+The routes reflect what has happened since, including a task that
+has finished stopping.
 `earlier_routes` means more work is on record. Each route names the
 revision, source turn, harness instance, mode, optional access limit
 and copy ID, and the task ID for an assignment. `destination` names

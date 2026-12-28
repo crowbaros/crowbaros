@@ -104,6 +104,11 @@ fn the_message_target_is_removable_and_correction_is_a_distinct_keyboard_action(
                 })
                 .unwrap();
             deliver(&view, win, page(&query, revision));
+            assert!(
+                commands
+                    .try_iter()
+                    .all(|command| command == AgentCommand::DrawerThread(None))
+            );
         };
         win.simulate_keystrokes("ctrl-shift-g");
         reply(win, 1);
@@ -115,7 +120,7 @@ fn the_message_target_is_removable_and_correction_is_a_distinct_keyboard_action(
         click_drawer_control(&view, win, "staged-goal");
         reply(win, 2);
         model.read_with(win, |m, _| {
-            assert_eq!(m.agent.project().goals().unwrap().current().unwrap().goal, "g-key")
+            assert_eq!(m.agent.project().goals().unwrap().current().unwrap().goal, "g-key");
         });
         win.simulate_keystrokes("escape");
         win.run_until_parked();

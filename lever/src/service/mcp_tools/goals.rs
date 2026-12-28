@@ -4,10 +4,24 @@ use super::{ErrorCode, Log, McpCall, RequestOutcome, Service, error_outcome, tas
 use crate::mcp::goals::Request;
 use crate::project::ProjectError;
 use crowbar_protocol::lever::{GOAL_VERSION, GoalActor, GoalRevision, GoalWork, ProjectGoals};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 const MAIN: &str = "Route work only from the live main session answering the person in the project conversation.";
 const INPUT: &str = "Choose list, add or correct. Each change needs a key and wording. Correct also needs the goal and current revision.";
+
+#[derive(Serialize)]
+#[serde(tag = "reply", rename = "goal-changed")]
+struct GoalReceipt {
+    version: u8,
+    project: String,
+    thread: String,
+    key: String,
+    goal: Value,
+    replayed: bool,
+    pending_stops: Vec<String>,
+    unmatched_helpers: u32,
+}
 
 fn failed(error: ProjectError) -> RequestOutcome {
     error_outcome(error.code(), error.message())
@@ -60,7 +74,9 @@ impl Service {
     }
 
     pub(super) fn may_route_work(&self, thread: &str) -> Result<(), RequestOutcome> {
-        if self.thread_harness(thread).is_none_or(|h| h.is_planning())
+        if self
+            .thread_harness(thread)
+            .is_none_or(crate::harness::Harness::is_planning)
             || self.turns.working_turn(thread).is_none_or(|turn| turn.mode == "plan")
         {
             return Err(error_outcome(
@@ -143,11 +159,16 @@ impl Service {
         };
         let broadcasts = self.publish_goal_change(&saved, stop, log);
         RequestOutcome {
-            reply: Some(tasks::tool_json(&json!({
-                "reply":"goal-changed","version":saved.version,"project":saved.project,"thread":saved.thread,
-                "key":saved.key,"goal":details(thread, &saved.goal),"replayed":saved.replayed,
-                "pending_stops":saved.pending_stops,"unmatched_helpers":saved.unmatched_helpers,
-            }))),
+            reply: Some(tasks::tool_json(&GoalReceipt {
+                version: saved.version,
+                project: saved.project,
+                thread: saved.thread,
+                key: saved.key,
+                goal: details(thread, &saved.goal),
+                replayed: saved.replayed,
+                pending_stops: saved.pending_stops,
+                unmatched_helpers: saved.unmatched_helpers,
+            })),
             broadcasts,
             subscribe: None,
         }

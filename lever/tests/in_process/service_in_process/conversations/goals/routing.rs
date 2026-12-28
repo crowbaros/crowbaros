@@ -183,6 +183,7 @@ fn no_unverified_caller_can_read_or_change_goals_or_choose_a_goal_on_the_public_
     }
     let forged = json!({"op":"delegate","thread":thread,"turn":2,"key":"child","goal":{"goal":first["goal"],"expected_revision":1},
         "assignments":[{"instance":"fake","model":"writer","effort":"high","brief":"Read."}]});
-    assert_eq!(book.call(forged)["code"], "invalid-request");
+    assert_eq!(book.call_as(DRAWER, &forged)["code"], "unsupported");
+    assert_eq!(book.call_as(TERMINAL, &forged)["code"], "invalid-request");
     assert_eq!(book.call(book.goals(&thread)), page);
 }

@@ -1,5 +1,7 @@
 use super::*;
 use crate::store::{DelegateGroup, DelegatePlan};
+use rusqlite::trace::{TraceEvent, TraceEventCodes};
+use std::cell::Cell;
 
 fn unscoped(tree: &Tree) -> u64 {
     start(
@@ -49,6 +51,47 @@ fn correct(query: &ProjectGoals, goal: &str, revision: u64) -> ChangeGoal {
             stop_when: None,
         },
     )
+}
+
+#[test]
+fn goals_without_work_need_no_assignment_or_delivery_reads() {
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+    let (tree, query, [first, second]) = setup("goals-without-work");
+    let finish = request(
+        &query,
+        3,
+        GoalChange::Finish {
+            goal: first.clone(),
+            expected_revision: 1,
+        },
+    );
+    tree.store.change_goal(&finish, true, GoalActor::Drawer, 5).unwrap();
+    READS.set(0);
+    tree.store.conn.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(|event| {
+            if let TraceEvent::Profile(stmt, _) = event
+                && stmt.sql().contains("goal_group_origins")
+            {
+                READS.set(READS.get() + 1);
+            }
+        }),
+    );
+    let page = tree.store.project_goals(&query, true).unwrap();
+    tree.store.conn.trace_v2(TraceEventCodes::empty(), None);
+    assert_eq!(page.goals.len(), 2);
+    assert_eq!(page.goals[0].goal, first);
+    assert_eq!(page.goals[0].state, GoalState::Finished);
+    assert_eq!(page.goals[1].goal, second);
+    assert!(
+        page.goals
+            .iter()
+            .all(|g| g.routes.is_empty() && g.scope.is_none() && g.pending_stops.is_empty())
+    );
+    assert_eq!(READS.get(), 0);
+    tree.close();
 }
 
 #[test]
@@ -142,6 +185,11 @@ fn one_request_can_give_two_goals_distinct_work_and_retry_each_receipt() {
     assert!(assign(&tree, &for_goal(&tree, &second, 1), "t-stale").is_err());
     assert!(tree.store.thread_meta("t-stale").unwrap().is_none());
     tree.end("t-end", &TurnState::Stopped);
+    let (settled, stop) = tree.store.route_goal(&revision, follow, 23).unwrap();
+    assert!(settled.replayed && stop.turns.is_empty() && stop.groups.is_empty());
+    let mut expected = saved.goal;
+    expected.routes[0].state = crowbar_protocol::lever::TaskState::Stopped;
+    assert_eq!(settled.goal, expected);
     let revised = assign(&tree, &for_goal(&tree, &second, 2), "t-new").unwrap();
     assert!(tree.store.route_goal(&correct(&query, &second, 2), follow, 23).is_err());
     assert_eq!(tree.store.project_goals(&query, false).unwrap().goals[1].revision, 2);

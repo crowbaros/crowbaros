@@ -118,6 +118,10 @@ fn goal_harness_origin_a_late_report_for_a_stopped_revision_stays_stopped_after_
     let (mut book, thread, [first, second]) = working();
     compare(&mut book, &thread, &second);
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let sibling = book.call(book.goals(&thread))["goals"][1].clone();
+    assert_eq!(sibling["goal"], second["goal"]);
+    assert_eq!(sibling["routes"][0]["destination"], json!({"thread":thread,"turn":3}));
+    assert_eq!(sibling["routes"][0]["sent"], true);
     stop(&mut book, &thread, &first);
     let resume = book.change(
         &thread,
@@ -131,7 +135,7 @@ fn goal_harness_origin_a_late_report_for_a_stopped_revision_stays_stopped_after_
     origin(&book, &thread, 4, Some(&first));
     let status = book.call(book.goals(&thread));
     assert_eq!(status["goals"][0]["revision"], 3);
-    assert_eq!(status["goals"][1], second);
+    assert_eq!(status["goals"][1], sibling);
 }
 
 #[test]

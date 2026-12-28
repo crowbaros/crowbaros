@@ -288,15 +288,23 @@ impl Store {
         }
         let next = (rows.len() > PAGE).then(|| rows[PAGE - 1].0);
         rows.truncate(PAGE);
-        for (_, goal) in &mut rows {
-            let first = if query.goal.is_some() { goal.revision } else { 1 };
-            self.goal_destinations(&query.thread, goal, first, goal.revision)?;
-        }
-        if query.goal.is_none() {
+        {
+            let mut work = tx.prepare_cached(
+                "SELECT 1 FROM goal_turns WHERE goal=?1
+                 UNION ALL SELECT 1 FROM goal_routes WHERE goal=?1
+                 UNION ALL SELECT 1 FROM queued WHERE goal=?1 AND state='queued'",
+            )?;
             for (_, goal) in &mut rows {
-                goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
-                if goal.state == GoalState::Open {
-                    goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
+                if !work.exists([&goal.goal])? {
+                    continue;
+                }
+                let first = if query.goal.is_some() { goal.revision } else { 1 };
+                self.goal_destinations(&query.thread, goal, first, goal.revision)?;
+                if query.goal.is_none() {
+                    goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
+                    if goal.state == GoalState::Open {
+                        goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
+                    }
                 }
             }
         }

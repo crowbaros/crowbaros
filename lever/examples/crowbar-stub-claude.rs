@@ -1262,6 +1262,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                             guard.log_path.as_deref(),
                             &json!({
                                 "event":"goal","id":id,"linked":goal["link"].is_string(),
+                                "source_included":goal.get("source").is_some()
+                                    || receipt["goals"].as_array().is_some_and(|rows| rows.iter().any(|g| g.get("source").is_some())),
                                 "replayed":receipt["replayed"],"routes":links,"targeted":receipt["target"].is_object()
                             }),
                         );

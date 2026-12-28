@@ -146,6 +146,11 @@ fn project_routing_scripted_main_turn_splits_a_request_and_corrects_only_one_goa
         && entry["linked"] == true));
     assert!(
         log.iter()
+            .filter(|entry| entry["event"] == "goal")
+            .all(|entry| entry["source_included"] == false)
+    );
+    assert!(
+        log.iter()
             .any(|entry| entry["event"] == "goal" && entry["id"] == "status" && entry["routes"] == 2)
     );
     common::wait_until("both assigned messages sent", || {
