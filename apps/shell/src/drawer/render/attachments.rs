@@ -44,14 +44,11 @@ fn beside_tray(controller: &AgentRenderSnapshot, window: &Window, p: Palette) ->
 }
 
 pub(super) fn room_for_notice(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> bool {
-    if lists_threads(controller) {
-        beside_tray(controller, window, p) >= p.grow(308.)
-    } else {
-        decisions::visited_request(controller).is_some()
-            || controller.pending_question.is_some()
-                && controller.pending_ask.is_some()
-                && asks::compact_question(beside_tray(controller, window, p), p)
-    }
+    decisions::visited_request(controller).is_some()
+        || lists_threads(controller) && beside_tray(controller, window, p) >= p.grow(308.)
+        || controller.pending_question.is_some()
+            && controller.pending_ask.is_some()
+            && asks::compact_question(beside_tray(controller, window, p), p)
 }
 
 pub(super) fn decision_notice_height(window: &Window, p: Palette) -> Pixels {

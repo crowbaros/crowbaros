@@ -323,6 +323,10 @@ fn refuse_answer(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
 }
 
 fn refused_details(win: &mut VisualTestContext, width: f32, height: f32) -> f64 {
+    refusal_bounds(win, width, height, UNCONFIRMED_HELPER)
+}
+
+fn refusal_bounds(win: &mut VisualTestContext, width: f32, height: f32, message: &str) -> f64 {
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -334,9 +338,9 @@ fn refused_details(win: &mut VisualTestContext, width: f32, height: f32) -> f64 
             .find(|n| n.role() == role && n.label() == Some(label))
             .unwrap_or_else(|| panic!("missing {label} at {width} × {height}"))
             .bounds()
-            .unwrap()
+            .unwrap_or_else(|| panic!("hidden {label} at {width} × {height}"))
     };
-    let alert = bounds(Role::Alert, UNCONFIRMED_HELPER);
+    let alert = bounds(Role::Alert, message);
     let details = bounds(Role::Group, "Request details");
     assert!(
         alert.height() >= 16. * scale
@@ -347,6 +351,105 @@ fn refused_details(win: &mut VisualTestContext, width: f32, height: f32) -> f64 
         "alert {alert:?} and details {details:?} at {width} × {height}"
     );
     details.y1 / scale
+}
+
+fn refused_form(cx: &mut TestAppContext, reason: &str, request: Value, button: &str, message: &str) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (tx, commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| m.agent_tx = Some(tx));
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
+    win.simulate_resize(size(px(420.), px(290.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, projects());
+    let mut threads = waiting_threads(false, true);
+    threads["threads"][2]["decisions"] = json!([{
+        "link":{"thread":"second","turn":1,"target":{"kind":"request","id":"same"}},
+        "origin":"thread","reason":reason,"project":"two","project_name":"Books"
+    }]);
+    deliver(&view, win, threads);
+    win.simulate_keystrokes("ctrl-shift-l");
+    let mut reply = request_source("second");
+    reply["source"]["turns"][0]["requests"][0] = request;
+    deliver(&view, win, reply);
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().decision.is_some()));
+    for retry in [false, true] {
+        if retry {
+            deliver(
+                &view,
+                win,
+                json!({"reply":"error","code":"invalid-answer","message":message,"request":"same"}),
+            );
+            for height in [
+                290., 240., 220., 260., 276., 300., 308., 338., 350., 400., 412., 420., 460., 290.,
+            ] {
+                win.simulate_resize(size(px(420.), px(height)));
+                let bottom = refusal_bounds(win, 420., height, message);
+                let submit = control_bounds(&view, win, button).unwrap();
+                assert!(
+                    submit.bottom() <= px(height) && f64::from(f32::from(submit.top())) >= bottom - 1.,
+                    "{reason} at {height}: {submit:?}, {bottom}"
+                );
+            }
+        }
+        let frame = |win: &mut VisualTestContext| {
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+        };
+        frame(win);
+        if reason == "choose-thread" {
+            click_drawer_control(&view, win, "thread-search:same");
+            win.simulate_keystrokes("down");
+            frame(win);
+            view.read_with(win, |v, _| {
+                assert!(v.decision_focus().unwrap().threads.as_ref().unwrap().chosen.is_some())
+            });
+        } else {
+            for _ in 0..10 {
+                if control_bounds(&view, win, "note-ask-more").is_none() {
+                    break;
+                }
+                click_drawer_control(&view, win, "note-ask-more");
+                frame(win);
+                frame(win);
+            }
+            assert!(control_bounds(&view, win, "note-ask-more").is_none());
+        }
+        click_drawer_control(&view, win, button);
+        let sent: Vec<_> = commands
+            .try_iter()
+            .filter(|cmd| matches!(cmd, AgentCommand::AnswerQuestion { .. } | AgentCommand::Answer { .. }))
+            .collect();
+        assert!(
+            matches!(sent.as_slice(), [AgentCommand::AnswerQuestion {thread, request, ..}] if thread == "second" && request == "same"),
+            "{reason} retry {retry}: {sent:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_short_thread_visit_explains_a_refused_choice_before_retry(cx: &mut TestAppContext) {
+    refused_form(
+        cx,
+        "choose-thread",
+        json!({"request":"same","kind":"request_thread","title":"Compare with the draft","state":"waiting",
+        "choice":{"search":null}}),
+        "thread-allow:same",
+        "The Agent can't be given that thread. Choose another.",
+    );
+}
+
+#[gpui::test]
+fn a_short_note_visit_explains_a_refused_note_before_retry(cx: &mut TestAppContext) {
+    refused_form(
+        cx,
+        "keep-note",
+        json!({"request":"same","kind":"keep_note","title":"Keep this note?","state":"waiting",
+        "note":{"kind":"fact","text":"The printer needs A4.","source":"https://example.org/printer"}}),
+        "note-keep:same",
+        "Choose another source.",
+    );
 }
 
 #[gpui::test]
@@ -854,6 +957,54 @@ fn opening_the_origin_directly_forgets_sidebar_focus_on_the_next_list_visit(cx: 
     }
 }
 
+#[gpui::test]
+fn canceling_the_chooser_does_not_arm_the_conversations_stop(cx: &mut TestAppContext) {
+    bind(cx);
+    for turn in [2, 1] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+            m.agent_tx = Some(tx);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
+        win.simulate_resize(size(px(420.), px(760.)));
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Finish","working":true,"turns":1},holder(),question()
+            ]}),
+        );
+        model.update(win, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())))
+        });
+        let working = |turn| {
+            json!({"reply":"resumed","thread":"parent","working":true,
+            "turns":[{"turn":turn,"state":"working","message":"Watch the build","mode":"ask-first"}]})
+        };
+        deliver(&view, win, working(1));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        super::super::focus_button(win, "Stop");
+        assert_eq!(focused(win), "Stop");
+        win.simulate_keystrokes("ctrl-shift-l");
+        assert!(has(win, Role::Status, "Waiting for you · 2"));
+        deliver(&view, win, working(turn));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        let returned = focused(win);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let stopped = commands.try_iter().any(|cmd| matches!(cmd, AgentCommand::Stop { .. }));
+        assert!(
+            !stopped && returned != "Stop",
+            "turn {turn}: {returned}, stopped {stopped}"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum StopOrigin {
     Sidebar,
@@ -905,7 +1056,7 @@ fn after_stop_visit(
         } else {
             v.input.focus_handle(cx)
         };
-        w.focus(&focus, cx)
+        w.focus(&focus, cx);
     });
     let threads = |turn, child: bool, queued| {
         let mut rows = vec![

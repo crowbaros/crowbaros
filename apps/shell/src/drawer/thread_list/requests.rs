@@ -478,7 +478,11 @@ impl AgentSurface {
         self.put_away_header_menus(w, cx);
         self.dispatch_intent(AgentIntent::ThreadCovered(true), w, cx);
         self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
-        let previous = self.navigation().chooser_origin(w, cx);
+        let previous = if self.stop_focus().focused(w).is_some() {
+            None
+        } else {
+            self.navigation().chooser_origin(w, cx)
+        };
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         self.navigation_mut().chooser = Some(Chooser {

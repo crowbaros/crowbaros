@@ -1190,13 +1190,13 @@ impl Render for AgentSurface {
         let available = attachments::decision_height(&controller, window, p);
         let tucked =
             compact_composer && (ask.is_some() || self.scroll.composer_tools) && style::shorter_than(window, 180., p);
+        let lists_threads = ask.is_some_and(|ask| ask.needs_height());
         let show_header = if reviewing {
-            available >= p.grow(180.)
+            available >= p.grow(if lists_threads { 260. } else { 180. })
         } else {
             !tucked || !attachments::has_material(&controller)
         };
         let show_thread = !reviewing && !tucked;
-        let lists_threads = ask.is_some_and(|ask| ask.needs_height());
         let notice = error.map(|err| {
             let limit = if reviewing {
                 attachments::decision_notice_height(window, p)
