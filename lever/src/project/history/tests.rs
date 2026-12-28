@@ -25,7 +25,7 @@ fn folder(path: &Path) -> Folder {
 }
 
 fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
-    super::capture_project(scope, registered, UNHURRIED)
+    super::capture(scope, registered, UNHURRIED)
 }
 
 fn compare(before: Snapshot, after: Snapshot) -> Comparison {
@@ -213,6 +213,7 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
             registered: &[],
             others: HashSet::new(),
             base: &p.root,
+            track_project: true,
             snapshot: Snapshot::default(),
             tracked: BTreeSet::new(),
             tracked_root: PathBuf::new(),
@@ -484,6 +485,30 @@ fn an_unreadable_git_index_keeps_visible_project_files_in_the_capture() {
 
     let snapshot = p.capture();
     assert!(snapshot.files.contains_key(Path::new("visible")));
+    assert!(snapshot.git_heads.is_none());
+}
+
+#[test]
+fn an_unreadable_index_in_one_folder_does_not_hide_tracked_files_in_another() {
+    let p = Project::new();
+    Repository::init(&p.root).unwrap();
+    fs::write(p.root.join(".git/index"), b"not an index").unwrap();
+
+    let healthy = p.outer.join("healthy");
+    fs::create_dir_all(&healthy).unwrap();
+    let repository = Repository::init(&healthy).unwrap();
+    fs::write(healthy.join(".gitignore"), "private/\n").unwrap();
+    fs::create_dir_all(healthy.join("private")).unwrap();
+    fs::write(healthy.join("private/tracked"), "tracked").unwrap();
+    let mut index = repository.index().unwrap();
+    index.add_path(Path::new(".gitignore")).unwrap();
+    index.add_path(Path::new("private/tracked")).unwrap();
+    index.write().unwrap();
+
+    let mut scope = p.scope.clone();
+    scope.folders.push(folder(&healthy));
+    let snapshot = super::capture(&scope, &[], UNHURRIED);
+    assert!(snapshot.files.contains_key(Path::new("healthy/private/tracked")));
     assert!(snapshot.git_heads.is_none());
 }
 

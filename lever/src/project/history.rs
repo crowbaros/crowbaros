@@ -227,6 +227,7 @@ struct Scan<'a> {
     registered: &'a [String],
     others: HashSet<&'a str>,
     base: &'a Path,
+    track_project: bool,
     snapshot: Snapshot,
     tracked: BTreeSet<PathBuf>,
     tracked_root: PathBuf,
@@ -279,7 +280,7 @@ pub(crate) fn common_base(folders: &[Folder]) -> Option<&Path> {
 }
 
 pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
-    scan(scope, registered, limits, false)
+    scan(scope, registered, limits, true)
 }
 
 pub(crate) fn capture_project(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
@@ -310,6 +311,7 @@ fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_project:
             .map(String::as_str)
             .collect(),
         base,
+        track_project,
         snapshot: Snapshot {
             ancestors,
             git_heads: track_project.then(Vec::new),
@@ -416,9 +418,9 @@ impl Scan<'_> {
         if git_metadata(&dir)? {
             return Err(unavailable());
         }
-        let head = self.snapshot.git_heads.as_ref().and_then(|_| copies::head(root).ok());
+        let head = self.track_project.then(|| copies::head(root).ok()).flatten();
         root.clone_into(&mut self.tracked_root);
-        self.tracked = if self.snapshot.git_heads.is_some() {
+        self.tracked = if self.track_project {
             match copies::tracked(root) {
                 Ok(tracked) => tracked,
                 Err(_) => {
