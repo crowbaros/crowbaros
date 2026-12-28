@@ -337,6 +337,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("lock-card-timeout: {}", app.lock_screen.card_timeout.label()),
                     format!("lock-card-reveal: {}", app.lock_screen.card_reveal.label()),
                     format!("lock-clock-dim: {}%", app.lock_screen.clock_dim.percent()),
+                    format!("lock-hide-clock: {}", app.lock_screen.hide_clock),
                     format!("lock-follows-desktop: {}", app.lock_screen.follows_desktop),
                     format!("interface-font: {}", app.typography.interface),
                     format!("monospace-font: {}", app.typography.monospace),

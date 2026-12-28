@@ -116,19 +116,23 @@ fn clock_dimming_and_card_edits_round_trip_independently() {
         assert_eq!(serde_json::to_value(edits.unwrap()).unwrap(), wire);
         for timeout in CardTimeout::ALL {
             for reveal in CardReveal::ALL {
-                let wanted = AppearancePreferences {
-                    lock_card_timeout: timeout,
-                    lock_card_reveal: reveal,
-                    lock_clock_dim: dim,
-                    ..Default::default()
-                };
-                let mut before = AppearancePreferences::default();
-                let edits = PreferenceEdits::between(&before, &wanted);
-                assert_eq!(edits.lock_card_timeout.is_some(), timeout != CardTimeout::Never);
-                assert_eq!(edits.lock_card_reveal.is_some(), reveal != CardReveal::Both);
-                assert_eq!(edits.lock_clock_dim.is_some(), percent != 0);
-                edits.apply(&mut before);
-                assert_eq!(before, wanted);
+                for hide_clock in [true, false] {
+                    let wanted = AppearancePreferences {
+                        lock_card_timeout: timeout,
+                        lock_card_reveal: reveal,
+                        lock_clock_dim: dim,
+                        lock_hide_clock: hide_clock,
+                        ..Default::default()
+                    };
+                    let mut before = AppearancePreferences::default();
+                    let edits = PreferenceEdits::between(&before, &wanted);
+                    assert_eq!(edits.lock_card_timeout.is_some(), timeout != CardTimeout::Seconds30);
+                    assert_eq!(edits.lock_card_reveal.is_some(), reveal != CardReveal::Both);
+                    assert_eq!(edits.lock_clock_dim.is_some(), percent != 0);
+                    assert_eq!(edits.lock_hide_clock.is_some(), hide_clock);
+                    edits.apply(&mut before);
+                    assert_eq!(before, wanted);
+                }
             }
         }
     }
@@ -141,13 +145,27 @@ fn a_record_from_before_the_lock_screen_choices_loads_centered_and_following() {
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(home.store.active_path()).unwrap()).unwrap();
     assert!(record["desktop"].get("lock_wallpaper").is_none());
     let preferences = record["desktop"]["preferences"].as_object_mut().unwrap();
-    for key in ["lock_layout", "lock_card_timeout", "lock_card_reveal", "lock_clock_dim"] {
+    for key in [
+        "lock_layout",
+        "lock_card_timeout",
+        "lock_card_reveal",
+        "lock_clock_dim",
+        "lock_hide_clock",
+    ] {
         preferences.remove(key).unwrap();
     }
     fs::write(home.store.active_path(), record.to_string()).unwrap();
     let saved = home.store.saved_appearance().unwrap().unwrap();
     assert_eq!(saved.theme_id(), "nord");
     assert_eq!(saved.active_without_path().lock_screen, LockScreen::default());
+    assert_eq!(saved.preferences().lock_card_timeout, CardTimeout::Seconds30);
+    assert!(!saved.preferences().lock_hide_clock);
+    record["desktop"]["preferences"]["lock_card_timeout"] = serde_json::json!("never");
+    fs::write(home.store.active_path(), record.to_string()).unwrap();
+    let saved = home.store.saved_appearance().unwrap().unwrap();
+    let screen = saved.active_without_path().lock_screen;
+    assert_eq!(screen.card_timeout, CardTimeout::Never);
+    assert!(!screen.hide_clock);
 }
 
 #[test]

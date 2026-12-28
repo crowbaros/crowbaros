@@ -299,10 +299,12 @@ own background, so it no longer stays when `keep` goes off.
 
 [`LockScreenLayout`](src/lock_layout.rs) is `centered`, `left`, `split` or
 `minimal`. It is one of the desktop-wide preferences, `lock_layout`.
-Alongside it, `lock_card_timeout` chooses when the sign-in card hides,
-`lock_card_reveal` chooses what brings it back and `lock_clock_dim` dims
-the clock. All three hold across wallpaper changes. Older records keep
-the card visible and the clock at normal brightness.
+With a `lock_card_timeout` the card starts hidden. After it appears,
+the timeout sets how long it stays visible without input. A missing
+timeout defaults to 30 seconds. A saved `never` keeps the card visible.
+`lock_card_reveal` chooses what brings it back. The clock and date stay
+visible unless `lock_hide_clock` hides them with the card. `lock_clock_dim`
+sets their brightness. These choices hold across wallpaper changes.
 
 The lock screen follows the desktop while the record has no `lock_wallpaper`: it
 shows the same wallpaper with the same adjustments, now and after each change.

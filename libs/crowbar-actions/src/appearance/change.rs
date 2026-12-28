@@ -72,6 +72,7 @@ impl From<AppearanceSetArgs> for AppearanceChange {
                 lock_card_timeout: args.lock_card_timeout,
                 lock_card_reveal: args.lock_card_reveal,
                 lock_clock_dim: args.lock_clock_dim,
+                lock_hide_clock: args.lock_hide_clock,
             },
             setup: SetupEdits::default(),
             lock_wallpaper: args.lock_wallpaper.map(LockWallpaperChange::from),

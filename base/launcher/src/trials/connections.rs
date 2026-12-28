@@ -300,7 +300,8 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         },
         text_size: crowbar_theme::typography::TextSize::new(16),
         lock_layout: Some(crowbar_theme::lock_screen::LockScreenLayout::Split),
-        lock_card_timeout: Some(crowbar_theme::lock_screen::CardTimeout::Seconds30),
+        lock_card_timeout: Some(crowbar_theme::lock_screen::CardTimeout::Never),
+        lock_hide_clock: Some(true),
         lock_card_reveal: Some(crowbar_theme::lock_screen::CardReveal::Keyboard),
         lock_clock_dim: Some(crowbar_theme::lock_screen::ClockDim::new(45).unwrap()),
     });
@@ -321,7 +322,8 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     ];
     for (name, value) in [
         ("layout", serde_json::json!("split")),
-        ("card_timeout", serde_json::json!("30s")),
+        ("card_timeout", serde_json::json!("never")),
+        ("hide_clock", serde_json::json!(true)),
         ("card_reveal", serde_json::json!("keyboard")),
         ("clock_dim", serde_json::json!(45)),
     ] {

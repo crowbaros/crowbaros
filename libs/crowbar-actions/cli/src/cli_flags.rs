@@ -479,11 +479,11 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                             return Err(ActionError::invalid_input("Supply a single expected revision."));
                         }
                     }
-                    "--reduced-motion" => {
-                        let val = take_val(&mut i)?;
-                        let reduced = Value::from(parse_bool(flag, &val)?);
-                        if map.insert("reduced_motion".into(), reduced).is_some() {
-                            return Err(ActionError::invalid_input("Supply --reduced-motion only once."));
+                    "--reduced-motion" | "--lock-hide-clock" => {
+                        let key = flag[2..].replace('-', "_");
+                        let value = Value::from(parse_bool(flag, &take_val(&mut i)?)?);
+                        if map.insert(key, value).is_some() {
+                            return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
                     "--text-size" => {

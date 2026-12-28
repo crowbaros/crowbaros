@@ -81,6 +81,7 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
         proptest::option::of(prop::sample::select(CardTimeout::ALL.to_vec())),
         proptest::option::of(prop::sample::select(CardReveal::ALL.to_vec())),
         proptest::option::of((0..=ClockDim::MAX).prop_map(|dim| ClockDim::new(dim).unwrap())),
+        proptest::option::of(any::<bool>()),
     );
     (
         style,
@@ -99,7 +100,7 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
                 folder,
                 text_size,
                 reduced_motion,
-                (lock_layout, lock_card_timeout, lock_card_reveal, lock_clock_dim),
+                (lock_layout, lock_card_timeout, lock_card_reveal, lock_clock_dim, lock_hide_clock),
             )| PreferenceEdits {
                 visuals: StyleEdits {
                     style,
@@ -125,6 +126,7 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
                 lock_card_timeout,
                 lock_card_reveal,
                 lock_clock_dim,
+                lock_hide_clock,
             },
         )
 }

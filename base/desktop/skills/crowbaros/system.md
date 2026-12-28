@@ -202,7 +202,8 @@ until `target` `lock` in `wallpaper_set`, `wallpaper_adjust` or
 `wallpaper_pin` gives it its own, and `wallpaper_follow` with it goes back.
 `appearance_set` places the clock and sign-in card with `lock_layout`.
 `lock_card_timeout` and `lock_card_reveal` control when the card hides
-and returns. `lock_clock_dim` dims the clock independently of the wallpaper.
+and returns. `lock_hide_clock` hides the clock and date with the card.
+`lock_clock_dim` dims them independently of the wallpaper.
 These change the desktop or the lock screen, so do it when the person asked
 for it. `appearance_undo` takes the last change back. Ask before
 `wallpaper_remove`.

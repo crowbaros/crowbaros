@@ -66,11 +66,11 @@ impl FromStr for LockScreenLayout {
 /// How long an idle lock screen keeps the sign-in card visible.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CardTimeout {
-    #[default]
     #[serde(rename = "never")]
     Never,
     #[serde(rename = "10s")]
     Seconds10,
+    #[default]
     #[serde(rename = "30s")]
     Seconds30,
     #[serde(rename = "1m")]

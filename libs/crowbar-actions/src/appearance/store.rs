@@ -85,7 +85,10 @@ fn lock_screen_change(before: &SavedAppearance, after: &SavedAppearance) -> Opti
     }
     if before.lock_card_timeout != after.lock_card_timeout {
         parts.push(match after.lock_card_timeout.duration() {
-            Some(wait) => format!("The sign-in card hides after {} seconds of inactivity.", wait.as_secs()),
+            Some(wait) => format!(
+                "The sign-in card starts hidden and hides again after {} seconds of inactivity.",
+                wait.as_secs()
+            ),
             None => "The sign-in card stays visible.".to_owned(),
         });
     }
@@ -96,6 +99,14 @@ fn lock_screen_change(before: &SavedAppearance, after: &SavedAppearance) -> Opti
             CardReveal::Both => "Press a key or move or click the mouse to show the sign-in card.",
         };
         parts.push(reveal.to_owned());
+    }
+    if before.lock_hide_clock != after.lock_hide_clock {
+        let clock = if after.lock_hide_clock {
+            "The clock and date hide with the sign-in card."
+        } else {
+            "The clock and date stay visible when the sign-in card hides."
+        };
+        parts.push(clock.to_owned());
     }
     if before.lock_clock_dim != after.lock_clock_dim {
         let dim = after.lock_clock_dim.percent();
