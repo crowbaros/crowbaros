@@ -12,7 +12,6 @@ use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 
 use super::{
     SOURCE_MIRROR,
-    drm::Gpu,
     scanout::{Mirrors, Snapshot},
 };
 use crate::{
@@ -93,6 +92,7 @@ struct Demand {
     modes: Vec<(i32, i32)>,
     ready: bool,
     dirty: bool,
+    deferred: bool,
     locked: bool,
 }
 
@@ -104,6 +104,7 @@ impl Demand {
         self.serial += 1;
         self.ready = false;
         self.dirty = false;
+        self.deferred = false;
         self.serial
     }
 
@@ -158,6 +159,12 @@ impl Mirror {
     fn send(&mut self, request: Request) {
         self.requests
             .send((self.demand.submit(matches!(request, Request::Frame(_, false))), request));
+    }
+
+    pub(super) fn resume_after_draw(&self) {
+        if self.demand.deferred && self.demand.due() {
+            notify(&self.wake);
+        }
     }
 
     pub(super) fn changed(&mut self) {
@@ -264,7 +271,7 @@ impl Mirror {
     }
 }
 
-pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64>, gpu: Option<&mut Gpu>) {
+pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64>, renderer: Option<&mut Renderer>) {
     cards.retain_mut(|card| {
         drain(&card.wake);
         loop {
@@ -284,6 +291,20 @@ pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64
     let Some(output) = output.and_then(|number| state.outputs().iter().find(|o| o.number == number)) else {
         return;
     };
+    let pending = matches!(
+        output.redraw,
+        Redraw::Scheduled | Redraw::Queued | Redraw::Waiting { again: true }
+    );
+    if pending
+        && renderer.is_some()
+        && !state.locked()
+        && !cards.iter().any(|card| card.demand.due() && card.demand.deferred)
+    {
+        for card in cards.iter_mut().filter(|card| card.demand.due()) {
+            card.demand.deferred = true;
+        }
+        return;
+    }
     let Some(scene) = state.mirror_scene(output.number) else {
         return;
     };
@@ -310,9 +331,9 @@ pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64
             source,
         });
     snapshot.source = source;
-    match gpu {
-        Some(gpu) => {
-            if let Err(error) = snapshot.draw(&mut gpu.renderer, state, &scene) {
+    match renderer {
+        Some(renderer) => {
+            if let Err(error) = snapshot.draw(renderer, state, &scene) {
                 log::warning!("could not draw mirror, blanking it: {error}");
                 snapshot.damage = Default::default();
                 snapshot.image = Image::new(scene.size.0, scene.size.1);
@@ -326,10 +347,7 @@ pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64
     let image = Arc::new(snapshot);
     for card in cards.iter_mut().filter(|card| card.demand.due()) {
         card.send(Request::Frame(image.clone(), state.locked()));
-        if matches!(
-            output.redraw,
-            Redraw::Scheduled | Redraw::Queued | Redraw::Waiting { again: true }
-        ) {
+        if pending {
             card.changed();
         }
     }
@@ -568,6 +586,41 @@ mod tests {
         };
         assert_eq!(replacement.image.width, 400);
         assert!(small_frames.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_readback_waits_for_one_source_draw_even_when_the_pointer_keeps_moving() {
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let output = state.add_output("HEADLESS-1", (320, 200), 60_000);
+        state.pointer_moved(100.0, 50.0);
+        state.run_due_draws();
+        let (card, inbox, report) = mirror();
+        let mut cards = vec![card];
+        report.send(Status {
+            spare: None,
+            serial: 0,
+            modes: vec![(320, 200)],
+            ready: true,
+            locked: false,
+        });
+        state.pointer_moved(150.0, 50.0);
+        present(&mut cards, &state, Some(output), Some(&mut renderer));
+        assert!(inbox.try_recv().is_err());
+        state.pointer_moved(100.0, 50.0);
+        state.run_due_draws();
+        cards[0].resume_after_draw();
+        assert_eq!(rustix::io::read(&cards[0].wake, &mut [0; 8]).unwrap(), 8);
+        state.pointer_moved(200.0, 50.0);
+        present(&mut cards, &state, Some(output), Some(&mut renderer));
+        let (_, Request::Frame(snapshot, _)) = inbox.try_recv().unwrap() else {
+            panic!();
+        };
+        let latest = state.mirror_scene(output).unwrap();
+        assert_eq!(snapshot.image, renderer.draw_to_image(&state, &latest).unwrap());
     }
 
     #[test]

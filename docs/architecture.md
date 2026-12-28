@@ -2175,6 +2175,8 @@ state kept inside its part.
   together. Fulcrum redraws the visible bounds of each changed surface
   so texture filtering includes neighbouring pixels. Changes confined to
   a small area need only that part of the image read back.
+  On an unlocked desktop, GPU readback can wait for one pending main
+  draw. The draw wakes the mirror even if it needs no page flip.
   A mirror contributes no frame callbacks or pacing deadlines. Its first
   locked flip counts toward the same bounded wait before suspend as the
   main display.
