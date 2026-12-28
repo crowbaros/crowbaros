@@ -109,7 +109,9 @@ impl Demand {
 
     fn update(&mut self, status: Status) {
         if status.serial == self.serial {
-            if status.spare.is_some() || status.modes.is_empty() {
+            if status.modes.is_empty() {
+                self.spare = None;
+            } else if status.spare.is_some() {
                 self.spare = status.spare;
             }
             self.dirty |= self.modes != status.modes;
@@ -455,6 +457,86 @@ mod tests {
     }
 
     #[test]
+    fn a_scaled_surface_update_includes_the_pixels_that_filter_its_edges() {
+        use std::os::unix::net::UnixStream;
+
+        use crate::{
+            identity::Identity,
+            image::format,
+            model::{
+                scene::{Element, OutputView},
+                surface::Content,
+            },
+        };
+        use fulcrum_wire::{
+            NewId, ObjectId,
+            protocol::wayland::{wl_compositor, wl_surface},
+        };
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let (server, _peer) = UnixStream::pair().unwrap();
+        state.add_client(server, Identity::App, None);
+        state
+            .compositor_request(1, 6, wl_compositor::Request::CreateSurface { id: NewId(2) })
+            .unwrap();
+        let id = state.checked_surface(1, ObjectId(2));
+        let mut image = Image::new(16, 16);
+        image.pixels.fill(0xff00_0000);
+        let current = &mut state.surface_mut(id).current;
+        current.content = Some(Content::Copied(image, format::XRGB8888));
+        current.content_serial = 1;
+        let source = (32, 32);
+        let scene = Scene {
+            output: Some(OutputView::Mirror(1)),
+            size: source,
+            background: 0xff00_0000,
+            elements: vec![Element::Surface {
+                surface: id,
+                rect: Rect::new(0, 0, 32, 32),
+                clip: None,
+            }],
+        }
+        .fitted((20, 20));
+        let mut snapshot = Snapshot {
+            image: Image::new(0, 0),
+            damage: Default::default(),
+            source,
+        };
+        snapshot.draw(&mut renderer, &state, &scene).unwrap();
+        let current = &mut state.surface_mut(id).current;
+        let Some(Content::Copied(image, _)) = &mut current.content else {
+            panic!()
+        };
+        for y in 0..16 {
+            image.pixels[y * 16 + 4] = 0xffff_ffff;
+        }
+        current.content_serial += 1;
+        state
+            .surface_request(
+                1,
+                2,
+                6,
+                id,
+                wl_surface::Request::DamageBuffer {
+                    x: 4,
+                    y: 0,
+                    width: 1,
+                    height: 16,
+                },
+            )
+            .unwrap();
+        state.surface_request(1, 2, 6, id, wl_surface::Request::Commit).unwrap();
+        snapshot.draw(&mut renderer, &state, &scene).unwrap();
+        let full = renderer.draw_to_image(&state, &scene).unwrap();
+        assert_ne!(full.pixels[4], 0xff00_0000);
+        assert_eq!(snapshot.image, full);
+    }
+
+    #[test]
     fn a_mode_fallback_replaces_the_first_copy_even_on_an_idle_desktop() {
         let mut state = State::new().unwrap();
         let output = state.add_output("HEADLESS-1", (800, 600), 60_000);
@@ -552,6 +634,24 @@ mod tests {
         assert_eq!(rustix::io::read(&cards[0].wake, &mut [0; 8]).unwrap(), 8);
         present(&mut cards, &state, None, None);
         assert!(cards.is_empty());
+    }
+
+    #[test]
+    fn a_card_that_lost_its_last_display_releases_the_returned_copy() {
+        let mut demand = Demand::default();
+        let serial = demand.submit(true);
+        demand.update(Status {
+            spare: Some(Snapshot {
+                image: Image::new(320, 200),
+                damage: Default::default(),
+                source: (320, 200),
+            }),
+            serial,
+            modes: Vec::new(),
+            ready: false,
+            locked: true,
+        });
+        assert!(demand.spare.is_none());
     }
 
     #[test]

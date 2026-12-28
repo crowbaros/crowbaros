@@ -2172,7 +2172,9 @@ state kept inside its part.
   picture the ready cards need, up to the source resolution. A change
   of mode requests a fresh copy even on an idle desktop.
   The last worker to release a copy returns its pixels and damage history
-  together. Small changes need just the changed part drawn and read back.
+  together. Fulcrum redraws the visible bounds of each changed surface
+  so texture filtering includes neighbouring pixels. Changes confined to
+  a small area need only that part of the image read back.
   A mirror contributes no frame callbacks or pacing deadlines. Its first
   locked flip counts toward the same bounded wait before suspend as the
   main display.
