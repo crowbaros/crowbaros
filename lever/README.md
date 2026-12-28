@@ -7001,8 +7001,10 @@ has finished stopping.
 `earlier_routes` means more work is on record. Each route names the
 revision, source turn, harness instance, mode, optional access limit
 and copy ID, and the task ID for an assignment. `destination` names
-the actual thread and turn when available. Check `sent` and
-`uncertain` before acting. `review` flags sent or possibly sent work
+the actual thread and turn when available. After a retry, the link
+opens the last confirmed handoff. If none was confirmed, it opens the
+last possible handoff before a failed start. Deleting the child removes
+the link but keeps the delivery record. Check `sent` and `uncertain` before acting. `review` flags sent or possibly sent work
 that a correction superseded. `independent` puts the child outside
 the goal's control. Reread the list for current destinations.
 

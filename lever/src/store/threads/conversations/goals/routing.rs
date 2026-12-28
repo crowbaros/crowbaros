@@ -1,5 +1,6 @@
 use super::{ProjectError, Store, UNAVAILABLE};
 use crate::store::DelegateGroup;
+use crate::store::threads::ATTACHED_BRANCH;
 use crowbar_protocol::lever::{DelegateAccess, GoalChange, GoalRevision, GoalRoute, GoalWork, TaskChild, TaskState};
 use rusqlite::{OptionalExtension, params};
 
@@ -79,16 +80,20 @@ impl Store {
         {
             let eligible = self
                 .conn
-                .prepare_cached(
-                    "WITH current(goal) AS (SELECT coalesce(?3,(SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?4))),
-                          previous AS (SELECT w.goal,g.parent_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                .prepare_cached(&format!(
+                    "WITH RECURSIVE roots(id,turn) AS (SELECT child_thread,NULL FROM promotions), {ATTACHED_BRANCH},
+                          current(goal) AS (SELECT coalesce(?3,(SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?4))),
+                          previous AS (SELECT w.goal,w.assignment,g.parent_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id
                               LEFT JOIN goal_group_origins w ON w.group_id=g.id
                               WHERE t.child_thread=?2 ORDER BY t.child_turn DESC LIMIT 1)
-                     SELECT previous.goal IS current.goal AND
-                         (current.goal IS NULL OR (previous.parent_thread=?1 AND
-                          NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?2)))
+                     SELECT CASE
+                       WHEN current.goal IS NULL AND previous.goal IS NULL THEN 1
+                       WHEN previous.parent_thread IS NOT ?1 OR EXISTS (SELECT 1 FROM promotions WHERE child_thread=?2) THEN 0
+                       WHEN current.goal IS NOT NULL THEN previous.goal IS current.goal
+                       ELSE previous.assignment IS NOT NULL AND
+                         (EXISTS (SELECT 1 FROM roots WHERE id=?1) OR EXISTS (SELECT 1 FROM branch WHERE child=?1)) END
                      FROM current LEFT JOIN previous ON true",
-                )?
+                ))?
                 .query_row(
                     params![
                         request.thread,
@@ -136,9 +141,13 @@ impl Store {
 
     pub(super) fn save_goal_request(&self, thread: &str, turn: u64, entry: &GoalRevision) -> Result<(), ProjectError> {
         if entry.change == super::GoalChangeKind::Correct
-            && self.conn.prepare_cached(
-                "SELECT 1 FROM queued WHERE thread_id=?1 AND goal=?2 AND state='queued' AND from_person AND turn_number>=?3"
-            )?.exists(params![thread, entry.goal, turn as i64])? {
+            && self
+                .conn
+                .prepare_cached(
+                    "SELECT 1 FROM queued WHERE thread_id=?1 AND goal=?2 AND state='queued' AND from_person",
+                )?
+                .exists(params![thread, entry.goal])?
+        {
             return Err(ProjectError::Refused(
                 "A newer message is waiting for this goal. Leave it in the queue and check it before correcting the goal.",
             ));
@@ -159,7 +168,11 @@ impl Store {
                  AND NOT EXISTS (SELECT 1 FROM waits WHERE goal_source=?1)
                  AND NOT EXISTS (SELECT 1 FROM queued WHERE goal_source=?1)
                  AND NOT EXISTS (SELECT 1 FROM root_asks WHERE thread_id=?3 AND turn_number=?4)
-                 AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=?3 AND (owner_turn=?4 OR pending_launch IS NOT NULL))
+                 AND NOT EXISTS (SELECT 1 FROM subagents s WHERE s.thread_id=?3 AND (s.owner_turn=?4 OR
+                       s.pending_launch IS NOT NULL AND (s.state='working' OR s.ended_at IS NULL OR s.turn_number=?4
+                          OR s.ended_at>=(SELECT created_at FROM turns WHERE thread_id=?3 AND turn_number=?4)
+                          OR EXISTS (SELECT 1 FROM subagent_acts a WHERE a.subagent_id=s.id AND a.state='background')
+                          OR EXISTS (SELECT 1 FROM requests r WHERE r.thread_id=?3 AND r.subagent_id=s.id AND r.state='waiting'))))
                  AND NOT EXISTS (SELECT 1 FROM acts WHERE thread_id=?3 AND turn_number=?4 AND state='background')
                  AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=?3 AND turn_number=?4 AND state='waiting')",
                 params![id, entry.revision as i64, thread, turn as i64],
@@ -185,12 +198,12 @@ impl Store {
                 SELECT w.revision,g.parent_turn,t.id AS task,t.child_thread AS thread,c.turn_number AS turn,
                        t.instance,coalesce(t.goal_copy_id,t.copy->>'$.copy_id') AS copy_id,t.access AS mode,t.limited_to,t.state,
                        t.goal_sent_turn IS NOT NULL AS sent,
-                       c.started_from IS NOT NULL OR coalesce(dispatch.prompt_may_have_been_sent,0) AS uncertain,
+                       t.goal_attempt_turn IS NOT NULL OR coalesce(dispatch.prompt_may_have_been_sent,0) AS uncertain,
                        EXISTS(SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread) AS independent,
                        g.seq,t.position
                 FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id JOIN tasks t ON t.group_id=g.id
                 LEFT JOIN task_dispatch dispatch ON dispatch.task=t.id
-                LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=coalesce(t.goal_sent_turn,t.child_turn)
+                LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=coalesce(t.goal_sent_turn,t.goal_attempt_turn,t.progress_turn,t.child_turn)
                 WHERE w.goal=?1 AND g.parent_thread=?2 AND w.revision BETWEEN ?3 AND ?4
                   AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id)
                 UNION ALL

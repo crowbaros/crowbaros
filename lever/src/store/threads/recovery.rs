@@ -299,6 +299,7 @@ impl Store {
                         "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,decided=1,
                         starts=1,start_failure=NULL,last_start_failed=0,
                         return_turn=NULL,read_turn=NULL,notice_turn=NULL,replaced_turn=NULL,
+                        goal_attempt_turn=CASE WHEN ?5='send-again' THEN coalesce(goal_attempt_turn,child_turn) ELSE goal_attempt_turn END,
                         progress_turn=CASE WHEN ?5='send-again' THEN (
                             SELECT p.turn_number FROM interrupted_progress p WHERE p.task=tasks.id
                               AND (p.answer<>'' OR p.act_title IS NOT NULL)

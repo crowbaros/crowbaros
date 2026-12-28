@@ -378,6 +378,132 @@ fn only_a_live_conversation_can_choose_an_attached_child_of_the_same_goal() {
 }
 
 #[test]
+fn a_correction_from_the_first_queued_message_keeps_the_second_one_waiting() {
+    for targeted in [true, false] {
+        let (tree, query, [goal, _]) = setup("goal-routed-fifo");
+        let busy = unscoped(&tree);
+        let mut earlier = message(&goal, 1, "earlier");
+        if !targeted {
+            earlier.goal = None;
+        }
+        let correction = queue(&tree, Some(&earlier));
+        let later = queue(&tree, Some(&message(&goal, 1, "later")));
+        tree.end("book", &TurnState::Done);
+        let turn = take(&tree, &correction).unwrap();
+        tree.store.forget_queued(&correction.id).unwrap();
+        assert!(turn > busy);
+        let change = correct(&query, &goal, 1);
+        assert!(matches!(
+            tree.store.route_goal(&change, turn, 26),
+            Err(ProjectError::Refused(_))
+        ));
+        assert_eq!(tree.store.queued_of("book", false).unwrap(), [(busy, later.clone())]);
+        assert_eq!(tree.store.project_goals(&query, false).unwrap().goals[0].revision, 1);
+        tree.end("book", &TurnState::Done);
+        let next = take(&tree, &later).unwrap();
+        tree.store.forget_queued(&later.id).unwrap();
+        assert!(tree.store.route_goal(&change, next, 28).is_ok());
+        tree.close();
+    }
+}
+
+#[test]
+fn promotion_before_the_prompt_preserves_the_receipt_even_after_the_child_is_deleted() {
+    let (tree, query, [goal, _]) = setup("goal-early-promotion");
+    unscoped(&tree);
+    let group = for_goal(&tree, &goal, 1);
+    let (_, tasks) = tree
+        .store
+        .begin_group(
+            &group,
+            &folder(),
+            &[limited("t-early", DelegateAccess::Commands)],
+            admission(false, 12),
+        )
+        .unwrap();
+    assert!(!tree.store.promote("t-early", &tasks[0].id).unwrap().is_empty());
+    assert!(matches!(tree.store.goal_turn("t-early", 1), Ok(GoalTurn::Unscoped)));
+    tree.store.prompt_sent("t-early", 1).unwrap();
+    tree.end("t-early", &TurnState::Done);
+    let page = tree.store.project_goals(&query, false).unwrap();
+    let route = &page.goals[0].routes[0];
+    assert!(route.sent && route.independent && !route.uncertain);
+    assert_eq!(route.link().as_deref(), Some("crowbar-thread://t-early#turn-1"));
+    tree.store.delete_thread("t-early", 20).unwrap();
+    let (saved, _) = tree
+        .store
+        .change_goal(&correct(&query, &goal, 1), false, GoalActor::Terminal, 21)
+        .unwrap();
+    let route = &saved.goal.routes[0];
+    assert!(route.sent && route.review && route.link().is_none());
+    tree.close();
+}
+
+#[test]
+fn a_promoted_parent_can_continue_its_own_child_after_the_old_goal_closes() {
+    let (tree, query, [goal, _]) = setup("goal-released-child");
+    unscoped(&tree);
+    let task = assign(&tree, &for_goal(&tree, &goal, 1), "t-parent").unwrap();
+    tree.give("t-parent", &["t-child"]);
+    tree.end("t-child", &TurnState::Done);
+    tree.end("t-parent", &TurnState::Done);
+    tree.deliver("t-parent").unwrap();
+    tree.end("t-parent", &TurnState::Done);
+    assert_eq!(tree.state(&task), "done");
+    tree.store
+        .change_goal(&stop(&query, &goal, 1), false, GoalActor::Terminal, 25)
+        .unwrap();
+    assert!(!tree.store.promote("t-parent", &task).unwrap().is_empty());
+    assert!(matches!(tree.store.goal_turn("t-parent", 1), Ok(GoalTurn::Closed)));
+    tree.store
+        .begin_turn("t-parent", None, "Keep reading", None, 26)
+        .unwrap();
+    let mut next = tree.request("t-parent", 1, &TaskReport::Each);
+    next.assignments[0].continue_child = Some("t-child".into());
+    tree.store.check_goal_route(&next).unwrap();
+    let mut other = tree.request("book", 1, &TaskReport::Each);
+    other.assignments[0].continue_child = Some("t-child".into());
+    assert!(tree.store.check_goal_route(&other).is_err());
+    tree.close();
+}
+
+#[test]
+fn an_unresolved_helper_that_finished_before_this_turn_cannot_own_its_work() {
+    let (tree, query, [goal, _]) = setup("goal-ended-helper");
+    let other = unscoped(&tree);
+    tree.store.conn.execute(
+        "INSERT INTO subagents(id,thread_id,turn_number,pending_launch,harness_instance,harness_session_id,title,state,created_at,seq)
+         VALUES('helper','book',?1,4,'desk','checking','Check','working',7,20)",
+        [other as i64],
+    ).unwrap();
+    tree.store
+        .finish_subagent("book", "helper", &crowbar_protocol::lever::SubagentState::Done, None, 8)
+        .unwrap();
+    let later = queue(&tree, Some(&message(&goal, 1, "later")));
+    tree.end("book", &TurnState::Done);
+    let turn = take(&tree, &later).unwrap();
+    tree.store.forget_queued(&later.id).unwrap();
+    let change = correct(&query, &goal, 1);
+    tree.store
+        .conn
+        .execute_batch(
+            "INSERT INTO subagent_acts(id,subagent_id,thread_id,harness_call_id,kind,title,state,seq)
+         VALUES('act','helper','book','run','command','Check','background',21);",
+        )
+        .unwrap();
+    assert!(matches!(
+        tree.store.route_goal(&change, turn, 26),
+        Err(ProjectError::Refused(_))
+    ));
+    tree.store
+        .conn
+        .execute("UPDATE subagent_acts SET state='done' WHERE id='act'", [])
+        .unwrap();
+    tree.store.route_goal(&change, turn, 27).unwrap();
+    tree.close();
+}
+
+#[test]
 fn a_failed_repeat_keeps_the_last_actual_delivery_and_never_labels_uncertain_work_unsent() {
     let (tree, query, [first, _]) = setup("goal-repeated-delivery");
     unscoped(&tree);
@@ -403,6 +529,7 @@ fn a_failed_repeat_keeps_the_last_actual_delivery_and_never_labels_uncertain_wor
     };
     assert!(maybe.uncertain && !maybe.sent && maybe.review);
     assert!(maybe.label().contains("May have been sent"));
+    assert_eq!(maybe.link().as_deref(), Some("crowbar-thread://t-uncertain#turn-1"));
     assert!(sent.sent && !sent.uncertain && sent.review);
     assert!(sent.independent);
     assert_eq!(sent.link().as_deref(), Some("crowbar-thread://t-confirmed#turn-1"));
@@ -412,6 +539,35 @@ fn a_failed_repeat_keeps_the_last_actual_delivery_and_never_labels_uncertain_wor
     let routes = &page.goals[0].routes;
     assert!(routes[0].uncertain && routes[1].sent);
     assert!(routes.iter().all(|route| route.review && route.link().is_none()));
+    tree.close();
+}
+
+#[test]
+fn the_last_possible_handoff_survives_retries_without_progress_and_child_deletion() {
+    let (tree, query, [goal, _]) = setup("goal-attempt");
+    unscoped(&tree);
+    let task = assign(&tree, &for_goal(&tree, &goal, 1), "t-possible").unwrap();
+    tree.store
+        .conn
+        .execute_batch(
+            "UPDATE turns SET state='interrupted',ended_at=16,started_from='{}' WHERE origin='assignment';
+         INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,ended_at,assignment_start)
+         SELECT child_thread,2,'Retry','failed',access,'assignment',17,18,'send-again' FROM tasks;
+         UPDATE tasks SET child_turn=2,state='failed',ended_at=18;",
+        )
+        .unwrap();
+    assert!(!tree.store.promote("t-possible", &task).unwrap().is_empty());
+    let page = tree.store.project_goals(&query, false).unwrap();
+    let route = &page.goals[0].routes[0];
+    assert!(route.uncertain && !route.sent);
+    assert_eq!(route.link().as_deref(), Some("crowbar-thread://t-possible#turn-1"));
+    tree.store.delete_thread("t-possible", 19).unwrap();
+    let (saved, _) = tree
+        .store
+        .change_goal(&correct(&query, &goal, 1), false, GoalActor::Terminal, 20)
+        .unwrap();
+    let route = &saved.goal.routes[0];
+    assert!(route.uncertain && route.review && !route.sent && route.link().is_none());
     tree.close();
 }
 

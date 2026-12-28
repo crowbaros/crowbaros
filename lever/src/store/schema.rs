@@ -840,6 +840,7 @@ CREATE TABLE tasks (
     person_chose INTEGER NOT NULL CHECK(person_chose IN (0,1)),
     deleted_prompt_may_have_been_sent INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1)),
     goal_sent_turn INTEGER CHECK(goal_sent_turn>0),
+    goal_attempt_turn INTEGER CHECK(goal_attempt_turn>0),
     goal_copy_id TEXT,
     replaced_turn INTEGER,
     return_turn INTEGER,
@@ -1081,11 +1082,12 @@ BEGIN
     UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id FROM threads t
         WHERE t.id=NEW.thread AND goal_turns.id=NEW.id;
 END;
-CREATE TRIGGER goal_assignment_sent AFTER UPDATE OF prompted ON turns
-WHEN NEW.prompted AND NEW.origin='assignment'
+CREATE TRIGGER goal_assignment_dispatch AFTER UPDATE OF prompted,started_from ON turns
+WHEN NEW.origin='assignment' AND (NEW.prompted OR NEW.started_from IS NOT NULL)
 BEGIN
-    UPDATE tasks SET goal_sent_turn=NEW.turn_number WHERE coalesce(goal_sent_turn,0)<NEW.turn_number AND id=(
-        SELECT assignment FROM goal_turns WHERE thread=NEW.thread_id AND turn=NEW.turn_number);
+    UPDATE tasks SET goal_attempt_turn=NEW.turn_number,
+        goal_sent_turn=CASE WHEN NEW.prompted THEN NEW.turn_number ELSE goal_sent_turn END
+    WHERE child_thread=NEW.thread_id AND child_turn=NEW.turn_number;
 END;
 CREATE TABLE goal_routes (
     group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
