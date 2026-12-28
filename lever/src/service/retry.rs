@@ -101,6 +101,12 @@ impl Recorded<'_> {
     pub(super) fn offered_retry(&self, thread: &ThreadRecord, number: u64) -> Option<RetryOffer> {
         let turn = thread.turns.iter().rev().find(|turn| turn.turn == number)?;
         let goal = self.goal_turn(&thread.id, turn.turn).ok()?;
+        if turn.sender.is_some() {
+            let source = self.sent_by(&thread.id, turn.turn).ok()??;
+            if !self.message_notes_visible(&thread.id, source.input) {
+                return None;
+            }
+        }
         if goal == crate::store::GoalTurn::Closed
             || turn.origin == Some(TurnOrigin::Wait)
                 && (goal == crate::store::GoalTurn::Open || !self.goal_inputs_visible(&thread.id, turn.turn).ok()?)

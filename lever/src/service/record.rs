@@ -1972,7 +1972,7 @@ impl<'a> Recorded<'a> {
         self.store.turn_state(thread_id, turn)
     }
 
-    pub(super) fn sent_by(&self, thread_id: &str, turn: u64) -> Result<Option<i64>, String> {
+    pub(super) fn sent_by(&self, thread_id: &str, turn: u64) -> Result<Option<crate::store::MessageSource>, String> {
         self.store.sent_by(thread_id, turn)
     }
 
@@ -1984,8 +1984,20 @@ impl<'a> Recorded<'a> {
         self.store.message_sender(thread, turn)
     }
 
-    pub(super) fn turn_id(&self, thread_id: &str, turn: u64) -> Result<Option<i64>, String> {
-        self.store.turn_id(thread_id, turn)
+    pub(super) fn message_source(
+        &self,
+        thread_id: &str,
+        turn: u64,
+    ) -> Result<Option<crate::store::MessageSource>, String> {
+        self.store.message_source(thread_id, turn)
+    }
+
+    pub(super) fn message_notes_visible(&self, recipient: &str, input: Option<NoteInput>) -> bool {
+        input.is_none_or(|input| {
+            self.store
+                .message_notes_visible(recipient, input, &self.turns.unavailable_history())
+                == Ok(true)
+        })
     }
 
     pub(super) fn last_turn_mode(&self, thread_id: &str) -> Option<String> {

@@ -65,7 +65,7 @@ fn a_cross_thread_sender_snapshot_survives_source_deletion() {
             .unwrap();
     }
     store.begin_turn("source", None, "Send this", None, 2).unwrap();
-    let source_turn_id = store.turn_id("source", 1).unwrap().unwrap();
+    let source_turn_id = store.message_source("source", 1).unwrap().unwrap();
     store
         .begin_turn_with_attachments(
             "destination",

@@ -27,7 +27,7 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) from_surface: bool,
     pub(super) from_person: bool,
     pub(super) requires_caller: bool,
-    pub(super) sent_by: Option<i64>,
+    pub(super) sent_by: Option<crate::store::MessageSource>,
     pub(super) attached_shares: Option<AttachedSharePayload>,
     pub(super) images: Vec<ImageAttachmentWire>,
     pub(super) documents: Vec<DocumentAttachmentWire>,

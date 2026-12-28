@@ -198,7 +198,7 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
         (turn, steer, true, prefix)
     };
     conn.execute(
-        "INSERT INTO turns (thread_id,turn_number,message,answer,state,mode,origin,created_at,ended_at,sender)
+        "INSERT INTO turns (thread_id,turn_number,message,answer,state,mode,origin,created_at,ended_at,sender,sent_input)
          SELECT ?1,turn_number,
             CASE WHEN origin='task-result' THEN 'Task results omitted.'
                  WHEN message='' AND (images IS NOT NULL OR documents IS NOT NULL) THEN 'Attachment omitted.'
@@ -206,7 +206,7 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
             CASE WHEN turn_number=?3 THEN coalesce(?4,answer) ELSE answer END,
             CASE WHEN turn_number=?3 AND ?4 IS NOT NULL THEN 'done'
                  WHEN state='working' THEN 'interrupted' ELSE state END,
-            mode,origin,created_at,CASE WHEN turn_number=?3 AND ?4 IS NOT NULL THEN NULL ELSE ended_at END,sender
+            mode,origin,created_at,CASE WHEN turn_number=?3 AND ?4 IS NOT NULL THEN NULL ELSE ended_at END,sender,sent_input
          FROM turns WHERE thread_id=?2 AND turn_number<=?3 ORDER BY turn_number",
         params![thread, source, turn, prefix],
     )?;
@@ -220,8 +220,8 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
         params![thread, source],
     )?;
     conn.execute(
-        "INSERT INTO steers (thread_id,turn_number,text,at,seq,created_at,sender)
-         SELECT ?1,turn_number,CASE WHEN text='' THEN 'Attachment omitted.' ELSE text END,at,seq,created_at,sender
+        "INSERT INTO steers (thread_id,turn_number,text,at,seq,created_at,sender,sent_input)
+         SELECT ?1,turn_number,CASE WHEN text='' THEN 'Attachment omitted.' ELSE text END,at,seq,created_at,sender,sent_input
          FROM steers WHERE thread_id=?2 AND turn_number<=?3
            AND (turn_number<?3 OR ?4 IS NULL OR (?5 AND id<=?4) OR (NOT ?5 AND id<?4)) ORDER BY id",
         params![thread, source, turn, steer, steer_inclusive],

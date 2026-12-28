@@ -22,6 +22,12 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NoteInput(pub(super) i64);
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MessageSource {
+    pub(super) turn_id: i64,
+    pub(crate) input: Option<NoteInput>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteReplay {
     Ordinary,

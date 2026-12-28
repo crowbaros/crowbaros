@@ -182,6 +182,17 @@ impl Store {
         Ok(NoteReplay::Withheld)
     }
 
+    pub(crate) fn message_notes_visible(
+        &self,
+        recipient: &str,
+        input: NoteInput,
+        unavailable: &[&str],
+    ) -> Result<bool, String> {
+        self.note_replay(Some(input.0), Some(recipient), unavailable)
+            .map(|replay| replay != NoteReplay::Withheld)
+            .map_err(failed)
+    }
+
     pub(super) fn task_answer_replay(
         &self,
         row: &rusqlite::Row<'_>,
@@ -237,8 +248,9 @@ impl Store {
             .conn
             .execute(
                 "WITH inputs AS (
-                   SELECT i.source,i.reader FROM goal_note_inputs bound
-                   JOIN goal_note_inputs i ON i.turn_id=bound.turn_id AND i.id<=bound.id WHERE bound.id=?3
+                   SELECT i.source,i.reader FROM (SELECT ?3 AS id) accepted
+                   LEFT JOIN goal_note_inputs bound ON bound.id=accepted.id
+                   LEFT JOIN goal_note_inputs i ON i.turn_id=bound.turn_id AND i.id<=bound.id
                  ), received AS (SELECT * FROM inputs UNION SELECT source,?1 FROM inputs)
                  INSERT OR IGNORE INTO goal_note_inputs(turn_id,source,reader)
                  SELECT ?2,source,reader FROM received",

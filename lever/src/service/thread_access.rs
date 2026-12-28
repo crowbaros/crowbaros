@@ -162,6 +162,7 @@ pub(super) struct ThreadPermit {
     pub(super) instance: HarnessInstanceConfig,
     pub(super) alias: Option<String>,
     pub(super) send: bool,
+    pub(super) sent_input: Option<crate::store::NoteInput>,
     pub(super) verified: Option<VerifiedScope>,
     pub(super) session: Option<String>,
     pub(super) message: Option<String>,
@@ -280,6 +281,7 @@ impl ThreadPermit {
     pub(super) fn base_current(&self, service: &Service) -> bool {
         let record = service.recorded();
         self.can_report(service)
+            && record.message_notes_visible(&self.target, self.sent_input)
             && (self.waits_for_parent() || service.project_settings_current(self.scope.revision))
             && service.instance_config(&self.instance.id) == Some(&self.instance)
             && !record.being_deleted(&self.target)

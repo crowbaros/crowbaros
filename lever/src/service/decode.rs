@@ -79,7 +79,7 @@ pub(super) struct SendRequest {
     pub(super) linked: Option<Box<crate::store::LinkedMessage>>,
     pub(super) conversation: Option<crate::store::ConversationSend>,
     pub(super) queued_id: Option<String>,
-    pub(super) sent_by: Option<i64>,
+    pub(super) sent_by: Option<crate::store::MessageSource>,
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) retry_folders: Option<Vec<crate::project::Folder>>,
     pub(super) draft_key: Option<String>,
