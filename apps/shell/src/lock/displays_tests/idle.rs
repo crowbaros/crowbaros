@@ -8,7 +8,7 @@ use crate::{
     unlock::UnlockClient,
 };
 use crowbar_theme::lock_screen::{CardReveal, CardTimeout, LockScreenLayout};
-use gpui::{KeyDownEvent, Keystroke, Modifiers, MouseButton, Role, TestAppContext};
+use gpui::{KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, PlatformInput, Role, TestAppContext};
 use std::{io::Read, os::unix::net::UnixStream, sync::Arc, time::Duration};
 
 impl Desk<'_> {
@@ -177,14 +177,21 @@ fn a_revealing_click_or_held_enter_cannot_unlock_an_account_without_a_password(c
     desk.wait(10);
     let mut view = desk.on(FIRST);
     assert!(view.debug_bounds("Unlock").is_none());
-    view.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
+    let press = MouseDownEvent {
+        position: button,
+        click_count: 1,
+        button: MouseButton::Left,
+        ..Default::default()
+    };
+    let result = view.update(|window, cx| window.dispatch_event(PlatformInput::MouseDown(press), cx));
+    assert!(!result.propagate);
     view.run_until_parked();
     assert!(view.debug_bounds("Unlock").is_some());
     view.simulate_mouse_up(button, MouseButton::Left, Modifiers::default());
     view.run_until_parked();
     let (adapter, reply) = scripted(vec![(r#"{"op":"unlock"}"#, &[r#"{"reply":"ok"}"#])]);
     desk.model.update(desk.cx, |m, _| {
-        m.compositor = CompositorClient::from_adapter(Arc::new(adapter))
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
     });
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(peer.read(&mut [0]).unwrap(), 0, "reveal sent a compositor request");

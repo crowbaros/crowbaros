@@ -77,13 +77,15 @@ display, with room for the widest time and date. With the time to show,
 `Geometry::saying` leaves out the room of a second digit in the hour where the
 clock starts at an edge. `Face::new` then reads the
 wallpaper behind the clock and the date, after its fit, tint and dimming, and
-chooses their ink and the least shade that lets them be read. It reads every
-pixel there, so make it on a background thread and keep it until the
-wallpaper, the theme, the layout or the display changes. When you replace one,
+chooses their ink and the least shade that lets them be read at the chosen
+clock brightness. It reads every pixel there, so make it on a background
+thread and keep it until the wallpaper, theme, layout, clock brightness or
+display changes. When you replace one,
 drop its `backing.image()` from the window to free the texture.
 
-The shell adds typing and unlocking to the parts with `Face::around`. For a
-preview, set `scale` and draw `Face::still`, which takes no input.
+The shell adds typing and unlocking to the parts with `Face::around`.
+`Face::clock_only` leaves the clock and date in place without the sign-in
+card. For a preview, set `scale` and draw `Face::still`, which takes no input.
 
 ## Window tree checks
 

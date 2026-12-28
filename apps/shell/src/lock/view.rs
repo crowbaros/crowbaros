@@ -185,7 +185,10 @@ impl Render for LockScreen {
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.session.update(cx, Session::mouse);
             }))
-            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.session.read(cx).hidden() {
+                    cx.stop_propagation();
+                }
                 this.session.update(cx, Session::mouse);
                 let (model, display) = (this.model.clone(), this.display);
                 cx.defer(move |cx| clicked(&model, display, cx));
