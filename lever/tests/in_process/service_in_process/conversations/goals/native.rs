@@ -583,3 +583,61 @@ fn goal_native_work_a_late_background_update_keeps_its_original_turn_while_anoth
     assert_eq!(history["turns"][1]["acts"][0]["state"], "stopped");
     assert_eq!(history["turns"][2]["answer"], "ok-3");
 }
+
+#[test]
+fn project_capacity_a_delayed_stop_never_deletes_a_new_question_from_an_older_helper() {
+    use crate::common::fake_root_helper::{Answer, FakeRootHelper};
+    use std::sync::mpsc;
+    let (mut book, thread, [first, second]) = working();
+    book.harness.register_subagent("helper", None);
+    book.harness.push_event(task_helper(&thread, "working"));
+    compare(&mut book, &thread, &second);
+    let (_a, one) = mpsc::channel();
+    let (_b, two) = mpsc::channel();
+    let mut holds = [one, two].into_iter();
+    let root = FakeRootHelper::spawn(&book.dir.0.join("decision.sock"), move |_| {
+        Answer::Hold(holds.next().unwrap())
+    });
+    book.svc.set_root_helper_socket(root.path.clone());
+    let (auth, session) = mcp_credentials(&book.harness, &thread);
+    let mut call =
+        json!({"op":"mcp-call","tool":"run_as_root","auth":auth,"session":session,"arguments":{"argv":["true"]}});
+    let asked = book.svc.handle_request(81, false, true, &call, &mut book.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    root.wait_for_requests(1);
+    book.db
+        .execute_batch(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let stopped = book.call_as(TERMINAL, &json!({"op":"stop","thread":thread,"turn":3}));
+    assert_eq!(stopped["code"], "storage-error", "{stopped}");
+    root.wait_for_withdrawn(1);
+    call["meta_session"] = json!("helper");
+    let asked = book.svc.handle_request(82, false, true, &call, &mut book.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    root.wait_for_requests(2);
+    let query = book.goals(&thread);
+    let key = first["goal"].as_str().unwrap();
+    let before = book.call(query.clone());
+    let pending = &before["status"][key]["desktop_asks"];
+    assert_eq!(pending.as_array().map(Vec::len), Some(1), "{before}");
+    let turns = || {
+        book.db
+            .prepare("SELECT turn_number FROM root_asks ORDER BY turn_number")
+            .unwrap()
+            .query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(turns(), [2, 3]);
+    book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    book.svc.on_wake(&mut book.log);
+    assert_eq!(turns(), [2]);
+    let after = book.call(query);
+    assert_eq!(&after["status"][key]["desktop_asks"], pending, "{after}");
+    let decisions = book.call_as(TERMINAL, &json!({"op":"decisions","version":1}));
+    assert_eq!(decisions["decisions"].as_array().map(Vec::len), Some(1), "{decisions}");
+    assert_eq!(decisions["decisions"][0]["goal"]["goal"], first["goal"]);
+}

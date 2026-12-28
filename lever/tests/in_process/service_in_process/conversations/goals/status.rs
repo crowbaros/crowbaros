@@ -172,7 +172,8 @@ fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unav
         .count();
     let decisions = book.call_as(TERMINAL, &json!({"op":"decisions","version":1}));
     assert_eq!(decisions["decisions"], json!([]), "{decisions}");
-    let after = book.call(query);
+    let after = book.call(query.clone());
+    assert_eq!(after["idle"], false, "{after}");
     assert_ne!(after["status"][key]["kind"], "decision", "{after}");
     assert_eq!(refreshed, 1);
     let blocked = book.call(archive.clone());
@@ -180,7 +181,14 @@ fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unav
     assert!(blocked["revision"].is_null());
     book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
     let saved = book.svc.on_wake(&mut book.log);
-    assert!(saved.broadcasts.iter().all(|event| event.message != change));
+    let ready = book.call(query);
+    assert_eq!(ready["idle"], true, "{ready}");
+    assert_eq!(
+        saved.broadcasts.iter().filter(|event| event.message == change).count(),
+        1
+    );
+    let again = book.svc.on_wake(&mut book.log);
+    assert!(again.broadcasts.iter().all(|event| event.message != change));
     let cleared = book.call(archive);
     assert_eq!(cleared["requests"], 0, "{cleared}");
     assert_ne!(pending["revision"], cleared["revision"]);
