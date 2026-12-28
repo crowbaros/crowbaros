@@ -393,7 +393,7 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 14] = [
         icon: "link",
         summary: "Tailscale, pair a phone, revoke access",
         keywords: &[
-            "tailscale",
+            "Tailscale",
             "pair device",
             "phone",
             "qr code",
