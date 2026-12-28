@@ -3,10 +3,11 @@
 mod changes;
 mod instructions;
 mod launches;
-use launches::SessionLaunches;
 mod recovery;
 mod retries;
 mod rows;
+
+use launches::SessionLaunches;
 
 use super::compaction::{COMPACT, Candidate};
 use super::notices::{Notices, PendingNotice};

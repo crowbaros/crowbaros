@@ -2713,8 +2713,8 @@ impl Store {
                     let inserted = self
                         .conn
                         .execute(
-                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, owner_turn, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at) \
+                             VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                             params![
                                 sub_id,
                                 thread_id,

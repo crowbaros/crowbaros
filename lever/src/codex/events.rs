@@ -634,7 +634,9 @@ impl Codex {
                         unfollowed: false,
                         pending: helper.pending.map(PendingHelper::id),
                     });
-                } else if p.turn.is_some() && helper.turn != p.turn && p.ended_helpers.contains_key(sid) {
+                } else if (helper.turn.is_none() || p.turn.is_some() && helper.turn != p.turn)
+                    && p.ended_helpers.contains_key(sid)
+                {
                     let id = crate::harness::SubagentLaunch::next_id();
                     helper.pending = Some(PendingHelper::Direct(id));
                     launch = Some(crate::harness::SubagentLaunch {

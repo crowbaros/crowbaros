@@ -126,8 +126,8 @@ impl Store {
         self.all_or_none("identify a helper's launcher", || {
             let mut stmt = self.conn.prepare_cached(
                 "SELECT s.harness_session_id,s.turn_number,s.id,s.title,s.state,s.error,s.created_at,s.ended_at,s.seq,s.at
-                 FROM pending_launches p JOIN subagents s ON s.id=p.id
-                 WHERE s.thread_id=?1 AND p.pending=?2 ORDER BY s.seq",
+                 FROM subagents s
+                 WHERE s.thread_id=?1 AND s.pending_launch=?2 AND s.owner_turn IS NULL ORDER BY s.seq",
             ).map_err(|e| format!("could not look up pending helpers: {e}"))?;
             let rows = stmt.query_map(params![thread, pending as i64], |row| {
                 let record = SubagentRecord {
@@ -159,13 +159,10 @@ impl Store {
                     record.at = Some(at);
                     *turn = next;
                 }
-                if let Some(parent) = parent {
-                    self.conn.execute("UPDATE pending_launches SET pending=?1 WHERE id=?2", params![parent as i64, record.id])
-                        .map_err(|e| format!("could not link a helper to its launcher: {e}"))?;
-                } else {
-                    self.conn.execute("DELETE FROM pending_launches WHERE id=?1", [&record.id])
-                        .map_err(|e| format!("could not finish assigning a helper: {e}"))?;
-                }
+                self.conn.execute(
+                    "UPDATE subagents SET owner_turn=?1,pending_launch=?2 WHERE id=?3 AND owner_turn IS NULL",
+                    params![owner.filter(|_| parent.is_none()).map(|n|n as i64), parent.map(|n|n as i64), record.id],
+                ).map_err(|e| format!("could not record the sender of a helper: {e}"))?;
             }
             Ok(records)
         })
@@ -201,9 +198,7 @@ impl Store {
                       WHERE ?3 IS NOT NULL AND s.thread_id=?1 AND s.harness_session_id=?2 AND a.harness_call_id=?3
                       ORDER BY s.seq DESC LIMIT 1),
                      (SELECT id FROM subagents WHERE thread_id=?1 AND harness_session_id=?2 ORDER BY seq DESC LIMIT 1)
-                 ) AND (NOT ?4 OR state='working' OR NOT EXISTS (
-                    SELECT 1 FROM pending_launches p WHERE p.id=subagents.id
-                 ))",
+                 ) AND (NOT ?4 OR state='working' OR owner_turn IS NOT NULL)",
                 params![patch.thread_id, patch.harness_session_id, call, starts],
                 |r| {
                     Ok((
@@ -296,10 +291,14 @@ impl Store {
             let error = patch.error.map(|e| super::strip_base64_png_payloads(e).into_owned());
             let ended = (state != SubagentState::Working).then_some(now);
             let harness_instance = self.thread_instance_scope(patch.thread_id)?;
+            let (owner, pending) = match patch.origin {
+                SubagentOrigin::Pending(id) => (None, Some(id as i64)),
+                _ => (Some(patch.turn_number as i64), None),
+            };
             self.conn
                 .execute(
-                    "INSERT INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    "INSERT INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at, owner_turn, pending_launch) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         id,
                         patch.thread_id,
@@ -312,18 +311,12 @@ impl Store {
                         now,
                         ended,
                         seq,
-                        at as i64
+                        at as i64,
+                        owner,
+                        pending
                     ],
                 )
                 .map_err(|e| format!("could not insert subagent: {e}"))?;
-            if let SubagentOrigin::Pending(pending) = patch.origin {
-                self.conn
-                    .execute(
-                        "INSERT INTO pending_launches(id,pending) VALUES(?1,?2)",
-                        params![id, pending as i64],
-                    )
-                    .map_err(|e| format!("could not keep the pending launcher: {e}"))?;
-            }
             (
                 patch.turn_number,
                 SubagentRecord {

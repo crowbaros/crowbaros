@@ -55,6 +55,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not mark interrupted turns: {e}"))?;
     conn.execute(
+        "UPDATE subagents SET pending_launch = NULL WHERE pending_launch IS NOT NULL",
+        [],
+    )
+    .map_err(|e| format!("could not retire pending launches: {e}"))?;
+    conn.execute(
         "UPDATE subagents SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'",
         params![now],
     )
@@ -90,11 +95,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE pending_pictures (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL) WITHOUT ROWID;
-         CREATE TEMP TABLE pending_launches (id TEXT PRIMARY KEY, pending INTEGER NOT NULL) WITHOUT ROWID;
-         CREATE INDEX pending_launches_by_call ON pending_launches(pending);
-         CREATE TEMP TRIGGER forget_pending_launch AFTER DELETE ON subagents BEGIN
-             DELETE FROM pending_launches WHERE id=old.id;
-         END;
          CREATE TEMP TRIGGER picture_added AFTER INSERT ON main.videos WHEN NEW.is_picture
          BEGIN
              INSERT INTO pending_pictures VALUES (NEW.id, NEW.thread_id);
@@ -639,6 +639,8 @@ CREATE TABLE subagents (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_number INTEGER NOT NULL,
+    owner_turn INTEGER CHECK(owner_turn=turn_number),
+    pending_launch INTEGER CHECK(pending_launch IS NULL OR owner_turn IS NULL),
     harness_instance TEXT NOT NULL,
     harness_session_id TEXT NOT NULL,
     title TEXT NOT NULL,
@@ -650,6 +652,7 @@ CREATE TABLE subagents (
     at INTEGER
 );
 CREATE UNIQUE INDEX live_subagent_session ON subagents(thread_id, harness_session_id) WHERE state='working';
+CREATE INDEX pending_launches ON subagents(thread_id,pending_launch) WHERE pending_launch IS NOT NULL;
 CREATE INDEX subagent_runs ON subagents(thread_id, harness_session_id, seq DESC);
 CREATE INDEX subagents_by_turn ON subagents(thread_id, turn_number);
 CREATE INDEX working_subagents ON subagents(thread_id, turn_number) WHERE state = 'working';

@@ -35,6 +35,111 @@ fn compare(book: &mut Book, thread: &str, goal: &Value) {
 }
 
 #[test]
+fn goal_native_work_a_late_reply_and_immediate_reuse_have_the_same_owners_at_every_batch_boundary() {
+    for spoken in [false, true] {
+        for stop_first in [false, true] {
+            for cut in 0..=12 {
+                check_reuse_in_batch(spoken, stop_first, cut);
+            }
+        }
+    }
+}
+
+fn check_reuse_in_batch(spoken: bool, stop_first: bool, cut: usize) {
+    use crowbar_lever::harness::{LaunchEvent, LaunchSender, SubagentLaunch};
+    let (mut book, thread, [first, second]) = working();
+    let fact = |event| HarnessEvent::Launch {
+        thread_id: thread.clone(),
+        event,
+    };
+    let sent = |call| {
+        fact(LaunchEvent::Sent {
+            call,
+            sender: LaunchSender::Session,
+        })
+    };
+    let work = |run| HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: "helper".into(),
+        title: Some("Check".into()),
+        state: Some("working".into()),
+        error: None,
+        launch: Some(SubagentLaunch {
+            run: Some(run),
+            ..Default::default()
+        }),
+    };
+    let answer = |text: &str| HarnessEvent::SubagentMessage {
+        thread_id: thread.clone(),
+        harness_subagent_id: "helper".into(),
+        title: None,
+        role: "answer".into(),
+        text: text.into(),
+        begins: false,
+    };
+    book.harness
+        .push_events([task_helper(&thread, "working"), task_helper(&thread, "done"), sent(1)]);
+    compare(&mut book, &thread, &second);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let mut events = Vec::new();
+    if spoken {
+        events.push(HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Checking names.".into(),
+        });
+    }
+    events.extend([
+        sent(2),
+        fact(LaunchEvent::Started {
+            run: 3,
+            calls: vec![1, 2],
+        }),
+        work(3),
+        answer("Name found."),
+        task_helper(&thread, "done"),
+        fact(LaunchEvent::Matched { run: 3, call: 2 }),
+        HarnessEvent::LaunchedPrompt {
+            thread_id: thread.clone(),
+            run: 3,
+            harness_subagent_id: "helper".into(),
+            text: "Check names".into(),
+        },
+        fact(LaunchEvent::Finished { call: 2 }),
+        fact(LaunchEvent::Started { run: 4, calls: vec![1] }),
+        work(4),
+        answer("Date found."),
+        fact(LaunchEvent::Finished { call: 1 }),
+    ]);
+    let tail = events.split_off(cut);
+    for batch in [events, tail] {
+        if !batch.is_empty() {
+            book.harness.push_events(batch);
+            book.svc.on_harness_readable(&mut book.log);
+        }
+    }
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    let turns = &history["turns"];
+    let names = &turns[2 + usize::from(spoken)]["subagents"][0];
+    let dates = &turns[1]["subagents"];
+    assert_eq!(names["state"], "done", "cut {cut}: {history}");
+    assert_eq!(names["messages"][0]["text"], "Name found.", "{history}");
+    assert_eq!(names["messages"][1]["text"], "Check names", "{history}");
+    assert_eq!(dates[0]["state"], "done", "{history}");
+    assert_eq!(dates[1]["state"], "working", "{history}");
+    assert_eq!(dates[1]["messages"][0]["text"], "Date found.", "{history}");
+    assert_ne!(dates[0]["subagent"], dates[1]["subagent"]);
+    let status = book.call(book.goals(&thread));
+    assert_eq!(status["goals"][0]["scope"]["background"], 1, "{status}");
+    stop(&mut book, &thread, if stop_first { &first } else { &second });
+    let cancelled = task_cancellations(&book.harness);
+    assert_eq!(
+        cancelled.contains(&"helper".into()),
+        stop_first,
+        "cut {cut}: {cancelled:?}"
+    );
+}
+
+#[test]
 fn goal_native_work_a_helper_waking_without_a_new_launch_keeps_its_own_stop() {
     let (mut book, thread, [first, second]) = working();
     book.harness

@@ -190,12 +190,13 @@ enum AnswerEnd {
 enum PendingHelper {
     Direct(u64),
     Inherited(u64),
+    Unverified(u64),
 }
 
 impl PendingHelper {
     fn id(self) -> u64 {
         match self {
-            Self::Direct(id) | Self::Inherited(id) => id,
+            Self::Direct(id) | Self::Inherited(id) | Self::Unverified(id) => id,
         }
     }
 }
@@ -623,6 +624,14 @@ impl Protocol {
                 _ => None,
             })
         });
+        if owner.is_none() && parent.is_none() {
+            for helper in self.children.values_mut() {
+                if matches!(helper.pending, Some(PendingHelper::Direct(id)) if id == pending) {
+                    helper.pending = Some(PendingHelper::Unverified(pending));
+                }
+            }
+            return;
+        }
         for (sid, helper) in &mut self.children {
             if let Some(input) = helper.input.as_mut().filter(|i| i.pending == Some(pending)) {
                 input.pending = parent;
@@ -631,6 +640,9 @@ impl Protocol {
             if helper.pending.map(PendingHelper::id) == Some(pending) {
                 helper.pending = parent.map(PendingHelper::Inherited);
                 helper.turn = owner.or(helper.turn);
+                if let Some(ended) = self.ended_helpers.get_mut(sid) {
+                    *ended = helper.turn;
+                }
                 if let Some(turn) = self.child_turns.get_mut(sid) {
                     turn.parent_turn = helper.turn;
                 }
@@ -648,7 +660,10 @@ impl Protocol {
         let pending: HashSet<_> = self
             .children
             .values()
-            .filter_map(|helper| helper.pending.map(PendingHelper::id))
+            .filter_map(|helper| match helper.pending {
+                Some(PendingHelper::Direct(id)) => Some(id),
+                _ => None,
+            })
             .collect();
         for id in pending {
             self.assign_helpers(id, None, None);
@@ -1462,11 +1477,11 @@ impl Harness for Codex {
         false
     }
     fn remember_tool_ids(&mut self, _: &str, _: Vec<String>) {}
-    fn remember_subagents(&mut self, _: &str, sessions: HashMap<String, u64>) {
+    fn remember_subagents(&mut self, _: &str, sessions: HashMap<String, Option<u64>>) {
         let p = &mut self.protocol;
         for (sid, turn) in sessions {
             if !p.children.contains_key(&sid) {
-                p.ended_helpers.insert(sid, Some(turn));
+                p.ended_helpers.insert(sid, turn);
             }
         }
     }

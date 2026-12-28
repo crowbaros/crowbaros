@@ -1558,7 +1558,7 @@ impl Harness for ClaudeHarness {
             .extend(ids);
     }
 
-    fn remember_subagents(&mut self, thread_id: &str, sessions: HashMap<String, u64>) {
+    fn remember_subagents(&mut self, thread_id: &str, sessions: HashMap<String, Option<u64>>) {
         for id in sessions.into_keys() {
             if !id.is_empty() {
                 self.thread_subagent_ids

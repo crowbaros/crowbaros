@@ -701,17 +701,17 @@ impl Store {
     }
 
     /// Each recorded subagent session and the turn that launched its latest run.
-    pub fn subagent_sessions(&self, thread_id: &str) -> Result<HashMap<String, u64>, String> {
+    pub fn subagent_sessions(&self, thread_id: &str) -> Result<HashMap<String, Option<u64>>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT harness_session_id,turn_number,max(seq)
+                "SELECT harness_session_id,owner_turn,max(seq)
                  FROM subagents WHERE thread_id=?1 GROUP BY harness_session_id",
             )
             .map_err(|e| format!("could not prepare subagent session ID query: {e}"))?;
         let rows = stmt
             .query_map(params![thread_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?.map(|n| n as u64)))
             })
             .map_err(|e| format!("could not query subagent session IDs: {e}"))?;
         rows.collect::<Result<HashMap<_, _>, _>>()

@@ -733,6 +733,9 @@ pub enum OwnTurnSource {
     Report { turn: u64, reference: String },
 }
 
+/// Native sessions and the confirmed turn, if known, of each latest run.
+pub type SubagentSessions = HashMap<String, Option<u64>>;
+
 /// The sender identified by the harness at the start of a native call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchSender {
@@ -1629,7 +1632,7 @@ pub trait Harness {
     fn remember_turn_references(&mut self, _references: Option<Vec<String>>) {}
 
     /// Restores each recorded subagent session and the turn that last launched it.
-    fn remember_subagents(&mut self, thread_id: &str, sessions: HashMap<String, u64>);
+    fn remember_subagents(&mut self, thread_id: &str, sessions: SubagentSessions);
 }
 
 /// When Lever asks a Model to write a new thread's first title.

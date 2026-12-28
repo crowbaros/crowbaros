@@ -2826,7 +2826,7 @@ mod tests {
             false
         }
         fn remember_tool_ids(&mut self, _: &str, _: Vec<String>) {}
-        fn remember_subagents(&mut self, _: &str, _: std::collections::HashMap<String, u64>) {}
+        fn remember_subagents(&mut self, _: &str, _: std::collections::HashMap<String, Option<u64>>) {}
     }
 
     fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, limited: bool) -> ManagedHarness {

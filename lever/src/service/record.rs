@@ -1908,7 +1908,10 @@ impl<'a> Recorded<'a> {
 
     /// The IDs a harness gave a thread's acts, and those it gave the
     /// sessions of its subagents, each where the store could be read.
-    pub(super) fn harness_ids(&self, thread_id: &str) -> (Option<Vec<String>>, Option<HashMap<String, u64>>) {
+    pub(super) fn harness_ids(
+        &self,
+        thread_id: &str,
+    ) -> (Option<Vec<String>>, Option<crate::harness::SubagentSessions>) {
         (
             self.store.harness_call_ids(thread_id).ok(),
             self.store.subagent_sessions(thread_id).ok(),

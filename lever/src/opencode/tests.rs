@@ -3797,7 +3797,7 @@ fn goal_shutdown_late_replies_keep_the_identity_given_when_the_call_began() {
 fn goal_shutdown_a_restored_child_waits_for_confirmation() {
     let mut launches = Launches::new();
     let h = &mut launches.harness;
-    h.remember_subagents("t1", [("kid".into(), 1)].into());
+    h.remember_subagents("t1", [("kid".into(), Some(1))].into());
     let mut events = Vec::new();
     let mut call = launch("again", "Check", Some("kid"), "completed");
     let complete = call.pop().unwrap();

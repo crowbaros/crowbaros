@@ -403,6 +403,55 @@ fn goal_shutdown_a_helper_can_set_a_wait_only_after_its_sender_is_confirmed() {
 }
 
 #[test]
+fn goal_shutdown_an_unconfirmed_helper_cannot_gain_authority_by_restarting() {
+    let (dir, mut lever, mut peer, thread) = helped(&["helper starts, helper ends, parent ends"]);
+    send(&mut peer, Some(&thread), "network: helper continues, helper says");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "working");
+    drop(peer);
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let (_, turn) = send(
+        &mut peer,
+        Some(&thread),
+        "network: helper continues, parent ends, helper lists, helper ends",
+    );
+    turn_events(&mut peer, &thread, turn);
+    let mut history = Value::Null;
+    crate::common::wait_until("the restored helper to finish", || {
+        history = resume(&mut peer, &thread);
+        history["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["subagents"].as_array().into_iter().flatten())
+            .any(|s| s["state"] == "done" && s["messages"][0]["text"].is_string())
+    });
+    let runs: Vec<_> = history["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["subagents"].as_array().into_iter().flatten())
+        .collect();
+    assert_eq!(runs.len(), 3, "{history}");
+    assert_eq!(runs[0]["state"], "done", "{history}");
+    assert_eq!(runs[1]["state"], "interrupted", "{history}");
+    assert_eq!(runs[2]["messages"][0]["text"], "retry", "{history}");
+    let (_, turn) = send(
+        &mut peer,
+        Some(&thread),
+        "network: parent follows, helper continues, helper says, parent ends",
+    );
+    turn_events(&mut peer, &thread, turn);
+    let record = resume(&mut peer, &thread);
+    let latest = &record["turns"].as_array().unwrap().last().unwrap()["subagents"][0];
+    assert_eq!(latest["state"], "working", "{record}");
+    assert_eq!(latest["messages"][0]["text"], "Still here. ", "{record}");
+}
+
+#[test]
 fn goal_shutdown_a_codex_wake_after_restart_without_new_input_keeps_its_previous_turn() {
     for wake in ["helper continues", "helper starts"] {
         let (dir, mut lever, _, thread) = helped(&["helper starts, helper ends, parent ends"]);
