@@ -326,6 +326,17 @@ impl<'a> Activity<'a> {
                      AND (edits.file_count>0 OR edits.project_unchanged)
                      AND NOT EXISTS (SELECT 1 FROM goal_turns other WHERE other.assignment=t.id AND other.id<>c.id)
                      AND NOT EXISTS (SELECT 1 FROM task_groups nested WHERE nested.within_task=t.id)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM turns later
+                         JOIN threads later_thread ON later_thread.id=later.thread_id
+                         LEFT JOIN turn_changes later_edits
+                           ON later_edits.turn_id=later.id AND later_edits.project=?2
+                         WHERE later.id>child.id AND later_thread.project_id=h.project_id
+                           AND (later_thread.copy_id=h.copy_id
+                                OR h.copy_id IS NOT NULL AND later_thread.cwd=h.cwd)
+                           AND (later_edits.files IS NULL OR later_edits.incomplete
+                                OR NOT later_edits.project_unchanged OR later_edits.file_count>0)
+                     )
                      THEN edits.file_count END
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id

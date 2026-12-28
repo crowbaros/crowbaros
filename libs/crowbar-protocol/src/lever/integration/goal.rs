@@ -79,7 +79,7 @@ impl IntegrationReceipt {
         let elsewhere = self.other_applications.get(copy).is_some_and(|state| !state.resolved())
             && self.other_application_tasks.get(copy) == Some(selected);
         (here || elsewhere)
-            && (selected == &task.id
+            && (selected == &task.id && task.changed_files.is_some()
                 || tasks.iter().any(|later| {
                     later.id == *selected
                         && later.copy.as_deref() == Some(copy)
@@ -178,9 +178,9 @@ mod tests {
         use IntegrationState::{Applied, Interrupted, Recovered, Unchanged};
         let mut tasks: Vec<GoalTask> = serde_json::from_value(json!([
             {"id":"k-first","group":"first","thread":"t-book","turn":1,"copy":"c-page","state":"done",
-                "child":{"thread":"t-copy","turn":1}},
+                "child":{"thread":"t-copy","turn":1},"changed_files":1},
             {"id":"k-next","group":"next","thread":"t-book","turn":1,"copy":"c-page","state":"done",
-                "child":{"thread":"t-copy","turn":2}}
+                "child":{"thread":"t-copy","turn":2},"changed_files":1}
         ]))
         .unwrap();
         let mut receipt: IntegrationReceipt = serde_json::from_value(json!({
