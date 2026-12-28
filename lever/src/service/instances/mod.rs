@@ -615,15 +615,6 @@ impl Service {
         self.apply_reload(&prev, outcome, log)
     }
 
-    pub(super) fn refresh_report_harnesses(&mut self) -> Result<(), String> {
-        let runnable = self
-            .enabled_instances()
-            .filter(|inst| self.resolve_send_instance(&inst.id, true, None).is_ok())
-            .map(|inst| inst.id.clone())
-            .collect::<Vec<_>>();
-        self.record().set_report_harnesses(&runnable)
-    }
-
     fn apply_reload(&mut self, prev: &LeverSettings, outcome: ReloadOutcome, log: &mut Log) -> Effects {
         match outcome {
             ReloadOutcome::Unchanged => Effects::default(),

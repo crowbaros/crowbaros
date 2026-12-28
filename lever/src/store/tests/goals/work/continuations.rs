@@ -939,7 +939,7 @@ fn goal_continuation_held_group_refreshes_on_the_same_goal_and_access_changes() 
     assert!(report_reason().contains("Review the saved result"));
     tree.end("book", &TurnState::Done);
     let runnable = |instances: &[&str]| {
-        let instances = instances.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let instances = instances.iter().map(ToString::to_string).collect::<Vec<_>>();
         tree.store.set_report_harnesses(&instances).unwrap();
     };
     runnable(&["desk"]);

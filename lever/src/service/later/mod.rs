@@ -181,6 +181,15 @@ impl Service {
         }
     }
 
+    pub(super) fn refresh_report_harnesses(&mut self) -> Result<(), String> {
+        let runnable = self
+            .enabled_instances()
+            .filter(|inst| self.resolve_send_instance(&inst.id, true, None).is_ok())
+            .map(|inst| inst.id.clone())
+            .collect::<Vec<_>>();
+        self.record().set_report_harnesses(&runnable)
+    }
+
     /// Re-arms pending waits and queued messages for every non-archived thread
     /// whose target harness instance is now runnable.
     pub(super) fn rearm_threads_for_runnable_instances(&mut self, log: &mut Log) {
