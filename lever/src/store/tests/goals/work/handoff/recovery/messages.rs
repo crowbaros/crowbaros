@@ -54,12 +54,26 @@ fn goal_handoff_relay_a_message_and_its_readers_wait_depend_only_on_notes_known_
     look(first.clone());
     tree.store.forget_note("p-book", &later.0, later.1).unwrap();
     assert_eq!(send(&tree, &writer, &quoted), original);
+    let pending = tree
+        .store
+        .read_discussion(&reader, &folder(), 0, true, &["writer"])
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.messages[0].id, original.id);
+    assert!(!pending.messages[0].text.contains(QUOTE));
+    assert!(tree.store.note_reader("reader", 1).unwrap().is_none());
     let page = tree.store.discussion(&reader, &folder()).unwrap().unwrap();
     assert_eq!(page.messages, [original]);
     let mut planned = planned_wait(QUOTE);
     planned.thread_id = "reader".into();
     tree.store.insert_wait_on(&planned, Some(1), &[]).unwrap();
     assert!(tree.store.wait_plan_visible("reader", &planned.id, &[]).unwrap());
+    assert!(
+        !tree
+            .store
+            .wait_plan_visible("reader", &planned.id, &["writer"])
+            .unwrap()
+    );
     assert!(
         tree.text("SELECT spec FROM waits WHERE id=?1", &planned.id)
             .contains(QUOTE)

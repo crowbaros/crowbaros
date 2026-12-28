@@ -1451,14 +1451,6 @@ impl<'a> Recorded<'a> {
         self.store.discussion_seat(member)
     }
 
-    pub(super) fn discussion(
-        &self,
-        scope: &DiscussionScope,
-        folder: &CheckedFolder,
-    ) -> Result<Option<DiscussionPage>, String> {
-        self.store.discussion(scope, folder)
-    }
-
     pub(super) fn waiting_for_message(&self, scope: &DiscussionScope, after: u64) -> bool {
         self.store.waiting_for_message(scope, after)
     }
@@ -3195,13 +3187,26 @@ impl<'a> Recorder<'a> {
         self.store.cancel_task(&stop.child)
     }
 
+    pub(super) fn discussion(
+        &mut self,
+        scope: &DiscussionScope,
+        folder: &CheckedFolder,
+        after: u64,
+        wait: bool,
+    ) -> Result<Option<DiscussionPage>, String> {
+        self.store
+            .read_discussion(scope, folder, after, wait, &self.turns.unavailable_history())
+    }
+
     pub(super) fn post_message(
         &mut self,
         scope: &DiscussionScope,
         folder: &CheckedFolder,
         post: &NewTaskMessage,
     ) -> Result<(PostResult, Vec<Broadcast>), String> {
-        let (result, update) = self.store.post_message(scope, folder, post)?;
+        let (result, update) = self
+            .store
+            .post_task_message(scope, folder, post, &self.turns.unavailable_history())?;
         Ok((
             result,
             update

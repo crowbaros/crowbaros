@@ -1,3 +1,4 @@
+mod messages;
 mod plans;
 
 use super::Store;
@@ -8,6 +9,23 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
 
 pub(super) const WITHHELD: &str = "This answer is withheld because Lever cannot verify all the project notes it used. Check the sources before relying on this result.";
+
+const TURN_SOURCES: &str = "WITH RECURSIVE inputs(id) AS (
+    VALUES (?1) UNION SELECT i.source FROM goal_note_inputs i JOIN inputs a ON i.turn_id=a.id
+), sources(reference,sender) AS (
+    SELECT s.id,NULL FROM inputs a LEFT JOIN goal_note_sources s ON s.turn_id=a.id
+    WHERE a.id IS NULL OR s.id IS NOT NULL
+    UNION ALL
+    SELECT b.source,m.sender FROM inputs a JOIN goal_note_receipts r ON r.turn_id=a.id
+    LEFT JOIN task_message_notes b ON b.group_id=r.group_id AND b.number=r.number
+    LEFT JOIN task_messages m ON m.group_id=r.group_id AND m.number=r.number
+)";
+
+const NOTE_DETAILS: &str = "SELECT DISTINCT t.thread_id,p.id,n.source,r.sender
+    FROM sources r LEFT JOIN goal_note_sources s ON s.id=r.reference
+    LEFT JOIN turns t ON t.id=s.turn_id
+    LEFT JOIN project_notes n ON n.id=s.note AND n.revision=s.revision AND n.project=s.project
+    LEFT JOIN projects p ON p.id=n.project AND p.visibility='visible' AND p.archive_id IS NULL";
 
 enum NoteUse {
     Input,
@@ -97,8 +115,10 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT OR REPLACE INTO goal_note_sources(turn_id,note,revision,project)
-                 VALUES (?1,(SELECT id FROM project_notes WHERE id=?2 AND revision=?3 AND project=?4),?3,?4)",
+                "INSERT INTO goal_note_sources(turn_id,note,revision,project,sequence)
+                 VALUES (?1,(SELECT id FROM project_notes WHERE id=?2 AND revision=?3 AND project=?4),?3,?4,
+                         (SELECT coalesce(max(sequence),0)+1 FROM goal_note_sources))
+                 ON CONFLICT(turn_id,note,revision) DO UPDATE SET sequence=excluded.sequence",
             )?;
             for (note, revision) in notes.iter().rev() {
                 insert.execute(params![id, note, *revision as i64, project])?;
@@ -145,22 +165,21 @@ impl Store {
         unavailable: &[&str],
         usage: NoteUse,
     ) -> rusqlite::Result<Option<bool>> {
-        let mut statement = db.prepare_cached(
-            "WITH RECURSIVE inputs(id) AS (
-                VALUES (?1) UNION SELECT i.source FROM goal_note_inputs i JOIN inputs a ON i.turn_id=a.id
-             )
-             SELECT DISTINCT t.thread_id,p.id,n.source
-             FROM inputs a LEFT JOIN turns t ON t.id=a.id
-             LEFT JOIN goal_note_sources s ON s.turn_id=a.id
-             LEFT JOIN project_notes n ON n.id=s.note AND n.revision=s.revision AND n.project=s.project
-             LEFT JOIN projects p ON p.id=n.project AND p.visibility='visible' AND p.archive_id IS NULL
-             WHERE a.id IS NULL OR s.sequence IS NOT NULL",
-        )?;
+        let mut statement = db.prepare_cached(&format!("{TURN_SOURCES} {NOTE_DETAILS}"))?;
+        Self::check_sources(db, statement.query([source])?, recipient, unavailable, usage)
+    }
+
+    fn check_sources(
+        db: &Connection,
+        mut rows: rusqlite::Rows<'_>,
+        recipient: &str,
+        unavailable: &[&str],
+        usage: NoteUse,
+    ) -> rusqlite::Result<Option<bool>> {
         let check = match usage {
             NoteUse::Input => current_note,
             NoteUse::Relay => readable_source,
         };
-        let mut rows = statement.query([source])?;
         let mut visible = None;
         while let Some(row) = rows.next()? {
             let Some(project) = row.get::<_, Option<String>>(1)? else {
@@ -168,8 +187,16 @@ impl Store {
             };
             let reader: String = row.get(0)?;
             let source = row.get::<_, Option<String>>(2)?;
+            let sender = row.get::<_, Option<String>>(3)?;
             if !check(db, &project, recipient, source.as_deref(), unavailable)?
                 || reader != recipient && !can_read_notes(db, &project, &reader, unavailable)?
+            {
+                return Ok(Some(false));
+            }
+            if let Some(sender) = sender
+                && sender != reader
+                && sender != recipient
+                && !can_read_notes(db, &project, &sender, unavailable)?
             {
                 return Ok(Some(false));
             }
@@ -198,7 +225,8 @@ impl Store {
             .conn
             .prepare_cached(
                 "SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2
-               AND EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=turns.id)",
+               AND (EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=turns.id)
+                    OR EXISTS(SELECT 1 FROM goal_note_receipts WHERE turn_id=turns.id))",
             )
             .and_then(|mut q| q.query_row(params![thread, turn as i64], |row| row.get(0)).optional())
             .map_err(failed)?;

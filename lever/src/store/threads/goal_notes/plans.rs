@@ -57,6 +57,8 @@ impl Store {
         db.execute(
             "WITH RECURSIVE affected(id) AS (
                 SELECT turn_id FROM goal_note_sources WHERE note=?1
+                UNION SELECT r.turn_id FROM goal_note_sources s JOIN task_message_notes m ON m.source=s.id
+                    JOIN goal_note_receipts r ON r.group_id=m.group_id AND r.number=m.number WHERE s.note=?1
                 UNION SELECT i.turn_id FROM goal_note_inputs i JOIN affected a ON i.source=a.id
              )
              INSERT OR IGNORE INTO changed_note_plans(id,thread,turn)

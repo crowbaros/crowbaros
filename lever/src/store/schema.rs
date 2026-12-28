@@ -1229,7 +1229,8 @@ CREATE INDEX goal_work ON goal_turns(goal,revision);
 CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT NULL;
 CREATE INDEX returned_plans ON goal_turns(thread,wake_turn) WHERE wake_note IS NOT NULL;
 CREATE TABLE goal_note_sources (
-    sequence INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY,
+    sequence INTEGER NOT NULL UNIQUE,
     turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     project TEXT REFERENCES projects(id) ON DELETE SET NULL,
     note TEXT REFERENCES project_notes(id) ON DELETE SET NULL,
@@ -1243,10 +1244,27 @@ CREATE TABLE goal_note_inputs (
     UNIQUE(turn_id,source)
 );
 CREATE INDEX goal_note_inputs_by_source ON goal_note_inputs(source) WHERE source IS NOT NULL;
+CREATE TABLE task_message_notes (
+    group_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    source INTEGER REFERENCES goal_note_sources(id) ON DELETE SET NULL,
+    FOREIGN KEY(group_id,number) REFERENCES task_messages(group_id,number) ON DELETE CASCADE,
+    UNIQUE(group_id,number,source)
+);
+CREATE INDEX task_message_notes_by_source ON task_message_notes(source) WHERE source IS NOT NULL;
+CREATE TABLE goal_note_receipts (
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    group_id TEXT,
+    number INTEGER,
+    FOREIGN KEY(group_id,number) REFERENCES task_messages(group_id,number) ON DELETE SET NULL,
+    UNIQUE(turn_id,group_id,number)
+);
+CREATE INDEX goal_receipts_by_message ON goal_note_receipts(group_id,number);
 CREATE VIEW goal_note_readers AS
     SELECT id,thread_id,turn_number FROM turns t
     WHERE EXISTS(SELECT 1 FROM goal_note_sources WHERE turn_id=t.id)
-       OR EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=t.id);
+       OR EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=t.id)
+       OR EXISTS(SELECT 1 FROM goal_note_receipts WHERE turn_id=t.id);
 CREATE TRIGGER goal_destination AFTER INSERT ON goal_turns
 BEGIN
     UPDATE turns SET goal_project=(SELECT project FROM project_goals WHERE id=NEW.goal)

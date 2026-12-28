@@ -2,6 +2,25 @@ use super::*;
 use crowbar_protocol::lever::{TaskChild, TaskMessage, TaskMessageKind};
 use serde_json::json;
 
+impl Store {
+    pub(super) fn discussion(
+        &self,
+        scope: &DiscussionScope,
+        folder: &CheckedFolder,
+    ) -> Result<Option<DiscussionPage>, String> {
+        self.read_discussion(scope, folder, 0, false, &[])
+    }
+
+    pub(super) fn post_message(
+        &self,
+        scope: &DiscussionScope,
+        folder: &CheckedFolder,
+        post: &NewTaskMessage,
+    ) -> Result<(PostResult, Option<crowbar_protocol::lever::TaskSummary>), String> {
+        self.post_task_message(scope, folder, post, &[])
+    }
+}
+
 fn group() -> Store {
     let store = three_assignments_with_queued_questions();
     store
