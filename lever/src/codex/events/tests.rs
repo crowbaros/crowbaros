@@ -2432,6 +2432,61 @@ fn goal_shutdown_a_request_from_an_early_helper_stays_with_its_launcher() {
 }
 
 #[test]
+fn goal_shutdown_a_completed_nested_run_inherits_its_unconfirmed_parent_even_after_the_prompt() {
+    for prompt_ended in [false, true] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(2);
+        codex.protocol.turn_id = Some("second".into());
+        codex.remember_subagents("t1", [("reader".into(), None)].into());
+        codex.notification("turn/started", &json!({"threadId":"reader","turn":{"id":"read"}}));
+        let pending = codex
+            .protocol
+            .events
+            .iter()
+            .find_map(|e| match e {
+                Event::SubagentUpdated { launch, .. } => launch.and_then(|l| l.pending),
+                _ => None,
+            })
+            .unwrap();
+        codex.notification("turn/started", &json!({"threadId":"page","turn":{"id":"look"}}));
+        codex.notification(
+            "turn/completed",
+            &json!({"threadId":"page","turn":{"id":"look","status":"completed"}}),
+        );
+        if prompt_ended {
+            codex.notification(
+                "turn/completed",
+                &json!({"threadId":"main","turn":{"id":"second","status":"completed"}}),
+            );
+        }
+        codex.protocol.events.clear();
+        let report = json!({"thread":{"id":"page","parentThreadId":"reader","agentNickname":"Index"}});
+        codex.notification("thread/started", &report);
+        codex.notification("thread/started", &report);
+        let runs: Vec<_> = codex
+            .protocol
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::SubagentUpdated {
+                    harness_subagent_id,
+                    state,
+                    launch,
+                    ..
+                } if harness_subagent_id == "page" => Some((state.as_deref(), launch.and_then(|l| l.pending))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            [(Some("done"), Some(pending)), (None, None)],
+            "prompt ended {prompt_ended}"
+        );
+    }
+}
+
+#[test]
 fn goal_shutdown_codex_reports_the_original_launch_before_the_session_takes_another_turn() {
     for named in [false, true] {
         let mut codex = test_codex("cat >/dev/null", None);

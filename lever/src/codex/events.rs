@@ -1014,6 +1014,7 @@ impl Protocol {
             return;
         }
         let (mut state, mut error) = (state, error);
+        let was_ended = self.ended_helpers.contains_key(sid);
         let mut early_answer = String::new();
         let claimed = self
             .unclaimed_turns
@@ -1063,7 +1064,7 @@ impl Protocol {
         let launch = launch.or_else(|| {
             self.children
                 .get(sid)
-                .filter(|_| claimed || !self.ended_helpers.contains_key(sid))
+                .filter(|_| claimed || !was_ended)
                 .map(HelperSession::launch)
         });
         if title.is_none() && state.is_none() && error.is_none() {
