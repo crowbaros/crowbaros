@@ -11,6 +11,7 @@ const TRAY_LEAST: f32 = 34.;
 
 pub(super) fn has_material(controller: &AgentRenderSnapshot) -> bool {
     !controller.staged_images.is_empty()
+        || controller.staged_goal.is_some()
         || !controller.staged_documents.is_empty()
         || controller.staged_delegate.is_some()
         || controller.attachment_notice.is_some()
@@ -80,6 +81,50 @@ impl Tray<'_, '_> {
             },
             |b| b.size(px(26.)).child(icon("close", p.muted, 12.)),
         )
+    }
+
+    fn goal(&mut self, goal: &agent::controller::StagedGoal) -> Div {
+        let p = self.palette;
+        let target = goal.work.goal.clone();
+        let label = format!("Goal · Revision {} · {}", goal.work.expected_revision, goal.title);
+        let open = self
+            .action("staged-goal".into(), label.clone(), move |this, w, cx| {
+                this.action(
+                    ThreadAction::Goal(agent::controller::GoalAction::View(target.clone())),
+                    w,
+                    cx,
+                );
+            })
+            .role(Role::Link)
+            .aria_description("Open this goal. Stop goal covers the whole message and its attached work.")
+            .flex_1()
+            .min_w_0()
+            .px(px(5.))
+            .min_h(p.grow(26.))
+            .text_color(rgb(p.focus))
+            .text_size(p.interface.px(style::SMALL))
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+            .child(div().flex_1().min_w_0().truncate().child(style::clipped_text(
+                label.clone().into(),
+                label.into(),
+                p,
+            )));
+        div()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .p(px(3.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(style::mix(p.surface, p.focus, 0.12)))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(open)
+            .child(self.remove(
+                "remove-staged-goal".into(),
+                "Remove goal target".into(),
+                AgentIntent::RemoveStagedGoal,
+            ))
     }
 
     fn delegate(&mut self, delegate: &TurnDelegate) -> Stateful<Div> {
@@ -392,6 +437,9 @@ impl AgentSurface {
                     ))
                     .into_any_element(),
             );
+        }
+        if let Some(goal) = &controller.staged_goal {
+            rows.push(tray.goal(goal).into_any_element());
         }
         if let Some(delegate) = &controller.staged_delegate {
             rows.push(tray.delegate(delegate).into_any_element());

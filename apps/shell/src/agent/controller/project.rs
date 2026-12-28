@@ -165,6 +165,11 @@ impl ProjectFormState {
             return false;
         };
         if action.opens() {
+            let selected = if let GoalAction::View(target) = &action {
+                Some(target.clone())
+            } else {
+                None
+            };
             let source = if let GoalAction::Record { thread: source, turn } = action {
                 let Some(message) = goal_message(state, turn).filter(|_| source == thread) else {
                     return false;
@@ -181,6 +186,7 @@ impl ProjectFormState {
                 project,
                 thread,
                 source,
+                selected,
                 self.goal_sequence,
                 &mut self.goal_drafts,
                 effects,

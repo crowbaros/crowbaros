@@ -4,17 +4,19 @@ use crowbar_protocol::lever::{GoalScope, QueuedState, TaskChild};
 use rusqlite::params;
 use std::collections::HashSet;
 
-const WORK: &str = "WITH work AS (
+const WORK: &str = "WITH since AS (
+    SELECT coalesce(max(CASE WHEN action='correct' THEN revision ELSE revision+1 END),1) AS first
+    FROM goal_revisions WHERE goal=?1 AND revision<=?2 AND (state IN ('stopped','finished') OR action='correct')),
+    work AS (
     SELECT id,thread,turn,assignment FROM goal_turns WHERE goal=?1
-      AND revision>coalesce((SELECT max(revision) FROM goal_revisions
-                             WHERE goal=?1 AND revision<?2 AND state IN ('stopped','finished')),0)),
+      AND revision BETWEEN (SELECT first FROM since) AND ?2),
     waiting AS (
         SELECT id,thread_id FROM queued WHERE state='queued'
-          AND (goal=?1 OR goal_source IN (SELECT id FROM work))),
+          AND (goal=?1 AND goal_revision BETWEEN (SELECT first FROM since) AND ?2
+               OR goal_source IN (SELECT id FROM work))),
     groups AS (
-        SELECT g.id,g.parent_thread FROM work w JOIN task_groups g
-          ON g.parent_thread=w.thread AND g.parent_turn=w.turn
-        WHERE NOT g.stopped
+        SELECT g.id,g.parent_thread FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
+        WHERE w.goal=?1 AND w.revision BETWEEN (SELECT first FROM since) AND ?2 AND NOT g.stopped
           AND NOT EXISTS (SELECT 1 FROM tasks t JOIN fleet_inbox i ON i.task=t.id WHERE t.group_id=g.id)
           AND (g.delivery IN ('collecting','ready','held') OR EXISTS (
             SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.ended_at IS NULL AND t.stop_scope IS NULL
@@ -79,8 +81,7 @@ impl Store {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT DISTINCT g.parent_thread FROM goal_turns w JOIN task_groups g
-                   ON g.parent_thread=w.thread AND g.parent_turn=w.turn
+                "SELECT DISTINCT g.parent_thread FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
                  JOIN tasks t ON t.group_id=g.id JOIN fleet_outbox f ON f.task=t.id
                  WHERE w.goal=?1 AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
                    AND (t.stop_scope IS NOT NULL OR f.summary->>'$.state'='stopping')

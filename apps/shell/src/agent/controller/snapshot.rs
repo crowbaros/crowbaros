@@ -44,6 +44,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) staged_images: Vec<StagedImage>,
     pub(crate) staged_documents: Vec<StagedDocument>,
     pub(crate) staged_delegate: Option<crowbar_protocol::lever::TurnDelegate>,
+    pub(crate) staged_goal: Option<super::StagedGoal>,
     pub(crate) intake_progress: Option<&'static str>,
     pub(crate) attachment_notice: Option<String>,
     pub(crate) draft_save_failed: bool,
@@ -173,9 +174,13 @@ impl AgentRenderSnapshot {
             Some("Answer the question first")
         } else if state.sending() {
             Some("Sending message…")
-        } else if state.thread().is_none() && self.checking_receipt {
+        } else if (state.thread().is_none() || !self.receipt_elsewhere || self.staged_goal.is_some())
+            && self.checking_receipt
+        {
             Some("Checking whether Lever saved the message…")
-        } else if state.thread().is_none() && self.retryable_receipt.is_some() {
+        } else if (state.thread().is_none() || !self.receipt_elsewhere || self.staged_goal.is_some())
+            && self.retryable_receipt.is_some()
+        {
             Some("Check delivery before sending another message")
         } else if self.intake_progress.is_some() {
             self.intake_progress
@@ -304,6 +309,7 @@ impl AgentController {
             staged_images: self.composer.current_images(&self.state),
             staged_documents: self.composer.current_documents(&self.state),
             staged_delegate: self.composer.current_delegate(&self.state),
+            staged_goal: self.composer.current_goal(&self.state).cloned(),
             intake_progress: self.composer.intake_progress(&self.state),
             attachment_notice: self.composer.notices.visible().cloned(),
             draft_save_failed: self.composer.save_failed,

@@ -33,7 +33,7 @@ impl Store {
         self.conn
             .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=w.goal AND r.revision>w.revision
-                   AND r.state IN ('stopped','finished'))
+                   AND (r.state IN ('stopped','finished') OR r.action='correct'))
              FROM goal_turns w WHERE w.thread=?1 AND w.turn=?2",
             )
             .and_then(|mut query| {
@@ -140,7 +140,7 @@ impl Store {
         self.conn.execute(
             "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
              SELECT t.child_thread,t.child_turn,w.goal,w.revision,t.id FROM tasks t
-             JOIN task_groups g ON g.id=t.group_id JOIN goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
+             JOIN goal_group_origins w ON w.group_id=t.group_id
              WHERE t.id=?1 AND t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
                AND NOT EXISTS (SELECT 1 FROM fleet_inbox i WHERE i.task=t.id)",
             [task],
@@ -154,7 +154,7 @@ impl Store {
         self.conn.execute(
             "DELETE FROM goal_turns WHERE assignment IS NOT NULL AND thread IN (SELECT value FROM json_each(?1))
              AND NOT EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=goal_turns.goal AND r.revision>goal_turns.revision
-                   AND r.state IN ('stopped','finished'))",
+                   AND (r.state IN ('stopped','finished') OR r.action='correct'))",
             [serde_json::to_string(&branch).map_err(|e| e.to_string())?],
         ).map_err(failed)?;
         Ok(())

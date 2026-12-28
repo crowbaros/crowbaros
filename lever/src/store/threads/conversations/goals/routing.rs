@@ -1,0 +1,212 @@
+use super::{ProjectError, Store, UNAVAILABLE};
+use crate::store::DelegateGroup;
+use crowbar_protocol::lever::{DelegateAccess, GoalChange, GoalRevision, GoalRoute, GoalWork, TaskChild, TaskState};
+use rusqlite::{OptionalExtension, params};
+
+const DIFFERENT: ProjectError =
+    ProjectError::Refused("The person chose a different goal. Keep this message with the goal they chose.");
+const PERSON: ProjectError =
+    ProjectError::Refused("Only the project conversation can route a message from the person.");
+const RECENT: usize = 8;
+
+impl Store {
+    pub(crate) fn goal_conversation(&self, thread: &str) -> Result<Option<String>, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT c.project FROM project_conversations c JOIN projects p ON p.id=c.project
+             JOIN threads t ON t.id=c.thread AND t.project_id=c.project
+             WHERE c.thread=?1 AND p.visibility='visible' AND p.archive_id IS NULL AND NOT t.archived",
+            )?
+            .query_row([thread], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub(crate) fn routing_source(&self, thread: &str, turn: u64) -> Result<(String, Option<GoalWork>), ProjectError> {
+        let project = self.goal_conversation(thread)?.ok_or(UNAVAILABLE)?;
+        let target = self
+            .conn
+            .prepare_cached(
+                "SELECT w.goal,w.revision FROM turns t
+             LEFT JOIN goal_turns w ON w.thread=t.thread_id AND w.turn=t.turn_number
+             WHERE t.thread_id=?1 AND t.turn_number=?2 AND t.state='working'
+               AND t.from_person AND t.sent_by IS NULL AND w.assignment IS NULL",
+            )?
+            .query_row(params![thread, turn as i64], |row| {
+                let goal: Option<String> = row.get(0)?;
+                let revision: Option<i64> = row.get(1)?;
+                Ok(goal.zip(revision).map(|(goal, revision)| GoalWork {
+                    goal,
+                    expected_revision: revision as u64,
+                }))
+            })
+            .optional()?
+            .ok_or(PERSON)?;
+        Ok((project, target))
+    }
+
+    pub(crate) fn check_goal_route(&self, request: &DelegateGroup, work: &GoalWork) -> Result<(), ProjectError> {
+        if !crate::project::copies::valid_id(&work.goal) || !(1..=i64::MAX as u64).contains(&work.expected_revision) {
+            return Err(ProjectError::Invalid("Choose a goal and its current revision.".into()));
+        }
+        let (project, target) = self.routing_source(&request.thread, request.turn)?;
+        if target.as_ref().is_some_and(|chosen| chosen.goal != work.goal) {
+            return Err(DIFFERENT);
+        }
+        self.check_goal_work(&project, &request.thread, work)?;
+        for child in request
+            .assignments
+            .iter()
+            .filter_map(|choice| choice.continue_child.as_deref())
+        {
+            let eligible = self
+                .conn
+                .prepare_cached(
+                    "SELECT w.goal=?3 AND g.parent_thread=?1 AND NOT EXISTS(
+                    SELECT 1 FROM promotions WHERE child_thread=?2)
+                 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 LEFT JOIN goal_group_origins w ON w.group_id=g.id
+                 WHERE t.child_thread=?2 ORDER BY t.child_turn DESC LIMIT 1",
+                )?
+                .query_row(params![request.thread, child, work.goal], |r| {
+                    r.get::<_, Option<bool>>(0)
+                })
+                .optional()?
+                .flatten();
+            if eligible != Some(true) {
+                return Err(ProjectError::Refused(
+                    "Choose a child of this goal or give a fresh assignment.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::store::threads) fn bind_goal_route(
+        &self,
+        request: &DelegateGroup,
+        group: &str,
+        work: &GoalWork,
+    ) -> Result<(), String> {
+        self.check_goal_route(request, work)
+            .map_err(|e| e.message().to_owned())?;
+        self.conn
+            .execute(
+                "INSERT INTO goal_routes(group_id,goal,revision) VALUES(?1,?2,?3)",
+                params![group, work.goal, work.expected_revision as i64],
+            )
+            .map_err(|e| format!("could not save the assignment’s goal: {e}"))?;
+        Ok(())
+    }
+
+    pub(super) fn check_goal_request(&self, thread: &str, turn: u64, change: &GoalChange) -> Result<(), ProjectError> {
+        let (_, chosen) = self.routing_source(thread, turn)?;
+        match change {
+            GoalChange::Add { turn: source, .. } if *source == turn && chosen.is_none() => Ok(()),
+            GoalChange::Correct { goal, .. } if chosen.is_none_or(|target| target.goal == *goal) => Ok(()),
+            _ => Err(DIFFERENT),
+        }
+    }
+
+    pub(super) fn save_goal_request(&self, thread: &str, turn: u64, entry: &GoalRevision) -> Result<(), ProjectError> {
+        self.conn.execute(
+            "INSERT INTO goal_requests(goal,revision,thread,turn) VALUES(?1,?2,?3,?4)",
+            params![entry.goal, entry.revision as i64, thread, turn as i64],
+        )?;
+        let scoped = self
+            .conn
+            .prepare_cached("SELECT w.id FROM goal_turns w WHERE w.thread=?1 AND w.turn=?2 AND w.goal=?3")?
+            .query_row(params![thread, turn as i64, entry.goal], |r| r.get::<_, i64>(0))
+            .optional()?;
+        if let Some(id) = scoped {
+            let updated = self.conn.execute(
+                "UPDATE goal_turns SET revision=?2 WHERE id=?1
+                 AND NOT EXISTS (SELECT 1 FROM task_groups WHERE parent_thread=?3 AND parent_turn=?4)
+                 AND NOT EXISTS (SELECT 1 FROM waits WHERE goal_source=?1)
+                 AND NOT EXISTS (SELECT 1 FROM queued WHERE goal_source=?1)
+                 AND NOT EXISTS (SELECT 1 FROM root_asks WHERE thread_id=?3 AND turn_number=?4)
+                 AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=?3 AND owner_turn=?4)
+                 AND NOT EXISTS (SELECT 1 FROM acts WHERE thread_id=?3 AND turn_number=?4 AND state='background')
+                 AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=?3 AND turn_number=?4 AND state='waiting')",
+                params![id, entry.revision as i64, thread, turn as i64],
+            )?;
+            if updated != 1 {
+                return Err(ProjectError::Refused(
+                    "Work already belongs to this turn. Ask the person to use Correct goal to replace it.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn goal_destinations(
+        &self,
+        thread: &str,
+        row: &mut GoalRevision,
+        first: u64,
+        last: u64,
+    ) -> Result<(), ProjectError> {
+        let mut query = self.conn.prepare_cached(
+            "WITH routes AS (
+                SELECT w.revision,g.parent_turn,t.id AS task,t.child_thread AS thread,c.turn_number AS turn,
+                       t.instance,coalesce(t.copy->>'$.copy_id',d.copy_id) AS copy_id,t.access AS mode,t.limited_to,t.state,
+                       t.goal_sent AS sent,
+                       c.started_from IS NOT NULL OR coalesce(dispatch.prompt_may_have_been_sent,0) AS uncertain,
+                       EXISTS(SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread) AS independent,
+                       g.seq,t.position
+                FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id JOIN tasks t ON t.group_id=g.id
+                LEFT JOIN task_dispatch dispatch ON dispatch.task=t.id
+                LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=coalesce((
+                    SELECT max(a.turn) FROM goal_turns a JOIN turns p ON p.thread_id=a.thread AND p.turn_number=a.turn
+                    WHERE a.assignment=t.id AND a.thread=t.child_thread AND p.origin='assignment' AND p.prompted
+                ),t.child_turn)
+                LEFT JOIN goal_turns d ON d.thread=c.thread_id AND d.turn=c.turn_number
+                WHERE w.goal=?1 AND g.parent_thread=?2 AND w.revision BETWEEN ?3 AND ?4
+                  AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id)
+                UNION ALL
+                SELECT w.revision,w.turn,NULL,w.thread,w.turn,w.instance,w.copy_id,coalesce(t.mode,''),'parent',t.state,
+                       t.prompted,0,0,0,0
+                FROM goal_turns w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
+                WHERE w.goal=?1 AND w.thread=?2 AND t.from_person AND w.revision BETWEEN ?3 AND ?4)
+             SELECT *,EXISTS(SELECT 1 FROM goal_revisions r
+                    WHERE r.goal=?1 AND r.revision>routes.revision AND r.action='correct') AS review
+             FROM routes ORDER BY parent_turn DESC,seq DESC,position LIMIT ?5",
+        )?;
+        let mut routes = query
+            .query_map(
+                params![row.goal, thread, first as i64, last as i64, RECENT as i64 + 1],
+                |r| {
+                    let destination = r
+                        .get::<_, Option<String>>("thread")?
+                        .zip(r.get::<_, Option<i64>>("turn")?)
+                        .map(|(thread, turn)| TaskChild {
+                            thread,
+                            turn: turn as u64,
+                        });
+                    let sent = r.get("sent")?;
+                    let uncertain = !sent && r.get("uncertain")?;
+                    Ok(GoalRoute {
+                        revision: r.get::<_, i64>("revision")? as u64,
+                        source_turn: r.get::<_, i64>("parent_turn")? as u64,
+                        task: r.get("task")?,
+                        destination,
+                        instance: r.get("instance")?,
+                        copy: r.get("copy_id")?,
+                        mode: r.get("mode")?,
+                        limit: DelegateAccess::parse(&r.get::<_, String>("limited_to")?)
+                            .filter(|level| level.limited()),
+                        state: TaskState::from(r.get::<_, String>("state")?),
+                        sent,
+                        uncertain,
+                        independent: r.get("independent")?,
+                        review: (sent || uncertain) && r.get("review")?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        row.earlier_routes = routes.len() > RECENT;
+        routes.truncate(RECENT);
+        row.routes = routes;
+        Ok(())
+    }
+}

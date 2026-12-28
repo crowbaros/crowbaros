@@ -1,4 +1,5 @@
 mod continuations;
+mod routing;
 
 use super::*;
 use std::path::PathBuf;

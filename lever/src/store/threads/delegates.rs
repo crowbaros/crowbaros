@@ -961,6 +961,9 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
+            if let Some(work) = &request.goal {
+                self.bind_goal_route(request, &group, work)?;
+            }
             if request.alternatives {
                 let version = plans
                     .first()
@@ -1462,8 +1465,8 @@ impl Store {
             self.carry_assignment(&target.group, turn)?;
             self.conn.execute(
                 "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
-                 SELECT w.thread,?3,w.goal,w.revision,w.assignment FROM task_groups g
-                 JOIN goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
+                 SELECT g.parent_thread,?3,w.goal,w.revision,w.assignment FROM task_groups g
+                 JOIN goal_group_origins w ON w.group_id=g.id
                  WHERE g.id=?1 AND g.parent_thread=?2",
                 params![target.group, target.parent, turn as i64],
             ).map_err(|e| format!("could not keep the report’s origin: {e}"))?;

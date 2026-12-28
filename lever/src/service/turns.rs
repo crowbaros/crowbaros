@@ -3575,17 +3575,15 @@ impl Service {
             }
             return Vec::new();
         }
-        if let Some(turn) = self.turns.working_turn_number(thread_id)
-            && !matches!(
-                self.recorded().goal_turn(thread_id, turn),
-                Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
-            )
-        {
-            return self.stop_turn_work(thread_id, Some(turn), false, false, log);
-        }
-        if let Some(turn) = self.turns.working_turn_number(thread_id)
-            && !matches!(self.recorded().unchecked_assignment(thread_id, turn), Ok(false))
-        {
+        let Some(turn) = self.turns.working_turn_number(thread_id) else {
+            return Vec::new();
+        };
+        let scoped = match self.recorded().goal_turn(thread_id, turn) {
+            Ok(crate::store::GoalTurn::Open) => true,
+            Ok(crate::store::GoalTurn::Unscoped) => false,
+            _ => return self.stop_turn_work(thread_id, Some(turn), false, false, log),
+        };
+        if !matches!(self.recorded().unchecked_assignment(thread_id, turn), Ok(false)) {
             return self.fail_turn(thread_id, turn, task_failure::UNCHECKED, log);
         }
         if let Some(active) = self.turns.working_turn_mut(thread_id)
@@ -3672,10 +3670,18 @@ impl Service {
             }
         }
         let delegate_prompt = delegate.as_ref().and_then(delegation_target_prompt);
+        let goal_prompt = (scoped && from_person && self.offers_main_tools(thread_id))
+            .then(|| self.recorded().routing_source(thread_id, turn).ok()?.1)
+            .flatten()
+            .map(|target| format!(
+                "The person chose project goal {} at revision {} for this whole message. Keep all work on this goal. Use project_goal to check the current wording and where work went. A correction stops earlier work. Check what was sent before proceeding. This choice grants no access or approval.",
+                target.goal, target.expected_revision,
+            ));
         let standalone = handoff_prompt.is_none()
             && tasks.is_none()
             && share_prompt.is_none()
             && delegate_prompt.is_none()
+            && goal_prompt.is_none()
             && image_fallback_blocks.is_empty()
             && resolved_images.is_empty()
             && resolved_documents.is_empty();
@@ -3689,6 +3695,9 @@ impl Service {
         }
         if let Some(target) = &delegate_prompt {
             context_parts.push(target.as_str());
+        }
+        if let Some(target) = &goal_prompt {
+            context_parts.push(target);
         }
         if let Some(shared) = &share_prompt {
             self.share_cards().text_attached(thread_id, shared);
@@ -3721,6 +3730,7 @@ impl Service {
                 harness.begin_background_request(request);
             }
             self.turns.session_ran(thread_id, turn);
+            self.record().prompt_sent(thread_id, turn, log);
         }
         self.hurry_message(thread_id, from_person);
         if let Some(active) = self.turns.working_turn_mut(thread_id) {
@@ -3730,7 +3740,6 @@ impl Service {
             active.share_prompt = None;
             active.share_images.clear();
         }
-        self.record().prompt_sent(thread_id, turn, log);
         let mut broadcasts = self
             .record()
             .settle_thread_compactions(thread_id, &CompactionState::Cancelled, log);

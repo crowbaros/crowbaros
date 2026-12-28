@@ -24,7 +24,9 @@ crowbar-agent project PROJECT --add-goal TEXT --from THREAD TURN
               [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
 crowbar-agent project PROJECT --edit-goal GOAL --expect REV TEXT
               [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
-crowbar-agent project PROJECT --for-goal GOAL --expect REV [--key KEY] MESSAGE
+crowbar-agent project PROJECT --correct-goal GOAL --expect REV TEXT
+              [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
+crowbar-agent project PROJECT --for-goal GOAL --expect REV [--delegate TARGET] [--key KEY] MESSAGE
 crowbar-agent project PROJECT --stop-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent project PROJECT --resume-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent project PROJECT --finish-goal GOAL --expect REV [--key 32HEX]
@@ -205,6 +207,13 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   it. Reading starts no work, even if the project has no conversation.
   Use the ID for projects with the same name.
 
+  You can also ask in the project conversation. With a harness that
+  can verify the main session, the Agent can answer a question there,
+  record several goals from one message and give work to separate
+  threads. Status links each goal and its recent messages and
+  assignments. Check the harness, access and folder or copy. A goal
+  can stay open even when nothing has started.
+
   Suppose your message in turn 3 asked for two things. Use the thread ID
   and turn number you read in the status. The IDs here are examples.
 
@@ -212,7 +221,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   crowbar-agent project "My book" --add-goal "Check references" --from t-01a2b3c4d5e6 3
   crowbar-agent project "My book" --add-goal "Compare endings" --from t-01a2b3c4d5e6 3 \
       --done-when "Two endings to try" --stop-when "Before changing the original"
-  crowbar-agent project "My book" --edit-goal g-01a2b3c4d5e6 --expect 1 "Keep the second ending"
+  crowbar-agent project "My book" --correct-goal g-01a2b3c4d5e6 --expect 1 "Keep the second ending"
   crowbar-agent project "My book" --goal-history g-01a2b3c4d5e6
   ```
 
@@ -220,14 +229,24 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--expect` takes the revision you read. If someone saved another
   revision, read it before editing. Omit a condition to keep it or
   pass `""` to clear it. History shows every retained revision in order.
-  You can edit an open goal. When the conversation and its attached work are idle,
+  Use `--edit-goal` for wording changes that keep work running.
+  `--correct-goal` replaces the instructions, asks earlier work on
+  that goal to stop and drops obsolete queued messages. Check the
+  destinations marked for review before sending a fresh brief. If
+  work went to the wrong goal, select the intended one for the new
+  message. The correction itself sends nothing.
+
+  When the conversation and its attached work are idle,
   `--finish-goal` marks it finished and `--reopen-goal` opens it again.
   Neither sends a message. These commands leave your draft and
   [project notes](../README.md#project-notes) alone.
 
   To do work for one open goal, send a message with `--for-goal`.
   Check the folder and access. The whole turn and its attached tasks
-  belong to that goal. A message sent without this choice stays separate.
+  belong to that goal. A busy conversation gives the message its own
+  turn. Add `--delegate TARGET` before the message to keep a specific
+  choice from `crowbar-agent targets THREAD`. Without `--for-goal` the turn
+  stays separate and the Agent can assign work to different goals.
   For example, use the current ID and revision from `--status` in
   each command.
 

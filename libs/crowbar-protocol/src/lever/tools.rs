@@ -34,6 +34,7 @@ pub const TOOL_RUN_PROJECT_SCRIPT: &str = "run_project_script";
 pub const TOOL_LAUNCH_THREAD: &str = "launch_thread";
 pub const TOOL_DELEGATE_TARGETS: &str = "delegate_targets";
 pub const TOOL_DELEGATE: &str = "delegate";
+pub const TOOL_PROJECT_GOAL: &str = "project_goal";
 pub const TOOL_TASK_RESULT: &str = "task_result";
 pub const TOOL_TASK_MESSAGE: &str = "task_message";
 pub const TOOL_TASK_MESSAGES: &str = "task_messages";
@@ -186,6 +187,7 @@ mod tests {
             (TOOL_RUN_PROJECT_SCRIPT, "run_project_script"),
             (TOOL_LAUNCH_THREAD, "launch_thread"),
             (TOOL_DELEGATE_TARGETS, "delegate_targets"),
+            (TOOL_PROJECT_GOAL, "project_goal"),
             (TOOL_DELEGATE, "delegate"),
             (TOOL_TASK_RESULT, "task_result"),
             (TOOL_TASK_MESSAGE, "task_message"),

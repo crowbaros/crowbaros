@@ -11,7 +11,14 @@ pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
     if goals.ready
         && let Some(edit) = &goals.edit
     {
-        return if edit.target.is_some() { "Edit goal" } else { "New goal" }.into();
+        return if edit.correct {
+            "Correct goal"
+        } else if edit.target.is_some() {
+            "Edit goal"
+        } else {
+            "New goal"
+        }
+        .into();
     }
     if goals.history.is_some() {
         return "Goal history".into();
@@ -42,13 +49,22 @@ pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
             Some(GoalState::Open) if goals.idle && goals.current().is_some_and(|goal| goal.scope.is_none()) => &[
                 "↑↓ move",
                 "N new",
-                "Enter edit",
+                "M message",
+                "C correct",
                 "H history",
                 "S stop",
                 "F finish",
                 "Esc close",
             ],
-            Some(GoalState::Open) => &["↑↓ move", "N new", "Enter edit", "H history", "S stop", "Esc close"],
+            Some(GoalState::Open) => &[
+                "↑↓ move",
+                "N new",
+                "M message",
+                "C correct",
+                "H history",
+                "S stop",
+                "Esc close",
+            ],
             Some(_) => &["↑↓ move", "N new", "H history", "Esc close"],
         }
     }
@@ -118,13 +134,28 @@ fn revision_actions(
                 .aria_description(format!("{} · Revision {}", row.text, row.revision))
         };
         if row.state == GoalState::Open {
-            actions = actions.child(control(
-                "goal-edit",
-                "Edit",
-                "Enter",
-                GoalAction::Edit(target.clone()),
-                true,
-            ));
+            actions = actions
+                .child(control(
+                    "goal-message",
+                    "Message",
+                    "M",
+                    GoalAction::Message(target.clone()),
+                    true,
+                ))
+                .child(
+                    control(
+                        "goal-correct",
+                        "Correct",
+                        "C",
+                        GoalAction::Correct(target.clone()),
+                        true,
+                    )
+                    .aria_description("Replace instructions and stop earlier work on this goal. Nothing restarts."),
+                )
+                .child(
+                    control("goal-edit", "Edit", "Enter", GoalAction::Edit(target.clone()), true)
+                        .aria_description("Edit wording and keep work running."),
+                );
         }
         actions = actions.child(control(
             "goal-history",
@@ -265,29 +296,84 @@ fn row(
             item = item.child(line(format!("{name}  {text}"), p.text, p));
         }
     }
-    let source = format!("goal-source:{}:{}", goal.goal, goal.revision);
-    let link =
-        relation(&source, format!("Source · Message {}", goal.turn), true, p).child(surface.visible_control(source));
-    let thread = goals.thread.clone();
-    let point = ForkPoint {
-        turn: goal.turn,
-        message: ForkMessage::Message,
+    let mut link = |id: String, label: String, thread: String, turn: u64| {
+        let target = GoalTarget::from(goal);
+        let owner = goals.thread.clone();
+        let enabled = surface.thread_link_enabled(&thread, true, cx);
+        let label = if enabled.is_none() {
+            format!("{label} · Unavailable")
+        } else {
+            label
+        };
+        let button = relation(&id, label, enabled == Some(true), p).child(surface.visible_control(id));
+        let container = div().min_w_0().w_full().ml(px(-6.));
+        if enabled != Some(true) {
+            return container.child(button);
+        }
+        let button = activate_button(
+            reveal_on_focus(button, &[scroll], window, cx),
+            move |this, w, cx| {
+                if this.thread_link_enabled(&thread, true, cx) == Some(true)
+                    && this.goals_panel(cx).is_some_and(|panel| {
+                        panel.thread == owner && panel.ready && panel.current().is_some_and(|row| target.matches(row))
+                    })
+                {
+                    let point = ForkPoint {
+                        turn,
+                        message: ForkMessage::Message,
+                    };
+                    this.action(ThreadAction::CancelMakeProject, w, cx);
+                    this.open_thread_link(thread.clone(), Some(point), w, cx);
+                }
+            },
+            cx,
+        );
+        container.child(button)
     };
-    let link = activate_button(
-        reveal_on_focus(link, &[scroll], window, cx),
-        move |this, w, cx| {
-            if this
-                .goals_panel(cx)
-                .is_some_and(|panel| panel.thread == thread && panel.ready)
-            {
-                this.action(ThreadAction::CancelMakeProject, w, cx);
-                this.open_thread_link(thread.clone(), Some(point), w, cx);
-            }
-        },
-        cx,
+    if goals.history.is_none() && goal.routes.is_empty() && goal.scope.is_none() && goal.state == GoalState::Open {
+        item = item.child(line("No message or assignment sent for this goal.", p.muted, p));
+    }
+    for (at, route) in goal.routes.iter().enumerate() {
+        let text = format!("Revision {} · {}", route.revision, route.label());
+        let id = format!("goal-route:{}:{}:{at}", goal.goal, goal.revision);
+        item = item.child(
+            line(text.clone(), p.text, p)
+                .id(SharedString::from(format!("{id}-details")))
+                .role(Role::Label)
+                .aria_label(text),
+        );
+        if let Some(child) = &route.destination {
+            let label = if route.task.is_some() {
+                format!("Open assignment {} · Turn {}", at + 1, child.turn)
+            } else {
+                format!("Open message · Turn {}", child.turn)
+            };
+            item = item.child(link(id, label, child.thread.clone(), child.turn));
+        }
+    }
+    if goal.earlier_routes {
+        item = item.child(line(
+            "Check assignments in the conversation for earlier work.",
+            p.muted,
+            p,
+        ));
+    }
+    if let Some(turn) = goal.changed_turn.filter(|n| *n != goal.turn) {
+        item = item.child(link(
+            format!("goal-request:{}:{}", goal.goal, goal.revision),
+            format!("Requested in turn {turn}"),
+            goals.thread.clone(),
+            turn,
+        ));
+    }
+    let source = link(
+        format!("goal-source:{}:{}", goal.goal, goal.revision),
+        format!("Source · Message {}", goal.turn),
+        goals.thread.clone(),
+        goal.turn,
     );
     item.bg(rgb(style::popover_row_focus(p)))
-        .child(div().min_w_0().w_full().ml(px(-6.)).child(link))
+        .child(source)
         .child(line(goal.source.clone(), p.text, p))
         .child(line(attribution(goal), p.muted, p))
         .child(line(goal.goal.clone(), p.muted, p))
@@ -326,6 +412,16 @@ fn editor(
         source.push('…');
     }
     body = body.child(line(source, p.muted, p).line_clamp(3));
+    if edit.correct {
+        body = body.child(status("goal-correction-warning",
+            "Correcting this goal stops earlier work on it. Check what already took effect before sending another message.", p));
+    } else if edit.target.is_some() {
+        body = body.child(line(
+            "Editing wording keeps work running. Use Correct to replace earlier instructions.",
+            p.muted,
+            p,
+        ));
+    }
     if edit.source.shortened {
         body = body.child(line(
             "This message is long. Write the result you want below.",
@@ -388,7 +484,9 @@ fn editor(
     let enabled =
         goals.can_change() && form.can_save(cx) && goals.conflict().is_none() && !words.text.trim().is_empty();
     let save = ThreadAction::Goal(GoalAction::Save(words));
-    let label = if edit.target.is_some() {
+    let label = if edit.correct {
+        "Correct goal"
+    } else if edit.target.is_some() {
         "Save changes"
     } else {
         "Save goal"
@@ -438,6 +536,9 @@ fn retry_wording(goals: &GoalsPanel, p: Palette) -> Option<Stateful<Div>> {
             .aria_label(wording)
     };
     if let Some(edit) = &goals.edit {
+        if edit.correct {
+            body = body.child(label("goal-pending-action", "Correct goal · Stop earlier work".into()));
+        }
         for (id, name, value) in [
             ("goal-pending-text", "Goal", &edit.words.text),
             ("goal-pending-done", "Done when", &edit.words.done_when),

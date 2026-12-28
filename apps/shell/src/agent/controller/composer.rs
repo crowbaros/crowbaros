@@ -44,6 +44,7 @@ pub(super) struct Composer {
     pub(super) attached_images: HashMap<String, Vec<StagedImage>>,
     pub(super) attached_documents: HashMap<String, Vec<StagedDocument>>,
     pub(super) delegates: HashMap<String, TurnDelegate>,
+    pub(super) goals: HashMap<String, super::StagedGoal>,
     pub(super) workspaces: HashMap<String, DraftWorkspace>,
     pub(super) notices: IntakeNotices,
     pub(super) current_draft: String,
@@ -83,6 +84,7 @@ impl Composer {
             attached_images: HashMap::new(),
             attached_documents: HashMap::new(),
             delegates: HashMap::new(),
+            goals: HashMap::new(),
             workspaces: HashMap::new(),
             notices: IntakeNotices::default(),
             current_draft: String::new(),
@@ -243,6 +245,10 @@ impl Composer {
     pub(super) fn current_delegate(&self, state: &AgentState) -> Option<TurnDelegate> {
         let key = self.active_key(state);
         self.delegates.get(&key).cloned()
+    }
+
+    pub(super) fn current_goal(&self, state: &AgentState) -> Option<&super::StagedGoal> {
+        self.goals.get(state.thread()?)
     }
 
     pub(super) fn set_delegate(&mut self, state: &AgentState, delegate: TurnDelegate) {
@@ -1088,6 +1094,13 @@ impl Composer {
         reconcile_staged_images_on_sent(&mut self.attached_images, &owner, thread, &sent.images);
         reconcile_staged_documents_on_sent(&mut self.attached_documents, &owner, thread, &sent.documents);
         reconcile_staged_delegate_on_sent(&mut self.delegates, &owner, thread, sent.delegate.as_ref());
+        if self
+            .goals
+            .get(&owner)
+            .is_some_and(|target| Some(&target.work) == sent.goal.as_ref())
+        {
+            self.goals.remove(&owner);
+        }
         let input = open.then_some(self.current_draft.as_str());
         let next = reconcile_draft_on_sent(&mut self.drafts, &owner, thread, &sent.text, input);
         if let Some(thread) = destination {
@@ -1141,6 +1154,7 @@ impl Composer {
             || self.has_current_quotes(state)
             || self.has_current_attachments(state)
             || self.current_delegate(state).is_some()
+            || self.current_goal(state).is_some()
     }
 
     pub(super) fn set_composer_text_only(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {

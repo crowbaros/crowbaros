@@ -39,6 +39,7 @@ pub(crate) fn goal_message(state: &AgentState, turn: u64) -> Option<GoalSource> 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GoalEdit {
     pub(crate) target: Option<GoalTarget>,
+    pub(crate) correct: bool,
     pub(crate) source: GoalSource,
     pub(crate) words: GoalWords,
     pub(crate) paste_errors: GoalPasteErrors,
@@ -54,6 +55,7 @@ impl GoalEdit {
         };
         Self {
             target: None,
+            correct: false,
             changed: false,
             paste_errors: Default::default(),
             source,
@@ -64,9 +66,10 @@ impl GoalEdit {
         }
     }
 
-    fn edit(current: &GoalRevision) -> Self {
+    fn edit(current: &GoalRevision, correct: bool) -> Self {
         Self {
             target: Some(current.into()),
+            correct,
             changed: false,
             paste_errors: Default::default(),
             source: GoalSource {
@@ -117,6 +120,13 @@ impl GoalEdit {
                 done_when: (!done_when.is_empty()).then_some(done_when),
                 stop_when: (!stop_when.is_empty()).then_some(stop_when),
             },
+            Some(target) if self.correct => GoalChange::Correct {
+                goal: target.id.clone(),
+                expected_revision: target.revision,
+                text,
+                done_when: Some(done_when),
+                stop_when: Some(stop_when),
+            },
             Some(target) => GoalChange::Edit {
                 goal: target.id.clone(),
                 expected_revision: target.revision,
@@ -143,6 +153,7 @@ pub(crate) struct GoalsPanel {
     pub(crate) retry: bool,
     pub(crate) ready: bool,
     selected: Option<GoalTarget>,
+    opening: Option<String>,
     pending: Option<Box<ChangeGoal>>,
     reading: Option<ProjectGoals>,
     incoming: Vec<GoalRevision>,
@@ -160,6 +171,7 @@ impl GoalsPanel {
         project: &str,
         thread: &str,
         source: Option<GoalSource>,
+        selected: Option<String>,
         session: u64,
         drafts: &mut GoalDrafts,
         effects: &mut Vec<AgentEffect>,
@@ -170,7 +182,11 @@ impl GoalsPanel {
             session,
             ..Default::default()
         };
-        drafts.open(&mut panel, source);
+        if selected.is_some() {
+            panel.opening = selected;
+        } else {
+            drafts.open(&mut panel, source);
+        }
         panel.read(None, effects);
         panel
     }
@@ -260,6 +276,9 @@ impl GoalsPanel {
                 (at + 1).min(self.rows.len() - 1)
             };
             self.selected = self.rows.get(next).map(GoalTarget::from);
+        } else if !self.rows.is_empty() && self.opening.take().is_some() {
+            self.error = None;
+            self.selected = if up { self.rows.last() } else { self.rows.first() }.map(GoalTarget::from);
         }
     }
 
@@ -319,16 +338,26 @@ impl GoalsPanel {
         }
         self.reading = None;
         self.rows = std::mem::take(&mut self.incoming).into();
-        self.selected = self
-            .rows
-            .iter()
-            .find(|row| {
-                self.selected.as_ref().is_some_and(|target| {
-                    target.id == row.goal && (self.history.is_none() || target.revision == row.revision)
+        self.selected = if let Some(id) = &self.opening {
+            let selected = self.rows.iter().find(|row| &row.goal == id).map(GoalTarget::from);
+            if selected.is_some() {
+                self.opening = None;
+                self.error = None;
+            } else {
+                self.error = Some("That goal is unavailable in this conversation.".into());
+            }
+            selected
+        } else {
+            self.rows
+                .iter()
+                .find(|row| {
+                    self.selected.as_ref().is_some_and(|target| {
+                        target.id == row.goal && (self.history.is_none() || target.revision == row.revision)
+                    })
                 })
-            })
-            .or_else(|| self.rows.first())
-            .map(GoalTarget::from);
+                .or_else(|| self.rows.first())
+                .map(GoalTarget::from)
+        };
         self.idle = page.idle;
         self.session_jobs = page.session_jobs;
         self.unmatched_helpers = page.unmatched_helpers;
@@ -427,6 +456,9 @@ impl GoalsPanel {
             }
             GoalAction::Step { up } if self.edit.is_none() => self.step(up),
             GoalAction::Select(target) if self.edit.is_none() && self.rows.iter().any(|r| target.matches(r)) => {
+                if self.opening.take().is_some() {
+                    self.error = None;
+                }
                 self.selected = Some(target);
             }
             _ if !self.can_change() => return false,
@@ -458,14 +490,18 @@ impl GoalsPanel {
                 };
                 self.begin(GoalEdit::new(source), drafts, effects);
             }
-            GoalAction::Edit(target) => {
+            GoalAction::Edit(ref target) | GoalAction::Correct(ref target) => {
                 let Some(row) = self
                     .current()
                     .filter(|r| target.matches(r) && r.state == GoalState::Open)
                 else {
                     return false;
                 };
-                self.begin(GoalEdit::edit(row), drafts, effects);
+                self.begin(
+                    GoalEdit::edit(row, matches!(action, GoalAction::Correct(_))),
+                    drafts,
+                    effects,
+                );
             }
             GoalAction::History(target) if self.selected.as_ref() == Some(&target) => {
                 self.history = Some(target.id);

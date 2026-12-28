@@ -192,6 +192,7 @@ fn check_choices(lever: &mut Connection, options: &LaunchThread, first: &Start) 
 
 pub(super) struct Destination {
     goal: Option<GoalWork>,
+    delegate: Option<String>,
     id: String,
     options: LaunchThread,
     start: Option<Box<Start>>,
@@ -461,7 +462,10 @@ impl Destination {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
-            delegate: None,
+            delegate: self
+                .delegate
+                .as_ref()
+                .map(|name| Box::new(crowbar_protocol::lever::SendDelegate::Named { name: name.clone() })),
         };
         let reply = deliver(lever, &request)?;
         let ended = if let Reply::DraftResolved { thread: Some(id), .. } = reply {
@@ -556,10 +560,15 @@ fn resolve(lever: &mut Connection, query: &str) -> Result<Option<(ProjectSummary
 }
 
 pub(crate) fn open(lever: &mut Connection, options: LaunchThread) -> Result<Ended> {
-    open_for(lever, options, None)
+    open_for(lever, options, None, None)
 }
 
-fn open_for(lever: &mut Connection, mut options: LaunchThread, goal: Option<GoalWork>) -> Result<Ended> {
+fn open_for(
+    lever: &mut Connection,
+    mut options: LaunchThread,
+    goal: Option<GoalWork>,
+    delegate: Option<String>,
+) -> Result<Ended> {
     let Some((project, conversation)) = resolve(lever, options.project.as_deref().unwrap_or_default())? else {
         return Ok(Ended::Failed);
     };
@@ -571,6 +580,7 @@ fn open_for(lever: &mut Connection, mut options: LaunchThread, goal: Option<Goal
     }
     let mut destination = Destination {
         goal,
+        delegate,
         id: project.id.clone(),
         retry_options: options.instance.is_some()
             || options.mode.is_some()

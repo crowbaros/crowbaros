@@ -89,6 +89,9 @@ impl Service {
 
     fn describe_work(&self, parent: &ThreadMeta, request: &DelegateGroup, members: &[Proposed]) -> String {
         let mut text = String::new();
+        if let Some(target) = &request.goal {
+            let _ = writeln!(text, "Goal {} · Revision {}\n", target.goal, target.expected_revision);
+        }
         if request.alternatives {
             text.push_str("Try each version in its own copy from the same starting files. Choosing a version leaves the project unchanged.\n\n");
         }

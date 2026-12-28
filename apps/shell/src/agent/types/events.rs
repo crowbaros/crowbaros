@@ -764,6 +764,7 @@ pub(crate) enum AgentCommand {
         key: String,
     },
     Send {
+        goal: Option<Box<crowbar_protocol::lever::GoalWork>>,
         conversation: Option<String>,
         expected_mode: Option<String>,
         draft_key: Option<String>,

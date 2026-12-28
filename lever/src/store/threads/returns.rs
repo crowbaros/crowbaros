@@ -33,10 +33,12 @@ pub(super) const HOLD_RETURNS: &str = "on_hold=1,delivery=CASE delivery WHEN 're
 const TO_TELL: &str = "t.ended_at IS NOT NULL AND t.read_turn IS NULL AND t.notice_turn IS NULL AND t.state<>'refused'
     AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival NOT IN ('arrived','never'))";
 
-const SAME_ORIGIN: &str = "(SELECT goal FROM goal_turns WHERE thread=?1 AND turn=g.parent_turn)
+const SAME_ORIGIN: &str = "(SELECT goal FROM goal_group_origins WHERE group_id=g.id)
     IS (SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?2)
+    AND NOT EXISTS (SELECT 1 FROM goal_group_origins w JOIN goal_revisions r ON r.goal=w.goal AND r.revision>w.revision
+        WHERE w.group_id=g.id AND (r.state IN ('stopped','finished') OR r.action='correct'))
     AND NOT EXISTS (SELECT 1 FROM goal_turns w JOIN goal_revisions r ON r.goal=w.goal AND r.revision>w.revision
-        WHERE w.thread=?1 AND w.turn IN (g.parent_turn,?2) AND r.state IN ('stopped','finished'))";
+        WHERE w.thread=?1 AND w.turn=?2 AND (r.state IN ('stopped','finished') OR r.action='correct'))";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Arrival {

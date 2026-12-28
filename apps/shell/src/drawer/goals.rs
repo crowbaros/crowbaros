@@ -126,6 +126,8 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
     let target = GoalTarget::from(current);
     match key {
         "enter" if current.state == GoalState::Open => Some(GoalAction::Edit(target)),
+        "m" if current.state == GoalState::Open => Some(GoalAction::Message(target)),
+        "c" if current.state == GoalState::Open => Some(GoalAction::Correct(target)),
         "h" => Some(GoalAction::History(target)),
         "s" if current.state == GoalState::Open => Some(GoalAction::Stop(target)),
         "r" if current.state == GoalState::Stopped => Some(GoalAction::ResumeWork(target)),

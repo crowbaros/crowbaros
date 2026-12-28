@@ -2850,6 +2850,13 @@ impl AgentSurface {
 
     fn follow_link(&mut self, id: String, link: links::Link, window: &mut Window, cx: &mut Context<Self>) {
         match link {
+            links::Link::Thread {
+                id, goal: Some(goal), ..
+            } => {
+                if self.model.read(cx).agent.state().thread() == Some(&id) {
+                    self.action(ThreadAction::Goal(GoalAction::View(goal)), window, cx);
+                }
+            }
             links::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
             links::Link::Web { url, .. } => self.open_web_link(url, cx),
             links::Link::File { path, .. } => self.open_file_link(path, false, cx),

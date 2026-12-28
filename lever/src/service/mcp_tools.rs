@@ -4,6 +4,7 @@
 mod actions;
 mod caller;
 mod discussion;
+mod goals;
 mod guidance;
 mod harnesses;
 mod images;
@@ -361,16 +362,6 @@ impl Service {
                     .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
     }
 
-    pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
-        self.ordinary_slot(thread)
-            .and_then(|instance| self.instance_config(instance))
-            .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_task_caller)
-            && self
-                .thread_harness(thread)
-                .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
-            && matches!(self.recorded().read_only_thread(thread), Ok(None))
-    }
-
     /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over
     /// Lever's private tool Unix socket, returning all dynamic OS action tools
     /// discovered from `crowbar describe`.
@@ -469,6 +460,9 @@ impl Service {
                 tools.extend(mcp::discussion_tool_definitions());
             }
             if !child {
+                if self.recorded().is_goal_conversation(thread) {
+                    mcp::goals::offer(&mut tools);
+                }
                 if self.may_have_delegates(thread) {
                     tools.push(mcp::launch_tool_definition());
                 }
@@ -641,6 +635,9 @@ impl Service {
             });
         }
 
+        if tool == mcp::TOOL_PROJECT_GOAL {
+            return self.agent_goal(&owner_tid, &call, log);
+        }
         if tool == mcp::TOOL_INTEGRATE_TASK {
             return self.agent_integrate_task(peer_id, owner_tid, &call);
         }

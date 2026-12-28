@@ -105,7 +105,37 @@ impl Service {
         self.cancel_image_gen_for_thread_with_reason(thread, turn, reason, log);
     }
 
-    pub(super) fn stop_goal(&mut self, stop: crate::store::GoalStop, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn publish_goal_change(
+        &mut self,
+        saved: &crowbar_protocol::lever::GoalChanged,
+        stop: crate::store::GoalStop,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        use crowbar_protocol::lever::{Event, GoalChangeKind};
+        if saved.replayed {
+            return Vec::new();
+        }
+        let mut broadcasts = if matches!(saved.goal.change, GoalChangeKind::Stop | GoalChangeKind::Correct) {
+            self.cancel_goal_checks(&saved.thread, &saved.goal.goal);
+            let mut events = self.withdraw_goal_assignments(&saved.thread, &saved.goal.goal, log);
+            events.extend(self.stop_goal(stop, log));
+            events
+        } else {
+            Vec::new()
+        };
+        broadcasts.push(Broadcast {
+            thread_id: super::wire::PROJECTS_SUBSCRIPTION.to_owned(),
+            message: Event::GoalsChanged {
+                version: saved.version,
+                project: saved.project.clone(),
+                thread: saved.thread.clone(),
+            }
+            .into(),
+        });
+        broadcasts
+    }
+
+    fn stop_goal(&mut self, stop: crate::store::GoalStop, log: &mut Log) -> Vec<Broadcast> {
         for (parent, group) in &stop.groups {
             self.cancel_saved_starts(Some(parent), Some(group));
             self.cancel_recoveries(Some(parent), Some(group));
@@ -129,7 +159,7 @@ impl Service {
             self.stop_project_actions(Some(id), turn);
             self.cancel_image_gen_for_thread(id, turn, log);
             self.secret_files().stop_turn(Some(id), turn);
-            self.withdraw_root_asks_for(id, turn, "The person stopped the goal.", log);
+            self.withdraw_root_asks_for(id, turn, "Work for this goal was stopped.", log);
             broadcasts.extend(self.withdraw_messages(id, turn, log));
             broadcasts.extend(self.withdraw_stopped_work(id, turn, false, log));
             broadcasts.extend(self.stop_turn_work(id, turn, false, false, log));

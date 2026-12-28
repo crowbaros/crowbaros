@@ -4,6 +4,7 @@ use super::*;
 use crowbar_protocol::lever::{DelegateAccess, GoalWork, QueuedState, RecoveryAction, TaskReport};
 
 mod ordering;
+mod routing;
 mod scope;
 
 fn setup(name: &str) -> (Tree, ProjectGoals, [String; 2]) {

@@ -19,6 +19,7 @@ pub(crate) enum Link {
     },
     Thread {
         id: String,
+        goal: Option<String>,
         point: Option<crowbar_protocol::lever::ForkPoint>,
         name: String,
     },
@@ -31,11 +32,14 @@ impl Link {
             (Self::Copy { url, .. }, Self::Copy { url: other, .. })
             | (Self::Web { url, .. }, Self::Web { url: other, .. }) => url == other,
             (
-                Self::Thread { id, point, .. },
+                Self::Thread { id, point, goal, .. },
                 Self::Thread {
-                    id: other, point: at, ..
+                    id: other,
+                    point: at,
+                    goal: target,
+                    ..
                 },
-            ) => id == other && point == at,
+            ) => id == other && point == at && goal == target,
             _ => false,
         }
     }

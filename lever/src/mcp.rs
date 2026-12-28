@@ -10,6 +10,7 @@
 //! passed exclusively via environment variables (never command-line arguments).
 
 mod bridge;
+pub(crate) mod goals;
 pub(crate) mod notes;
 mod project_actions;
 pub(crate) mod secret;
@@ -36,7 +37,7 @@ pub use crowbar_protocol::lever::{
     MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
     TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT,
     TOOL_FIND_NOTES, TOOL_GENERATE_IMAGE, TOOL_INTEGRATE_TASK, TOOL_KEEP_NOTE, TOOL_KEY, TOOL_LAUNCH_THREAD,
-    TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
+    TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_PROJECT_GOAL,
     TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
     TOOL_REMOVE_TASK_COPIES, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER,
     TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING,
@@ -80,6 +81,7 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_WAIT_THREAD,
     TOOL_LIST_HARNESSES,
     TOOL_LIST_PROJECTS,
+    TOOL_PROJECT_GOAL,
     TOOL_DELEGATE_TARGETS,
     TOOL_DELEGATE,
     TOOL_TASK_RESULT,
@@ -262,6 +264,7 @@ fn call_timeout(tool: &str) -> Duration {
 pub(crate) const UNVERIFIED_REPORT: &str = "Lever couldn’t link this turn to background work from the person’s current request. Scheduled jobs can’t use these tools. Finish what you can here. If blocked, ask the person to continue. When Lever returns delegate results, the main session can delegate again.";
 
 pub(crate) const MAIN_TOOLS: &[&str] = &[
+    TOOL_PROJECT_GOAL,
     TOOL_DELEGATE_TARGETS,
     TOOL_DELEGATE,
     TOOL_TASK_RESULT,
@@ -287,6 +290,7 @@ pub(crate) fn reaches_past_the_child(tool: &str) -> bool {
         || matches!(
             tool,
             TOOL_LAUNCH_THREAD
+                | TOOL_PROJECT_GOAL
                 | TOOL_UPDATE_PROJECT
                 | TOOL_RUN_PROJECT_SCRIPT
                 | TOOL_MAKE_PROJECT
@@ -778,7 +782,7 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_DELEGATE_TARGETS,
-            "description":format!("List who can take a task from this thread, in this folder. {TASK_TURNS} The access, mode and allows of a target describe its default. Omit access to keep a limit the person chose for that target. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. copies says whether a delegate that can change files can have its own copy of the project. When this thread works in a copy, copies.source is the original project folder, where Git finds a commit for compare_with. Use the exact instance, Model and effort. {unread_target} If targets is empty, give the person only the message. capacity.available counts what this thread can give within its own places and those of the originating thread. capacity.project gives the shared start limit, active tasks and queued tasks. Checking reserves nothing. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits."),
+            "description":format!("List who can take a task from this thread, in this folder. {TASK_TURNS} The access, mode and allows of a target describe its default. Omit access to keep a limit the person chose for that target. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. copies says whether a delegate that can change files can have its own copy of the project. When this thread works in a copy, copies.source is the original project folder, where Git finds a commit for compare_with. Use the exact instance, Model and effort. {unread_target} If targets is empty, give the person only the message. capacity.available counts what this thread can give within its own places and those of the originating thread. capacity.project gives the shared start limit, active tasks and queued tasks. Checking reserves nothing. Ask before replacing a target the person chose. For a project goal, report a failed choice and wait before changing harnesses. For other tasks you chose yourself, another available target can take the work within the same access, privacy and cost limits."),
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
@@ -917,7 +921,7 @@ pub(crate) fn image_tool_act(kind: &str, title: &str) -> bool {
 pub(crate) fn private_tool_detail(kind: &str, title: &str) -> bool {
     DISCUSSION_TOOLS
         .iter()
-        .chain(&[TOOL_REQUEST_SECRET, TOOL_FIND_NOTES, TOOL_KEEP_NOTE])
+        .chain(&[TOOL_REQUEST_SECRET, TOOL_FIND_NOTES, TOOL_KEEP_NOTE, TOOL_PROJECT_GOAL])
         .any(|&name| kind == name || tool_title(title, name))
         || crowbar_protocol::lever::is_personal_word_action(title)
         || (can_be_image_tool(kind)
@@ -2389,6 +2393,7 @@ mod tests {
             let automatic = matches!(
                 tool,
                 "delegate_targets"
+                    | "project_goal"
                     | "delegate"
                     | "task_result"
                     | "task_message"

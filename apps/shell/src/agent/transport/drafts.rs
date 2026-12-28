@@ -136,6 +136,7 @@ mod tests {
                 images: Vec::new(),
                 documents: Vec::new(),
                 delegate: None,
+                goal: None,
             }),
             ..DraftArchive::default()
         }

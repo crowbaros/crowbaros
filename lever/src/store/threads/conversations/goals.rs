@@ -1,3 +1,4 @@
+mod routing;
 mod stop;
 
 use super::super::idle_branch;
@@ -17,7 +18,8 @@ const UNAVAILABLE: ProjectError =
 const STALE: ProjectError = ProjectError::Refused("This goal changed. Check its latest revision and try again.");
 const KEY_USED: ProjectError = ProjectError::Refused("That key was already used. Check the project’s goals.");
 const SELECT: &str = "SELECT g.id,g.turn,substr(t.message,1,257),r.revision,r.text,r.done_when,r.stop_when,
-               r.state,r.actor,r.action,r.changed,g.sequence
+               r.state,r.actor,r.action,r.changed,g.sequence,
+               (SELECT turn FROM goal_requests q WHERE q.goal=r.goal AND q.revision=r.revision)
         FROM project_goals g JOIN goal_revisions r ON r.goal=g.id
         JOIN turns t ON t.thread_id=g.thread AND t.turn_number=g.turn
         WHERE g.project=?1 AND g.thread=?2 AND t.from_person=1";
@@ -43,6 +45,9 @@ fn revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRevision> {
         actor: GoalActor::from(row.get::<_, String>(8)?),
         change: GoalChangeKind::from(row.get::<_, String>(9)?),
         changed: row.get(10)?,
+        changed_turn: row.get::<_, Option<i64>>(12)?.map(|n| n as u64),
+        routes: Vec::new(),
+        earlier_routes: false,
         scope: None,
         pending_stops: Vec::new(),
     })
@@ -130,6 +135,9 @@ fn change(
                     actor,
                     change: GoalChangeKind::Add,
                     changed: now,
+                    changed_turn: None,
+                    routes: Vec::new(),
+                    earlier_routes: false,
                     scope: None,
                     pending_stops: Vec::new(),
                 };
@@ -140,6 +148,11 @@ fn change(
                 return Ok(goal);
             }
             GoalChange::Edit {
+                goal,
+                expected_revision,
+                ..
+            }
+            | GoalChange::Correct {
                 goal,
                 expected_revision,
                 ..
@@ -175,11 +188,21 @@ fn change(
             done_when,
             stop_when,
             ..
+        }
+        | GoalChange::Correct {
+            text,
+            done_when,
+            stop_when,
+            ..
         } if current.state == GoalState::Open => {
             current.text = wording(text)?;
             current.done_when = condition(done_when.as_deref(), current.done_when)?;
             current.stop_when = condition(stop_when.as_deref(), current.stop_when)?;
-            current.change = GoalChangeKind::Edit;
+            current.change = if matches!(request.change, GoalChange::Correct { .. }) {
+                GoalChangeKind::Correct
+            } else {
+                GoalChangeKind::Edit
+            };
         }
         GoalChange::Stop { .. } if current.state == GoalState::Open => {
             current.state = GoalState::Stopped;
@@ -210,6 +233,7 @@ fn change(
     }
     current.revision += 1;
     current.actor = actor;
+    current.changed_turn = None;
     current.changed = now;
     Ok(current)
 }
@@ -264,6 +288,10 @@ impl Store {
         }
         let next = (rows.len() > PAGE).then(|| rows[PAGE - 1].0);
         rows.truncate(PAGE);
+        for (_, goal) in &mut rows {
+            let first = if query.goal.is_some() { goal.revision } else { 1 };
+            self.goal_destinations(&query.thread, goal, first, goal.revision)?;
+        }
         if query.goal.is_none() {
             for (_, goal) in &mut rows {
                 goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
@@ -302,9 +330,37 @@ impl Store {
         actor: GoalActor,
         now: i64,
     ) -> Result<(GoalChanged, GoalStop), ProjectError> {
+        self.save_goal(request, idle, actor, None, now)
+    }
+
+    pub(crate) fn route_goal(
+        &self,
+        request: &ChangeGoal,
+        turn: u64,
+        now: i64,
+    ) -> Result<(GoalChanged, GoalStop), ProjectError> {
+        self.save_goal(request, false, GoalActor::Agent, Some(turn), now)
+    }
+
+    fn save_goal(
+        &self,
+        request: &ChangeGoal,
+        idle: bool,
+        actor: GoalActor,
+        agent_turn: Option<u64>,
+        now: i64,
+    ) -> Result<(GoalChanged, GoalStop), ProjectError> {
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let idle = self.goal_idle(&request.project, &request.thread, idle)?;
-        let key = Sha256::digest(request.key.as_bytes());
+        let mut key = Sha256::new();
+        if let Some(turn) = agent_turn {
+            self.check_goal_request(&request.thread, turn, &request.change)?;
+            key.update(b"project-goal\0");
+            key.update(request.thread.as_bytes());
+            key.update([0]);
+        }
+        key.update(request.key.as_bytes());
+        let key = key.finalize();
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, &request.change).map_err(|e| ProjectError::Storage(e.to_string()))?;
         let digest = hash.finalize();
@@ -312,7 +368,7 @@ impl Store {
             "INSERT INTO goal_keys(key_hash) VALUES(?1) ON CONFLICT DO NOTHING",
             [key.as_slice()],
         )? == 0;
-        let goal = if replayed {
+        let mut goal = if replayed {
             tx.prepare_cached(&format!("{SELECT} AND r.key_hash=?3 AND r.digest=?4"))?
                 .query_row(
                     params![request.project, request.thread, key.as_slice(), digest.as_slice()],
@@ -321,7 +377,7 @@ impl Store {
                 .optional()?
                 .ok_or(KEY_USED)?
         } else {
-            let entry = change(&tx, request, idle, actor, now)?;
+            let mut entry = change(&tx, request, idle, actor, now)?;
             if entry.change == GoalChangeKind::Finish && self.goal_scope(&entry.goal, entry.revision)?.is_some() {
                 return Err(ProjectError::Refused(
                     "This goal still has work attached. Check its tasks, waits and reports first.",
@@ -333,13 +389,21 @@ impl Store {
                 params![entry.goal, entry.revision as i64, entry.text, entry.done_when, entry.stop_when, entry.state.as_str(),
                     entry.actor.as_str(), entry.change.as_str(), entry.changed, key.as_slice(), digest.as_slice()],
             )?;
+            if let Some(turn) = agent_turn {
+                self.save_goal_request(&request.thread, turn, &entry)?;
+                entry.changed_turn = Some(turn);
+            }
             entry
         };
-        let stop = if !replayed && goal.change == GoalChangeKind::Stop {
-            self.stop_goal_work(&goal.goal, goal.revision, now)?
+        let stop = if !replayed && matches!(goal.change, GoalChangeKind::Stop | GoalChangeKind::Correct) {
+            self.stop_goal_work(&goal.goal, goal.revision - 1, now)?
         } else {
             GoalStop::default()
         };
+        if goal.change == GoalChangeKind::Correct {
+            let previous = goal.revision - 1;
+            self.goal_destinations(&request.thread, &mut goal, 1, previous)?;
+        }
         let unmatched_helpers = self.unmatched_helpers(&request.thread)?;
         let pending_stops = self.pending_goal_stops(&goal.goal)?;
         tx.commit()?;

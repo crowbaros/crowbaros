@@ -43,6 +43,7 @@ pub(in crate::service) enum Slot {
 
 pub(in crate::service) struct Preparing {
     request: RequestKey,
+    goal: Option<String>,
     digest: String,
     peer: u64,
     peer_gone: bool,
@@ -81,6 +82,7 @@ impl Preparing {
     ) -> Self {
         Self {
             request: RequestKey::of(&check.request),
+            goal: check.request.goal.as_ref().map(|target| target.goal.clone()),
             digest,
             peer,
             peer_gone: false,
@@ -335,6 +337,25 @@ impl Service {
         self.end_preparing(|_, Preparing { request, .. }| {
             thread.is_none_or(|id| id == request.thread) && turn.is_none_or(|n| n == request.turn)
         });
+    }
+
+    pub(in crate::service) fn cancel_goal_checks(&mut self, thread: &str, goal: &str) {
+        self.end_preparing(|_, entry| entry.request.thread == thread && entry.goal.as_deref() == Some(goal));
+        let mut replies = Vec::new();
+        for pending in &mut self.instances.projects {
+            if let Some((Some(peer), ProjectCheck::Assign(check))) = &pending.request
+                && check.request.thread == thread
+                && check.request.goal.as_ref().is_some_and(|work| work.goal == goal)
+            {
+                replies.push(PeerReply {
+                    peer_id: *peer,
+                    message: mcp_result(false, STOPPED.into(), None),
+                    subscribe: None,
+                });
+                pending.request = None;
+            }
+        }
+        self.reply_later_all(replies);
     }
 
     fn preparing_is_over(&self, entry: &Preparing) -> bool {

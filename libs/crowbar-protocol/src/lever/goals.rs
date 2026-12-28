@@ -1,5 +1,8 @@
+use super::delegate::DelegateAccess;
+use super::harness::full_mode_name;
 use super::serde_helpers::{is_false, is_zero};
-use super::words::{GoalActor, GoalChangeKind, GoalState};
+use super::thread::TaskChild;
+use super::words::{GoalActor, GoalChangeKind, GoalState, TaskState};
 use serde::{Deserialize, Serialize};
 
 /// Version of the project goal operations on the two client sockets.
@@ -85,6 +88,80 @@ pub struct GoalSource {
     pub shortened: bool,
 }
 
+/// A message or assignment, with the actual destination once known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalRoute {
+    pub revision: u64,
+    pub source_turn: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<TaskChild>,
+    pub instance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<DelegateAccess>,
+    pub state: TaskState,
+    pub sent: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uncertain: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub independent: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub review: bool,
+}
+
+impl GoalRoute {
+    pub fn link(&self) -> Option<String> {
+        let target = self.destination.as_ref()?;
+        super::message_link(
+            &target.thread,
+            super::ForkPoint {
+                turn: target.turn,
+                message: super::ForkMessage::Message,
+            },
+        )
+    }
+
+    pub fn label(&self) -> String {
+        let delivery = if self.sent {
+            "Sent"
+        } else if self.uncertain {
+            "May have been sent"
+        } else if self.state.is_active() {
+            "Waiting to start"
+        } else {
+            "Not started"
+        };
+        let mut line = format!("{delivery} · {}", self.instance);
+        if self.destination.is_some() || self.copy.is_some() {
+            line.push_str(" · ");
+            if let Some(copy) = &self.copy {
+                line.push_str("Copy ");
+                line.push_str(copy);
+            } else {
+                line.push_str("Project folder");
+            }
+            if let Some(limit) = self.limit {
+                line.push_str(" · ");
+                line.push_str(limit.label());
+            } else if !self.mode.is_empty() {
+                line.push_str(" · ");
+                line.push_str(&full_mode_name(&self.mode));
+            }
+        }
+        if self.independent {
+            line.push_str(" · Independent");
+        }
+        if self.review {
+            line.push_str(" · Review before relying on this work");
+        }
+        line
+    }
+}
+
 /// A goal as the person left it at one revision, including its original source.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalRevision {
@@ -101,6 +178,12 @@ pub struct GoalRevision {
     pub actor: GoalActor,
     pub change: GoalChangeKind,
     pub changed: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<GoalRoute>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub earlier_routes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Box<GoalScope>>,
     /// Local threads with an unconfirmed paired Stop, only in a current listing.
@@ -134,6 +217,7 @@ impl GoalActor {
         match self {
             Self::Drawer => "You in the drawer",
             Self::Terminal => "You in the terminal",
+            Self::Agent => "Agent",
             Self::Other(_) => "Unknown author",
         }
     }
@@ -144,6 +228,7 @@ impl GoalChangeKind {
         match self {
             Self::Add => "Added",
             Self::Edit => "Edited",
+            Self::Correct => "Corrected",
             Self::Finish => "Finished",
             Self::Reopen => "Reopened",
             Self::Stop => "Stopped",
@@ -201,6 +286,15 @@ pub enum GoalChange {
         stop_when: Option<String>,
     },
     Edit {
+        goal: String,
+        expected_revision: u64,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        done_when: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_when: Option<String>,
+    },
+    Correct {
         goal: String,
         expected_revision: u64,
         text: String,

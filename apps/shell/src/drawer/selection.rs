@@ -913,6 +913,10 @@ impl<'a> SelectionRenderCtx<'a> {
         super::can_follow_thread(self.state, &row.thread, anchored)
     }
 
+    pub(crate) fn current_conversation(&self, row: &ThreadSummary) -> bool {
+        row.conversation && !row.archived && self.state.thread() == Some(row.thread.as_str())
+    }
+
     pub(crate) fn next_segment(&self, scope: &str) -> usize {
         let mut counts = self.counts.borrow_mut();
         let next = counts.entry(scope.to_string()).or_insert(0);
@@ -1017,9 +1021,12 @@ impl SelectableText {
             };
             let id = link_id(&self.scope, self.segment_ix, index);
             let (key, tracked, role, name, menu_link) = match link {
-                Link::Thread { id: thread, name, .. } => (
+                Link::Thread {
+                    id: thread, name, goal, ..
+                } => (
                     format!("thread-link-{}-{}-{index}-{thread}", self.scope, self.segment_ix),
-                    format!("thread-link:{thread}"),
+                    goal.as_ref()
+                        .map_or_else(|| format!("thread-link:{thread}"), |id| format!("goal-link:{id}")),
                     Role::Link,
                     name,
                     None,

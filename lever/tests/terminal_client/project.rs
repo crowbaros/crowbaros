@@ -1,5 +1,7 @@
 #[path = "project/ordering.rs"]
 mod ordering;
+#[path = "project/routing.rs"]
+mod routing;
 
 use super::*;
 
@@ -1060,7 +1062,11 @@ fn goal_review_ctrl_c_discloses_that_it_also_drops_another_goals_queue() {
     let warning = active.err.lock().unwrap().clone();
     active.signal(libc::SIGINT);
     assert_eq!(active.ended(), 130);
-    let after = person(&lab)(read.clone());
+    let mut after = person(&lab)(read.clone());
+    let routes = after["goals"][0].as_object_mut().unwrap().remove("routes").unwrap();
+    assert_eq!(routes.as_array().unwrap().len(), 1);
+    assert_eq!(routes[0]["destination"], json!({"thread":read["thread"],"turn":2}));
+    assert_eq!(routes[0]["sent"], true);
     assert_eq!(after["goals"], initial["goals"], "{after}");
     for part in ["Ctrl-C", "thread", "queued messages", "waits", "goal stays open"] {
         assert!(warning.contains(part), "{part}: {warning}");

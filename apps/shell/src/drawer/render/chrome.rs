@@ -2638,6 +2638,8 @@ impl AgentSurface {
         } else if controller.checking_receipt {
             if controller.receipt_elsewhere {
                 "Checking delivery of another draft…"
+            } else if controller.state.thread().is_some() {
+                "Checking whether Lever saved the goal message…"
             } else {
                 "Checking whether Lever saved the first message…"
             }
@@ -2673,7 +2675,7 @@ impl AgentSurface {
                             cx,
                         )
                         .flex_none()
-                        .aria_description("Check whether Lever saved the first message without sending it again."),
+                        .aria_description("Check whether Lever saved the message without sending it again."),
                     )
                 }),
         )
