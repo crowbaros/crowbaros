@@ -20,10 +20,10 @@ pub struct RootAskRecord {
 
 impl Store {
     #[cfg(feature = "test-support")]
-    pub fn refuse_desktop_retirement_for_test(&self) {
+    pub fn refuse_desktop_retirement_for_test(&self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
             "CREATE TEMP TRIGGER deny_marker BEFORE INSERT ON retired_root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
-        ).unwrap();
+        )
     }
 
     /// Keeps an act as root that waits on an ask.

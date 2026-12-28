@@ -741,7 +741,9 @@ fn project_capacity_only_live_decisions_follow_a_project_rename_while_answers_sa
             .unwrap();
         assert_eq!(store.take_list_changes().unwrap().contains("book"), waiting);
         if let Some(id) = questions.next() {
+            store.conn.execute_batch("PRAGMA query_only=ON").unwrap();
             store.request_end_pending(&id).unwrap();
+            store.conn.execute_batch("PRAGMA query_only=OFF").unwrap();
         }
     }
     tree.close();
@@ -808,7 +810,7 @@ fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_vi
 
 #[test]
 fn project_capacity_retry_remembers_which_questions_stopped_if_the_temporary_table_was_full() {
-    let (tree, _, [first, _]) = setup("goal-status-marker");
+    let (tree, query, [first, _]) = setup("goal-status-marker");
     let turn = start(&tree, &message(&first, 1, "one")).unwrap();
     let store = &tree.store;
     let ask = |id: &str| RootAskRecord {
@@ -831,6 +833,16 @@ fn project_capacity_retry_remembers_which_questions_stopped_if_the_temporary_tab
     let ids: Vec<_> = targets.into_iter().map(|(id, _)| id).collect();
     assert!(store.forget_root_asks_of("book").is_err());
     store.insert_root_ask(&ask("ra-2"), 12).unwrap();
+    assert_eq!(store.root_asks().unwrap(), [ask("ra-2")]);
+    let decisions = store.desktop_decisions().unwrap();
+    assert_eq!(decisions.len(), 1);
+    let status = &store.project_goals(&query, true).unwrap().status[&first];
+    assert_eq!(status.request_count(), 1);
+    assert_eq!(status.desktop_asks[0].id, "ra-2");
+    assert_eq!(
+        store.root_asks_to_stop("book").unwrap(),
+        [("ra-1".to_owned(), None), ("ra-2".to_owned(), Some(turn))]
+    );
     store
         .conn
         .execute_batch("DROP TRIGGER deny_delete; DROP TRIGGER deny_marker;")

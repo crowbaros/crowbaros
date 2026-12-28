@@ -745,7 +745,7 @@ fn project_capacity_a_question_cannot_return_with_the_helper_while_both_stop_wri
     let later = dir.0.join("later.sock");
     let path = dir.0.join("lever.db");
     let store = Store::open(&path, unix_now()).unwrap();
-    store.refuse_desktop_retirement_for_test();
+    store.refuse_desktop_retirement_for_test().unwrap();
     let (mut svc, _, mut log) = service_with_store(&dir.0, &later, store);
     svc.on_wake(&mut log);
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -762,7 +762,7 @@ fn project_capacity_a_declined_ask_is_not_sent_again_while_both_writes_fail() {
     let dir = TempDir::new();
     let path = dir.0.join("lever.db");
     let store = Store::open(&path, unix_now()).unwrap();
-    store.refuse_desktop_retirement_for_test();
+    store.refuse_desktop_retirement_for_test().unwrap();
     let root = FakeRootHelper::spawn(&dir.0.join("original.sock"), |_| Answer::No);
     let (mut svc, handle, mut log) = service_with_store(&dir.0, &root.path, store);
     let turn = working_turn(&mut svc, &handle, &mut log);

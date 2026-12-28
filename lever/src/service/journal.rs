@@ -229,8 +229,8 @@ impl WriteBehindJournal {
     pub(super) fn desktop_ask_ended(&self, id: &str) -> bool {
         self.unsaved_ask_ends.contains(id)
             || self.stops.iter().any(|stop| {
-                matches!(stop, PendingStop::DesktopAsks {ids, ..}
-                if ids.iter().any(|withdrawn| withdrawn==id))
+                matches!(stop, PendingStop::DesktopAsks { ids, .. }
+                    if ids.iter().any(|withdrawn| withdrawn == id))
             })
     }
 
