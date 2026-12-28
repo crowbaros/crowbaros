@@ -1,6 +1,8 @@
 use super::*;
 use proptest::prelude::*;
 
+mod notes;
+
 const SURFACE: u64 = 5;
 const REFUSED: &str = "Side can’t give work to other threads or launch one. Ask for that in the parent thread.";
 

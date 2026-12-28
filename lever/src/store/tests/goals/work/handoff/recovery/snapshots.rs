@@ -258,3 +258,27 @@ fn goal_handoff_delivery_an_empty_answer_does_not_bind_its_lookup_to_the_report(
     assert_eq!(result.answer.as_deref(), Some(""));
     tree.close();
 }
+
+#[test]
+fn goal_handoff_delivery_a_partial_group_distinguishes_empty_and_withheld_answers() {
+    let (tree, _, [goal, _]) = setup("goal-empty-progress");
+    let note = fact(&tree, MARKER, 4);
+    start(&tree, &message(&goal, 1, "check")).unwrap();
+    let tasks = tree
+        .try_give("book", &["empty", "reader", "pending"], &TaskReport::Group)
+        .unwrap();
+    tree.end("book", &TurnState::Done);
+    tree.end("empty", &TurnState::Done);
+    read(&tree, "reader", 1, &note);
+    tree.store.append_answer("reader", 1, MARKER, 15).unwrap();
+    tree.end("reader", &TurnState::Done);
+    let progress = tree.store.task_progress("book", "/tmp").unwrap();
+    assert_eq!(progress.len(), 3);
+    assert_eq!(progress[0].result.task.id, tasks[0]);
+    assert_eq!(progress[0].result.answer.as_deref(), Some(""));
+    assert_eq!(progress[1].result.task.id, tasks[1]);
+    assert!(progress[1].result.answer.is_none());
+    assert!(progress[2].result.task.ended.is_none());
+    assert!(!serde_json::to_string(&progress).unwrap().contains(MARKER));
+    tree.close();
+}
