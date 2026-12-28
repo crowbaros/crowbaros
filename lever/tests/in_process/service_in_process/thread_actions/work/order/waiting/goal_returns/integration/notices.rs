@@ -29,6 +29,17 @@ fn inspect(pair: &mut Pair, saved: &Value) -> Value {
     result
 }
 
+fn review(pair: &mut Pair, saved: &Value) -> Value {
+    let result = person(
+        pair,
+        &json!({"op":"integrate-copies","project":saved["project"],
+        "action":{"type":"review","point":saved["point"]}}),
+    );
+    assert_eq!(result["type"], "review", "{result}");
+    assert_eq!(result["receipt"]["point"], saved["point"], "{result}");
+    result
+}
+
 fn compared_turn(work: &mut Working, child: &str, turn: u64) -> Value {
     let compared = format!(
         "SELECT EXISTS(SELECT 1 FROM turn_changes c JOIN turns t ON t.id=c.turn_id

@@ -1,17 +1,6 @@
 use super::*;
 use std::os::unix::fs::MetadataExt;
 
-fn review(pair: &mut Pair, saved: &Value) -> Value {
-    let result = person(
-        pair,
-        &json!({"op":"integrate-copies","project":saved["project"],
-        "action":{"type":"review","point":saved["point"]}}),
-    );
-    assert_eq!(result["type"], "review", "{result}");
-    assert_eq!(result["receipt"]["point"], saved["point"], "{result}");
-    result
-}
-
 enum ResultAfterTurn {
     Unchanged,
     Replaced,
@@ -67,33 +56,21 @@ fn finish_and_review(pair: &mut Pair, sibling: &str, saved: &Value, visible: &Va
 fn ready_with_map() -> (Working, String, Value, Value) {
     let (mut work, thread) = linked(&MemoryKeyring::unlocked());
     let goal = work.text("SELECT goal FROM goal_turns WHERE thread=?1 AND turn=2", &thread);
-    let project = json!(work.text("SELECT project_id FROM threads WHERE id=?1", &thread));
     fs::create_dir(work.pair.project.join("figures")).unwrap();
     let mut assignment = proposed();
     assignment["files"] = json!(["figures/map.ppm"]);
     let (child, _) = work.child_of(&thread, "map", &assignment);
-    let (copy, folder) = work.copy_of(&child);
+    let (_, folder) = work.copy_of(&child);
     let figures = Path::new(&folder).join("figures");
     fs::create_dir_all(&figures).unwrap();
     draw_map(&mut work, &child, figures.to_str().unwrap());
     work.done(&child, 1);
     compared_turn(&mut work, &child, 1);
-    let session = work.turn_to(&thread);
-    let pair = &mut work.pair;
-    let owner = json!({"goal":goal,"expected_revision":1});
-    let apply = selection(pair, &project, &owner, &json!(copy));
-    let saved = by_person(pair, &apply);
-    assert_eq!(saved["state"], "applied", "{saved}");
-    assert_eq!(saved["written"], json!(["figures/map.ppm"]), "{saved}");
-    assert_eq!(fs::read(pair.project.join("figures/map.ppm")).unwrap(), IMAGE);
-    let check = check_request(
-        pair,
-        &thread,
-        &session,
-        &saved,
+    ready_with_file(
+        (work, thread, goal, child),
+        "figures/map.ppm",
         json!([{"id":"proof","name":"Proof","command":"test -s figures/map.ppm"}]),
-    );
-    (work, thread, saved, check)
+    )
 }
 
 enum Replacement {
@@ -104,6 +81,7 @@ enum Replacement {
 
 fn replace_map(replacement: Replacement) {
     let (mut work, owner, saved, check) = ready_with_map();
+    assert_eq!(fs::read(work.pair.project.join("figures/map.ppm")).unwrap(), IMAGE);
     verify(&mut work.pair, &saved, &check);
     let visible = review(&mut work.pair, &saved);
     let sibling = open_sibling(&mut work, &owner, &saved);

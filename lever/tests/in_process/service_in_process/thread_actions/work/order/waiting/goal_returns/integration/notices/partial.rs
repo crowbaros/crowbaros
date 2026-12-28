@@ -94,8 +94,9 @@ fn goal_integration_verifying_the_selected_chapter_leaves_the_unselected_image_p
     let (copy, folder) = work.copy_of(&child);
     draw_map(&mut work, &child, &folder);
     report(&mut work, &child, Path::new(&folder));
-    let (mut work, _, saved, check) = ready_with_chapter(
+    let (mut work, _, saved, check) = ready_with_file(
         (work, thread, goal, child),
+        "text",
         json!([{"id":"proof","name":"Proof","command":"grep -qx 'from task' text && test ! -e map.ppm"}]),
     );
     let pair = &mut work.pair;

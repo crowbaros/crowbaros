@@ -14,17 +14,12 @@ fn wait_for_chapter(work: &mut Working, child: &str) {
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
-fn complete_chapter(wait: bool) -> (Working, String, String) {
-    let (mut work, thread, child) = chapter();
-    let (_, folder) = work.copy_of(&child);
-    fs::write(Path::new(&folder).join("text"), "from task\nsame\nlast\n").unwrap();
-    if wait {
-        wait_for_chapter(&mut work, &child);
-    }
-    work.done(&child, 1);
-    let first = compared_turn(&mut work, &child, 1);
-    assert_eq!(first["files"][0]["path"], "text", "{first}");
-    (work, thread, child)
+fn verified_chapter() -> (Working, String, String, Value) {
+    let (mut work, thread, saved, check) = ready_to_check("grep -qx 'from task' text && test ! -e map.ppm");
+    verify(&mut work.pair, &saved, &check);
+    let child = saved["sources"][0]["thread"].as_str().unwrap().to_owned();
+    assert!(proposals(&mut work.pair, &saved, 1).is_empty());
+    (work, thread, child, saved)
 }
 
 fn wake(work: &mut Working, child: &str, turn: u64, folder: &str) {
@@ -84,40 +79,35 @@ fn next_turn(work: &mut Working, child: &str, next: NextTurn, image: bool) {
     );
 }
 
-fn apply_and_verify(work: &mut Working, thread: &str, child: &str, image: bool) -> Value {
+fn apply_by_person(work: &mut Working, thread: &str, child: &str, paths: &[&str]) -> Value {
     let (copy, _) = work.copy_of(child);
     let goal = work.text("SELECT goal FROM goal_turns WHERE thread=?1 AND turn=2", thread);
     let project = json!(work.text("SELECT project_id FROM threads WHERE id=?1", thread));
     let owner = json!({"goal":goal,"expected_revision":1});
-    let session = work.turn_to(thread);
-    let paths: &[&str] = if image { &["map.ppm", "text"] } else { &["text"] };
     let (shown, request) = partial::preview(&mut work.pair, &project, &owner, &copy, paths);
     assert!(shown["digest"].is_string(), "{shown}");
     let saved = by_person(&mut work.pair, &request);
     assert_eq!(saved["state"], "applied", "{saved}");
+    assert!(saved["parent"].is_null(), "{saved}");
     assert_eq!(saved["written"], json!(paths), "{saved}");
     assert_eq!(saved["sources"][0]["task"], work.task_id(child), "{saved}");
-    let command = if image {
-        "grep -qx 'from task' text && test -s map.ppm"
-    } else {
-        "grep -qx 'from task' text && test ! -e map.ppm"
-    };
-    let check = check_request(
-        &mut work.pair,
-        thread,
-        &session,
-        &saved,
-        json!([{"id":"proof","name":"Proof","command":command}]),
+    assert_eq!(
+        fs::read(work.pair.project.join("text")).unwrap(),
+        b"from task\nsame\nlast\n"
     );
-    verify(&mut work.pair, &saved, &check);
+    let reviewed = review(&mut work.pair, &saved);
+    assert_eq!(reviewed["receipt"]["state"], "applied", "{reviewed}");
+    assert!(reviewed["receipt"]["check"].is_null(), "{reviewed}");
+    assert_eq!(reviewed["current"], true, "{reviewed}");
+    assert_eq!(reviewed["check_current"], false, "{reviewed}");
+    assert_eq!(reviewed["verified"], false, "{reviewed}");
+    assert!(reviewed["recovery"]["digest"].is_string(), "{reviewed}");
     saved
 }
 
 fn after_application(next: NextTurn, image: bool) {
-    let (mut work, thread, child) = complete_chapter(false);
+    let (mut work, thread, child, saved) = verified_chapter();
     let (copy, folder) = work.copy_of(&child);
-    let saved = apply_and_verify(&mut work, &thread, &child, false);
-    assert!(proposals(&mut work.pair, &saved, 1).is_empty());
     next_turn(&mut work, &child, next, image);
     let (status, compared) = finished_copy(&mut work, &thread, &child, 1);
     assert_eq!(status.tasks.len(), 1, "{status:?}");
@@ -173,8 +163,13 @@ fn goal_integration_a_direct_message_with_no_edits_leaves_the_selected_chapter_o
 
 #[test]
 fn goal_integration_a_pending_wait_holds_application_until_the_same_task_finishes_its_new_work() {
-    let (mut work, thread, child) = complete_chapter(true);
+    let (mut work, thread, child) = chapter();
     let (copy, folder) = work.copy_of(&child);
+    fs::write(Path::new(&folder).join("text"), "from task\nsame\nlast\n").unwrap();
+    wait_for_chapter(&mut work, &child);
+    work.done(&child, 1);
+    let first = compared_turn(&mut work, &child, 1);
+    assert_eq!(first["files"][0]["path"], "text", "{first}");
     let task = work.task_id(&child);
     let goal = work.text("SELECT goal FROM goal_turns WHERE thread=?1 AND turn=2", &thread);
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
@@ -207,7 +202,7 @@ fn goal_integration_a_pending_wait_holds_application_until_the_same_task_finishe
     let (status, _) = finished_copy(&mut work, &thread, &child, 1);
     assert_eq!(status.tasks[0].changed_files, None, "{status:?}");
     assert_eq!(status.proposed_copies(), BTreeSet::from([copy.as_str()]), "{status:?}");
-    let saved = apply_and_verify(&mut work, &thread, &child, true);
+    let saved = apply_by_person(&mut work, &thread, &child, &["map.ppm", "text"]);
     assert!(proposals(&mut work.pair, &saved, 1).is_empty());
     assert_eq!(fs::read(work.pair.project.join("map.ppm")).unwrap(), IMAGE);
     assert_eq!(saved["selected"].as_array().unwrap().len(), 2, "{saved}");
@@ -215,9 +210,8 @@ fn goal_integration_a_pending_wait_holds_application_until_the_same_task_finishe
 
 #[test]
 fn goal_integration_a_new_assignment_can_wake_and_edit_after_the_earlier_selection_was_verified() {
-    let (mut work, thread, child) = complete_chapter(false);
+    let (mut work, thread, child, saved) = verified_chapter();
     let (copy, folder) = work.copy_of(&child);
-    let saved = apply_and_verify(&mut work, &thread, &child, false);
     let assignment = with("fake", &json!({"continue_child":child,"files":["map.ppm"]}));
     let next = receipt(&work.passes_on(&thread, "map", &assignment));
     let task = next["tasks"][0]["task"].as_str().unwrap();
@@ -270,7 +264,7 @@ fn after_empty_assignment(image: bool) {
 }
 
 #[test]
-fn goal_integration_a_direct_message_to_a_helper_can_add_work_in_the_same_verified_copy() {
+fn goal_integration_a_direct_message_to_a_helper_can_add_work_after_the_person_applies_the_chapter() {
     let (mut work, thread, child) = chapter();
     let (copy, folder) = work.copy_of(&child);
     let helper = review_child(&mut work, &child, true);
@@ -283,7 +277,7 @@ fn goal_integration_a_direct_message_to_a_helper_can_add_work_in_the_same_verifi
     work.prompt_in(&child, 2).unwrap();
     work.done(&child, 2);
     compared_turn(&mut work, &child, 2);
-    let saved = apply_and_verify(&mut work, &thread, &child, false);
+    let saved = apply_by_person(&mut work, &thread, &child, &["text"]);
     let (before, _) = finished_copy(&mut work, &thread, &child, 2);
     let first = inspect(&mut work.pair, &saved);
     let receipt: IntegrationReceipt = serde_json::from_value(first["receipt"].clone()).unwrap();
@@ -301,7 +295,9 @@ fn goal_integration_a_direct_message_to_a_helper_can_add_work_in_the_same_verifi
     );
     assert!(!work.pair.project.join("map.ppm").exists());
     let current = inspect(&mut work.pair, &saved);
-    assert_eq!(current["verified"], true, "{current}");
+    assert_eq!(current["current"], true, "{current}");
+    assert_eq!(current["verified"], false, "{current}");
+    assert!(current["receipt"]["check"].is_null(), "{current}");
     let receipt: IntegrationReceipt = serde_json::from_value(current["receipt"].clone()).unwrap();
     assert_eq!(
         receipt.proposed_copies(&after.tasks),

@@ -172,11 +172,12 @@ fn prepare_script_group(pair: &Pair, thread: &str) {
 }
 
 fn ready_with_scripts(scripts: Value) -> (Working, String, Value, Value) {
-    ready_with_chapter(assigned_copy(), scripts)
+    ready_with_file(assigned_copy(), "text", scripts)
 }
 
-fn ready_with_chapter(
+fn ready_with_file(
     (mut work, thread, goal, child): (Working, String, String, String),
+    path: &str,
     scripts: Value,
 ) -> (Working, String, Value, Value) {
     let task = work.task_id(&child);
@@ -189,36 +190,35 @@ fn ready_with_chapter(
         serde_json::from_str::<Value>(answer["text"].as_str().unwrap()).unwrap()
     };
     let changes = integrate(json!({"task":task}));
-    let chapter = changes["changes"]
+    let edit = changes["changes"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|change| change["path"] == "text")
+        .find(|change| change["path"] == path)
         .unwrap_or_else(|| panic!("{changes}"));
-    let selected = json!([chapter["id"]]);
+    let selected = json!([edit["id"]]);
     let preview = integrate(json!({"task":task,"selected":selected}));
     let saved = integrate(json!({"task":task,"selected":selected,"preview":preview["digest"]}));
     assert_eq!(saved["state"], "applied", "{saved}");
+    assert_eq!(saved["parent"], thread, "{saved}");
+    assert_eq!(saved["sources"][0]["task"], task, "{saved}");
+    assert_eq!(saved["written"], json!([path]), "{saved}");
     assert_eq!(saved["goal"]["goal"], goal, "{saved}");
-    let call = check_request(pair, &thread, &session, &saved, scripts);
-    (work, thread, saved, call)
-}
-
-fn check_request(pair: &mut Pair, thread: &str, session: &str, saved: &Value, scripts: Value) -> Value {
     let project = &saved["project"];
-    prepare_script_group(pair, thread);
+    prepare_script_group(pair, &thread);
     let update = by_person(
         pair,
         &json!({"op":"update-project","project":project,"scripts":scripts}),
     );
     assert_eq!(update["reply"], "project-updated", "{update}");
-    tool(
+    let call = tool(
         pair,
-        session,
+        &session,
         "run_project_script",
         json!({"project":project,
         "script_id":"proof","integration":saved["point"],"expected_revision":update["revision"]}),
-    )
+    );
+    (work, thread, saved, call)
 }
 
 fn start_check(pair: &mut Pair, call: &Value) -> Value {
