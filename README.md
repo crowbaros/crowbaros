@@ -43,7 +43,7 @@ the Agent do its work. The first investigation is code review.
 | [`lever/`](lever/) | [Lever](lever/README.md) (`crowbar-lever`), the Rust service that runs from boot as the person, speaks ACP v1 to a harness, and keeps every thread's record, its scripted ACP stub harness (`crowbar-stub-harness`), [`lever/client/`](lever/client/README.md) (`crowbar-agent`), and [`lever/remote/`](lever/remote/README.md) (`crowbar-remote`, the opt-in loopback service for paired clients) |
 | [`lab/`](lab/) | The Void lab: the compositor check and the desktop check, both on Base's image |
 | [`hone/`](hone/README.md) | Offline experiments with code review and grading saved answers |
-| [`third_party/gpui/`](third_party/gpui/patches/README.md) | The patches to GPUI and [zbus 5](third_party/gpui/patches/README.md#zbus-5), and the script that prepares their sources from verified crates.io archives |
+| [`third_party/gpui/`](third_party/gpui/patches/README.md) | The patches to GPUI and the script that prepares its sources from verified crates.io archives |
 | [`docs/VISION.md`](docs/VISION.md) | The vision, the plan of record |
 | [`docs/appearance/`](docs/appearance/README.md) | Appearance design, theme specification and implementation plan |
 | [`docs/research/`](docs/research/) | Prior-art research and hardware records |
