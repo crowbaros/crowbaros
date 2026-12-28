@@ -3448,6 +3448,9 @@ impl Service {
         {
             return vec![super::wire::files_edited(None, None)];
         }
+        let unchanged = result
+            .as_ref()
+            .is_some_and(|(comparison, _)| comparison.project_unchanged());
         let summary = result
             .filter(|(r, _)| !r.incomplete || !r.files.is_empty())
             .and_then(|(comparison, at)| {
@@ -3460,9 +3463,7 @@ impl Service {
             store_failed(log, error.message());
             Vec::new()
         });
-        let changed = summary
-            .as_ref()
-            .is_none_or(|change| change.files > 0 || change.incomplete);
+        let changed = !unchanged || summary.is_none();
         if summary.is_some() && (changed || self.turns.attached_task_parent(&thread).is_some()) {
             self.turns.goal_work_changed(&thread, turn);
         }

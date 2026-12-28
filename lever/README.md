@@ -8296,6 +8296,9 @@ While Lever has goal results on record, another reported edit to the
 same file in the same turn also sends this notice. At the end of a turn,
 Lever sends it if the comparison finds changes or cannot rule them out,
 even when the harness reported no edits and the turn had no goal.
+This includes changes to file permissions, groups, folders, the Git
+branch, commit or index, and gaps in coverage. A complete comparison
+that finds the same project leaves visible checks alone.
 Lever also sends it after applying or recovering files, including when
 a write may have stopped partway. A review or recovery preview can also
 finish an interrupted file swap. Lever sends the notice if that changes
@@ -9304,8 +9307,10 @@ Lever reads the working files without changing them or the Git index.
 A `turn-changes` event carries `thread`, `turn` and a summary such as
 `"changes":{"files":2,"incomplete":false}`. The same summary travels with
 the turn in `resume` and `read-turns`. `with_others` counts the files that a
-[related thread](#overlapping-edits) may have changed instead. Zero files means no changes only
-when the comparison is complete. With `incomplete` set, zero means
+[related thread](#overlapping-edits) may have changed instead. A complete
+comparison with zero files found no content differences. A change in
+permissions or an empty folder can still invalidate a project check
+and send a `files-edited` notice. With `incomplete` set, zero means
 unavailable and a positive count means a partial comparison. Turns
 without a comparison, including imported turns and turns of a thread the person
 started in a managed copy, omit the summary.

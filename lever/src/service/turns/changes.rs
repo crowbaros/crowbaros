@@ -194,7 +194,7 @@ impl History {
         {
             let scope = target.scope.clone();
             Worker::start(&self.workers, move || {
-                let mut snapshot = history::capture(&scope, &identities, TIME_LIMITS);
+                let mut snapshot = history::capture_turn(&scope, &identities, TIME_LIMITS);
                 let large = snapshot.take_large();
                 (snapshot, large)
             })
@@ -232,7 +232,7 @@ impl History {
         {
             let scope = capture.target.scope.clone();
             if let Some(worker) = Worker::start(&self.workers, move || {
-                let mut after = history::capture(&scope, &identities, TIME_LIMITS);
+                let mut after = history::capture_turn(&scope, &identities, TIME_LIMITS);
                 let compared_at = unix_now();
                 let mut comparison = history::compare(&before, &after, TIME_LIMITS);
                 let ending = Ending::new(&before, &mut after);

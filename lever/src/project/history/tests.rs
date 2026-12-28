@@ -25,7 +25,7 @@ fn folder(path: &Path) -> Folder {
 }
 
 fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
-    super::capture(scope, registered, UNHURRIED)
+    super::capture_turn(scope, registered, UNHURRIED)
 }
 
 fn compare(before: Snapshot, after: Snapshot) -> Comparison {
@@ -35,6 +35,7 @@ fn compare(before: Snapshot, after: Snapshot) -> Comparison {
 impl Comparison {
     pub(crate) fn group_change_for_test(scope: &Scope, path: &Path) -> Self {
         let before = capture(scope, &[]);
+        assert!(super::compare(&before, &before, UNHURRIED).project_unchanged());
         crate::project::entries::group_fixture::change(path);
         let after = capture(scope, &[]);
         assert!(before.covers_project() && after.covers_project());
@@ -228,6 +229,34 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
         let result = compare(before, scan.snapshot);
         assert!(!result.incomplete && result.files.is_empty());
         before = p.capture();
+    }
+}
+
+#[test]
+fn goal_integration_git_state_can_expire_a_check_without_a_content_diff() {
+    let p = Project::new();
+    let repo = Repository::init(&p.root).unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    p.write("chapter", "original\n");
+    let before = p.capture();
+    assert!(super::compare(&before, &p.capture(), UNHURRIED).project_unchanged());
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("chapter")).unwrap();
+    index.write().unwrap();
+    let staged = p.capture();
+    repo.set_head("refs/heads/proof").unwrap();
+    let switched = p.capture();
+    fs::write(repo.path().join("index.lock"), "").unwrap();
+    let locked = p.capture();
+    for (start, end) in [
+        (&before, &staged),
+        (&staged, &switched),
+        (&switched, &locked),
+        (&locked, &locked),
+    ] {
+        let result = super::compare(start, end, UNHURRIED);
+        assert!(!result.incomplete && result.files.is_empty());
+        assert!(!result.project_unchanged());
     }
 }
 

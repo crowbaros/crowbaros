@@ -93,6 +93,8 @@ fn compare_sibling_turn(comparison: Comparison) {
         }
     } else {
         assert_eq!(fs::read(&dependency).unwrap(), b"original\n");
+        assert_eq!(summary["files"], 0, "{summary}");
+        assert_eq!(summary["incomplete"], false, "{summary}");
     }
     let current = inspect(pair, &saved);
     assert_eq!(current["receipt"]["check"], visible["receipt"]["check"], "{current}");

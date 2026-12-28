@@ -70,6 +70,13 @@ pub(crate) struct Comparison {
     pub(crate) ancestors: Vec<Folder>,
     pub(crate) incomplete: bool,
     pub(crate) files: Vec<(ChangedFile, Option<String>)>,
+    same_metadata: bool,
+}
+
+impl Comparison {
+    pub(crate) fn project_unchanged(&self) -> bool {
+        self.same_metadata && !self.incomplete && self.files.is_empty()
+    }
 }
 
 pub(crate) enum Contents {
@@ -108,6 +115,7 @@ impl Contents {
 #[derive(Default)]
 pub(crate) struct Snapshot {
     ancestors: Vec<Folder>,
+    git_heads: Option<Vec<Option<String>>>,
     pub(crate) files: BTreeMap<PathBuf, Contents>,
     pub(crate) modes: BTreeMap<PathBuf, u32>,
     pub(crate) folders: BTreeMap<PathBuf, u32>,
@@ -232,6 +240,14 @@ pub(crate) fn common_base(folders: &[Folder]) -> Option<&Path> {
 }
 
 pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+    scan(scope, registered, limits, false)
+}
+
+pub(crate) fn capture_turn(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+    scan(scope, registered, limits, true)
+}
+
+fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_git: bool) -> Snapshot {
     #[cfg(test)]
     let limits = NEXT_LIMITS.take().unwrap_or(limits);
     let deadline = Instant::now() + limits.capture;
@@ -257,6 +273,7 @@ pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) 
         base,
         snapshot: Snapshot {
             ancestors,
+            git_heads: track_git.then(Vec::new),
             ..Snapshot::default()
         },
         ignores: Ignores::default(),
@@ -342,6 +359,7 @@ impl Scan<'_> {
         if git_metadata(&dir)? {
             return Err(unavailable());
         }
+        let head = self.snapshot.git_heads.as_ref().and_then(|_| copies::head(root).ok());
         let excludes = copies::info_exclude(root)?;
         if let Some(rules) = &excludes {
             self.ignores.add(root, rules)?;
@@ -350,6 +368,12 @@ impl Scan<'_> {
         copies::verify(&source)?;
         if copies::info_exclude(root)? != excludes {
             return Err(unavailable());
+        }
+        if let Some(heads) = &mut self.snapshot.git_heads {
+            match head {
+                Some(before) if copies::head(root).is_ok_and(|after| after == before) => heads.push(before),
+                _ => self.snapshot.git_heads = None,
+            }
         }
         Ok(())
     }
@@ -526,6 +550,13 @@ pub(crate) fn compare(before: &Snapshot, after: &Snapshot, limits: TimeLimits) -
         ancestors: after.ancestors.clone(),
         incomplete: before.is_partial() || after.is_partial(),
         files: Vec::new(),
+        same_metadata: before.covers_project()
+            && after.covers_project()
+            && before.git_heads.is_some()
+            && before.git_heads == after.git_heads
+            && before.modes == after.modes
+            && before.folders == after.folders
+            && before.groups == after.groups,
     };
     let mut path_bytes = 0;
     let mut remaining = MAX_DIFFS;
@@ -537,6 +568,8 @@ pub(crate) fn compare(before: &Snapshot, after: &Snapshot, limits: TimeLimits) -
         }
         let old = before.files.get(path);
         let new = after.files.get(path);
+        result.same_metadata &=
+            matches!(old, Some(Contents::WatcherProbe(_))) == matches!(new, Some(Contents::WatcherProbe(_)));
         let Some(kind) = kind_of_change(before, after, path) else {
             continue;
         };
