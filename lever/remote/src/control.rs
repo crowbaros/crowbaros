@@ -23,9 +23,9 @@ use std::{
 
 const LOCAL_PORT: u16 = 8371;
 const SAVE: &str = "Could not save remote access. Check free space and permissions in your state folder.";
-const RETRY: &str = "Remote access is off. Run crowbar remote disable again to finish removing the Tailscale route.";
+const RETRY: &str = "Remote access is off. Choose Finish turning off in Settings or run crowbar remote disable to remove the Tailscale route.";
 const LISTEN: &str =
-    "Could not start remote access. Check that the local port is free, then run crowbar remote enable.";
+    "Could not start remote access. Check that the local port is free, then turn on remote access again.";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,7 +159,7 @@ impl Control<'_> {
             if let Some(port) = port
                 && self.tailscale.origin(port)? != route.origin
             {
-                return Err("Run crowbar remote disable before changing the HTTPS port.".into());
+                return Err("Turn off remote access before changing the HTTPS port.".into());
             }
             self.tailscale.status(Some((&route.origin, route.local.get())))?;
             if !self.running() {
@@ -238,7 +238,7 @@ impl Control<'_> {
         Ok(Status {
             enabled,
             machine: auth.machine(),
-            origin: route.filter(|r| r.enabled).map(|r| r.origin),
+            origin: route.map(|r| r.origin),
             sessions: auth.state.sessions.len(),
             diagnostic,
         })
@@ -263,12 +263,12 @@ impl Control<'_> {
             Request::Devices => return self.auth()?.devices(now()).map(Reply::Devices).map_err(storage),
             Request::Revoke { id } => {
                 if !self.auth()?.revoke(&id).map_err(storage)? {
-                    return Err("No device has that ID. Check crowbar remote devices.".into());
+                    return Err("No device has that ID. Check the list of paired devices.".into());
                 }
             }
             Request::Pair { scopes } => {
                 if !self.running() {
-                    return Err("Remote access is off. Run crowbar remote enable before pairing.".into());
+                    return Err("Turn on remote access before pairing.".into());
                 }
                 if scopes.is_empty() || scopes.narrow(scopes) != scopes {
                     return Err("Choose at least one supported pairing scope.".into());

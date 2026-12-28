@@ -2114,6 +2114,7 @@ dependencies = [
  "image",
  "log",
  "proptest",
+ "qrcode",
  "serde",
  "serde_json",
  "tempfile",

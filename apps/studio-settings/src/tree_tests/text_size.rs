@@ -106,10 +106,11 @@ const fn label(role: Role, name: &'static str, text: &'static str, designed: f32
     }
 }
 
-const FRAME: [Label; 10] = [
+const FRAME: [Label; 11] = [
     label(Role::Tab, "Appearance", "Appearance", 13., 44.),
     label(Role::Tab, "Displays", "Displays", 13., 44.),
     label(Role::Tab, "Network", "Network", 13., 44.),
+    label(Role::Tab, "Remote Access", "Remote Access", 13., 44.),
     label(Role::Tab, "Sound", "Sound", 13., 44.),
     label(Role::Tab, "Bluetooth", "Bluetooth", 13., 44.),
     label(Role::Tab, "Input", "Input", 13., 44.),

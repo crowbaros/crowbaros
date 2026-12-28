@@ -171,7 +171,8 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
 
 
 class StudioSettingsNavigation(unittest.TestCase):
-    pages = ['wallpapers', 'displays', 'windows', 'network', 'sound', 'bluetooth', 'input', 'power', 'date-time', 'defaults', 'about', 'storage']
+    pages = ['wallpapers', 'displays', 'windows', 'network', 'remote-access', 'sound', 'bluetooth',
+             'input', 'power', 'date-time', 'defaults', 'about', 'storage']
 
     def setUp(self):
         self.enterContext(patch.object(apps.time, 'sleep'))
@@ -193,7 +194,7 @@ class StudioSettingsNavigation(unittest.TestCase):
     def visits(self, theme):
         prefix = '05' if theme == 'light' else '06'
         steps = []
-        for suffix, page in zip(['', '0', '00', *'abcde', 'e0', *'fgh'], self.pages, strict=True):
+        for suffix, page in zip(['', '0', '00', 'a', 'a0', *'bcde', 'e0', *'fgh'], self.pages, strict=True):
             steps.extend(['ctrl+l', 'tab', 'ret', f'{prefix}{suffix}-settings-{page}-{theme}'])
             if theme == 'light' and page == 'sound':
                 steps.extend(['tab'] * 8 + ['left', 'tab', 'spc'])
@@ -239,6 +240,13 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.assertEqual(self.actions, self.visits('dark'))
         self.session.run.assert_not_called()
 
+    def test_remote_access_is_off_or_unavailable_on_a_fresh_desktop(self):
+        before = 'STUDIO event=remote-access-loaded enabled=false\n'
+        for value, expected in [('enabled=false', True), ('unavailable', True), ('enabled=true', False)]:
+            self.session.app_log.return_value = before + 'STUDIO event=remote-access-loaded ' + value
+            apps.check_settings_page(self.session, 'remote-access', len(before))
+            self.assertEqual(self.session.check.call_args.args[1], expected)
+
     def test_launch_waits_for_a_fresh_theme_and_the_focused_settings_window(self):
         active = {'class': 'com.crowbaros.StudioSettings', 'address': 'settings'}
         self.session.app_log.return_value = 'STUDIO event=opened theme=nullkeel-dark reduced_motion=true\n'
@@ -262,7 +270,7 @@ class StudioSettingsNavigation(unittest.TestCase):
     def test_the_light_pass_gets_back_to_the_sidebar_from_mute_before_bluetooth(self):
         events = iter([
             'opened theme=nullkeel-light reduced_motion=true', 'wallpapers-loaded count=20', 'displays-loaded count=1', 'windows-loaded live=true',
-            'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
+            'network-loaded ethernet=1 wifi=unavailable', 'remote-access-loaded enabled=false', 'sound-loaded sinks=1 sources=0',
             'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
             'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',
             'power-loaded live=true', 'date-time-loaded zones=419', 'defaults-loaded count=6', 'system-loaded hostname=example',

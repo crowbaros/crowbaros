@@ -104,6 +104,20 @@ fn choose_a_page_by_pointer_or_keyboard_without_a_permanent_sidebar(cx: &mut Tes
     focused(cx, Role::Tab, "Appearance");
 }
 
+#[test]
+fn remote_access_leaves_room_for_full_screen_at_large_type() {
+    let mut app = super::typography::text_app();
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    super::icons::large_text(&paths, 20, None);
+    let (_, cx) = app.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+    for width in [209., 252., 320.] {
+        resize(cx, width, 160.);
+        visible(cx, Role::Button, "Settings pages: Remote Access");
+        visible(cx, Role::Button, "Full screen");
+    }
+}
+
 pub(super) fn focused_control(cx: &mut VisualTestContext) -> (Role, String) {
     let tree = capture_window_tree(cx).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();

@@ -143,6 +143,7 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
             ("Displays", "Button icon: display"),
             ("Windows", "Button icon: columns"),
             ("Network", "Button icon: wifi"),
+            ("Remote Access", "Button icon: link"),
             ("Sound", "Button icon: volume"),
             ("Bluetooth", "Button icon: bluetooth"),
             ("Input", "Button icon: keyboard"),

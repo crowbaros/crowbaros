@@ -53,7 +53,9 @@ pub struct RemoteNameArgs {
 }
 
 fn unexpected() -> ActionError {
-    ActionError::io("Could not read the remote access reply. Check crowbar remote status before trying again.")
+    ActionError::io(
+        "Could not read the remote access reply. Check Studio Settings or run crowbar remote status before trying again.",
+    )
 }
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(35);
@@ -72,7 +74,7 @@ fn exchange(path: &Path, uid: u32, request: &Request) -> Result<Reply, ActionErr
         let refused = matches!(error, FrameError::Closed)
             || matches!(error, FrameError::Io(ref e) if matches!(e.kind(), IoErrorKind::BrokenPipe | IoErrorKind::ConnectionReset | IoErrorKind::PermissionDenied));
         if refused {
-            ActionError::permission_denied("Could not open remote access. Run this command in your own terminal.")
+            ActionError::permission_denied("Open Studio Settings or a terminal from your desktop to manage remote access.")
         } else if matches!(error, FrameError::TimedOut) {
             ActionError::unavailable("Remote access is busy. Try again in a moment.")
         } else {
@@ -135,6 +137,15 @@ pub fn pair(args: &RemotePairArgs) -> Result<PairingGrant, ActionError> {
         Reply::Paired(grant) => Ok(grant),
         _ => Err(unexpected()),
     }
+}
+
+/// Build the private, single-use link for a pairing QR code or the clipboard.
+pub fn pairing_link(grant: &PairingGrant) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("host", &grant.origin)
+        .append_pair("code", grant.grant.as_str())
+        .finish();
+    format!("crowbar://pair?{query}")
 }
 
 /// List paired devices without their credentials.
@@ -220,7 +231,29 @@ mod tests {
         std::thread::scope(|scope| {
             let client = scope.spawn(|| exchange(&path, current_euid(), &Request::Status));
             drop(listener.accept().unwrap());
-            assert_eq!(client.join().unwrap().unwrap_err().kind, ErrorKind::PermissionDenied);
+            let error = client.join().unwrap().unwrap_err();
+            assert_eq!(error.kind, ErrorKind::PermissionDenied);
+            assert!(error.message.contains("Studio Settings"));
+        });
+    }
+
+    #[test]
+    fn a_missing_reply_offers_a_status_check_from_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("control");
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| exchange(&path, current_euid(), &Request::Disable));
+            let (mut stream, _) = listener.accept().unwrap();
+            frames::state_version(&mut stream, VERSION, MAX_FRAME).unwrap();
+            assert_eq!(
+                frames::read_frame::<Request>(&mut stream, MAX_FRAME).unwrap(),
+                Request::Disable
+            );
+            drop(stream);
+            let error = client.join().unwrap().unwrap_err();
+            assert!(error.message.contains("Studio Settings"));
+            assert!(error.message.contains("crowbar remote status"));
         });
     }
 

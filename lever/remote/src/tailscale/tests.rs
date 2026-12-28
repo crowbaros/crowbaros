@@ -71,7 +71,17 @@ fn setup_skips_mutation_on_conflict_or_unrecognized_settings() {
                 },
                 || panic!("conflicting port reserved"),
             );
-            assert!(result.is_err());
+            if body == SERVING {
+                assert_eq!(
+                    result.unwrap_err(),
+                    format!(
+                        "Tailscale Serve already uses port {}. Choose a different HTTPS port.",
+                        route.port
+                    )
+                );
+            } else {
+                assert!(result.is_err());
+            }
         }
     }
 }

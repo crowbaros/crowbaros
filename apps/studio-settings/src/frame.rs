@@ -200,7 +200,13 @@ impl Settings {
                 .child(self.screen_button(p, w, cx));
         }
         let open = self.navigation.panel == Some(Panel::Pages);
-        let caption = if open { "Back" } else { label };
+        let caption = if open {
+            "Back"
+        } else if self.page == PageId::RemoteAccess && show_screen_button(w) && w.viewport_size().width < p.grow(208.) {
+            "Remote"
+        } else {
+            label
+        };
         let select = page_action_button(
             PageAction {
                 id: "settings-pages".into(),
@@ -258,8 +264,13 @@ impl Settings {
     }
 
     pub(crate) fn sidebar_tabs(&self, roomy: bool, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let height = if roomy {
+            p.grow(Layout::TAB)
+        } else {
+            px(Layout::TAB).max(p.interface.line(23.) + px(6.))
+        };
         let tabs = PageId::ALL.map(|page| {
-            let tab = self.page_tab(page, p, w, cx).h(p.grow(Layout::TAB)).rounded(px(7.));
+            let tab = self.page_tab(page, p, w, cx).h(height).rounded(px(7.));
             crate::scroll::target(tab, self.sidebar_focus[page.index()].is_focused(w))
         });
         let list = div()
@@ -292,7 +303,12 @@ impl Settings {
             .pl(px(6.))
             .pr(px(18.))
             .py(px(3.))
-            .children(PageId::ALL.map(|page| self.page_tab(page, p, w, cx).h(p.grow(28.)).rounded(px(6.))));
+            .children(PageId::ALL.map(|page| {
+                self.page_tab(page, p, w, cx)
+                    .h(p.grow(28.))
+                    .rounded(px(6.))
+                    .when(Layout::tight(w), |tab| tab.px_1().gap_1())
+            }));
         div()
             .relative()
             .flex_1()
@@ -304,7 +320,7 @@ impl Settings {
     pub(crate) fn compact_status(&self, status: String, p: Palette, window: &Window) -> Div {
         let bluetooth;
         let notice = match self.page {
-            PageId::Appearance | PageId::Wallpapers => None,
+            PageId::Appearance | PageId::Wallpapers | PageId::RemoteAccess => None,
             PageId::Displays => self.pages.displays.state.compact_notice(),
             PageId::Windows => self.pages.windows.focused_app(window),
             PageId::Network => self.pages.network.state.compact_notice(),

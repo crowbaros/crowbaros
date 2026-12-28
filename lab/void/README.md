@@ -1708,6 +1708,10 @@ Pair each `06*-settings-*-dark.png` with the corresponding
 `05*-settings-*-light.png` in the run directory. The page heading and the
 focused sidebar entry should agree in both images. The palette should
 change across the whole page, including the sidebar and footer.
+In `06a0-settings-remote-access-dark.png` and `05a0-settings-remote-access-light.png`,
+check that Remote Access is off on a fresh desktop, the machine name and HTTPS
+port are legible and the page offers a next step when Tailscale is missing.
+If the service is unavailable, check for an explanation and **Refresh**.
 
 | `06f-settings-defaults-dark.png` | `05f-settings-defaults-light.png` |
 | --- | --- |
