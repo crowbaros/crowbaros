@@ -655,7 +655,7 @@ The lock screen shows the time, the date and the sign-in controls over a wallpap
 
 **Color and contrast.** Use the applied theme's palette and style. Put the sign-in controls on a themed surface, with the accent for the caret and the enabled submit button. The field's border is the focus color, and danger after an error. Behind the clock and the date, add only as much soft backing as the picture needs, and only where it needs it: 3:1 for the clock and 4.5:1 for the date, or 7:1 for both in a high contrast theme. A calm picture that passes gets none. Their ink is the theme's text color, or its canvas color where that needs clearly less backing.
 
-**Dim clock** softens the ink of the time and date together, from normal at 0% to 50% dimming. Keep the same contrast minimums, adjusting the soft backing where needed. Leave the wallpaper and the card alone.
+**Dim clock** softens the ink of the time and date together, from normal at 0% to 50% dimming. Keep the same contrast minimums. For light ink, darken the backing where needed. For dark ink, stop where further dimming would brighten the backing. Leave the wallpaper and the card alone.
 
 **Type.** Keep Manrope and the lock screen's own sizes, whatever the person's fonts and text size.
 

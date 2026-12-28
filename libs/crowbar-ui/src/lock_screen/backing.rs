@@ -301,8 +301,17 @@ impl Backing {
         }
         let (tone, normal) = chosen;
         let toward = if tone.light { 0 } else { 0xff_ffff };
-        let ink = dimmed(tone.ink, toward, dim, date * ROUNDING);
-        let shade = if ink == tone.ink {
+        let mut least = date * ROUNDING;
+        if !tone.light && dim.percent() > 0 {
+            for ((area, ratio), (_, strength)) in words.iter().zip(&normal) {
+                view.colors(*area, false, |color| {
+                    let behind = shaded(color, false, *strength);
+                    least = least.max(contrast_ratio(behind, toward) * ratio * ROUNDING);
+                });
+            }
+        }
+        let ink = dimmed(tone.ink, toward, dim, least);
+        let shade = if !tone.light || ink == tone.ink {
             normal
         } else {
             needs(Tone::new(ink, tone.light, date))

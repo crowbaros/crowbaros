@@ -286,6 +286,22 @@ fn dimming_softens_both_light_and_dark_ink_without_changing_between_them() {
 }
 
 #[test]
+fn dimming_dark_ink_never_lights_up_a_quiet_wallpaper() {
+    let geometry = Geometry::new(LockScreenLayout::Centered, (1920., 1080.), TimeFormat::TwelveHour);
+    let palette = UiPalette::from_theme(&crowbar_theme::builtin::nullkeel_dark());
+    let dim = ClockDim::new(ClockDim::MAX).unwrap();
+    for gray in [0x80_8080, 0xa0_a0a0] {
+        let wallpaper = solid(gray, 1920.);
+        let normal = Backing::behind(&geometry, &wallpaper, &palette, ClockDim::default());
+        assert!(normal.shade.is_none());
+        let softer = Backing::behind(&geometry, &wallpaper, &palette, dim);
+        assert!(softer.shade.is_none(), "white backing over {gray:06x}");
+        let contrast = contrast_ratio(softer.ink, gray);
+        assert!(contrast >= TEXT && contrast < contrast_ratio(normal.ink, gray));
+    }
+}
+
+#[test]
 fn only_the_picture_behind_the_words_decides() {
     let geometry = Geometry::new(LockScreenLayout::Split, (1920., 1080.), TimeFormat::TwelveHour);
     let mut rgba = [16, 20, 28, 255].repeat(192 * 108);
