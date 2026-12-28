@@ -3288,6 +3288,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   when a person checks the result again for new instructions. Stop reaches
   that goal's application and command. A check in a copy, a file event
   and an Agent's report carry no evidence of a pass in the project.
+  A turn can leave a displayed pass in place only when the comparison
+  covers the checked inputs and finds them unchanged. History counts
+  content changes separately. Keep work proposed when the comparison
+  covers only part of the assignment. Match each edit to the application
+  that wrote it, including separate edits in one file. Selecting an edit
+  already in place keeps its original recovery point responsible for it.
 - **Project places are shared by parents.** Count attached assignments under
   the originating thread's project, including work in copies. A delegate
   waiting only for its own delegates yields its project place. Keep parent

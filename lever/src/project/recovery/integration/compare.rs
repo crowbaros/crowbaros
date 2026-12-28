@@ -40,7 +40,7 @@ pub(super) struct Selection {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CopyEdits {
-    pub(super) selected: BTreeSet<String>,
+    pub(super) contributed: BTreeSet<String>,
     pub(super) remaining: BTreeSet<String>,
     pub(super) pending: bool,
 }
@@ -373,7 +373,10 @@ impl Comparison {
                     && let Now::File(current) = &destination_now
                     && let (Some(start), Some(now)) = (base.as_ref().and_then(text), text(current))
                 {
-                    present = merge::split(start, now).unwrap_or_default();
+                    match merge::split(start, now) {
+                        Some(hunks) => present = hunks,
+                        None => self.record_edits = false,
+                    }
                 }
                 edits
             };
@@ -430,17 +433,18 @@ impl Comparison {
         Ok(())
     }
 
-    fn copy_edits(&self, chosen: &BTreeSet<&String>) -> BTreeMap<String, CopyEdits> {
+    fn copy_edits(&self, chosen: &BTreeSet<&String>, wanted: &[Wanted]) -> BTreeMap<String, CopyEdits> {
         let mut copies = BTreeMap::<String, CopyEdits>::new();
         if !self.record_edits || self.shown.incomplete {
             return copies;
         }
         for file in &self.files {
             let source = &self.shown.sources[file.source];
-            if source.task.is_none() {
+            if source.task.is_none() || !self.shown.changes.iter().any(|change| change.copy == source.copy) {
                 continue;
             }
             let edits = copies.entry(source.copy.clone()).or_default();
+            let written = wanted.iter().any(|item| item.path == file.path);
             for (id, hunk) in &file.parts {
                 let version = fingerprint((
                     &self.shown.destination,
@@ -451,30 +455,25 @@ impl Comparison {
                     hunk.is_none().then_some(file.after),
                     hunk.as_ref().map(|edit| (&edit.bytes, &edit.replacement)),
                 ));
-                if chosen.contains(id) {
-                    edits.selected.insert(version);
+                let present = file.present.contains(id);
+                if written && chosen.contains(id) && !present {
+                    edits.contributed.insert(version);
                 } else {
-                    edits.pending |= !file.present.contains(id);
+                    edits.pending |= !present;
                     edits.remaining.insert(version);
                 }
             }
         }
-        copies.retain(|_, edits| !edits.selected.is_empty());
         copies
     }
 
-    pub(super) fn select(self, book: &Book, plan: &Plan, selected: &[String]) -> Result<Selection> {
+    pub(super) fn select(mut self, book: &Book, plan: &Plan, selected: &[String]) -> Result<Selection> {
         let chosen: BTreeSet<_> = selected.iter().collect();
         if chosen.is_empty() || chosen.len() > MAX_SELECTED || chosen.len() != selected.len() {
             return Err(ProjectError::Invalid(NO_SELECTION.into()));
         }
-        let copy_edits = self.copy_edits(&chosen);
-        let selected: Vec<_> = self
-            .shown
-            .changes
-            .into_iter()
-            .filter(|change| chosen.contains(&change.id))
-            .collect();
+        self.shown.changes.retain(|change| chosen.contains(&change.id));
+        let selected = &self.shown.changes;
         if selected.len() != chosen.len() {
             return Err(stale());
         }
@@ -548,6 +547,8 @@ impl Comparison {
                 });
             }
         }
+        let copy_edits = self.copy_edits(&chosen, &wanted);
+        let selected = self.shown.changes;
         let sources: Vec<_> = self
             .shown
             .sources

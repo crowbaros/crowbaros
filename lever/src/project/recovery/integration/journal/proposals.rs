@@ -11,7 +11,7 @@ impl Proposal {
         let edits = edits.filter(|edits| !edits.pending)?;
         Some(Self {
             task: task?.to_owned(),
-            remaining: edits.selected.union(&edits.remaining).cloned().collect(),
+            remaining: edits.contributed.union(&edits.remaining).cloned().collect(),
         })
     }
 }
@@ -59,7 +59,10 @@ pub(super) fn inspect(book: &Book, plan: &Plan, receipt: &mut IntegrationReceipt
         let edits = row
             .get::<_, Option<String>>(5)?
             .and_then(|value| serde_json::from_str::<CopyEdits>(&value).ok())
-            .filter(|edits| !edits.selected.is_empty() && edits.selected.len() + edits.remaining.len() <= MAX_CHANGES);
+            .filter(|edits| {
+                (1..=MAX_CHANGES).contains(&(edits.contributed.len() + edits.remaining.len()))
+                    && edits.contributed.is_disjoint(&edits.remaining)
+            });
         let proposal = proposals
             .entry(copy)
             .or_insert_with(|| Proposal::new(task.as_deref(), edits.as_ref()));
@@ -70,11 +73,11 @@ pub(super) fn inspect(book: &Book, plan: &Plan, receipt: &mut IntegrationReceipt
             *proposal = None;
             continue;
         };
-        if !pending.remaining.is_disjoint(&edits.selected) && (!open || interrupted || task.is_none()) {
+        if !pending.remaining.is_disjoint(&edits.contributed) && (!open || interrupted || task.is_none()) {
             *proposal = None;
             continue;
         }
-        for edit in edits.selected {
+        for edit in edits.contributed {
             pending.remaining.remove(&edit);
         }
     }

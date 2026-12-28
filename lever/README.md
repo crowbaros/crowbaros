@@ -8037,10 +8037,12 @@ such selection when known.
 
 `fully_selected_tasks` identifies copies whose edits at comparison time
 are accounted for by applied selections. Lever matches each edit to its
-copy, starting version, destination, path and exact change. An omitted
-edit needs both a matching application and the edit in the destination
-at that comparison. These records describe the selection. Only a fresh
-destination check can establish verification.
+copy, starting version, destination, path and exact change. An edit left
+out of a selection must already be in the destination. Every edit already
+there needs a matching application that wrote it, even when you select
+it again alongside a new edit in the same file. Recovering the original
+application puts that edit back up for review until you apply it again.
+Only a fresh destination check can establish verification.
 
 The clients match that evidence to the task in `sources` or
 `other_application_tasks`. A partial selection, a recovered edit, a
