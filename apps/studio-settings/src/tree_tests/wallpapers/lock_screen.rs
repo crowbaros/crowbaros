@@ -824,6 +824,41 @@ fn the_folded_controls_stand_right_below_the_name_on_both_tabs(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_clock_switch_stays_in_the_wallpaper_switch_column_until_the_controls_fold(cx: &mut TestAppContext) {
+    let (account, view, cx) = open(cx);
+    for text in [11, 13, 16, 20] {
+        set(
+            &account.paths,
+            PreferenceEdits {
+                text_size: TextSize::new(text),
+                ..Default::default()
+            },
+        );
+        crate::tree_tests::tests::notify(cx, &view);
+        let mut folded = [false; 2];
+        for width in (860..1800).step_by(16).chain([2600]) {
+            resize(cx, width as f32, 1000.);
+            let tree = assert_window_tree(cx);
+            let folds = tree.find(Role::Button, "Adjust").is_some();
+            folded[usize::from(folds)] = true;
+            if folds {
+                continue;
+            }
+            let bounds = |role, name: &str| tree.find(role, name).unwrap().bounds.unwrap();
+            let follow = bounds(Role::Switch, FOLLOW);
+            let hide = bounds(Role::Switch, HIDE_CLOCK);
+            let dim = bounds(Role::Slider, "Dim clock");
+            assert_eq!((follow.x0, follow.x1), (hide.x0, hide.x1), "width {width}, text {text}");
+            assert!(
+                (hide.y0.midpoint(hide.y1) - dim.y0.midpoint(dim.y1)).abs() < 4.,
+                "width {width}, text {text}"
+            );
+        }
+        assert_eq!(folded, [true, true], "text {text}");
+    }
+}
+
+#[gpui::test]
 fn the_lock_screen_controls_stay_in_reach_in_small_windows_large_text_and_every_palette(cx: &mut TestAppContext) {
     let (account, view, cx) = open(cx);
     for (theme, text) in [
@@ -905,9 +940,9 @@ fn tab_reaches_every_lock_screen_control_once_and_keeps_it_in_view(cx: &mut Test
             "Centered",
             "Fill",
             "Dim",
+            "Dim clock",
             FOLLOW,
             "Tint to theme",
-            "Dim clock",
             HIDE_CLOCK,
             "30 sec",
             "Both",

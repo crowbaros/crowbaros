@@ -274,7 +274,6 @@ fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .flex_col()
         .gap(px(8.))
         .child(header::adjustments(page, tools))
-        .child(header::clock_controls(page, LABEL, tools))
         .child(header::field(hide, timeout_field, LABEL, enabled, tools))
         .child(header::field(show, reveal_field, LABEL, enabled, tools))
         .child(tools.status(
