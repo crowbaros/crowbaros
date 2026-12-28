@@ -228,7 +228,7 @@ fn goal_handoff_access_a_parent_can_plan_from_a_childs_kept_note_without_reading
 }
 
 #[test]
-fn goal_handoff_boundary_a_current_child_suggestion_allows_lookup_but_requires_an_open_passage_for_relay() {
+fn goal_handoff_boundary_a_kept_child_note_can_reach_the_parent_without_opening_the_assignment() {
     let dir = TempDir::new();
     let other = TempDir::new();
     let mut project = Project::new(&dir.0, receiver(&other.0));
@@ -239,10 +239,10 @@ fn goal_handoff_boundary_a_current_child_suggestion_allows_lookup_but_requires_a
     assert_eq!(finished_answer(&project, &child, 1), ENTRY);
     let page = delivery::read_again(&mut project, &dir.0, &result["id"]);
     for row in [&result, &page] {
-        assert!(!row.to_string().contains(ENTRY), "{row}");
-        assert!(row["answer"].is_null() && row["partial"].is_null());
-        explains_missing_note(&row["note"]);
+        assert_eq!(row["answer"], ENTRY, "{row}");
+        assert!(!row.to_string().contains("Follow plan reader"), "{row}");
     }
+    let task = result["id"].clone();
     let turn = send_calls(
         &dir.0,
         &mut project.peer,
@@ -261,4 +261,18 @@ fn goal_handoff_boundary_a_current_child_suggestion_allows_lookup_but_requires_a
         replies[1]["error"].is_string() && replies[2]["error"].is_string(),
         "{result}"
     );
+    let kept = call(
+        &mut project.peer,
+        json!({"op":"project-notes","project":project.project}),
+    );
+    let atlas = Atlas {
+        note: kept["notes"][0]["note"].as_str().unwrap().to_owned(),
+        source: Some(source),
+    };
+    atlas.change(&mut project, Change::Forget);
+    let withheld = delivery::read_again(&mut project, &dir.0, &task);
+    atlas.private(&withheld.to_string());
+    assert!(withheld["answer"].is_null() && withheld["partial"].is_null());
+    explains_missing_note(&withheld["note"]);
+    assert_eq!(finished_answer(&project, &child, 1), ENTRY);
 }
