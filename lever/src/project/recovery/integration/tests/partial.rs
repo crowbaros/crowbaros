@@ -85,6 +85,26 @@ fn a_hash_deadline_at_either_end_leaves_the_success_unverified() {
 }
 
 #[test]
+fn a_new_hard_link_keeps_the_comparison_incomplete() {
+    let kit = Kit::new(&[("page", b"original")], 1);
+    fs::hard_link(kit.copy(0).join("page"), kit.copy(0).join("alias")).unwrap();
+    assert!(kit.compare().incomplete);
+}
+
+#[test]
+fn ignored_output_does_not_make_a_comparison_incomplete() {
+    let kit = Kit::new(&[("page", b"original")], 1);
+    fs::write(
+        kit.copy(0).join(".gitignore"),
+        "output.log
+",
+    )
+    .unwrap();
+    fs::write(kit.copy(0).join("output.log"), b"ignored").unwrap();
+    assert!(!kit.compare().incomplete);
+}
+
+#[test]
 fn temporary_loss_of_coverage_cannot_claim_a_deletion() {
     verify(
         |_| {},
