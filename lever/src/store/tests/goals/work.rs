@@ -383,18 +383,37 @@ fn a_reused_child_only_answers_to_the_goal_of_its_current_assignment() {
     tree.end("reader", &TurnState::Done);
     tree.end("book", &TurnState::Done);
     tree.keep_sessions();
-    start(&tree, &message(&second, 1, "two")).unwrap();
+    let turn = start(&tree, &message(&second, 1, "two")).unwrap();
     let mut next = tree.request("book", 1, &TaskReport::Each);
     next.assignments[0].continue_child = Some("reader".into());
     let mut plan = limited("reader", DelegateAccess::Commands);
     if let DelegatePlan::Limited { session_id, .. } = &mut plan {
         *session_id = Some("reader".into());
     }
+    assert!(
+        tree.store
+            .begin_group(&next, &folder(), std::slice::from_ref(&plan), admission(false, 25))
+            .is_err()
+    );
+    tree.store
+        .conn
+        .execute(
+            "UPDATE goal_turns SET goal=?1 WHERE thread='book' AND turn=?2",
+            rusqlite::params![first, turn as i64],
+        )
+        .unwrap();
     let (_, tasks) = tree
         .store
         .begin_group(&next, &folder(), &[plan], admission(false, 25))
         .unwrap();
     let current = &tasks[0].id;
+    tree.store
+        .conn
+        .execute(
+            "UPDATE goal_turns SET goal=?1 WHERE (thread='book' AND turn=?2) OR assignment=?3",
+            rusqlite::params![second, turn as i64, current],
+        )
+        .unwrap();
     assert_ne!(current, &previous);
     let (_, effects) = tree
         .store

@@ -25,7 +25,11 @@ struct Project {
 }
 
 impl Project {
-    fn open(dir: &Path, mut rules: Vec<Value>) -> Self {
+    fn open(dir: &Path, rules: Vec<Value>) -> Self {
+        Self::open_in(dir, rules, false)
+    }
+
+    fn open_in(dir: &Path, mut rules: Vec<Value>, in_copy: bool) -> Self {
         rules.extend([
             json!({"contains":"Check the fixture","steps":[{"step":"sleep_ms","ms":60000}]}),
             json!({"contains":"","steps":[{"step":"text","text":"Ready."}]}),
@@ -36,13 +40,23 @@ impl Project {
         let folder = dir.join("work");
         std::fs::create_dir(&folder).unwrap();
         let project = call(&mut person, json!({"op":"open-project","path":folder}))["project"].clone();
-        let sent = call(
-            &mut peer,
-            json!({
-                "op":"send","conversation":project,"project":project,"draft_key":"book","instance":"claude-code",
-                "mode":"full-access","cwd":folder,"text":"Plan the book"
-            }),
-        );
+        let mut send = json!({
+            "op":"send","conversation":project,"project":project,"draft_key":"book","instance":"claude-code",
+            "mode":"full-access","cwd":folder,"text":"Plan the book"
+        });
+        let folder = if in_copy {
+            let copy = call(
+                &mut person,
+                json!({"op":"create-project-copy","project":project,"key":"review"}),
+            );
+            assert_eq!(copy["reply"], "project-copy", "{copy}");
+            send["cwd"] = copy["copy"]["working"]["path"].clone();
+            send["workspace"] = json!({"type":"existing_copy","id":copy["copy"]["id"]});
+            PathBuf::from(send["cwd"].as_str().unwrap())
+        } else {
+            folder
+        };
+        let sent = call(&mut peer, send);
         assert_eq!(sent["reply"], "sent", "{sent}");
         let thread = sent["thread"].as_str().unwrap().to_owned();
         assert_eq!(text_of(&turn_events(&mut peer, &thread, 1)), "Ready.");
@@ -259,6 +273,74 @@ fn project_routing_scripted_target_preserves_exact_access_and_declines_more() {
         json!(["named", true]),
         json!(["more", false]),
     ]));
+}
+
+#[test]
+fn project_routing_scripted_plan_honors_a_named_reader() {
+    named_reader("plan", false);
+}
+
+#[test]
+fn project_routing_scripted_a_reader_in_the_conversations_folder_shares_its_copy() {
+    named_reader("full-access", true);
+}
+
+fn named_reader(mode: &str, in_copy: bool) {
+    let dir = TempDir::new();
+    let mut named = delegation("named");
+    named["arguments"]["assignments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("access");
+    let mut project = Project::open_in(
+        &dir.0,
+        vec![
+            json!({"contains":"Plan the book","steps":[add("one","Index"),{"step":"text","text":"Ready."}]}),
+            json!({"contains":"Use my reviewer","steps":[
+                add("unrelated","Another goal"),named,{"step":"text","text":"Checked."}
+            ]}),
+        ],
+        in_copy,
+    );
+    let goals = project.goals();
+    assert_eq!(goals.as_array().unwrap().len(), 1, "{goals}");
+    if mode == "plan" {
+        let set = call(
+            &mut project.person,
+            json!({"op":"set-mode","thread":project.thread,"mode":mode}),
+        );
+        assert_eq!(set["reply"], "mode-set", "{set}");
+    }
+    let workspace = if in_copy {
+        let list = call(&mut project.person, json!({"op":"list"}));
+        json!({"type":"existing_copy","id":list["threads"][0]["copy_id"],"path":project.folder})
+    } else {
+        json!({"type":"root","folder":project.folder})
+    };
+    let sent = call(
+        &mut project.peer,
+        json!({
+            "op":"send","thread":project.thread,"conversation":project.project,"draft_key":"named",
+            "workspace":workspace,"expected_mode":mode,
+            "goal":{"goal":goals[0]["goal"],"expected_revision":1},"text":"Use my reviewer",
+            "delegate":{"kind":"exact","instance":"claude-code","model":"sonnet","effort":"high","access":"files-only"}
+        }),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(project.answer(sent["turn"].as_u64().unwrap()), "Checked.");
+    let calls = calls(&dir.0);
+    assert!(
+        calls.ends_with(&[json!(["unrelated", false]), json!(["named", true])]),
+        "{calls:?}"
+    );
+    let current = project.goals();
+    assert_eq!(current.as_array().unwrap().len(), 1);
+    assert_eq!(current[0]["revision"], 1);
+    let routes = &current[0]["routes"];
+    assert_eq!(routes.as_array().unwrap().len(), 2, "{routes}");
+    assert_eq!(routes[0]["limit"], "files-only");
+    assert_eq!(routes[1]["copy"].is_string(), in_copy);
+    assert_eq!(routes[0]["copy"], routes[1]["copy"], "{routes}");
 }
 
 #[test]

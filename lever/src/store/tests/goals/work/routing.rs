@@ -1,4 +1,5 @@
 use super::*;
+use crate::project::ProjectError;
 use crate::store::{DelegateGroup, DelegatePlan};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::cell::Cell;
@@ -213,6 +214,19 @@ fn results_and_successive_assignments_use_the_group_even_when_two_goals_share_on
     assert!(tree.store.untold_tasks("book", report).unwrap().is_empty());
     assert!(tree.store.result_read("book", &b, report, true, 24).unwrap().is_none());
     assert!(tree.store.routing_source("book", report).is_err());
+    tree.keep_sessions();
+    let mut reuse = tree.request("book", 1, &TaskReport::Each);
+    reuse.assignments[0].continue_child = Some("t-b".into());
+    let mut plan = ordinary("t-b", "full-access");
+    if let DelegatePlan::Parent { session_id, .. } = &mut plan {
+        *session_id = Some("t-b".into());
+    }
+    assert!(
+        tree.store
+            .begin_group(&reuse, &folder(), &[plan], admission(false, 24))
+            .is_err()
+    );
+    assert_eq!(tree.last_turn("t-b"), 1);
     let next = tree.give("book", &["t-later"]).remove(0);
     tree.end("book", &TurnState::Done);
     let (other, tasks) = tree.deliver("book").unwrap();
@@ -287,7 +301,14 @@ fn correction_discards_a_ready_start_and_an_old_queued_message_without_repeating
     tree.end("t-first", &TurnState::Done);
     assert_eq!(tree.store.due_tasks().unwrap()[0].task.id, tasks[1].id);
     let change = correct(&query, &first, 1);
-    let (receipt, stop) = tree.store.route_goal(&change, turn, 21).unwrap();
+    assert!(matches!(
+        tree.store.route_goal(&change, turn, 21),
+        Err(ProjectError::Refused(_))
+    ));
+    assert_eq!(tree.store.due_tasks().unwrap()[0].task.id, tasks[1].id);
+    assert_eq!(tree.store.project_goals(&query, false).unwrap().goals[0].revision, 1);
+    assert_eq!(tree.store.queued_of("book", false).unwrap().len(), 2);
+    let (receipt, stop) = tree.store.change_goal(&change, false, GoalActor::Drawer, 21).unwrap();
     assert_eq!(receipt.goal.routes.len(), 2);
     assert!(receipt.goal.routes[0].review && receipt.goal.routes[0].sent);
     assert!(!receipt.goal.routes[1].sent && receipt.goal.routes[1].destination.is_none());
@@ -321,10 +342,14 @@ fn only_a_live_conversation_can_choose_an_attached_child_of_the_same_goal() {
     tree.end("t-reader", &TurnState::Done);
     let mut next = for_goal(&tree, &first, 1);
     next.assignments[0].continue_child = Some("t-reader".into());
-    tree.store.check_goal_route(&next, &work(&first, 1)).unwrap();
-    assert!(tree.store.check_goal_route(&next, &work(&second, 1)).is_err());
+    tree.store.check_goal_route(&next).unwrap();
+    next.goal = Some(work(&second, 1));
+    assert!(tree.store.check_goal_route(&next).is_err());
+    next.goal = None;
+    assert!(tree.store.check_goal_route(&next).is_err());
+    next.goal = Some(work(&first, 1));
     assert!(!tree.store.promote("t-reader", &task).unwrap().is_empty());
-    assert!(tree.store.check_goal_route(&next, &work(&first, 1)).is_err());
+    assert!(tree.store.check_goal_route(&next).is_err());
     assert!(tree.store.project_goals(&query, false).unwrap().goals[0].routes[0].independent);
     let mut outside = correct(&query, &first, 1);
     outside.project = "p-elsewhere".into();
@@ -344,9 +369,8 @@ fn only_a_live_conversation_can_choose_an_attached_child_of_the_same_goal() {
 fn a_failed_repeat_keeps_the_last_actual_delivery_and_never_labels_uncertain_work_unsent() {
     let (tree, query, [first, _]) = setup("goal-repeated-delivery");
     unscoped(&tree);
-    for child in ["t-confirmed", "t-uncertain"] {
-        assign(&tree, &for_goal(&tree, &first, 1), child).unwrap();
-    }
+    let task = assign(&tree, &for_goal(&tree, &first, 1), "t-confirmed").unwrap();
+    assign(&tree, &for_goal(&tree, &first, 1), "t-uncertain").unwrap();
     tree.store.prompt_sent("t-confirmed", 1).unwrap();
     tree.store
         .conn
@@ -357,6 +381,7 @@ fn a_failed_repeat_keeps_the_last_actual_delivery_and_never_labels_uncertain_wor
          UPDATE tasks SET child_turn=2,progress_turn=1,state='failed',ended_at=18;",
         )
         .unwrap();
+    assert!(!tree.store.promote("t-confirmed", &task).unwrap().is_empty());
     let (saved, _) = tree
         .store
         .change_goal(&correct(&query, &first, 1), false, GoalActor::Terminal, 20)
@@ -367,6 +392,7 @@ fn a_failed_repeat_keeps_the_last_actual_delivery_and_never_labels_uncertain_wor
     assert!(maybe.uncertain && !maybe.sent && maybe.review);
     assert!(maybe.label().contains("May have been sent"));
     assert!(sent.sent && !sent.uncertain && sent.review);
+    assert!(sent.independent);
     assert_eq!(sent.link().as_deref(), Some("crowbar-thread://t-confirmed#turn-1"));
     tree.store.delete_thread("t-confirmed", 21).unwrap();
     tree.store.delete_thread("t-uncertain", 22).unwrap();
@@ -375,4 +401,89 @@ fn a_failed_repeat_keeps_the_last_actual_delivery_and_never_labels_uncertain_wor
     assert!(routes[0].uncertain && routes[1].sent);
     assert!(routes.iter().all(|route| route.review && route.link().is_none()));
     tree.close();
+}
+
+#[test]
+fn an_interrupted_goal_message_keeps_its_dispatch_evidence_after_restart() {
+    for (attempted, confirmed) in [(false, false), (true, false), (true, true)] {
+        let (mut tree, query, [goal, _]) = setup("goal-direct-dispatch");
+        let turn = start(&tree, &message(&goal, 1, "send")).unwrap();
+        if attempted {
+            tree.store.begin_goal_dispatch("book", turn).unwrap();
+            assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+        }
+        if confirmed {
+            tree.store.prompt_sent("book", turn).unwrap();
+        }
+        tree.reopen();
+        let (change, _) = tree
+            .store
+            .change_goal(&correct(&query, &goal, 1), true, GoalActor::Terminal, 18)
+            .unwrap();
+        let route = &change.goal.routes[0];
+        assert_eq!(route.sent, confirmed);
+        assert_eq!(route.uncertain, attempted && !confirmed);
+        assert_eq!(route.review, attempted);
+        tree.close();
+    }
+}
+
+#[test]
+fn a_turn_inherits_its_choice_across_a_wording_edit_but_cannot_choose_a_stale_revision() {
+    let (tree, query, [goal, _]) = setup("goal-inherited-routing");
+    start(&tree, &message(&goal, 1, "send")).unwrap();
+    let edit = request(
+        &query,
+        3,
+        GoalChange::Edit {
+            goal: goal.clone(),
+            expected_revision: 1,
+            text: "Check references".into(),
+            done_when: None,
+            stop_when: None,
+        },
+    );
+    tree.store.change_goal(&edit, false, GoalActor::Terminal, 12).unwrap();
+    let mut group = for_goal(&tree, &goal, 1);
+    assert!(assign(&tree, &group, "t-stale").is_err());
+    group.inherited_goal = true;
+    assign(&tree, &group, "t-current").unwrap();
+    assert_eq!(
+        tree.store.project_goals(&query, false).unwrap().goals[0].routes[0].revision,
+        1
+    );
+    tree.store
+        .change_goal(&stop(&query, &goal, 2), false, GoalActor::Drawer, 20)
+        .unwrap();
+    assert!(tree.store.check_goal_route(&group).is_err());
+    tree.close();
+}
+
+#[test]
+fn an_agent_correction_cannot_reassign_an_unresolved_helper_whichever_turn_launched_it() {
+    for launched_here in [false, true] {
+        let (tree, query, [first, second]) = setup("goal-route-pending");
+        let other = start(&tree, &message(&second, 1, "other")).unwrap();
+        tree.end("book", &TurnState::Done);
+        let current = start(&tree, &message(&first, 1, "replace")).unwrap();
+        tree.store.conn.execute(
+            "INSERT INTO subagents(id,thread_id,turn_number,pending_launch,harness_instance,harness_session_id,title,state,created_at,seq)
+             VALUES('helper','book',?1,4,'desk','checking','Check','working',15,20)",
+            [other as i64],
+        ).unwrap();
+        let change = correct(&query, &first, 1);
+        assert!(matches!(
+            tree.store.route_goal(&change, current, 16),
+            Err(ProjectError::Refused(_))
+        ));
+        assert_eq!(
+            tree.store.routing_source("book", current).unwrap().1,
+            Some(work(&first, 1))
+        );
+        let owner = if launched_here { current } else { other };
+        let saved = tree.store.identify_launch("book", 4, None, Some(owner)).unwrap();
+        assert_eq!(saved[0].1, owner);
+        assert_eq!(tree.store.route_goal(&change, current, 17).is_ok(), !launched_here);
+        tree.close();
+    }
 }

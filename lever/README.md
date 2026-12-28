@@ -7073,7 +7073,8 @@ the person in the bound conversation can use `project_goal`. Lever
 supplies the project, thread and turn. A read omits source excerpts
 and gives the chosen `target`, current goals and links. Pass `next`
 as `after` to continue. A helper, a child and a later report cannot
-choose a goal. While planning, only the read is available.
+choose a goal. While planning, the Agent can read goals and give
+read-only work within the planning limits. It cannot add or correct goals.
 
 ```json
 {"action":"list"}
@@ -7093,7 +7094,10 @@ and a link to the goal. To give work, include
 `"goal":{"goal":"g-01a2b3c4d5e6","expected_revision":2}` on the
 `delegate` tool call. Give each independent outcome its own group.
 Use a fresh brief when continuing an eligible child of the same goal.
-When the person chose a goal, omitting the field keeps their choice.
+When the person chose a goal, omitting the field keeps their choice
+through a wording edit. An explicit revision must still be current.
+If a newer message from the person is waiting for the same goal,
+Lever refuses the Agent’s correction and keeps the message queued.
 The usual target, access, approval and capacity checks still apply.
 Report any refusal and leave the goal open. Changing harnesses needs
 the person's choice. Only the person can stop, resume, finish or

@@ -839,7 +839,8 @@ CREATE TABLE tasks (
     last_start_failed INTEGER NOT NULL DEFAULT 0,
     person_chose INTEGER NOT NULL CHECK(person_chose IN (0,1)),
     deleted_prompt_may_have_been_sent INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1)),
-    goal_sent INTEGER NOT NULL DEFAULT 0 CHECK(goal_sent IN (0,1)),
+    goal_sent_turn INTEGER CHECK(goal_sent_turn>0),
+    goal_copy_id TEXT,
     replaced_turn INTEGER,
     return_turn INTEGER,
     read_turn INTEGER,
@@ -1066,6 +1067,7 @@ CREATE TABLE goal_turns (
     goal TEXT NOT NULL,
     revision INTEGER NOT NULL,
     assignment TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    dispatch_attempted INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_attempted IN (0,1)),
     instance TEXT,
     copy_id TEXT,
     UNIQUE(thread,turn),
@@ -1082,7 +1084,7 @@ END;
 CREATE TRIGGER goal_assignment_sent AFTER UPDATE OF prompted ON turns
 WHEN NEW.prompted AND NEW.origin='assignment'
 BEGIN
-    UPDATE tasks SET goal_sent=1 WHERE id=(
+    UPDATE tasks SET goal_sent_turn=NEW.turn_number WHERE coalesce(goal_sent_turn,0)<NEW.turn_number AND id=(
         SELECT assignment FROM goal_turns WHERE thread=NEW.thread_id AND turn=NEW.turn_number);
 END;
 CREATE TABLE goal_routes (

@@ -3422,6 +3422,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = DelegateGroup {
         goal: None,
+        inherited_goal: false,
         fleet: None,
         messages: false,
         earlier_turns: false,

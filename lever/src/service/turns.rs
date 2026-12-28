@@ -3707,6 +3707,13 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
+        if scoped
+            && from_person
+            && self.thread_harness(thread_id).is_some()
+            && let Err(error) = self.record().begin_goal_dispatch(thread_id, turn)
+        {
+            return self.fail_turn(thread_id, turn, error, log);
+        }
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);
         self.begin_process_tracking(thread_id, turn);

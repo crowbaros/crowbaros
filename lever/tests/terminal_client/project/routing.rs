@@ -34,6 +34,7 @@ fn a_terminal_correction_links_to_the_sent_turn_and_retries_without_restarting_i
         "Revision 2",
         "Corrected",
         "Review before relying on this work",
+        "Lever asked earlier work on this goal to stop.",
         "Nothing restarted.",
         &link,
     ] {

@@ -448,7 +448,7 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
             if !saved.replayed {
                 match change {
                     GoalChange::Correct { .. } => println!(
-                        "Earlier work on this goal was stopped. Nothing restarted. Check what already took effect before sending another message."
+                        "Lever asked earlier work on this goal to stop. Nothing restarted. Check what already took effect before sending another message."
                     ),
                     GoalChange::Stop { .. } => println!(
                         "Stopped this goal. Other work continues. Actions may already have taken effect. Check the results before starting again."

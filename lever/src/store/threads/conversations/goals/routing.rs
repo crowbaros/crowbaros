@@ -45,7 +45,7 @@ impl Store {
         Ok((project, target))
     }
 
-    pub(crate) fn check_goal_route(&self, request: &DelegateGroup, work: &GoalWork) -> Result<(), ProjectError> {
+    fn check_goal_target(&self, request: &DelegateGroup, work: &GoalWork) -> Result<(), ProjectError> {
         if !crate::project::copies::valid_id(&work.goal) || !(1..=i64::MAX as u64).contains(&work.expected_revision) {
             return Err(ProjectError::Invalid("Choose a goal and its current revision.".into()));
         }
@@ -53,7 +53,25 @@ impl Store {
         if target.as_ref().is_some_and(|chosen| chosen.goal != work.goal) {
             return Err(DIFFERENT);
         }
-        self.check_goal_work(&project, &request.thread, work)?;
+        if request.inherited_goal {
+            if target.as_ref() != Some(work)
+                || self
+                    .goal_turn(&request.thread, request.turn)
+                    .map_err(ProjectError::Storage)?
+                    != crate::store::GoalTurn::Open
+            {
+                return Err(DIFFERENT);
+            }
+            Ok(())
+        } else {
+            self.check_goal_work(&project, &request.thread, work)
+        }
+    }
+
+    pub(crate) fn check_goal_route(&self, request: &DelegateGroup) -> Result<(), ProjectError> {
+        if let Some(work) = &request.goal {
+            self.check_goal_target(request, work)?;
+        }
         for child in request
             .assignments
             .iter()
@@ -62,20 +80,26 @@ impl Store {
             let eligible = self
                 .conn
                 .prepare_cached(
-                    "SELECT w.goal=?3 AND g.parent_thread=?1 AND NOT EXISTS(
+                    "SELECT w.goal IS coalesce(?3,(SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?4))
+                    AND g.parent_thread=?1 AND NOT EXISTS(
                     SELECT 1 FROM promotions WHERE child_thread=?2)
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  LEFT JOIN goal_group_origins w ON w.group_id=g.id
                  WHERE t.child_thread=?2 ORDER BY t.child_turn DESC LIMIT 1",
                 )?
-                .query_row(params![request.thread, child, work.goal], |r| {
-                    r.get::<_, Option<bool>>(0)
-                })
-                .optional()?
-                .flatten();
+                .query_row(
+                    params![
+                        request.thread,
+                        child,
+                        request.goal.as_ref().map(|w| &w.goal),
+                        request.turn as i64
+                    ],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional()?;
             if eligible != Some(true) {
                 return Err(ProjectError::Refused(
-                    "Choose a child of this goal or give a fresh assignment.",
+                    "Choose a child from the same work or give a fresh assignment.",
                 ));
             }
         }
@@ -86,10 +110,11 @@ impl Store {
         &self,
         request: &DelegateGroup,
         group: &str,
-        work: &GoalWork,
     ) -> Result<(), String> {
-        self.check_goal_route(request, work)
-            .map_err(|e| e.message().to_owned())?;
+        self.check_goal_route(request).map_err(|e| e.message().to_owned())?;
+        let Some(work) = &request.goal else {
+            return Ok(());
+        };
         self.conn
             .execute(
                 "INSERT INTO goal_routes(group_id,goal,revision) VALUES(?1,?2,?3)",
@@ -109,6 +134,14 @@ impl Store {
     }
 
     pub(super) fn save_goal_request(&self, thread: &str, turn: u64, entry: &GoalRevision) -> Result<(), ProjectError> {
+        if entry.change == super::GoalChangeKind::Correct
+            && self.conn.prepare_cached(
+                "SELECT 1 FROM queued WHERE thread_id=?1 AND goal=?2 AND state='queued' AND from_person AND turn_number>=?3"
+            )?.exists(params![thread, entry.goal, turn as i64])? {
+            return Err(ProjectError::Refused(
+                "A newer message is waiting for this goal. Leave it in the queue and check it before correcting the goal.",
+            ));
+        }
         self.conn.execute(
             "INSERT INTO goal_requests(goal,revision,thread,turn) VALUES(?1,?2,?3,?4)",
             params![entry.goal, entry.revision as i64, thread, turn as i64],
@@ -125,7 +158,7 @@ impl Store {
                  AND NOT EXISTS (SELECT 1 FROM waits WHERE goal_source=?1)
                  AND NOT EXISTS (SELECT 1 FROM queued WHERE goal_source=?1)
                  AND NOT EXISTS (SELECT 1 FROM root_asks WHERE thread_id=?3 AND turn_number=?4)
-                 AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=?3 AND owner_turn=?4)
+                 AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=?3 AND (owner_turn=?4 OR pending_launch IS NOT NULL))
                  AND NOT EXISTS (SELECT 1 FROM acts WHERE thread_id=?3 AND turn_number=?4 AND state='background')
                  AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=?3 AND turn_number=?4 AND state='waiting')",
                 params![id, entry.revision as i64, thread, turn as i64],
@@ -149,23 +182,19 @@ impl Store {
         let mut query = self.conn.prepare_cached(
             "WITH routes AS (
                 SELECT w.revision,g.parent_turn,t.id AS task,t.child_thread AS thread,c.turn_number AS turn,
-                       t.instance,coalesce(t.copy->>'$.copy_id',d.copy_id) AS copy_id,t.access AS mode,t.limited_to,t.state,
-                       t.goal_sent AS sent,
+                       t.instance,coalesce(t.goal_copy_id,t.copy->>'$.copy_id') AS copy_id,t.access AS mode,t.limited_to,t.state,
+                       t.goal_sent_turn IS NOT NULL AS sent,
                        c.started_from IS NOT NULL OR coalesce(dispatch.prompt_may_have_been_sent,0) AS uncertain,
                        EXISTS(SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread) AS independent,
                        g.seq,t.position
                 FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id JOIN tasks t ON t.group_id=g.id
                 LEFT JOIN task_dispatch dispatch ON dispatch.task=t.id
-                LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=coalesce((
-                    SELECT max(a.turn) FROM goal_turns a JOIN turns p ON p.thread_id=a.thread AND p.turn_number=a.turn
-                    WHERE a.assignment=t.id AND a.thread=t.child_thread AND p.origin='assignment' AND p.prompted
-                ),t.child_turn)
-                LEFT JOIN goal_turns d ON d.thread=c.thread_id AND d.turn=c.turn_number
+                LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=coalesce(t.goal_sent_turn,t.child_turn)
                 WHERE w.goal=?1 AND g.parent_thread=?2 AND w.revision BETWEEN ?3 AND ?4
                   AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=t.id)
                 UNION ALL
                 SELECT w.revision,w.turn,NULL,w.thread,w.turn,w.instance,w.copy_id,coalesce(t.mode,''),'parent',t.state,
-                       t.prompted,0,0,0,0
+                       t.prompted,w.dispatch_attempted,0,0,0
                 FROM goal_turns w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
                 WHERE w.goal=?1 AND w.thread=?2 AND t.from_person AND w.revision BETWEEN ?3 AND ?4)
              SELECT *,EXISTS(SELECT 1 FROM goal_revisions r
@@ -183,7 +212,7 @@ impl Store {
                             thread,
                             turn: turn as u64,
                         });
-                    let sent = r.get("sent")?;
+                    let sent: bool = r.get("sent")?;
                     let uncertain = !sent && r.get("uncertain")?;
                     Ok(GoalRoute {
                         revision: r.get::<_, i64>("revision")? as u64,

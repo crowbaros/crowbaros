@@ -487,13 +487,11 @@ impl<'a> Recorded<'a> {
         Ok(source)
     }
 
-    pub(super) fn check_goal_route(
-        &self,
-        request: &DelegateGroup,
-        work: &crowbar_protocol::lever::GoalWork,
-    ) -> Result<(), ProjectError> {
-        self.routing_source(&request.thread, request.turn)?;
-        self.store.check_goal_route(request, work)
+    pub(super) fn check_goal_route(&self, request: &DelegateGroup) -> Result<(), ProjectError> {
+        if request.goal.is_some() {
+            self.routing_source(&request.thread, request.turn)?;
+        }
+        self.store.check_goal_route(request)
     }
 
     pub(super) fn goal_turn(&self, thread: &str, turn: u64) -> Result<crate::store::GoalTurn, String> {
@@ -2761,6 +2759,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn set_side_mode(&mut self, side: &str, mode: &str, own: &str) -> Result<(), String> {
         self.store.set_side_mode(side, mode, own, unix_now())
+    }
+
+    pub(super) fn begin_goal_dispatch(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.begin_goal_dispatch(thread, turn)
     }
 
     pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64, log: &mut Log) {

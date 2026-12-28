@@ -2432,21 +2432,25 @@ today from the deliveries that establish these guarantees.
   `goal_group_origins`. An explicit `goal_routes` row supplies the goal
   and revision. Otherwise inherit the giving turn's `goal_turns` row,
   including any enclosing assignment. A person’s chosen goal binds
-  the whole message, even when the Agent omits the choice. Check the
-  current open revision, owner and any continued child at admission
-  and again when saving the group. The child must still be attached
-  to this goal and eligible for a new brief. Include the goal and
-  revision in the assignment receipt digest.
+  the whole message, even when the Agent omits the choice. An explicit
+  route needs the current open revision. An inherited route keeps the
+  turn’s revision through a wording edit. Check the route, owner and
+  any continued child at admission and again when saving the group.
+  Continue a child only within the same goal, or when neither side
+  has a goal. Include the goal and revision in the assignment receipt
+  digest.
 - **Correct replaces instructions.** Edit keeps earlier work. Correct
   appends an open revision and closes the earlier work in the same
   transaction as a scoped Stop. Withdraw pending assignments for that
   goal, including approvals and copy preparation on a shared turn.
-  A targeted turn making the correction can take the new revision
-  only before giving work or leaving requests, waits or helpers behind.
-  Neither a correction nor its receipt sends a new prompt. Keep actual
-  destinations with the revision that sent them. Use dispatch records
-  to distinguish sent, uncertain and unstarted work. Mark sent and
-  uncertain work from superseded revisions for review.
+  Refuse an Agent correction if a newer message from the person is
+  queued for the goal. A targeted turn can take the new revision only
+  before giving work or leaving requests, waits or helpers behind,
+  including helpers whose ownership is unresolved. A correction and
+  its receipt send no new prompt. Record a targeted message’s dispatch
+  before handoff and confirm it after. Keep the actual copy and last
+  delivered turn with the assignment through retries and promotion.
+  Mark sent and uncertain work from superseded revisions for review.
 - **Keep the drawer target with the draft.** Save the project, goal
   and displayed revision under its conversation thread. Save a
   targeted message's key before sending. Resolve the key on reconnect

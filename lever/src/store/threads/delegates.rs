@@ -961,9 +961,7 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
-            if let Some(work) = &request.goal {
-                self.bind_goal_route(request, &group, work)?;
-            }
+            self.bind_goal_route(request, &group)?;
             if request.alternatives {
                 let version = plans
                     .first()

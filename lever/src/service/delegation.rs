@@ -669,11 +669,9 @@ impl Service {
                 broadcasts: Vec::new(),
             });
         }
-        if let Some(work) = &request.goal {
-            record
-                .check_goal_route(request, work)
-                .map_err(|e| error_outcome(e.code(), e.message()))?;
-        }
+        record
+            .check_goal_route(request)
+            .map_err(|e| error_outcome(e.code(), e.message()))?;
         if !request.is_from_peer()
             && record.goal_turn(&request.thread, request.turn).map_err(storage)? == crate::store::GoalTurn::Closed
         {

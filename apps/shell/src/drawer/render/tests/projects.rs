@@ -4536,15 +4536,15 @@ fn an_unconfirmed_delivery_can_be_checked_after_editing_or_clearing_the_message(
     }
     win.simulate_keystrokes("ctrl-n");
     win.simulate_input("Other draft");
-    assert!(has(win, Role::Status, "Checking delivery of another draft…"));
+    assert!(has(win, Role::Status, "Checking delivery of another message…"));
     deliver_event(&view, win, failed());
-    assert!(has(win, Role::Alert, "Another draft’s delivery is unconfirmed."));
+    assert!(has(win, Role::Alert, "Another message’s delivery is unconfirmed."));
     assert!(!has(win, Role::Alert, "Delivery unconfirmed."));
     click_drawer_control(&view, win, "check-delivery");
-    assert!(has(win, Role::Status, "Checking delivery of another draft…"));
+    assert!(has(win, Role::Status, "Checking delivery of another message…"));
     deliver_event(&view, win, AgentEvent::DraftResolved { key, thread: None });
     assert!(!has(win, Role::Button, "Check delivery"));
-    assert!(!has(win, Role::Alert, "Another draft’s delivery is unconfirmed."));
+    assert!(!has(win, Role::Alert, "Another message’s delivery is unconfirmed."));
     assert_send(win, true, "Send message · Enter");
     model.read_with(win, |m, _| {
         assert_eq!(m.agent.current_draft(), "Other draft");
