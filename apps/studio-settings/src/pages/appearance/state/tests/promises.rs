@@ -1464,6 +1464,38 @@ fn returning_with_a_kept_picture_previews_the_background_that_will_be_saved() ->
 }
 
 #[test]
+fn staying_on_the_same_unlisted_builtin_does_not_create_an_undo_step() -> Checked {
+    use Act::{Keep, Theme, Write};
+    for theme in [0, 1] {
+        let mut window = Window::new(false);
+        for act in [
+            Theme(4),
+            Keep,
+            Theme(3),
+            Write,
+            Write,
+            Keep,
+            Theme(4),
+            Keep,
+            Theme(theme),
+        ] {
+            assert!(!window.act(&act)?);
+        }
+        assert!(window.state.queue.ahead.is_empty());
+        let selected = Some("signal-feather.png");
+        assert_eq!(window.state.selected_background().as_deref(), selected);
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.state.latest().unwrap().selected_background(), selected);
+        assert!(window.state.setup().keep);
+        window.act(&Act::Undo)?;
+        window.settle()?;
+        assert_eq!(window.state.saved().theme_id(), "harbor");
+    }
+    Ok(())
+}
+
+#[test]
 fn keeping_a_builtin_only_records_changes_to_the_picture() -> Checked {
     use Act::{Background, Follow, Keep, LockFollows, Theme, Undo, Write};
     for (tail, intermediate) in [
@@ -1510,6 +1542,7 @@ proptest! {
 
     #[test]
     fn a_kept_builtin_survives_choices_at_each_stage_of_the_switch(
+        destination in prop_oneof![Just(1_usize), Just(3_usize)],
         writes in 0_usize..=2,
         acts in proptest::collection::vec(prop_oneof![
             6 => (0_usize..THEMES.len()).prop_map(Act::Theme),
@@ -1525,7 +1558,7 @@ proptest! {
     ) {
         use Act::{Keep, Theme, Write};
         let mut window = Window::new(false);
-        for act in [Theme(4), Keep, Theme(1)].iter().chain(std::iter::repeat_n(&Write, writes)).chain(&acts) {
+        for act in [Theme(4), Keep, Theme(destination)].iter().chain(std::iter::repeat_n(&Write, writes)).chain(&acts) {
             if window.act(act)? {
                 break;
             }

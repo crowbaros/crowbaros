@@ -54,13 +54,15 @@ impl AppearanceState {
             setup,
             ..AppearanceChange::default()
         };
-        let follows = asked.wallpaper == Some(WallpaperChange::Follow) && !wanted.keep;
         let automatic = self.after(&looks, &by_itself);
+        let same_builtin = wanted.picture == Picture::Builtin && wanted.builtin == automatic.builtin;
+        let follows = asked.wallpaper == Some(WallpaperChange::Follow) && (!wanted.keep || same_builtin);
         let keeps_wallpaper = (asked.theme.is_none() || follows)
             && automatic.shows_same_wallpaper(&wanted)
             && automatic.background == wanted.background;
         let wallpaper = match (&asked.wallpaper, &wanted.picture) {
             _ if keeps_wallpaper => None,
+            (Some(WallpaperChange::Follow), Picture::Builtin) if asked.theme.is_none() && before.is_own() => None,
             (Some(WallpaperChange::Follow), Picture::Theme(name)) if asked.theme.is_none() && before.is_own() => {
                 Some(WallpaperChange::Background((*name).to_owned()))
             }

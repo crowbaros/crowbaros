@@ -66,6 +66,7 @@ pub(super) fn load(paths: &AppearancePaths, lists_wallpapers: bool) -> Loaded {
             .iter()
             .map(|name| file(name).map(PictureFile::read));
         Entry {
+            shipped: store.shipped_backgrounds(&listed.theme),
             pictures: pictures.collect(),
             listed,
         }

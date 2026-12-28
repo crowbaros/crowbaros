@@ -330,7 +330,7 @@ impl AppearanceState {
         if choice.theme.is_some() {
             let file = look.builtin.background_filename();
             let entry = self.entry(look.theme());
-            let lists = |entry: &Entry| entry.theme().backgrounds.iter().any(|name| name == file);
+            let lists = |entry: &Entry| entry.shipped.iter().any(|name| name == file);
             look.listed_builtin = entry.is_some_and(lists).then_some(file);
         }
         let mut setup = look.setup();
