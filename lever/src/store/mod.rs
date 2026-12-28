@@ -17,6 +17,25 @@ mod threads;
 mod turns;
 mod waits;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NoteInput(pub(super) i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoteReplay {
+    Ordinary,
+    Withheld,
+    Current(NoteInput),
+}
+
+impl NoteReplay {
+    pub(crate) fn delivered(self, includes_text: bool) -> Option<NoteInput> {
+        match self {
+            Self::Current(input) if includes_text => Some(input),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) use threads::{
     Admission, AssignmentAnswer, BranchLimits, ConversationSend, ConversationTarget, Full, IncomingAssignment,
     IncomingResult, NextStart, NoteFilter, OutgoingTask, PlacesTaken, PrerequisiteResult, ResultRead, WaitingTask,
@@ -33,7 +52,7 @@ pub(crate) use turns::{
     MAX_SHARED_PICTURES, NewQueuedTurn, NewSteer, PictureDigest, QueuedFolder, TurnAttachments, full_path, meeting,
 };
 pub use waits::WaitRecord;
-pub(crate) use waits::{GoalWake, ReportFolder};
+pub(crate) use waits::{GoalWake, ReportFolder, WaitPlanCheck};
 
 use crate::attachments::previews::{self, Kept};
 use crate::harness::STARTING_MODE;

@@ -1,3 +1,4 @@
+mod handoff;
 mod integration;
 mod native;
 mod routing;

@@ -917,13 +917,12 @@ impl Service {
                     return mcp_error(crate::thread_read::UNAVAILABLE);
                 };
                 if tool == mcp::TOOL_FIND_NOTES {
-                    return self.find_notes(&thread_id, &call);
+                    return self.find_notes(&thread_id, turn, &call);
                 }
-                let record = self.recorded();
                 let result = if tool == mcp::TOOL_READ_THREAD {
-                    record.read_thread_mcp(&thread_id, turn, arguments)
+                    self.record().read_thread_mcp(&thread_id, turn, arguments)
                 } else {
-                    record.list_threads_mcp(&thread_id, arguments)
+                    self.recorded().list_threads_mcp(&thread_id, arguments)
                 };
                 match result {
                     Ok(text) => RequestOutcome {
@@ -1159,7 +1158,7 @@ impl Service {
                 };
                 match tool {
                     mcp::TOOL_SET_WAIT => self.handle_mcp_set_wait(&thread_id, turn, arguments, log),
-                    mcp::TOOL_LIST_WAITS => self.handle_mcp_list_waits(&thread_id, log),
+                    mcp::TOOL_LIST_WAITS => self.handle_mcp_list_waits(&thread_id, turn, log),
                     _ => self.handle_mcp_end_wait(&thread_id, arguments, log),
                 }
             }

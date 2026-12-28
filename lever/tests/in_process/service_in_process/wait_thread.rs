@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::sync::mpsc;
 use std::time::Instant;
 
+mod notes;
+
 struct Work {
     svc: Service,
     handle: FakeHarnessHandle,

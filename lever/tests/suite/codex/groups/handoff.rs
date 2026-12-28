@@ -1,3 +1,4 @@
+mod goals;
 mod recovery;
 
 use super::*;

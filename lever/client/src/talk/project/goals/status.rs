@@ -10,8 +10,11 @@ fn location(thread: &str, turn: u64, reply: bool) -> String {
     message_link(thread, ForkPoint { turn, message }).unwrap_or_else(|| format!("{} · Turn {turn}", plain(thread)))
 }
 
-pub(super) fn show(status: &GoalStatus, queue: Option<&super::ProjectQueue>, goal: &str) {
+pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::ProjectQueue>, goal: &str) {
     println!("{}  {}", status.kind.label(), plain(&status.next));
+    if let Some(turn) = status.instruction_turn {
+        println!("Your latest message  {}", location(thread, turn, false));
+    }
     for request in &status.requests {
         let label = if request.share { "Share request" } else { "Request" };
         println!(
@@ -27,6 +30,13 @@ pub(super) fn show(status: &GoalStatus, queue: Option<&super::ProjectQueue>, goa
             location(&ask.thread, ask.turn, false)
         );
     }
+    for decision in &status.decisions {
+        println!(
+            "Answered request  {}  {}",
+            plain(&decision.request),
+            location(&decision.thread, decision.turn, false)
+        );
+    }
     if let Some(result) = &status.result {
         println!(
             "Result  {}  ·  Revision {}  ·  {}  {}",
@@ -40,6 +50,17 @@ pub(super) fn show(status: &GoalStatus, queue: Option<&super::ProjectQueue>, goa
         }
     } else if status.integration.is_none() {
         println!("No result saved.");
+    }
+    for entry in &status.evidence {
+        println!(
+            "Evidence  {}  ·  Goal revision {}  {}",
+            plain(&entry.label()),
+            entry.revision,
+            location(&entry.thread, entry.turn, false)
+        );
+    }
+    if status.earlier_evidence {
+        println!("Earlier evidence in the project conversation.");
     }
     if let Some(change) = &status.changes {
         println!(

@@ -36,8 +36,8 @@ use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    Admission, CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, SavedAccess,
-    TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
+    Admission, CheckedFolder, DelegatePlan, GoalTurn, HandoffKind, NewThread, NoteInput, QueuedFolder, QueuedRecord,
+    SavedAccess, TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -116,7 +116,7 @@ enum SendOrigin<'a> {
         person_retry: bool,
     },
     Wait(&'a WaitRecord),
-    TaskResult(&'a TaskReturn),
+    TaskResult(&'a TaskReturn, &'a [NoteInput]),
     Assignment(DelegateAccess),
     Launch {
         record: &'a crate::store::LaunchRecord<'a>,
@@ -130,7 +130,7 @@ impl SendOrigin<'_> {
             Self::Client(client) => client.from_surface,
             Self::Side => false,
             Self::Queued { from_surface, .. } => from_surface,
-            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Assignment(_) => {
+            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(..) | Self::Assignment(_) => {
                 false
             }
         }
@@ -142,7 +142,7 @@ impl SendOrigin<'_> {
             Self::Side => true,
             Self::Queued { from_person, .. } => from_person,
             Self::Launch { record, .. } => record.source.is_none(),
-            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Assignment(_) => false,
+            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(..) | Self::Assignment(_) => false,
         }
     }
 
@@ -563,8 +563,11 @@ impl Service {
                 to_harness,
             },
         };
+        if self.recorded().has_open_goals(thread_id).unwrap_or(true) {
+            return None;
+        }
         let att_dir = self.recorded().attachments_dir(thread_id);
-        let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
+        let rec = self.recorded().history_for_handoff(thread_id).ok().flatten()?;
         handoff::render_thread_handoff_for_reason(
             &rec,
             reason,
@@ -657,7 +660,7 @@ impl Service {
         let Some(meta) = record.meta(thread)? else {
             return Ok(false);
         };
-        if meta.has_pending_move() && record.needs_task_handoff(thread)? {
+        if meta.has_pending_move() && record.needs_parent_handoff(thread)? {
             return Ok(true);
         }
         self.needs_access_choice(thread, &meta, &meta.harness_instance)
@@ -1220,9 +1223,13 @@ impl Service {
             }
             let mut hold = match self
                 .recorded()
-                .goal_wake_hold(parent, crate::store::GoalWake::Report(&target.group))
+                .poll_goal_wake(parent, crate::store::GoalWake::Report(&target.group))
             {
-                Ok(reason) => reason,
+                Ok(std::task::Poll::Ready(reason)) => reason,
+                Ok(std::task::Poll::Pending) => {
+                    self.record().keep_return(target, false);
+                    continue;
+                }
                 Err(err) => {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
@@ -1234,9 +1241,9 @@ impl Service {
             } else {
                 self.task_delivery(&target)
             } {
-                Ok(TaskDelivery::Send(text, tasks)) => {
+                Ok(TaskDelivery::Send { text, tasks, inputs }) => {
                     match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
-                        StartFolder::Ready(folder) => Some((text, tasks, folder)),
+                        StartFolder::Ready(folder) => Some((text, tasks, inputs, folder)),
                         StartFolder::Changed => {
                             hold = Some("goal-folder");
                             None
@@ -1274,7 +1281,7 @@ impl Service {
                     continue;
                 }
             };
-            let Some((text, tasks, folder)) = delivery else {
+            let Some((text, tasks, inputs, folder)) = delivery else {
                 if let Err(err) = self.record().hold_group(&target, hold.unwrap_or("goal-access")) {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
@@ -1285,7 +1292,7 @@ impl Service {
             let outcome = match SendRequest::to_thread(&target.parent, &text) {
                 Ok(mut request) => {
                     request.catalog_folder = folder;
-                    self.send_message(SendOrigin::TaskResult(&target), &request, None, None, log)
+                    self.send_message(SendOrigin::TaskResult(&target, &inputs), &request, None, None, log)
                 }
                 Err(outcome) => outcome,
             };
@@ -3179,7 +3186,7 @@ impl Service {
         let moves_tasks = is_cross_instance_move
             && self
                 .recorded()
-                .needs_task_handoff(tid)
+                .needs_parent_handoff(tid)
                 .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?;
         if moves_tasks
             && (!origin.can_choose_access() || !super::sides::known(parsed.requested_mode.unwrap_or(&meta.mode)))
@@ -3589,6 +3596,9 @@ impl Service {
         let (move_commit, existing_session_id) = if let Some(from_id) =
             meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str())
         {
+            if !requested_different_target {
+                self.check_goal_move_source(tid, &meta, log)?;
+            }
             let old_sid = meta.harness_session_id.clone().filter(|s| !s.is_empty());
             let shared_resume =
                 shared_continuation_key && old_sid.is_some() && matches!(handoff_kind, None | Some(HandoffKind::Tasks));
@@ -4024,9 +4034,10 @@ impl Service {
         };
         let written = match prepared.origin {
             SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
-            SendOrigin::TaskResult(group) => self
-                .record()
-                .result_turn_begun(group, &request.text, prepared.started_at),
+            SendOrigin::TaskResult(group, inputs) => {
+                self.record()
+                    .result_turn_begun(group, &request.text, prepared.started_at, inputs)
+            }
             _ => self.record().turn_begun(
                 &target.thread_id,
                 thread,
@@ -4168,7 +4179,9 @@ impl Service {
                     active.cwd.clone(),
                     active.task_context,
                     active.launch.is_some(),
-                    self.returning_to_goal(thread, active),
+                    self.returning_to_goal(thread, active)
+                        || active.task_context == Some(TaskContext::Handoff)
+                            && self.recorded().has_open_goals(thread).unwrap_or(true),
                 )
             })
             .collect();
@@ -4250,7 +4263,8 @@ impl Service {
         let checked = result.launch_folders().and_then(|folders| {
             let current = result.folder()?;
             if !folders.first()?.is(&current.cwd, &current.identity)
-                || active.folder != Some(FolderFingerprint::checked(folders))
+                || (active.task_context != Some(TaskContext::Handoff) || active.folder.is_some())
+                    && active.folder != Some(FolderFingerprint::checked(folders))
                 || !self.session_matches_folders(thread, folders)
             {
                 return None;
@@ -4258,6 +4272,50 @@ impl Service {
             self.checked_thread_folder(thread, &active.cwd, folders, result.checked_copy.as_ref())
                 .ok()
         });
+        if active.task_context == Some(TaskContext::Handoff) {
+            if let Some(meta) = checked
+                && self.recorded().is_goal_conversation(thread)
+            {
+                if active.from_person
+                    && !active.unsaved
+                    && active.move_commit.is_none()
+                    && meta.working_turn == Some(turn)
+                    && meta.mode == active.mode
+                    && let Ok(goal @ (GoalTurn::Unscoped | GoalTurn::Open)) = self.recorded().goal_turn(thread, turn)
+                    && self.can_omit_goal_account(thread, &session, &meta)
+                {
+                    if goal == GoalTurn::Open {
+                        return self.fail_turn(
+                            thread,
+                            turn,
+                            "This harness cannot confirm access for the chosen goal. Send the message without a goal or choose another harness.",
+                            log,
+                        );
+                    }
+                    if let Some(active) = self.turns.working_turn_mut(thread) {
+                        active.handoff_pending = false;
+                        active.handoff_prompt = None;
+                    }
+                    let mut events = Vec::new();
+                    if self.first_goal_omission(thread, &session) {
+                        events.extend(self.record_note(
+                            thread, super::wire::NEW_SESSION_SOURCE,
+                            "Lever left out the project goals because this harness cannot confirm access. You can keep talking here or choose a harness that can confirm access.",
+                            false, log,
+                        ));
+                    }
+                    events.extend(self.send_ready_prompt(thread, session, None, log));
+                    return events;
+                }
+                return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
+            }
+            return self.fail_turn(
+                thread,
+                turn,
+                "The project folder changed. Check the destination before continuing.",
+                log,
+            );
+        }
         let hold = match checked {
             None => "goal-folder",
             Some(meta)
@@ -4483,7 +4541,7 @@ impl Service {
             }
         };
         let mut message = active.message.clone();
-        let guide = match self.delegate_guide(child, turn) {
+        let (guide, inputs) = match self.delegate_guide(child, turn) {
             Ok(guide) => guide,
             Err(err) => return self.fail_turn(child, turn, &err, log),
         };
@@ -4507,8 +4565,11 @@ impl Service {
             let Some(source) = result.observation.as_ref() else {
                 return self.fail_turn(child, turn, "Could not check the read-only session’s folder.", log);
             };
-            if let Err(err) = self.record().record_delegate_source(child, turn, source) {
+            if let Err(err) = self.record().record_delegate_source(child, turn, source, &inputs) {
                 return self.fail_turn(child, turn, &err, log);
+            }
+            if let Err(error) = self.check_goal_inputs(child, turn) {
+                return self.fail_turn(child, turn, error, log);
             }
         }
         let guide = if let Some(context) = continuation {
@@ -4574,13 +4635,14 @@ impl Service {
         let Some(source) = result.observation.as_ref() else {
             return self.fail_turn(child, turn, "Could not check the folder for this work.", log);
         };
-        if let Err(err) = self.record().record_delegate_source(child, turn, source) {
+        let (guide, inputs) = match self.delegate_guide(child, turn) {
+            Ok(guide) => guide,
+            Err(err) => return self.fail_turn(child, turn, &err, log),
+        };
+        if let Err(err) = self.record().record_delegate_source(child, turn, source, &inputs) {
             return self.fail_turn(child, turn, &err, log);
         }
-        match self.delegate_guide(child, turn) {
-            Ok(guide) => self.send_ready_prompt(child, session, guide, log),
-            Err(err) => self.fail_turn(child, turn, &err, log),
-        }
+        self.send_ready_prompt(child, session, guide, log)
     }
 
     pub(super) fn launch_side(
@@ -4941,7 +5003,7 @@ impl Service {
                 origin: match origin {
                     SendOrigin::Assignment(_) => Some(TurnOrigin::Assignment),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
-                    SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
+                    SendOrigin::TaskResult(..) => Some(TurnOrigin::TaskResult),
                     _ => request.origin.clone(),
                 },
                 images: files.images.clone(),
@@ -4974,7 +5036,7 @@ impl Service {
         if !matches!(
             origin,
             SendOrigin::Assignment(_)
-                | SendOrigin::TaskResult(_)
+                | SendOrigin::TaskResult(..)
                 | SendOrigin::Launch { .. }
                 | SendOrigin::Action { .. }
         ) {
@@ -4993,7 +5055,10 @@ impl Service {
         }
 
         let is_slash = handoff::is_harness_slash_command(&request.text);
-        let handoff_prompt = if target.new_thread || is_slash {
+        let defer_goals = target.needs_handoff
+            && !origin.is_person_message()
+            && self.recorded().has_open_goals(&target.thread_id).unwrap_or(true);
+        let handoff_prompt = if target.new_thread || is_slash || defer_goals {
             None
         } else if let Some(ref mc) = target.move_commit {
             if mc.shared_resume {
@@ -5042,11 +5107,11 @@ impl Service {
             request.recheck.is_some() && matches!(self.recorded().read_only_thread(&target.thread_id), Ok(None));
         let task_context = if ordinary || rechecks {
             Some(TaskContext::Delegate)
-        } else if (target.move_commit.is_some() || target.needs_handoff)
-            && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
+        } else if (target.move_commit.is_some() || target.needs_handoff && !defer_goals)
+            && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
-        } else if matches!(origin, SendOrigin::TaskResult(_))
+        } else if matches!(origin, SendOrigin::TaskResult(..))
             && !matches!(self.recorded().read_only_thread(&target.thread_id), Ok(Some(_)))
         {
             Some(TaskContext::Report)
@@ -5055,6 +5120,7 @@ impl Service {
         };
         let handoff_pending = handoff_prompt.is_some()
             || !is_slash
+                && !defer_goals
                 && (target.handoff_kind == Some(HandoffKind::Tasks) || task_context == Some(TaskContext::Handoff));
         self.clear_idle_since(&thread_key);
         if origin.uses_surface() || !attached.audits.is_empty() {

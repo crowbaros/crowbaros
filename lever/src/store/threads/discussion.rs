@@ -10,6 +10,8 @@ const REPLY_LIMIT: i64 = 4;
 const HISTORY_BYTES: usize = 16 * 1024;
 const OPEN: &str = "g.delivery IN ('collecting','held') AND NOT g.stopped";
 const VISIBLE: &str = "(?2=?3 OR m.sender=?3 OR m.recipient IS NULL OR m.recipient=?3)";
+const LOST_NOTE: &str =
+    "Lever cannot verify the project notes used for this message. Check the notes before sending it.";
 
 fn failed(e: rusqlite::Error) -> String {
     format!("Could not read the task discussion: {e}")
@@ -55,7 +57,7 @@ impl Store {
             .unwrap_or(false)
     }
 
-    pub(crate) fn discussion(
+    fn discussion_members(
         &self,
         scope: &DiscussionScope,
         folder: &CheckedFolder,
@@ -112,17 +114,6 @@ impl Store {
         if scope.sender.thread != scope.parent && (!open || !members.contains(&scope.sender)) {
             return Ok(None);
         }
-        let entries: String = self
-            .conn
-            .query_row(
-                &format!(
-                    "SELECT json_group_array(json(m.entry) ORDER BY m.number)
-                      FROM task_messages m WHERE m.group_id=?1 AND {VISIBLE}"
-                ),
-                params![scope.group, scope.parent, scope.sender.thread],
-                |row| row.get(0),
-            )
-            .map_err(failed)?;
         Ok(Some(DiscussionPage {
             group: scope.group.clone(),
             parent: scope.parent.clone(),
@@ -130,19 +121,60 @@ impl Store {
             members,
             limited,
             untrusted_evidence: true,
-            messages: serde_json::from_str(&entries).map_err(|e| e.to_string())?,
+            messages: Vec::new(),
         }))
     }
 
-    pub(crate) fn post_message(
+    fn visible_messages(&self, scope: &DiscussionScope, after: u64) -> Result<Vec<TaskMessage>, String> {
+        let entries: String = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT json_group_array(json(m.entry) ORDER BY m.number)
+                 FROM task_messages m WHERE m.group_id=?1 AND m.number>?4 AND {VISIBLE}"
+            ))
+            .and_then(|mut q| {
+                q.query_row(
+                    params![scope.group, scope.parent, scope.sender.thread, after as i64],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(failed)?;
+        serde_json::from_str(&entries).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn read_discussion(
+        &self,
+        scope: &DiscussionScope,
+        folder: &CheckedFolder,
+        after: u64,
+        wait: bool,
+        unavailable: &[&str],
+    ) -> Result<Option<DiscussionPage>, String> {
+        self.all_or_none("read the task messages", || {
+            let Some(mut page) = self.discussion_members(scope, folder)? else {
+                return Ok(None);
+            };
+            page.messages = self.visible_messages(scope, after)?;
+            for message in &mut page.messages {
+                self.deliver_message(scope, message, unavailable)?;
+            }
+            if scope.sender.thread == scope.parent && !(wait && page.open && page.messages.is_empty()) {
+                self.heard_of(&scope.parent, scope.sender.turn, &[&scope.group])?;
+            }
+            Ok(Some(page))
+        })
+    }
+
+    pub(crate) fn post_task_message(
         &self,
         scope: &DiscussionScope,
         folder: &CheckedFolder,
         post: &NewTaskMessage,
+        unavailable: &[&str],
     ) -> Result<(PostResult, Option<TaskSummary>), String> {
         self.all_or_none("send a task message", || {
             let refused = |reason| Ok((PostResult::Refused(reason), None));
-            let Some(page) = self.discussion(scope, folder)? else {
+            let Some(page) = self.discussion_members(scope, folder)? else {
                 return refused("This task discussion is unavailable. Continue without it.");
             };
             let to = match post.to.as_str() {
@@ -169,6 +201,9 @@ impl Store {
                 {
                     return refused("That key already names a different message.");
                 }
+                if !self.message_receipt_visible(scope, saved.id, unavailable)? {
+                    return refused(LOST_NOTE);
+                }
                 return Ok((PostResult::Sent(saved), None));
             }
             if page.limited {
@@ -181,7 +216,12 @@ impl Store {
             {
                 return refused("Choose another active member of this group, the parent or the group.");
             }
-            let reply = post.reply_to.and_then(|id| page.messages.iter().find(|m| m.id == id));
+            let messages = if post.reply_to.is_some() {
+                self.visible_messages(scope, 0)?
+            } else {
+                Vec::new()
+            };
+            let reply = post.reply_to.and_then(|id| messages.iter().find(|m| m.id == id));
             if post.reply_to.is_some() && reply.is_none_or(|m| m.sender.thread == scope.sender.thread) {
                 return refused("Reply to a message you received in this group.");
             }
@@ -203,8 +243,7 @@ impl Store {
                     return refused("The parent can answer an ordinary question from this group.");
                 }
                 TaskMessageKind::Answer
-                    if page
-                        .messages
+                    if messages
                         .iter()
                         .any(|m| m.kind == TaskMessageKind::Answer && m.reply_to == post.reply_to) =>
                 {
@@ -235,6 +274,13 @@ impl Store {
             let result = if limit {
                 PostResult::Refused(TaskDiscussion::LIMIT_NOTICE)
             } else {
+                let source = self.note_reader(&scope.sender.thread, scope.sender.turn)?;
+                if let Some(source) = source
+                    && !Self::goal_notes_visible(&self.conn, source, &scope.sender.thread, unavailable)
+                        .map_err(failed)?
+                {
+                    return refused(LOST_NOTE);
+                }
                 let entry = TaskMessage {
                     id: (sent + 1) as u64,
                     sender: scope.sender.clone(),
@@ -246,13 +292,14 @@ impl Store {
                 };
                 self.conn
                     .execute(
-                        "INSERT INTO task_messages(group_id,number,caller_key,depth,entry) VALUES (?1,?2,?3,?4,?5)",
+                        "INSERT INTO task_messages(group_id,number,caller_key,depth,entry,note_input) VALUES (?1,?2,?3,?4,?5,?6)",
                         params![
                             scope.group,
                             sent + 1,
                             post.key,
                             depth,
-                            serde_json::to_string(&entry).map_err(|e| e.to_string())?
+                            serde_json::to_string(&entry).map_err(|e| e.to_string())?,
+                            source
                         ],
                     )
                     .map_err(failed)?;
@@ -284,10 +331,11 @@ impl Store {
         let mut query = self
             .conn
             .prepare(
-                "SELECT turn_number,message,answer,sender FROM turns t
+                "SELECT turn_number,message,CASE WHEN EXISTS(SELECT 1 FROM goal_note_readers WHERE id=t.id)
+                    THEN '' ELSE answer END AS shared_answer,sender FROM turns t
              WHERE thread_id=?1 AND turn_number<?2 AND state='done' AND NOT import_pending
-               AND origin IS NULL AND shares IS NULL AND images IS NULL AND documents IS NULL
-               AND length(CAST(message AS BLOB))+length(CAST(answer AS BLOB))<=?3
+               AND origin IS NULL AND sent_input IS NULL AND shares IS NULL AND images IS NULL AND documents IS NULL
+               AND length(CAST(message AS BLOB))+length(CAST(shared_answer AS BLOB))<=?3
                AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.thread_id AND q.turn_number=t.turn_number)
                AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=t.thread_id AND s.turn_number=t.turn_number)
              ORDER BY turn_number DESC LIMIT 8",

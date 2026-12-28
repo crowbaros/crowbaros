@@ -118,6 +118,15 @@ fn starting(
 }
 
 impl Service {
+    pub(super) fn check_read_only_brief(&self, request: &DelegateGroup) -> Result<(), RequestOutcome> {
+        if self.recorded().protected_brief(request).map_err(storage)? {
+            return Err(refused(
+                "This turn used project notes. Read-only delegates cannot receive a brief from it. Give the work in a separate message without notes.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(in crate::service) fn propose(
         &self,
         requester: &DelegateRequester,
@@ -243,6 +252,7 @@ impl Service {
         })?;
         let given = match given {
             Given::Limited(access, why) => {
+                self.check_read_only_brief(request)?;
                 takes_files(choice, false)?;
                 if request.messages && !factory::can_collaborate(inst.kind) {
                     return Err(Refusal::Request(refused(CANNOT_EXCHANGE)));

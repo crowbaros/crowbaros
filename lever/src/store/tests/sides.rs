@@ -258,7 +258,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
             queued_id,
             sent_by: queued_id
                 .is_none()
-                .then(|| store.turn_id("aside", turn).unwrap().unwrap()),
+                .then(|| store.message_source("aside", turn).unwrap().unwrap()),
             ..TurnAttachments::default()
         };
         store
@@ -289,7 +289,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
                 from_surface: false,
                 from_person: false,
                 requires_caller: true,
-                sent_by: store.turn_id("aside", turn).unwrap(),
+                sent_by: store.message_source("aside", turn).unwrap(),
                 had_shares: false,
                 images: None,
                 documents: None,
@@ -367,7 +367,7 @@ fn sent_to_parent(store: &Store) {
             "Check the dates.",
             None,
             TurnAttachments {
-                sent_by: store.turn_id("index", 1).unwrap(),
+                sent_by: store.message_source("index", 1).unwrap(),
                 ..TurnAttachments::default()
             },
             12,
@@ -416,7 +416,7 @@ fn read_thread_preserves_each_sender_within_the_page_limit() {
     let sender = serde_json::json!({"thread":"index","title":"Check the book","turn":1});
     for view in ["messages", "activity"] {
         let args = serde_json::json!({"turn": 2, "view":view,"max_chars":4});
-        let page = crate::thread_read::read_thread(&store, "parent", &args, 1024, |_, _| true).unwrap();
+        let page = crate::thread_read::read_thread(&store, "parent", 2, &[], &args, 1024, |_, _| true).unwrap();
         assert!(page.len() <= 1024);
         let page: serde_json::Value = serde_json::from_str(&page).unwrap();
         let turn = &page["turns"][0];
@@ -480,7 +480,7 @@ fn a_saved_sender_is_one_visible_line_even_for_a_harness_title() {
                 "Check.",
                 None,
                 TurnAttachments {
-                    sent_by: store.turn_id("index", 1).unwrap(),
+                    sent_by: store.message_source("index", 1).unwrap(),
                     ..TurnAttachments::default()
                 },
                 13,

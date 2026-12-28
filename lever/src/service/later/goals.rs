@@ -1,10 +1,11 @@
 use super::{Broadcast, Log, START_RETRY, Service, Unsaved, WaitRecord, store_failed, unix_now};
-use crate::project::{FolderFingerprint, open_unfollowed};
+use crate::project::FolderFingerprint;
 use crate::project_files::FileChange;
-use crate::service::machine_events::{MachineEvent, format_machine_event_json};
-use crate::store::GoalWake;
-use crowbar_protocol::lever::DirectoryIdentity;
-use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+use crate::service::machine_events::{MachineEvent, format_machine_event_json, project_root};
+use crate::service::wire::EventFrame;
+use crate::store::{GoalWake, WaitPlanCheck};
+use crowbar_protocol::lever::{DirectoryIdentity, Event, GoalEvidence, GoalEvidenceKind, GoalEvidenceState, GoalPage};
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
 use serde_json::{Value, json};
 use std::fs::File;
@@ -41,29 +42,114 @@ fn observed(state: &Value) -> Value {
     } else if state["folder"] == true {
         json!({"folder":true})
     } else {
-        json!({"bytes":state["bytes"],"modified":state["modified"]})
+        json!({"bytes":state["bytes"],"modified":state["modified"],"changed":state["changed"]})
     }
-}
-
-fn open_root(path: &Path) -> Result<(File, String), String> {
-    let dir = open_unfollowed(path).map_err(|_| CHECK_FOLDER)?;
-    let id = DirectoryIdentity::of(&dir).map_err(|_| CHECK_FOLDER)?;
-    Ok((dir, id.0))
-}
-
-pub(super) fn remember_file(spec: &mut Value, root: &Path, rel: Option<&str>, repeat: bool) -> Result<(), String> {
-    let (dir, id) = open_root(root)?;
-    spec["goal_root"] = json!(id);
-    if let Some(rel) = rel {
-        let state = file_state(&dir, rel)?;
-        if !repeat && state["folder"] != true {
-            spec["goal_file"] = state;
-        }
-    }
-    Ok(())
 }
 
 impl Service {
+    pub(in crate::service) fn update_wait_plans(&mut self, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+        let mut check = None;
+        for broadcast in broadcasts.iter() {
+            let EventFrame::Event(event) = &broadcast.message else {
+                continue;
+            };
+            match event.as_ref() {
+                Event::NotesChanged { .. } => check = Some(WaitPlanCheck::Notes),
+                Event::Archived { archived: true, .. }
+                | Event::Deleted { .. }
+                | Event::Projects { .. }
+                | Event::ThreadUpdated { cwd: Some(_), .. } => {
+                    check = Some(WaitPlanCheck::Sources);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(check) = check {
+            self.publish_hidden_plans(check, broadcasts, log);
+        }
+    }
+
+    pub(in crate::service) fn publish_hidden_plans(
+        &mut self,
+        check: WaitPlanCheck<'_>,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) {
+        match self.record().recheck_wait_plans(check) {
+            Ok(held) if !held.is_empty() => {
+                broadcasts.retain(|broadcast| {
+                    !matches!(&broadcast.message, EventFrame::Event(event) if matches!(event.as_ref(),
+                        Event::Wait { wait, .. } if held.iter().any(|record| record.id == wait.wait)))
+                });
+                broadcasts.extend(self.moved_waits(&held));
+            }
+            Ok(_) => {}
+            Err(err) => {
+                store_failed(log, &err);
+                self.later.load = super::WaitLoad::Retry;
+            }
+        }
+    }
+
+    fn open_goal_root(&self, thread: &str) -> Result<(File, String), String> {
+        let cwd = self.recorded().meta(thread)?.ok_or(CHECK_FOLDER)?.cwd;
+        let path = Path::new(&cwd);
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let dir =
+            File::from(openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).map_err(|_| CHECK_FOLDER)?);
+        if project_root(&cwd)? != path {
+            return Err(CHECK_FOLDER.into());
+        }
+        let id = DirectoryIdentity::of(&dir).map_err(|_| CHECK_FOLDER)?;
+        Ok((dir, id.0))
+    }
+
+    pub(super) fn remember_goal_file(
+        &self,
+        thread: &str,
+        spec: &mut Value,
+        rel: Option<&str>,
+        repeat: bool,
+    ) -> Result<(), String> {
+        let (dir, id) = self.open_goal_root(thread)?;
+        spec["goal_root"] = json!(id);
+        if let Some(rel) = rel {
+            let state = file_state(&dir, rel)?;
+            if !repeat && state["folder"] != true {
+                spec["goal_file"] = state;
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::service) fn check_goal_files(&self, page: &mut GoalPage) {
+        for entry in page.status.values_mut().flat_map(|row| &mut row.evidence) {
+            if entry.kind == GoalEvidenceKind::File {
+                entry.state = self.current_goal_file(entry).unwrap_or(GoalEvidenceState::Unavailable);
+            }
+        }
+    }
+
+    fn current_goal_file(&self, entry: &GoalEvidence) -> Option<GoalEvidenceState> {
+        let path = entry.path.as_deref()?;
+        let (root, event) = self.recorded().goal_file_observation(&entry.thread, entry.turn)?;
+        let file = &event["file"];
+        if file["path"] != path || file.get("observed").is_none() {
+            return None;
+        }
+        let dir = self.goal_file_root(&entry.thread, &json!({"goal_root": root})).ok()?;
+        let current = file_state(&dir, path).ok()?;
+        if current.is_null() || current["folder"] == true {
+            return None;
+        }
+        Some(if observed(&current) == file["observed"] {
+            GoalEvidenceState::Unchanged
+        } else {
+            GoalEvidenceState::Stale
+        })
+    }
+
     pub(in crate::service) fn matches_wait_target(
         &self,
         thread: &str,
@@ -93,8 +179,7 @@ impl Service {
     }
 
     fn goal_file_root(&self, thread: &str, spec: &Value) -> Result<File, String> {
-        let root = self.thread_project_root(thread)?;
-        let (dir, id) = open_root(&root)?;
+        let (dir, id) = self.open_goal_root(thread)?;
         if spec["goal_root"] != id {
             return Err(CHECK_FOLDER.into());
         }
@@ -197,9 +282,10 @@ impl Service {
     ) -> bool {
         let reason = match self
             .recorded()
-            .goal_wake_hold(&record.thread_id, GoalWake::Wait(&record.id))
+            .poll_goal_wake(&record.thread_id, GoalWake::Wait(&record.id))
         {
-            Ok(reason) => reason,
+            Ok(std::task::Poll::Ready(reason)) => reason,
+            Ok(std::task::Poll::Pending) => return false,
             Err(err) => {
                 self.retry_wait_after_error(&record.id, &err, log);
                 return false;

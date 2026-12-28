@@ -1,6 +1,4 @@
-use super::{
-    FinishedTask, NewNotice, NoteRecord, RunningTasks, Store, TASK_COLUMNS, TaskReturn, UntoldTask, task_summary,
-};
+use super::{FinishedTask, NewNotice, NoteRecord, RunningTasks, Store, TASK_COLUMNS, TaskReturn, UntoldTask};
 use crate::sys;
 use crowbar_protocol::lever::NotePlace;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
@@ -74,13 +72,14 @@ impl Store {
         let failed = |e| format!("could not read results to announce: {e}");
         self.conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                "SELECT g.parent_thread,{TASK_COLUMNS},g.note_input IS NOT NULL AS protected_brief
+                 FROM task_groups g JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND {SAME_ORIGIN} AND {TO_TELL} ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?
             .query_map(params![parent, turn as i64], |row| {
                 Ok(UntoldTask {
-                    task: task_summary(row)?,
+                    task: super::task_for_agent(row)?,
                     cwd: row.get("work_folder")?,
                 })
             })

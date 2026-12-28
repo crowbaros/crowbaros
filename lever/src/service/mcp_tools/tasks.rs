@@ -336,9 +336,11 @@ impl Service {
     }
 
     fn lookup_task_result(&self, thread: &str, page: &TaskResultPage) -> Result<TaskResult, RequestOutcome> {
-        self.recorded()
-            .task_result(thread, page)
-            .map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
+        Self::task_page(self.recorded().task_result(thread, page))
+    }
+
+    fn task_page(page: Result<Option<TaskResult>, String>) -> Result<TaskResult, RequestOutcome> {
+        page.map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
             .ok_or_else(|| bad_request("There is no such task in this thread and folder."))
     }
 
@@ -384,7 +386,7 @@ impl Service {
         {
             result.files = self.recorded().task_files(&child.thread, child.turn).ok();
         }
-        if page.offset != 0 {
+        if page.offset != 0 && result.note.is_none() {
             let Some(answer) = &result.answer else {
                 return task_reply(bad_request("This task has no completed answer to read."));
             };
@@ -407,21 +409,27 @@ impl Service {
                 return task_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
             }
         };
-        match self.lookup_task_result(thread, page) {
-            Ok(now) => result.task.return_pending = now.task.return_pending,
+        match Self::task_page(self.record().receive_result_page(thread, turn, page)) {
+            Ok(mut now) => {
+                now.files = result.files;
+                result = now;
+            }
             Err(outcome) => {
                 let mut outcome = task_reply(outcome);
                 outcome.broadcasts.extend(ended);
                 return outcome;
             }
         }
-        result.note = match self.note_on_result(thread, turn, &result, page.offset == 0) {
-            Ok(note) => note,
-            Err(err) => {
-                crate::service::wire::store_failed(log, &err);
-                None
+        match self.note_on_result(thread, turn, &result, page.offset == 0) {
+            Ok(Some(note)) => {
+                result.note = Some(match result.note {
+                    Some(reason) => format!("{reason} {note}"),
+                    None => note,
+                });
             }
-        };
+            Ok(None) => {}
+            Err(err) => crate::service::wire::store_failed(log, &err),
+        }
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,

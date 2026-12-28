@@ -44,7 +44,8 @@ impl Store {
         let mut query = self
             .conn
             .prepare_cached(&format!(
-                "SELECT g.parent_thread,b.value IS NULL AS unbound,t.id,substr(coalesce(t.purpose,g.purpose),1,512),
+                "SELECT g.parent_thread,b.value IS NULL AS unbound,t.id,
+                    CASE WHEN g.note_input IS NULL THEN substr(coalesce(t.purpose,g.purpose),1,512) END,
                     ({ATTACHED} AND NOT {YIELDED}) AS running,({ready}) AS ready,
                     (SELECT goal FROM goal_group_origins WHERE group_id=g.id) AS goal,
                     (SELECT revision FROM goal_group_origins WHERE group_id=g.id) AS revision,

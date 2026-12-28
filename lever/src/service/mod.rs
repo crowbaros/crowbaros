@@ -17,6 +17,7 @@ mod discovery;
 mod dispatch;
 mod events;
 mod fulcrum_link;
+mod goal_account;
 mod harness_gone;
 mod harness_io;
 mod idle_windows;
@@ -1455,6 +1456,7 @@ impl Service {
     }
 
     fn tell_threads_above(&mut self, broadcasts: &mut Vec<wire::Broadcast>, log: &mut Log) {
+        self.update_wait_plans(broadcasts, log);
         let above = self.record().rows_above(broadcasts, log);
         broadcasts.extend(above);
     }

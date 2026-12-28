@@ -10,8 +10,8 @@ mod viewed_images;
 pub(crate) use overlap::{full_path, meeting};
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
-use super::Store;
 use super::records::*;
+use super::{NoteInput, Store};
 use crate::project::FolderFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -52,7 +52,7 @@ pub(crate) struct InterruptedThreadWork {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
-    pub sent_by: Option<i64>,
+    pub(crate) sent_by: Option<MessageSource>,
     pub draft_key: Option<&'a str>,
     pub(crate) linked: Option<&'a super::LinkedMessage>,
     pub(crate) conversation: Option<&'a super::ConversationSend>,
@@ -98,7 +98,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) from_surface: bool,
     pub(crate) from_person: bool,
     pub(crate) requires_caller: bool,
-    pub(crate) sent_by: Option<i64>,
+    pub(crate) sent_by: Option<MessageSource>,
     pub(crate) had_shares: bool,
     pub(crate) images: Option<&'a str>,
     pub(crate) documents: Option<&'a str>,
@@ -658,15 +658,22 @@ impl Store {
     pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<u64, String> {
         self.all_or_none("record accepted steer", || {
             let thread_id = steer.thread_id;
+            let turn = steer.turn_number;
             let seq = self.insert_steer(steer)?;
-            self.conn
-                .execute(
+            let input: Option<i64> = self
+                .conn
+                .query_row(
                     "UPDATE steers SET sent_by=(SELECT sent_by FROM queued WHERE id=?1),
+                         sent_input=(SELECT sent_input FROM queued WHERE id=?1),
                          sender=(SELECT sender FROM queued WHERE id=?1)
-                     WHERE thread_id=?2 AND seq=?3",
+                     WHERE thread_id=?2 AND seq=?3 RETURNING sent_input",
                     params![queued_id, thread_id, seq as i64],
+                    |row| row.get(0),
                 )
                 .map_err(|e| format!("could not save who sent the message: {e}"))?;
+            if let Some(input) = input {
+                self.inherit_goal_notes(input, thread_id, turn)?;
+            }
             self.delete_queued(queued_id)?;
             Ok(seq)
         })
@@ -1481,21 +1488,27 @@ impl Store {
             now,
         } = queued;
         let id = format!("q-{}", sys::random_hex(6));
-        let sender = sent_by.map(|id| self.sender_for_turn_id(id)).transpose()?.flatten();
+        let sender = sent_by
+            .map(|source| self.sender_for_turn_id(source.turn_id))
+            .transpose()?
+            .flatten();
         let sender_json = sender
             .as_ref()
             .map(|sender| serde_json::to_string(sender).map_err(|_| "could not encode message sender"))
             .transpose()?;
         self.all_or_none("queue the message", || {
+            if let Some(input) = sent_by.and_then(|source| source.input) {
+                self.check_message_notes(thread_id, input)?;
+            }
             if let Some(send) = conversation {
                 self.accept_conversation(send, thread_id, false, Some(&id))?;
             }
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode, goal, goal_revision, goal_mode, goal_instance)
+                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode, goal, goal_revision, goal_mode, goal_instance, sent_input)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
                         CASE WHEN ?17 IS NOT NULL THEN (SELECT mode FROM threads WHERE id=?2) END,
-                        CASE WHEN ?17 IS NOT NULL THEN (SELECT harness_instance FROM threads WHERE id=?2) END)",
+                        CASE WHEN ?17 IS NOT NULL THEN (SELECT harness_instance FROM threads WHERE id=?2) END,?19)",
                     params![
                         id,
                         thread_id,
@@ -1510,11 +1523,12 @@ impl Store {
                         now,
                         from_person,
                         requires_caller,
-                        sent_by,
+                        sent_by.map(|source| source.turn_id),
                         sender_json,
                         mode,
                         conversation.and_then(|send| send.goal.as_ref()).map(|work| &work.goal),
                         conversation.and_then(|send| send.goal.as_ref()).map(|work| work.expected_revision as i64),
+                        sent_by.and_then(|source| source.input).map(|input| input.0),
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
@@ -1550,11 +1564,18 @@ impl Store {
         })
     }
 
+    fn check_message_notes(&self, thread: &str, input: NoteInput) -> Result<(), String> {
+        if !self.message_notes_visible(thread, input, &[])? {
+            return Err("A project note used for this message changed or is unavailable.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn save_message_sender(
         &self,
         thread: &str,
         turn: u64,
-        sent_by: Option<i64>,
+        sent_by: Option<MessageSource>,
         queued: Option<&str>,
         retry: Option<u64>,
     ) -> Result<(), String> {
@@ -1562,7 +1583,10 @@ impl Store {
             return Ok(());
         }
         let sender = if queued.is_none() && retry.is_none() {
-            sent_by.map(|id| self.sender_for_turn_id(id)).transpose()?.flatten()
+            sent_by
+                .map(|source| self.sender_for_turn_id(source.turn_id))
+                .transpose()?
+                .flatten()
         } else {
             None
         };
@@ -1571,15 +1595,30 @@ impl Store {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| "could not encode message sender")?;
-        self.conn
-            .execute(
+        let input: Option<i64> = self
+            .conn
+            .query_row(
                 "UPDATE turns SET sent_by=coalesce(?1,(SELECT sent_by FROM queued WHERE id=?2)),
+                sent_input=coalesce(?7,(SELECT sent_input FROM queued WHERE id=?2)),
                 sender=coalesce(?3,(SELECT sender FROM queued WHERE id=?2),
                     (SELECT sender FROM turns WHERE thread_id=?4 AND turn_number=?6))
-             WHERE thread_id=?4 AND turn_number=?5",
-                params![sent_by, queued, snapshot, thread, turn as i64, retry.map(|n| n as i64)],
+             WHERE thread_id=?4 AND turn_number=?5 RETURNING sent_input",
+                params![
+                    sent_by.map(|source| source.turn_id),
+                    queued,
+                    snapshot,
+                    thread,
+                    turn as i64,
+                    retry.map(|n| n as i64),
+                    sent_by.and_then(|source| source.input).map(|input| input.0)
+                ],
+                |row| row.get(0),
             )
             .map_err(|e| format!("could not save who sent the message: {e}"))?;
+        if let Some(input) = input {
+            self.check_message_notes(thread, NoteInput(input))?;
+            self.inherit_goal_notes(input, thread, turn)?;
+        }
         Ok(())
     }
 

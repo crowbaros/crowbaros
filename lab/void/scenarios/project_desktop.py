@@ -885,12 +885,16 @@ path.replace(Path({ATLAS!r}) / path.name)
 """, stub.person)
     link = f'goal-return:{key_id}:4:{wait}:{returned}'
     session.wait('the selected goal shows one return and the draft survives',
-                 lambda: (v := session.agent_view()) and stub.control(v, link) and v['draft'] == draft
+                 lambda: (v := session.agent_view()) and v['draft'] == draft
                  and completed(v, thread, returned) and PROOF_ANSWER in v['state']['turns'][-1]['answer'], timeout=60)
+    if not stub.control(session.agent_view(), link):
+        session.key('pgdn')
+    shown(link)
     rows = read([resumed, final], latest=proof)
     status = terminal('returned', '--status')
     session.check('the clients agree on the observed file, revision and exact return',
                   rows[0] == siblings[0] and proof_return(rows[1], thread, wait, requested, status)
+                  and 'Lever observed proof.txt · Unchanged' in status
                   and stub.lever_surface(waits)['waits'] == [])
     capture(session, '43-returned')
     click(stub, link)
@@ -905,6 +909,31 @@ path.replace(Path({ATLAS!r}) / path.name)
     session.type(' again')
     session.wait('the return keeps the original draft and keyboard focus',
                  lambda: session.agent_view()['draft'] == draft + ' again')
+    evidence = f'goal-evidence:{thread}:{returned}:0'
+    for frame, state, action in [('45-stale', 'stale', "path.write_text('Check the new east key')"),
+                                 ('46-unavailable', 'unavailable', 'path.unlink()')]:
+        session.python(f"""
+from pathlib import Path
+path = Path({ATLAS!r}) / 'proof.txt'
+{action}
+""", stub.person)
+        session.key('ctrl', 'shift', 'g')
+        selected(final)
+        if not stub.control(session.agent_view(), evidence):
+            session.key('pgdn')
+        shown(evidence)
+        page = stub.lever_surface(query)
+        facts = page['status'][key_id]['evidence']
+        status = terminal(state, '--status')
+        session.check('the drawer and terminal retain the original return with ' + state + ' evidence',
+                      facts == [dict(kind='file', state=state, thread=thread, turn=returned,
+                                     revision=4, path='proof.txt')]
+                      and f'Lever observed proof.txt · {state.title()}' in status
+                      and proof_return(page['goals'][1], thread, wait, requested, status)
+                      and session.agent_view()['draft'] == draft + ' again')
+        capture(session, frame)
+        session.key('esc')
+        shown('project-goals')
     requests = turns(stub)[before + 3:]
     session.check('one tool call, one explanation and one return left the goal open',
                   [r['decision'] for r in requests] == ['tool_call', 'text', 'text']

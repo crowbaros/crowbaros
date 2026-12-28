@@ -31,7 +31,7 @@ fn finish(store: &Store, child: &str) {
     if child == "reported" {
         let mut ready = ended.ready.unwrap();
         ready.tasks.push(ended.assignment.1.id);
-        store.begin_result_turn(&ready, "Results", 14).unwrap();
+        store.begin_result_turn(&ready, "Results", 14, &[]).unwrap();
         store.finish_turn("parent", 2, &TurnState::Done, None, 15).unwrap();
     }
 }
@@ -110,7 +110,7 @@ fn end(store: &Store, child: &str, state: &TurnState) -> Option<TaskReturn> {
 }
 
 fn report(store: &Store, ready: &TaskReturn) -> u64 {
-    let turn = store.begin_result_turn(ready, "Results", 14).unwrap();
+    let turn = store.begin_result_turn(ready, "Results", 14, &[]).unwrap();
     store.finish_turn("parent", turn, &TurnState::Done, None, 15).unwrap();
     turn
 }
@@ -839,7 +839,7 @@ fn check_readers(store: &Store, every: &[Standing]) {
         let ended = standing.state != "working";
         let open = ["collecting", "ready", "held"].contains(&standing.delivery);
         let next = store
-            .group_results(&target)
+            .group_results(&target, &[])
             .unwrap()
             .iter()
             .any(|result| result.task.id == tasks[0]);

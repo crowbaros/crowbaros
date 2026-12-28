@@ -125,6 +125,120 @@ fn working_child() -> (Book, String, Value, String) {
 }
 
 #[test]
+fn goal_handoff_recovery_a_fresh_session_without_modes_cannot_take_a_live_assignment_on_the_same_instance() {
+    let (mut book, thread, _, child) = working_child();
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    book.harness.mark_exited(&thread);
+    book.svc.on_wake(&mut book.log);
+    book.harness.stop_reporting_modes();
+    book.harness.take_calls();
+    let sent = book.call(json!({"op":"send","thread":thread,"text":"How is the review going?"}));
+    assert_eq!(sent["turn"], 3, "{sent}");
+    drive_harness_start(&mut book.svc, &mut book.log, &thread);
+    book.harness.push_event(HarnessEvent::Initialized);
+    book.svc.on_harness_readable(&mut book.log);
+    book.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.clone(),
+        session_id: "unconfirmed".into(),
+        afresh: true,
+        catalog: None,
+        current_model: None,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        book.svc.on_wake(&mut book.log);
+        assert!(
+            !book
+                .harness
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+        );
+        let parent = book.call(json!({"op":"resume","thread":thread}));
+        let turn = &parent["turns"][2];
+        if turn["state"] != "working" {
+            assert_eq!(turn["state"], "failed", "{turn}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing access check");
+        std::thread::yield_now();
+    }
+    let tasks = book.call(json!({"op":"tasks","thread":thread}));
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks["tasks"][0]["child"]["thread"], child);
+    assert_eq!(tasks["tasks"][0]["state"], "working");
+    assert_eq!(
+        book.call(json!({"op":"resume","thread":child}))["turns"][0]["state"],
+        "working"
+    );
+}
+
+fn note_lookup(assigned: bool) {
+    let (mut book, thread, goal, caller) = if assigned {
+        working_child()
+    } else {
+        let (book, thread, goal) = working_goal();
+        (book, thread.clone(), goal, thread)
+    };
+    let marker = "River names use the atlas index";
+    let kept = book.call(json!({"op":"keep-note","project":book.project,"draft":{"kind":"fact","text":marker}}));
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let note = &kept["note"]["note"];
+    let (auth, session) = mcp_credentials(&book.harness, &caller);
+    let mut lookup =
+        json!({"op":"mcp-call","tool":"find_notes","auth":auth,"session":session,"arguments":{"search":"atlas"}});
+    if !assigned {
+        book.harness.register_subagent("helper", None);
+        book.harness.push_event(task_helper(&caller, "working"));
+        book.svc.on_harness_readable(&mut book.log);
+        lookup["meta_session"] = json!("helper");
+    }
+    let result = book
+        .svc
+        .handle_request(33, false, true, &lookup, &mut book.log)
+        .reply
+        .unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    let found: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+    assert_eq!(found["notes"][0]["text"], marker);
+    if !assigned {
+        book.harness.push_event(task_helper(&caller, "done"));
+    }
+    book.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: caller.clone(),
+        text: marker.into(),
+    });
+    let turn = if assigned { 1 } else { 2 };
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &caller, turn);
+    let visible = book.call(book.goals(&thread));
+    let forgotten = book.call(json!({"op":"forget-note","project":book.project,"note":note,"expected_revision":1}));
+    assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    let page = book.call(book.goals(&thread));
+    let key = goal["goal"].as_str().unwrap();
+    let status = &page["status"][key];
+    assert_eq!(status["result"]["thread"], caller);
+    assert_eq!(status["result"]["turn"], turn);
+    assert!(status["result"].get("excerpt").is_none(), "{status}");
+    assert!(!page.to_string().contains(marker) && !page.to_string().contains(note.as_str().unwrap()));
+    assert_eq!(visible["status"][key]["evidence"][0]["note"], *note);
+    let evidence = &status["evidence"][0];
+    assert_eq!(evidence["thread"], caller);
+    assert_eq!(evidence["turn"], turn);
+    assert_eq!(evidence["state"], "unavailable");
+}
+
+#[test]
+fn goal_handoff_an_assigned_read_cannot_leave_a_forgotten_note_in_the_result() {
+    note_lookup(true);
+}
+
+#[test]
+fn goal_handoff_a_native_helper_read_cannot_leave_a_forgotten_note_in_the_result() {
+    note_lookup(false);
+}
+
+#[test]
 fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unavailable() {
     use crate::common::fake_root_helper::{Answer, FakeRootHelper};
     use std::sync::mpsc;
@@ -650,4 +764,82 @@ fn goal_status_both_clients_see_one_live_request_but_only_the_surface_can_visit_
     assert_eq!(saved["goals"][0]["state"], "open");
     assert_eq!(book.harness.spawns(), 0);
     book.assert_no_work();
+}
+
+fn forgotten_plan() -> (Book, String, Value, &'static str) {
+    let (mut book, thread, _) = working_goal();
+    let text = "The mill gates open at noon";
+    let kept = book.call(json!({"op":"keep-note","project":book.project,"draft":{"kind":"fact","text":text}}));
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let (auth, session) = mcp_credentials(&book.harness, &thread);
+    let mut request = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"find_notes","arguments":{}});
+    let found = book
+        .svc
+        .handle_request(33, false, true, &request, &mut book.log)
+        .reply
+        .unwrap();
+    assert_eq!(found["ok"], true, "{found}");
+    let notes: Value = serde_json::from_str(found["text"].as_str().unwrap()).unwrap();
+    assert_eq!(notes["notes"][0]["text"], text);
+    let forgotten = book.call(json!({"op":"forget-note","project":book.project,
+        "note":kept["note"]["note"],"expected_revision":1}));
+    assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    request["tool"] = json!("set_wait");
+    (book, thread, request, text)
+}
+
+#[test]
+fn goal_handoff_access_a_refused_file_wait_does_not_leave_a_watcher_behind() {
+    let (mut book, _, mut request, text) = forgotten_plan();
+    let idle = book.svc.wait_poll_fds().len();
+    request["arguments"] = json!({"on":"file_changed","path":"proof.txt","note":text});
+    let refused = book.svc.handle_request(33, false, true, &request, &mut book.log);
+    let reply = refused.reply.unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["text"].as_str().unwrap().to_lowercase().contains("note"),
+        "{reply}"
+    );
+    assert!(!refused.broadcasts.iter().any(|e| e.message["event"] == "wait"));
+    let after_refusal = book.svc.wait_poll_fds().len();
+    request["arguments"] = json!({"on":"file_changed","path":"proof.txt"});
+    let accepted = book.svc.handle_request(33, false, true, &request, &mut book.log);
+    let reply = accepted.reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(accepted.broadcasts.iter().any(|e| e.message["event"] == "wait"));
+    assert_eq!(book.svc.wait_poll_fds().len(), idle + 1);
+    assert_eq!(after_refusal, idle);
+}
+
+#[test]
+fn goal_handoff_revalidation_forgetting_before_set_wait_keeps_the_plan_out_of_storage_replies_and_events() {
+    let (mut book, thread, mut request, text) = forgotten_plan();
+    request["arguments"] = json!({"on":"notification_arrived","note":text});
+    let outcome = book.svc.handle_request(33, false, true, &request, &mut book.log);
+    let reply = outcome.reply.unwrap();
+    let echoed = reply["text"].as_str().unwrap().contains(text);
+    let published = outcome
+        .broadcasts
+        .iter()
+        .any(|event| event.message["event"] == "wait" && event.message["wait"]["note"] == text);
+    let saved: bool = book
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM waits WHERE thread_id=?1 AND instr(spec,?2)>0)",
+            [&thread, text],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((saved, echoed, published), (false, false, false));
+    if reply["ok"] == true {
+        let held: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+        assert_eq!(held["held"], "goal-note", "{held}");
+        assert!(held["note"].is_null());
+    } else {
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["text"].as_str().unwrap().to_lowercase().contains("note"),
+            "{reply}"
+        );
+    }
 }

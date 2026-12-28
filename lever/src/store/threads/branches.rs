@@ -569,10 +569,13 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(super) fn carry_assignment(&self, group: &str, turn: u64) -> Result<(), String> {
+    pub(super) fn carry_assignment(&self, group: &str, thread: &str, turn: u64) -> Result<(), String> {
         let Some(task) = self.assignment_waiting_for(group)? else {
             return Ok(());
         };
+        if let Some(source) = self.task_note_source(&task)? {
+            self.inherit_goal_notes(source, thread, turn)?;
+        }
         self.conn
             .execute(
                 "UPDATE turns AS n SET continues=COALESCE(a.continues,a.turn_number),done_when=a.done_when,

@@ -198,24 +198,16 @@ impl Service {
                 }
             }
             DiscussionAction::Read { after, until } => {
-                let Ok(Some(mut page)) = self.recorded().discussion(scope, folder) else {
+                let wait = Instant::now() < *until;
+                let Ok(Some(page)) = self.record().discussion(scope, folder, *after, wait) else {
                     return refused(UNAVAILABLE);
                 };
-                page.messages.retain(|message| message.id > *after);
-                if page.open && page.messages.is_empty() && Instant::now() < *until {
+                if wait && page.open && page.messages.is_empty() {
                     if self.mcp.discussions.len() >= MAX_WAITS || self.mcp.discussions.contains_key(&peer) {
                         return refused("Too many task messages are waiting for a reply.");
                     }
                     self.mcp.discussions.insert(peer, call);
                     return RequestOutcome::default();
-                }
-                if scope.sender.thread == scope.parent
-                    && self
-                        .record()
-                        .heard_of(&scope.parent, scope.sender.turn, &[&scope.group])
-                        .is_err()
-                {
-                    return refused(UNAVAILABLE);
                 }
                 RequestOutcome {
                     reply: Some(tool_json(&page)),

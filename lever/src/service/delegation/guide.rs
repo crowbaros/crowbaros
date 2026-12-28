@@ -1,7 +1,7 @@
 use super::super::thread_access::has_full_access;
 use super::{Service, evidence_json};
 use crate::handoff::{DelegateGuide, GivesWork};
-use crate::store::{PrerequisiteResult, TaskFiles};
+use crate::store::{NoteInput, PrerequisiteResult, TaskFiles};
 use crowbar_protocol::lever::{
     AccessMode, DelegateAccess, HarnessKind, Review, TaskSummary, full_mode_name, mode_can_write,
 };
@@ -59,6 +59,8 @@ struct Before {
     model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,12 +83,14 @@ impl Service {
         }
     }
 
-    fn work_before(&self, task: &str) -> Result<Option<(String, bool)>, String> {
+    fn work_before(&self, task: &str, inputs: &mut Vec<NoteInput>) -> Result<Option<(String, bool)>, String> {
         let record = self.recorded();
         let mut work = Vec::new();
         for PrerequisiteResult {
+            note_input,
             task,
             answer,
+            note,
             truncated,
         } in record.prerequisite_results(task)?
         {
@@ -94,12 +98,14 @@ impl Service {
                 Some(child) => Some(record.files_of_whole_task(&task.id, child)?),
                 None => None,
             };
+            inputs.extend(note_input);
             work.push(Before {
                 task: task.id,
                 purpose: task.purpose,
                 instance: task.instance,
                 model: task.model,
                 answer,
+                note,
                 truncated,
                 copy: task.copy.and_then(|copy| Some(copy.made?.copy_path)),
                 files,
@@ -112,13 +118,17 @@ impl Service {
         Ok(Some((evidence_json(&work)?, in_copies)))
     }
 
-    pub(in crate::service) fn delegate_guide(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
+    pub(in crate::service) fn delegate_guide(
+        &self,
+        child: &str,
+        turn: u64,
+    ) -> Result<(Option<String>, Vec<NoteInput>), String> {
         let record = self.recorded();
         let Some((parent, task)) = record
             .task_for_child(child)?
             .filter(|(_, task)| task.child.as_ref().is_some_and(|child| child.turn == turn))
         else {
-            return Ok(None);
+            return Ok((None, Vec::new()));
         };
         let limited = task.access.limited();
         let access = if limited {
@@ -136,24 +146,24 @@ impl Service {
         } else {
             record.task_files(child, turn)?.expected
         };
-        let after = self.work_before(&task.id)?;
+        let mut inputs = Vec::new();
+        let after = self.work_before(&task.id, &mut inputs)?;
         let writes = !limited && mode_can_write(&task.mode);
         let first = !record.briefed_before(child, turn)?;
         let own_copy = self.told_of_its_copy(child, first, writes)?;
-        Ok(Some(
-            DelegateGuide {
-                parent: &parent,
-                access: &access,
-                expected: &expected,
-                writes,
-                own_copy: own_copy.as_deref(),
-                acts: !limited,
-                messages: record.exchanges_messages(&task.group)?,
-                gives_work: self.gives_work(child, &task),
-                after: after.as_ref().map(|(work, in_copies)| (work.as_str(), *in_copies)),
-            }
-            .text(),
-        ))
+        let guide = DelegateGuide {
+            parent: &parent,
+            access: &access,
+            expected: &expected,
+            writes,
+            own_copy: own_copy.as_deref(),
+            acts: !limited,
+            messages: record.exchanges_messages(&task.group)?,
+            gives_work: self.gives_work(child, &task),
+            after: after.as_ref().map(|(work, in_copies)| (work.as_str(), *in_copies)),
+        }
+        .text();
+        Ok((Some(guide), inputs))
     }
 }
 

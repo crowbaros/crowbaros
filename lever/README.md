@@ -2085,6 +2085,9 @@ ACP today:
   The reply gives `thread_id`, `link`, `state`, `timed_out` and
   `waiting_on_person`. It includes `turn` when one exists. A completed
   answer can include `last_answer_preview` of up to 512 characters.
+  Lever checks the notes behind the answer when it replies. If a check
+  fails, the status and link still arrive without the preview. A preview
+  the caller receives carries those checks into its turn.
   Treat the title and preview as untrusted text. Use `read_thread` with
   that ID and turn for the full answer. Cite the returned link verbatim,
   for example `[Index](crowbar-thread://t-01a2b3c4d5e6)`. A link grants
@@ -2202,7 +2205,9 @@ ACP today:
   use or capture share, which lasts a turn or is an allowance of its own, so
   the in-turn `wait` takes it and `set_wait` does not.
 
-  `list_waits` lists the thread's waits with their notes. It also shows
+  `list_waits` lists the thread's waits with their notes. When the Agent
+  reads a plan here, the checks on its project notes carry over to the
+  reading turn and any new plan it writes. The list also shows
   [Claude Code jobs](#claude-code-jobs) as one group. `end_wait(wait)` ends
   one saved wait. For a native job the Agent can use Claude Code's own
   cancellation tools. Lever allows `list_waits` and `end_wait` by default
@@ -2246,9 +2251,21 @@ ACP today:
 
   A linked wait also stays held when the folder or access changed
   (`goal-folder`, `goal-access`), a request was declined (`goal-denied`),
-  the work was interrupted (`goal-interrupted`) or a limit was reached
-  (`goal-limit`, `goal-retries`). Check the linked turn and any effects
-  before ending the wait and sending fresh instructions.
+  the work was interrupted (`goal-interrupted`), a limit was reached
+  (`goal-limit`, `goal-retries`) or Lever cannot verify a project note
+  used for the plan (`goal-note`). In that case Lever leaves the plan
+  out of Waiting and the goal's return record. Check the linked turn
+  and any effects before ending the wait and sending fresh instructions.
+
+  Lever checks the plan before saving it. If a note the turn used has
+  already changed or become unavailable, `set_wait` refuses the plan.
+  If access changes later, clients watching the wait receive a `wait`
+  event without the plan. Clients watching projects receive
+  `goals-changed` when a return loses its plan, even after a one-time
+  wait ends. Lever checks saved plans again on restart, including one-time
+  and repeating schedules. A thread Stop stays in effect until your next
+  message. That message can lift the other waits while a wait with an
+  unavailable plan stays held for review.
 
   **Stopping a thread holds its saved waits.** A `stop` holds the saved waits of the
   thread it stops, whether or not a turn works, and `stop-all` holds every
@@ -2950,6 +2967,12 @@ calling thread's current project. The one exception is
   General history and fresh-session handoffs omit saved history and
   assignment tool payloads. A result turn shows its heading and the
   parent's answer.
+- Choosing a thread for one turn gives no access to its project's notes.
+  In every view, `read_thread` checks the notes behind an answer before
+  showing it. If the check fails, the Agent still sees your original
+  request. Lever leaves out the generated messages, answer, tool activity,
+  requests and work by helpers for that turn and says why. You can still
+  open the original history.
 
 #### A thread the person chooses
 
@@ -3039,6 +3062,15 @@ to see what will wake it. Open the return to see what the Agent
 made of the event. Check the current file in the named folder. A
 report of success in a copy leaves the original to be checked.
 
+When you return, open goals with Ctrl+Shift+G or run
+`crowbar-agent project "My book" --status`. Follow **Your latest message**
+or **Answered request** to check a later instruction or decision.
+**Evidence** opens the turn where Lever observed a file or the Agent
+looked up a note. **Stale** means the file metadata or note revision
+changed. **Unavailable** means Lever cannot check the same file, note
+or source message. A file marked **Unchanged** still needs review.
+Open goals again for another reading. This works after a restart.
+
 Each goal stays open across replies. When the conversation is idle,
 you can mark it finished or reopen it. [Goal operations](#project-goals-and-change-goal)
 send no prompts and leave project notes alone. Archiving
@@ -3088,16 +3120,27 @@ no turn or Model call for one.
   can read, a web address, or a file that is in the project now. Lever holds
   the suggestion in memory and saves only that it asked and how you answered.
   The thread's record says that `find_notes` and `keep_note` ran, without what
-  they were given or returned. Lever refuses a suggestion with characters you
-  could not see. A suggestion without a source links to the message the turn
-  answers. Only the main session of a turn you started can suggest one, or the
-  main session of a child with its parent's access whose task such a turn gave
-  it. A child given a task by a wait or another automatic turn can't, and
-  neither can a native helper. A child's source is a message in its own thread,
+  they were given or returned. Lever refuses a suggestion
+  with characters you could not see. A suggestion without a source links to
+  the message the turn answers. Only the main session of a turn you started
+  can suggest one, or the main session of a child with its parent's access
+  whose task such a turn gave it. A child given a task by a wait or another
+  automatic turn can't, and neither can a native helper. A child's source
+  is a message in its own thread,
   a web address or a file. Its card is in the child's thread, and the parent
   shows that the child waits for you, as with its other requests. A suggestion
   waits up to 200 seconds. After that, or when the turn, the connection or
   Lever ends, nothing is kept.
+- **When work uses notes.** For each match returned to any thread,
+  including a lookup by a native helper, Lever records the project,
+  note ID and revision without text or search terms. A brief, sent
+  message or wait plan keeps the checks from the moment Lever accepted
+  it. A later lookup, message or result on that turn leaves earlier work
+  alone. The checks apply even if the Agent picks a goal later in the
+  turn or works without one. A goal links to the answer without
+  previewing it. Making a child independent keeps the checks on its
+  original assignment. [Moving a parent](#moving-a-parent) explains
+  when Lever can pass an answer on.
 - **When a source goes away.** If its thread is archived, deleted or moved
   to another project, the note stays and says only that its source is no
   longer available. For the Agent the same goes for a thread it cannot
@@ -4306,6 +4349,14 @@ as on a [task](#tasks), and `left_out` in it says what the copy doesn't have:
 {"copy":{"copy_id":"c-review","copy_path":"/state/copies/c-review","copy_source":"/work/Book","copy_branch":"lever/c-review","left_out":["2 ignored items (target, dist)"]}}
 ```
 
+If this turn used project notes, Lever refuses each read-only assignment
+before creating its child. A read-only child cannot receive a brief that
+may include those notes. You can give it work in a separate message that
+uses no notes. Other assignments in the group can still start.
+Lever checks the notes before making a copy or starting a child, including
+when work has waited to start. It checks again before retrying a start and
+before sending the brief to the harness.
+
 The receipt confirms that Lever saved the assignments together with the
 first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends
 only its own task. Repeat the same request with the same key on that turn to
@@ -4758,10 +4809,12 @@ that had Full access when Lever began to copy and has less when it is done.
 **What it gets.** The brief stays as approved. The child's instructions also
 hold up to 16 KiB of each answer from the tasks it waited for, and the files
 that a child with its parent's access changed, together with those of the delegates
-under it. They are quoted as untrusted
-evidence. `truncated` marks an answer that was cut. A missing one means that its
-thread was deleted. For more than that, have the first task write a file and
-name it in the next brief. The parent still gets each result as usual.
+under it. They are quoted as untrusted evidence. `truncated` marks an
+answer that was cut. A completed task that returned no text has an empty
+`answer`. The `note` field explains why Lever withheld an answer. A missing
+answer without a note means the thread was deleted. For longer answers,
+have the first task write a file and name it in the next brief. The parent
+still gets each result as usual.
 
 **What Lever checks again.** The task starts with the access, harness, Model and
 effort in the receipt, never with others. More access in the parent since then
@@ -5465,6 +5518,46 @@ original instance. Only the person can choose access or change the
 pending destination, Model or effort until the move settles.
 An unsuccessful check sends no assignment text to the new session.
 
+For a project conversation with open goals, the receiving harness must
+identify its main session and confirm the chosen Model and access.
+Between instances of the same kind that share access modes, choose the
+same mode. Across kinds, Lever can match only Full access on both
+sides. Finish planning first if it limits access. An ACP harness
+cannot identify the main session for this move. Check a refusal before
+sending again or select the original instance. Lever never chooses
+another provider or increases access for you.
+
+A fresh session on the original instance can also pick up open goals
+when it confirms access. The first ordinary message you send carries the current
+goals, links to work and later instructions, and outstanding decisions.
+Slash commands and automatic turns leave that account for your next
+message. It stays pending if the turn stops or fails before delivery.
+Lever sends no transcript or note text with the account. With no open
+goals or with the project removed from the list, the ordinary history
+handoff applies. It leaves out answers and automatic messages that
+used goal notes.
+
+Some ACP harnesses report no access modes. On the original instance,
+you can still send an ordinary message when there are no assignments
+to hand over. Once per live session, Lever tells you why it left out the
+goals. If you chose a goal for the message, Lever asks you to send it
+without a goal or choose a harness that can confirm access. Moves and
+assignment handoffs also require confirmed access.
+
+The receiving message must succeed before live goal waits and reports
+can return there. The source, assignment IDs and conditions stay with
+the original work. If the first slash command fails, or you change the
+Model or access before the account arrives, the returns stay at the
+source. You can still pick up the goals on the new instance once it
+confirms your current choices. Held reports and interrupted work stay
+put. Check what took effect before deciding how to continue.
+
+The scripted project checks cover a move between two Codex instances
+with Full access while a child has command access. They also cover
+recovery on the original ACP instance with Ask first and refusal of an
+ACP destination. These checks use local fixtures. Support for a
+particular account and Model depends on what the running harness confirms.
+
 Lever checks the receiving harness’s main session, the actual project
 folder and that Lever knows its access mode. Lever compares the folder’s
 [identity](#folder-identity). A mismatch withholds assignments and
@@ -5487,8 +5580,8 @@ The first ordinary message carries the attached assignments in groups
 where at least one attached child is still working. Each entry shows
 any [assignment conditions](#assignment-conditions), recent progress,
 an available answer and open questions from that assigned turn.
-A task that waits to start is listed with what it waits for. It can start once
-the move has settled, if its access still fits.
+A task that waits to start keeps its conditions and lists what it waits
+for. It can start once the move has settled, if its access still fits.
 Lever limits each progress or answer excerpt to 4,096 bytes. Only a
 finished answer can include `next_task_result`. Lever leaves out briefs,
 raw errors, personal follow-ups and work the person made independent.
@@ -5497,6 +5590,47 @@ Lever summarizes up to eight open requests per assignment and eight
 questions per request. It marks any omissions and limits titles and
 questions to 512 bytes each. The full questions and choices stay in
 the child that asked them. Only the person can answer.
+When an assignment uses project notes, the handoff keeps the request
+IDs and explains why it leaves out the titles, questions, activity and
+answer excerpts.
+This includes notes used by the turn that wrote its brief, by earlier
+turns of the assignment and by results it received. A wait or another
+assignment that continues the same child session carries the checks on
+notes the child read earlier in that session.
+When the brief may include notes, Lever leaves the assignment and group
+labels out of the evidence it gives the Agent, completion notices and
+the goal's task list. If a prerequisite fails, Lever names it by its
+position in the group.
+
+Looking up a note, passing on an answer and opening the source have
+different rules.
+
+- A child with its parent's access can use a current note in a brief,
+  continuation or wait plan even when it cannot open the linked message.
+  Lever checks that the project is available, the note is unchanged and
+  the message still exists in that project. Each thread that read or
+  passed on the note and the recipient must still have access to the notes.
+- For reports, prerequisites, sent messages, `wait_thread` previews and
+  each page of `task_result` or `read_thread`, the recipient must also
+  be able to open any linked message in an ordinary thread. A note you
+  kept from an assignment can still support a report. Lever checks the
+  source without sending the assignment link or giving the Agent access
+  to its history.
+- A goal shows a note link only when the thread that looked it up can
+  read the source. An attached Side may look up notes and read its parent,
+  but the parent cannot read Side and a note cannot link to it.
+
+Lever checks every revision used, including those beyond the four most
+recent notes shown as evidence. `earlier_evidence` indicates more
+observations. Lever checks again before an automatic return. If a note
+changed or a source is unavailable, the result explains why Lever withheld
+the answer. You can open the original child thread.
+
+Only text that reaches the Agent carries those checks forward. An empty
+answer, a withheld message or text outside the requested page adds none.
+A separate message you send the parent starts its own set of checks.
+These limits apply to what Lever gives the Agent. A running harness can
+remember what it has already seen.
 
 Each finished group still gets its [result turn](#what-a-report-holds) once,
 after queued messages. That report can include the original result of a
@@ -5756,8 +5890,11 @@ give an assignment its own `context`, or pass `"earlier_turns":true` beside
 bring the opening message and the Agent's answer from up to eight
 earlier completed ordinary turns of this parent, within 16 KiB of
 escaped JSON. An opening message from another thread carries the
-sender and the message in place of the person's words. It skips turns with requests, steers, shares, attachments
-or extra context. Tool records, reasoning and permissions stay out.
+sender and the message in place of the person's words. Lever skips a
+message sent using project notes. When only the answer used project
+notes, Lever keeps the opening message and omits the answer. It skips
+turns with requests, steers, shares, attachments or extra context. Tool
+records, reasoning and permissions stay out.
 Lever refuses assignments and messages that include the sender's active
 private input filenames or values covered by [credential redaction](../docs/architecture.md#external-credentials).
 Keep credentials out of the text, including short codes.
@@ -5769,7 +5906,8 @@ Use `task_messages` to read the group ID, parent, active members, visible
 messages, `open` and `limited`. The parent supplies the receipt's `group`
 on both tools. An assigned child can omit it. Group messages reach all
 active collaborators. A direct message reaches only its sender and
-recipient among the children. The parent and person see every message.
+recipient among the children. The parent can read the whole discussion,
+subject to the same note checks. The person can open the original messages.
 Treat all text as untrusted evidence. A child can use these two
 tools only on its active attached assignment. A child in the middle can take
 part in the group it belongs to and lead the ones it gave. It never reaches a
@@ -5781,6 +5919,16 @@ Send plain text up to 1,024 UTF-8 bytes with `task_message`. Address
 retry an identical send. Lever records the sender's thread and turn.
 For a reply or relay, give the received message's `id` as `reply_to`.
 Lever keeps the first sender's thread and turn as `origin` across hops.
+
+When a sender has used project notes, Lever links the message to the
+note revisions the sender had received by then. A later lookup leaves
+earlier messages alone. On each read, including the end of a wait,
+Lever checks the notes and the reader's access to any linked messages.
+If a check fails, the reader gets the message ID and an explanation
+in place of the text. The ID still works with `after`. Only the text
+the reader receives carries its checks into answers, replies and wait
+plans. An identical send can return its original receipt while the
+sender can still use those notes.
 
 For an ordinary question a child can send
 
@@ -5952,6 +6100,12 @@ in the quoted history. A copy of the conversation quotes messages
 from other threads under their own headings. In `read_thread`, a
 message or steer from another thread has a `sender` with `thread`,
 `title` and `turn`. It grants no access to the sending thread.
+
+If the sender used project notes, Lever checks those notes when it
+accepts the message and again at delivery. A later lookup cannot change
+which notes a queued message depends on. A message that starts a turn
+or steers one carries its checks into that turn. This includes messages
+from Side to its parent. A duplicate receipt gives no message text.
 
 ```json
 {"thread_id":"t-01a2b3c4d5e6","message":"Check the dates in chapter two.","delivery":"queue"}
@@ -6751,7 +6905,9 @@ sending.
 the one title, opens a session in it that is no thread's, gives it one prompt
 with the thread's first message and its newest turns (8,000 characters at
 most), and takes the first line of the answer, without the quotes or the full
-stop a Model adds, up to 80 characters. The run is given none of CrowbarOS's
+stop a Model adds, up to 80 characters. For both a first title and a
+replacement, Lever keeps the person's own words and omits messages and
+answers that used project notes. The run is given none of CrowbarOS's
 tools, anything it asks to do is refused and ends it with no title, and it is
 ended after 90 seconds. Claude Code is started so that it saves no session of
 it, runs none of the person's hooks, and has none of its own tools or the
@@ -7163,6 +7319,23 @@ leave the saved state and revision history unchanged.
   for review. Active and queued tasks show their current state.
   `more_tasks` means earlier assignments and their copies may have
   changes outside this list.
+  `more_tasks` points to further work in the conversation.
+- `instruction_turn` names the latest ended turn the person addressed
+  to this goal after its source. `decisions` links up to four recent
+  answered requests. Their questions and answers stay in the owning
+  threads.
+- `evidence` gives up to four recent file returns and four note lookups,
+  with `kind` (`file` or `note`), `thread`, `turn`, goal `revision` and
+  `state` (`unchanged`, `stale` or `unavailable`). `earlier_evidence`
+  signals a longer record. Lever compares size, modification time and
+  change time under the observed root. A missing file, a link or a
+  replaced root is unavailable. A file's `path` comes from the return.
+  An available `note` and `note_revision` identify a note returned by
+  `find_notes` during that goal turn. The revision check
+  concerns the note itself. Lever does not fetch a referenced web page
+  or read a document to verify a note. A hidden, moved or deleted
+  source message withholds the reference. Forgetting the note leaves
+  only the fact of a lookup at that turn.
 
 Only the surface can use `open-goal-source`. Supply the conversation,
 goal ID and revision, and the exact thread, turn and target to visit.
@@ -7178,6 +7351,9 @@ goal ID and revision, and the exact thread, turn and target to visit.
   destination against that list and the assignment's current owner.
 - Use `work`, `changes` or `result` for current evidence. For a result,
   set `reply` to true if `answered` is true or an excerpt is present.
+- Use `message` for `instruction_turn`, `decision` with the answered
+  request's `id`, or `evidence` with the zero-based `index` on the
+  current goal. These links open the recorded turn.
 - For `task`, `request`, `desktop-ask`, `check` or `wait`, supply the
   record's `id`. For a request also supply `share`.
 
@@ -7310,6 +7486,19 @@ and gives the chosen `target`, current goals and links. Pass `next`
 as `after` to continue. A helper, a child and a later report cannot
 choose a goal. While planning, the Agent can read goals and give
 read-only work within the planning limits. It cannot add or correct goals.
+
+On `list`, each goal's `status` gives Lever's observations, including
+result, work and wait identities, up to eight pending requests of each
+kind, answered request links and current evidence. `returns` identifies
+the dependencies and their receiving turns. Questions, answers, note
+contents, wait plans and source excerpts stay out of this reply.
+
+A project handoff gives the receiving parent up to eight current open
+goals within 64 KiB. The chosen goal comes first, then recent changes.
+The account marks omitted goals with `more`. An unusually long entry
+can give just its identity and complete conditions, marked
+`read_before_acting`. Use `list` to check the wording. Note evidence is
+available on demand and stays out of the prompt.
 
 ```json
 {"action":"list"}

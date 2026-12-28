@@ -233,7 +233,7 @@ fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalSt
     );
     println!("{}", plain(&goal.text));
     if let Some(status) = status {
-        status::show(status, queue, &goal.goal);
+        status::show(thread, status, queue, &goal.goal);
     }
     if current {
         if let Some(queue) = queue {

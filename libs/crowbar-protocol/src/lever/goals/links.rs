@@ -31,6 +31,9 @@ pub enum GoalDestination {
     Route { index: usize, history: bool },
     Continuation { id: String, wait: bool, history: bool },
     Work,
+    Evidence { index: usize },
+    Decision { id: String },
+    Message,
     Result { reply: bool },
     Task { id: String },
     Request { id: String, share: bool },
@@ -104,6 +107,17 @@ impl GoalLink {
             GoalDestination::Work => goal.scope.as_ref().is_some_and(|scope| {
                 thread == self.thread && (scope.turn == Some(self.turn) || scope.waiting_turn == Some(self.turn))
             }),
+            GoalDestination::Evidence { index } => status
+                .and_then(|s| s.evidence.get(*index))
+                .is_some_and(|entry| at(&entry.thread, entry.turn)),
+            GoalDestination::Decision { id } => status.is_some_and(|s| {
+                s.decisions
+                    .iter()
+                    .any(|entry| &entry.request == id && at(&entry.thread, entry.turn))
+            }),
+            GoalDestination::Message => status
+                .and_then(|s| s.instruction_turn)
+                .is_some_and(|turn| at(thread, turn)),
             GoalDestination::Result { reply } => status
                 .and_then(|s| s.result.as_ref())
                 .is_some_and(|r| at(&r.thread, r.turn) && *reply == r.has_answer()),

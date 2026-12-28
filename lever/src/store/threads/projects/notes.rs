@@ -92,7 +92,12 @@ fn check_room(conn: &Connection, project: &str) -> Result<(), NoteError> {
     Ok(())
 }
 
-fn has_message(conn: &Connection, project: &str, thread: &str, point: ForkPoint) -> rusqlite::Result<bool> {
+pub(in crate::store::threads) fn has_message(
+    conn: &Connection,
+    project: &str,
+    thread: &str,
+    point: ForkPoint,
+) -> rusqlite::Result<bool> {
     let steer = match point.message {
         ForkMessage::Steer(index) => Some(index),
         ForkMessage::Message | ForkMessage::Reply => None,
@@ -169,9 +174,15 @@ impl Store {
     }
 
     pub(crate) fn agent_notes_project(&self, caller: &str) -> rusqlite::Result<Option<Option<String>>> {
-        self.conn
-            .prepare_cached(
-                "SELECT CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
+        Self::agent_notes_project_on(&self.conn, caller)
+    }
+
+    pub(in crate::store::threads) fn agent_notes_project_on(
+        db: &Connection,
+        caller: &str,
+    ) -> rusqlite::Result<Option<Option<String>>> {
+        db.prepare_cached(
+            "SELECT CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
                              THEN nullif(t.project_id,'') END
                    FROM threads t
                   WHERE t.id=?1 AND t.archived=0
@@ -183,9 +194,9 @@ impl Store {
                                          WHERE k.child_thread=t.id AND t.project_id IS NOT
                                                CASE WHEN p.project_state IN ('matched','chosen')
                                                      AND p.project_choices IS NULL THEN p.project_id END))",
-            )?
-            .query_row([caller], |row| row.get(0))
-            .optional()
+        )?
+        .query_row([caller], |row| row.get(0))
+        .optional()
     }
 
     pub(crate) fn project_notes(&self, project: &str, filter: &NoteFilter) -> Result<Vec<ProjectNote>, NoteError> {
@@ -283,6 +294,7 @@ impl Store {
                 Err(NoteError::Refused(SAME))
             };
         }
+        Self::clear_note_plans(&tx, id)?;
         tx.execute(
             "UPDATE project_notes SET kind=?3,text=?4,source=?5,updated_at=?6,revision=revision+1
               WHERE project=?1 AND id=?2",
@@ -299,6 +311,7 @@ impl Store {
         if current.revision != expected {
             return Err(NoteError::Changed(Some(Box::new(current))));
         }
+        Self::clear_note_plans(&tx, id)?;
         tx.execute("DELETE FROM project_notes WHERE project=?1 AND id=?2", [project, id])?;
         tx.commit()?;
         Ok(())

@@ -2,12 +2,126 @@ use super::{Store, failed};
 use crate::store::GoalWake;
 use crowbar_protocol::lever::MAX_GOAL_BYTES;
 use rusqlite::{OptionalExtension, params};
+use std::task::Poll;
 
 const MAX_AUTOMATIC_TURNS: i64 = 12;
 const MAX_START_ATTEMPTS: i64 = 3;
+const SELECTED_WAKES: &str = "SELECT d.wake FROM goal_recipients d JOIN movable_goal_wakes a ON a.wake=d.wake
+    JOIN threads h ON h.id=a.thread
+    JOIN project_conversations c ON c.thread=h.id AND c.project=h.project_id
+    JOIN projects p ON p.id=c.project
+    WHERE h.id=?1 AND h.pending_task_move AND NOT h.archived AND NOT h.waits_stopped
+      AND p.visibility='visible' AND p.archive_id IS NULL AND h.project_choices IS NULL
+      AND h.project_state IN ('chosen','matched') AND NOT h.needs_history
+      AND h.session_instance=d.instance AND h.harness_instance<>d.instance
+      AND h.pre_move_mode=d.mode AND h.pre_move_model IS d.model
+      AND h.cwd=d.cwd AND h.copy_id IS d.copy_id";
 
 impl Store {
+    pub(in crate::store::threads) fn stage_goal_move(
+        &self,
+        thread: &str,
+        movement: &str,
+        session: &str,
+    ) -> Result<(), String> {
+        let (turn, mode, message): (i64, String, String) = self
+            .conn
+            .query_row(
+                "SELECT t.turn_number,t.mode,t.message FROM thread_moves m
+             JOIN turns t ON t.thread_id=m.thread_id AND t.turn_number=m.turn_number
+             WHERE m.thread_id=?1 AND m.id=?2 AND NOT m.failed AND t.state='working'
+               AND t.from_person AND t.sent_by IS NULL",
+                params![thread, movement],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(failed)?;
+        let delivery = (!crate::excerpts::is_harness_slash_command(&message)).then_some(turn);
+        self.conn
+            .execute(
+                "INSERT INTO goal_handoffs(thread,movement,session,mode,delivery_turn) VALUES (?1,?2,?3,?4,?5)",
+                params![thread, movement, session, mode, delivery],
+            )
+            .map_err(failed)?;
+        self.conn
+            .execute(
+                &format!("UPDATE goal_wakes SET pending_move=?2 WHERE rowid IN (
+                    {SELECTED_WAKES} AND EXISTS (
+                        SELECT 1 FROM thread_moves m JOIN turns t ON t.thread_id=m.thread_id AND t.turn_number=m.turn_number
+                        WHERE m.thread_id=h.id AND m.id=?2 AND NOT m.failed AND m.from_instance=d.instance
+                          AND t.state='working' AND t.from_person AND t.sent_by IS NULL
+                          AND m.to_instance=h.harness_instance AND m.to_model IS h.model))"),
+                params![thread, movement],
+            )
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    pub(crate) fn deferred_goal_move_matches(&self, thread: &str) -> Result<Option<bool>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT h.mode=d.mode AND h.model IS m.to_model AND h.harness_instance=m.to_instance
+             FROM goal_handoffs d JOIN thread_moves m ON m.id=d.movement JOIN threads h ON h.id=d.thread
+             WHERE d.thread=?1 AND d.delivery_turn IS NULL",
+            )
+            .and_then(|mut query| query.query_row([thread], |row| row.get(0)).optional())
+            .map_err(failed)
+    }
+
+    pub(crate) fn deliver_goal_handoff(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn.execute(
+            "UPDATE goal_handoffs SET delivery_turn=?2 WHERE thread=?1 AND delivery_turn IS NULL
+             AND EXISTS (SELECT 1 FROM thread_moves m JOIN turns t ON t.thread_id=m.thread_id AND t.turn_number=m.turn_number
+                         WHERE m.id=goal_handoffs.movement AND m.turn_number<?2 AND NOT m.failed
+                           AND t.state='done' AND t.prompted AND NOT t.incomplete)",
+            params![thread,turn as i64],
+        ).map(|_| ()).map_err(failed)
+    }
+
+    pub(crate) fn poll_goal_wake(
+        &self,
+        thread: &str,
+        wake: GoalWake<'_>,
+        unavailable: &[&str],
+    ) -> Result<Poll<Option<&'static str>>, String> {
+        let hold = self.goal_wake_hold_with_history(thread, wake, unavailable)?;
+        if hold != Some("goal-access") {
+            return Ok(Poll::Ready(hold));
+        }
+        let (wait, group) = match wake {
+            GoalWake::Wait(wait) => (Some(wait), None),
+            GoalWake::Report(group) | GoalWake::Assignment { group, .. } => (None, Some(group)),
+            GoalWake::Group(_) | GoalWake::Turn(_) => return Ok(Poll::Ready(hold)),
+        };
+        let moving = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT 1 FROM goal_wakes WHERE (wait_id=?2 OR group_id=?3)
+             AND (pending_move IS NOT NULL OR rowid IN ({SELECTED_WAKES}))"
+            ))
+            .and_then(|mut query| query.exists(params![thread, wait, group]))
+            .map_err(failed)?;
+        Ok(if moving { Poll::Pending } else { Poll::Ready(hold) })
+    }
+
     pub(crate) fn goal_wake_hold(&self, thread: &str, wake: GoalWake<'_>) -> Result<Option<&'static str>, String> {
+        self.goal_wake_hold_with_history(thread, wake, &[])
+    }
+
+    fn goal_wake_hold_with_history(
+        &self,
+        thread: &str,
+        wake: GoalWake<'_>,
+        unavailable: &[&str],
+    ) -> Result<Option<&'static str>, String> {
+        let visible = match wake {
+            GoalWake::Wait(id) => self.wait_plan_visible(thread, id, unavailable)?,
+            GoalWake::Turn(turn) => self.goal_inputs_visible(thread, turn, unavailable)?,
+            GoalWake::Assignment { group, .. } => self.brief_notes_visible(thread, group, unavailable)?,
+            GoalWake::Group(_) | GoalWake::Report(_) => true,
+        };
+        if !visible {
+            return Ok(Some("goal-note"));
+        }
         Self::goal_wake_hold_on(&self.conn, thread, wake).map_err(failed)
     }
 
@@ -26,11 +140,11 @@ impl Store {
         let reason = db.prepare_cached(
             "WITH origin(goal,revision,source,instance,mode,model,cwd,copy_id) AS (
              SELECT w.goal,w.revision,w.turn,d.instance,d.mode,d.model,d.cwd,d.copy_id
-             FROM waits a JOIN goal_turns w ON w.id=a.goal_source LEFT JOIN goal_wakes d ON d.wait_id=a.id
+             FROM waits a JOIN goal_turns w ON w.id=a.goal_source LEFT JOIN goal_recipients d ON d.wait_id=a.id
              WHERE a.id=?2 AND w.thread=?1
              UNION ALL
              SELECT w.goal,w.revision,g.parent_turn,d.instance,d.mode,d.model,d.cwd,d.copy_id
-             FROM task_groups g JOIN goal_group_origins w ON w.group_id=g.id LEFT JOIN goal_wakes d ON d.group_id=g.id
+             FROM task_groups g JOIN goal_group_origins w ON w.group_id=g.id LEFT JOIN goal_recipients d ON d.group_id=g.id
              WHERE g.id=?3 AND g.parent_thread=?1
              UNION ALL
              SELECT w.goal,w.revision,w.wake_turn,w.instance,w.wake_mode,w.wake_model,w.cwd,w.copy_id

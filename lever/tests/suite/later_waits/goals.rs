@@ -111,6 +111,20 @@ impl Check {
         goal
     }
 
+    fn file_evidence(&mut self) -> Value {
+        let page = ask_lever(
+            &mut self.person,
+            json!({"op":"project-goals","version":1,"project":self.project,"thread":self.thread}),
+        );
+        let evidence = &page["status"][self.goal.as_str().unwrap()]["evidence"];
+        assert_eq!(evidence.as_array().map(Vec::len), Some(1), "{page}");
+        assert_eq!(evidence[0]["kind"], "file");
+        assert_eq!(evidence[0]["thread"], self.thread);
+        assert_eq!(evidence[0]["turn"], 3);
+        assert_eq!(evidence[0]["path"], "proof.pdf");
+        evidence[0].clone()
+    }
+
     fn change(&mut self, kind: &str) {
         let change = ask_lever(
             &mut self.person,
@@ -225,9 +239,17 @@ fn goal_continuation_rechecks_a_lost_file_change_and_keeps_the_original_receipt(
     let latest = prompts.last().unwrap();
     assert!(latest.contains("Read the latest revision and leave it for review"));
     assert!(latest.contains("\"source_revision\":1") && latest.contains("\"revision\":2"));
+    assert_eq!(check.file_evidence()["state"], "unchanged");
     fs::write(check.folder.join("proof.pdf"), b"later").unwrap();
     check.lever.kill_and_wait();
     check.restart();
+    assert_eq!(check.file_evidence()["state"], "stale");
+    fs::remove_file(check.folder.join("proof.pdf")).unwrap();
+    assert_eq!(check.file_evidence()["state"], "unavailable");
+    let private = dir.0.join("outside");
+    fs::write(&private, b"private draft").unwrap();
+    std::os::unix::fs::symlink(&private, check.folder.join("proof.pdf")).unwrap();
+    assert_eq!(check.file_evidence()["state"], "unavailable");
     assert_eq!(check.goal()["continuations"], json!([work]));
     assert_eq!(
         resume(&mut check.person, &check.thread)["turns"]
@@ -235,6 +257,28 @@ fn goal_continuation_rechecks_a_lost_file_change_and_keeps_the_original_receipt(
             .unwrap()
             .len(),
         3
+    );
+    check.lever.kill_and_wait();
+}
+
+#[test]
+fn goal_handoff_a_link_at_the_recorded_root_cannot_revalidate_file_evidence() {
+    let dir = TempDir::new();
+    let mut check = file_check(&dir.0);
+    fs::write(check.folder.join("proof.pdf"), b"proof").unwrap();
+    let work = check.returned("The proof needs review.");
+    assert_eq!(check.file_evidence()["state"], "unchanged");
+    let moved = dir.0.join("Renamed");
+    fs::rename(&check.folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &check.folder).unwrap();
+    assert_eq!(check.file_evidence()["state"], "unavailable");
+    assert_eq!(check.goal()["continuations"], json!([work]));
+    assert_eq!(
+        stub_prompts(&check.log)
+            .iter()
+            .filter(|text| text.contains(CAME))
+            .count(),
+        1
     );
     check.lever.kill_and_wait();
 }

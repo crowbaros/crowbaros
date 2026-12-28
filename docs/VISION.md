@@ -422,6 +422,13 @@ The person can go from a goal to the original message, a request or
 the work behind a result and return to the same place and draft.
 The saved record is available even with every harness offline.
 
+Coming back to a project, the person can see which instructions still
+apply, what the Agent did and what Lever observed. A change to an
+observed file or an unavailable source is marked when they check again.
+A new session can pick up the open goals without a transcript or a
+saved summary of material the person removed. The person chooses
+where to continue.
+
 The Agent can end a turn while it waits for an assignment, a process
 or a file. The person can see why it is waiting and what will wake it.
 When the result arrives, work follows the latest instructions and

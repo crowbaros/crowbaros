@@ -343,7 +343,9 @@ impl Run {
                 error: None,
             },
         };
-        self.store.commit_move_with_access(id, &commit, confirmed, 21).unwrap();
+        self.store
+            .commit_move_with_access(id, &commit, confirmed, false, 21)
+            .unwrap();
         mode.clone_into(&mut thread.mode);
         thread.picked = named.is_some() && confirmed.is_none();
         thread.baseline = confirmed.map(str::to_owned);

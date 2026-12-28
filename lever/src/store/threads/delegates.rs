@@ -9,6 +9,7 @@ use super::{
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::project::copies::version::StartingPaths;
+use crate::store::{NoteInput, NoteReplay};
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
@@ -27,8 +28,11 @@ const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
-const RESULT_COLUMNS: &str = "coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id)) AS done_when,
-    coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id)) AS stop_when,t.person_chose,
+const RESULT_COLUMNS: &str = "g.note_input IS NOT NULL AS protected_brief,
+    coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id),
+        (SELECT assignment->>'$.done_when' FROM waiting_tasks WHERE task=t.id)) AS done_when,
+    coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id),
+        (SELECT assignment->>'$.stop_when' FROM waiting_tasks WHERE task=t.id)) AS stop_when,t.person_chose,
     t.ended_at IS NOT NULL AND coalesce(c.state,CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN t.state END) IS NOT 'done' AS unfinished,
     CASE WHEN t.ended_at IS NOT NULL AND t.id IN (SELECT task FROM waiting_tasks) THEN 0
          WHEN t.state IN ('failed','stopped') AND t.child_thread IS NOT NULL THEN NOT EXISTS (
@@ -123,10 +127,14 @@ pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
     copy.left_out().map(short).collect()
 }
 
-fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskResult> {
-    let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
+fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite::Result<TaskResult> {
+    let bytes = if withhold {
+        None
+    } else {
+        row.get::<_, Option<Vec<u8>>>("excerpt")?
+    };
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > RESULT_EXCERPT_BYTES);
-    let mut task = task_summary(row)?;
+    let mut task = super::task_for_agent(row)?;
     let mut answer = bytes.map(|mut bytes| {
         if task.ended.is_none() {
             let text = String::from_utf8_lossy(&bytes);
@@ -136,7 +144,11 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskRes
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
-    let activity = task.activity.take().or(first_line_preview(row.get("failed_act")?));
+    let activity = if withhold {
+        None
+    } else {
+        task.activity.take().or(first_line_preview(row.get("failed_act")?))
+    };
     let partial = if row.get::<_, bool>("unfinished")? {
         answer.take().filter(|text| !text.is_empty()).or(activity)
     } else {
@@ -161,9 +173,10 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskRes
     let done_when = row.get::<_, Option<String>>("done_when")?;
     let stop_when = row.get::<_, Option<String>>("stop_when")?;
     Ok(TaskResult {
+        note_input: None,
         task,
         untrusted_evidence: true,
-        note: None,
+        note: withhold.then(|| super::goal_notes::WITHHELD.into()),
         files: None,
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         prompt_sent: row.get("prompt_sent")?,
@@ -654,11 +667,18 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn record_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
+    pub(crate) fn record_delegate_source(
+        &self,
+        thread: &str,
+        turn: u64,
+        source: &Observation,
+        inputs: &[NoteInput],
+    ) -> Result<(), String> {
         self.all_or_none("record what the task started from", || {
             self.check_goal_turn(thread, turn)?;
             self.check_assignment_project(thread, turn)?;
-            self.save_delegate_source(thread, turn, source)
+            self.save_delegate_source(thread, turn, source)?;
+            self.bind_note_inputs(thread, turn, inputs.iter().copied())
         })
     }
 
@@ -919,6 +939,15 @@ impl Store {
             if !request.is_from_peer() {
                 self.check_goal_turn(&request.thread, request.turn)?;
             }
+            let note_input = self.note_reader(&request.thread, request.turn)?;
+            if let Some(input) = note_input {
+                if !Self::goal_notes_visible(&self.conn, input, &request.thread, &[]).map_err(|e| e.to_string())? {
+                    return Err(crowbar_protocol::lever::GoalHold::Note.reason().into());
+                }
+                if plans.iter().any(|plan| !matches!(plan, DelegatePlan::Refused { .. }) && plan.access().limited()) {
+                    return Err("Read-only delegates cannot receive work based on project notes.".into());
+                }
+            }
             let within = self.open_task(&request.thread, request.turn)?;
             let taken = self.places_taken(&request.thread)?;
             let below_last_level = taken.level + 1 < limits.levels;
@@ -945,8 +974,8 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
-                                           created_at,purpose,folder_id,report,within_task)
-                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9,?10
+                                           created_at,purpose,folder_id,report,within_task,note_input)
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9,?10,?11
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
                         group,
@@ -959,6 +988,7 @@ impl Store {
                         folder.identity,
                         request.report.as_str(),
                         within.map(|task| task.id),
+                        note_input,
                     ],
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
@@ -1061,6 +1091,9 @@ impl Store {
                     self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;
                 }
                 self.bind_assignment_goal(&id)?;
+                if let (Some(child), Some(turn)) = (&choice.continue_child, turn) {
+                    self.continue_assignment_notes(child, turn as u64)?;
+                }
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
                     self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
@@ -1333,12 +1366,18 @@ impl Store {
             .map_err(|e| format!("could not check whether the group reports: {e}"))
     }
 
-    pub(crate) fn group_results(&self, target: &TaskReturn) -> Result<Vec<TaskResult>, String> {
-        self.results_for(&target.parent, Some(&target.group), None)
+    pub(crate) fn group_results(&self, target: &TaskReturn, unavailable: &[&str]) -> Result<Vec<TaskResult>, String> {
+        self.results_for(&target.parent, Some(&target.group), None, unavailable)
     }
 
-    pub(crate) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<TaskResult>, String> {
-        self.results_for(parent, None, Some(page)).map(|mut rows| rows.pop())
+    pub(crate) fn task_result(
+        &self,
+        parent: &str,
+        page: &TaskResultPage,
+        unavailable: &[&str],
+    ) -> Result<Option<TaskResult>, String> {
+        self.results_for(parent, None, Some(page), unavailable)
+            .map(|mut rows| rows.pop())
     }
 
     fn results_for(
@@ -1346,6 +1385,7 @@ impl Store {
         parent: &str,
         group: Option<&str>,
         page: Option<&TaskResultPage>,
+        unavailable: &[&str],
     ) -> Result<Vec<TaskResult>, String> {
         let task = page.map(|p| &p.task);
         let offset = page.map_or(0, |p| p.offset);
@@ -1353,10 +1393,11 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},
+                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},(SELECT max(id) FROM goal_note_inputs WHERE turn_id=c.id) AS answer_input,
                     CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
                         (SELECT substr(CAST(answer AS BLOB),?5+1,?3) FROM fleet_outbox WHERE task=t.id)
-                         WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
+                         WHEN t.state IN ('done','interrupted') AND c.state='done'
+                         THEN coalesce(substr(CAST(c.answer AS BLOB),?5+1,?3),X'')
                          WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?3)
                     END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
@@ -1369,7 +1410,13 @@ impl Store {
         statement
             .query_map(
                 params![group, parent, RESULT_EXCERPT_BYTES as i64 + 1, task, offset],
-                |row| read_result(row, offset),
+                |row| {
+                    let replay = self.task_answer_replay(row, Some(parent), unavailable)?;
+                    let mut result = read_result(row, offset, replay == NoteReplay::Withheld)?;
+                    let text = result.answer.as_deref().or(result.partial.as_deref());
+                    result.note_input = replay.delivered(text.is_some_and(|text| !text.is_empty()));
+                    Ok(result)
+                },
             )
             .map_err(failed)?
             .collect::<Result<_, _>>()
@@ -1384,7 +1431,8 @@ impl Store {
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,
                 CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
                     (SELECT substr(CAST(answer AS BLOB),1,?2) FROM fleet_outbox WHERE task=t.id)
-                     WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                     WHEN t.state IN ('done','interrupted') AND c.state='done'
+                     THEN coalesce(substr(CAST(c.answer AS BLOB),1,?2),X'')
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,
@@ -1404,7 +1452,8 @@ impl Store {
             .query_map(
                 params![parent, RESULT_EXCERPT_BYTES as i64 + 1, (limit + 1) as i64],
                 |row| {
-                    let mut result = read_result(row, 0)?;
+                    let used_goal_notes = row.get("used_goal_notes")?;
+                    let mut result = read_result(row, 0, used_goal_notes)?;
                     let progress = if result.task.ended.is_none() {
                         result.answer.take()
                     } else {
@@ -1415,7 +1464,8 @@ impl Store {
                         TaskProgress {
                             result,
                             progress,
-                            activity: row.get("activity")?,
+                            activity: if used_goal_notes { None } else { row.get("activity")? },
+                            used_goal_notes,
                             report_suppressed: matches!(row.get("arrival")?, Arrival::OnHold | Arrival::Never),
                         },
                     ))
@@ -1471,7 +1521,13 @@ impl Store {
             .map_err(|e| format!("could not hold the results: {e}"))
     }
 
-    pub(crate) fn begin_result_turn(&self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
+    pub(crate) fn begin_result_turn(
+        &self,
+        target: &TaskReturn,
+        message: &str,
+        now: i64,
+        inputs: &[NoteInput],
+    ) -> Result<u64, String> {
         self.all_or_none("return the results", || {
             self.check_goal_wake(&target.parent, crate::store::GoalWake::Report(&target.group))?;
             let turn = self.create_turn(&target.parent, message, Some(TurnOrigin::TaskResult), now)?;
@@ -1497,7 +1553,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not close the group's report: {e}"))?;
             self.heard_of(&target.parent, turn, &[&target.group])?;
-            self.carry_assignment(&target.group, turn)?;
+            self.carry_assignment(&target.group, &target.parent, turn)?;
             self.conn.execute(
                 "INSERT INTO goal_turns(thread,turn,goal,revision,assignment,wake_turn)
                  SELECT g.parent_thread,?3,w.goal,w.revision,w.assignment,g.parent_turn FROM task_groups g
@@ -1506,6 +1562,7 @@ impl Store {
                 params![target.group, target.parent, turn as i64],
             ).map_err(|e| format!("could not keep the report’s origin: {e}"))?;
             self.check_goal_turn(&target.parent, turn)?;
+            self.bind_note_inputs(&target.parent, turn, inputs.iter().copied())?;
             self.conn.execute("UPDATE goal_wakes SET failures=0,held=NULL WHERE group_id=?1", [&target.group])
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
             Ok(turn)

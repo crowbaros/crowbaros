@@ -79,7 +79,7 @@ fn a_task_stays_open_until_its_delegates_reported_and_returns_the_last_answer() 
     tree.end("top", &TurnState::Done);
     assert_eq!(tree.deliver("top"), Some((2, vec![task.clone()])));
     let page = crate::store::TaskResultPage { task, offset: 0 };
-    let result = tree.store.task_result("top", &page).unwrap().unwrap();
+    let result = tree.store.task_result("top", &page, &[]).unwrap().unwrap();
     assert_eq!(result.answer.as_deref(), Some("Both are done."));
     tree.close();
 }
@@ -96,7 +96,7 @@ fn a_result_turn_keeps_the_conditions_and_the_folder_the_work_began_with() {
         .begin_group(&request, &folder(), &[plan], admission(false, 12))
         .unwrap();
     let source = Observation::take(std::path::Path::new("/"), None, 12);
-    tree.store.record_delegate_source("m", 1, &source).unwrap();
+    tree.store.record_delegate_source("m", 1, &source, &[]).unwrap();
     tree.give("m", &["one"]);
     tree.give("m", &["two"]);
     answer(&tree, "m", "Waiting.");
@@ -147,7 +147,7 @@ fn a_restricted_child_checks_its_folder_again_for_a_result_turn() {
     tree.limited = true;
     tree.give("top", &["m"]);
     let source = Observation::take(std::path::Path::new("/"), None, 12);
-    tree.store.record_delegate_source("m", 1, &source).unwrap();
+    tree.store.record_delegate_source("m", 1, &source, &[]).unwrap();
     tree.give("m", &["one"]);
     answer(&tree, "m", "Waiting.");
     tree.end("one", &TurnState::Done);
@@ -160,7 +160,7 @@ fn a_restricted_child_checks_its_folder_again_for_a_result_turn() {
             .unwrap()
     };
     assert!(!saved(&tree));
-    tree.store.record_delegate_source("m", 2, &source).unwrap();
+    tree.store.record_delegate_source("m", 2, &source, &[]).unwrap();
     assert!(saved(&tree));
     tree.close();
 }

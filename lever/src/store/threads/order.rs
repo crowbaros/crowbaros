@@ -2,7 +2,7 @@ use super::{
     CheckedFolder, ChosenCopy, DelegatePlan, FinishedTask, Store, TASK_COLUMNS, TaskReturn, assignment_prompt,
     from_json, task_summary,
 };
-use crate::store::CopyRoot;
+use crate::store::{CopyRoot, NoteInput, NoteReplay};
 use crowbar_protocol::lever::{Assignment, LaunchWorkspace, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 use std::borrow::Cow;
@@ -64,8 +64,10 @@ impl WaitingTask {
 }
 
 pub(crate) struct PrerequisiteResult {
+    pub note_input: Option<NoteInput>,
     pub task: TaskSummary,
     pub answer: Option<String>,
+    pub note: Option<&'static str>,
     pub truncated: bool,
 }
 
@@ -207,7 +209,8 @@ impl Store {
         let mut lost = self
             .conn
             .prepare_cached(&format!(
-                "SELECT t.id,p.id,p.position,p.purpose,p.state,p.id IN (SELECT task FROM waiting_tasks),
+                "SELECT t.id,p.id,p.position,CASE WHEN g.note_input IS NULL THEN p.purpose END,
+                    p.state,p.id IN (SELECT task FROM waiting_tasks),
                     p.id IN (SELECT task FROM resumable_tasks)
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  JOIN task_prerequisites d ON d.task=t.id JOIN tasks p ON p.id=d.prerequisite
@@ -445,27 +448,39 @@ impl Store {
         })
     }
 
-    pub(crate) fn prerequisite_results(&self, task: &str) -> Result<Vec<PrerequisiteResult>, String> {
+    pub(crate) fn prerequisite_results(
+        &self,
+        task: &str,
+        unavailable: &[&str],
+    ) -> Result<Vec<PrerequisiteResult>, String> {
         let failed = |e| format!("could not read what the task waited for: {e}");
         self.conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},substr(CAST(c.answer AS BLOB),1,?2) AS answer_start
+                "SELECT g.parent_thread,{TASK_COLUMNS},(SELECT max(id) FROM goal_note_inputs WHERE turn_id=c.id) AS answer_input,receiver.child_thread AS recipient,
+                 g.note_input IS NOT NULL AS protected_brief,
+                 CASE WHEN c.id IS NOT NULL THEN coalesce(substr(CAST(c.answer AS BLOB),1,?2),X'') END AS answer_start
                  FROM task_prerequisites d JOIN tasks t ON t.id=d.prerequisite JOIN task_groups g ON g.id=t.group_id
+                 JOIN tasks receiver ON receiver.id=d.task
                  LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
                  WHERE d.task=?1 ORDER BY t.position"
             ))
             .map_err(failed)?
             .query_map(params![task, PREREQUISITE_ANSWER_BYTES as i64 + 1], |row| {
-                let answer: Option<Vec<u8>> = row.get("answer_start")?;
+                let recipient: Option<String> = row.get("recipient")?;
+                let replay = self.task_answer_replay(row, recipient.as_deref(), unavailable)?;
+                let withhold = replay == NoteReplay::Withheld;
+                let bytes: Option<Vec<u8>> = if withhold { None } else { row.get("answer_start")? };
+                let truncated = bytes.as_ref().is_some_and(|text| text.len() > PREREQUISITE_ANSWER_BYTES);
+                let answer = bytes.map(|mut text| {
+                    text.truncate(PREREQUISITE_ANSWER_BYTES);
+                    text.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
+                });
                 Ok(PrerequisiteResult {
-                    task: task_summary(row)?,
-                    truncated: answer
-                        .as_ref()
-                        .is_some_and(|text| text.len() > PREREQUISITE_ANSWER_BYTES),
-                    answer: answer.map(|mut text| {
-                        text.truncate(PREREQUISITE_ANSWER_BYTES);
-                        text.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
-                    }),
+                    note_input: replay.delivered(answer.as_ref().is_some_and(|text| !text.is_empty())),
+                    task: super::task_for_agent(row)?,
+                    note: withhold.then_some(super::goal_notes::WITHHELD),
+                    truncated,
+                    answer,
                 })
             })
             .map_err(failed)?

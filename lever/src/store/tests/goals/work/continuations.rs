@@ -30,7 +30,7 @@ fn proof_wait(id: &str) -> WaitRecord {
 fn file_wait(tree: &Tree, id: &str) -> WaitRecord {
     let record = proof_wait(id);
     tree.store
-        .insert_wait_on(&record, Some(tree.last_turn("book")))
+        .insert_wait_on(&record, Some(tree.last_turn("book")), &[])
         .unwrap();
     record
 }
@@ -120,7 +120,7 @@ fn goal_continuation_group_reports_once_in_assignment_order_after_a_newer_messag
         cwd: "/tmp".into(),
         instance: "desk".into(),
     };
-    assert!(tree.store.begin_result_turn(&report, "Too soon", 20).is_err());
+    assert!(tree.store.begin_result_turn(&report, "Too soon", 20, &[]).is_err());
     assert!(work(&tree, &query, 0).iter().all(|w| w.state == State::Pending));
     let latest = take(&tree, &queued).unwrap();
     tree.end("book", &TurnState::Done);
@@ -148,7 +148,7 @@ fn goal_continuation_group_reports_once_in_assignment_order_after_a_newer_messag
     tree.store.begin_goal_dispatch("book", turn).unwrap();
     tree.store.prompt_sent("book", turn).unwrap();
     tree.end("book", &TurnState::Done);
-    assert!(tree.store.begin_result_turn(&report, "Already heard", 29).is_err());
+    assert!(tree.store.begin_result_turn(&report, "Already heard", 29, &[]).is_err());
     assert!(tree.deliver("book").is_none());
     let entries = work(&tree, &query, 0);
     assert_eq!(entries.len(), 3);
@@ -305,7 +305,7 @@ proptest! {
             pending: Some(json!({"event":"process_exited","process":{"pid":42,"exit_code":code,"signal":signal}}).to_string()),
             ..proof_wait("checker")
         };
-        tree.store.insert_wait_on(&wait, Some(source)).unwrap();
+        tree.store.insert_wait_on(&wait, Some(source), &[]).unwrap();
         tree.end("book", &TurnState::Done);
         let turn = tree.store.begin_wait_turn(&wait,"Read the result",23).unwrap();
         tree.store.append_answer("book",turn,"The build passed.",24).unwrap();
@@ -552,7 +552,7 @@ fn goal_continuation_releases_only_the_goals_wait_checks_when_a_branch_becomes_i
         ..ordinary.clone()
     };
     tree.store
-        .insert_wait_on(&wait, Some(tree.last_turn("reader")))
+        .insert_wait_on(&wait, Some(tree.last_turn("reader")), &[])
         .unwrap();
     assert!(
         work(&tree, &query, 0)
@@ -756,7 +756,7 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
             assert_eq!(reason, Some("goal-denied"));
             assert!(
                 tree.store
-                    .begin_result_turn(&report, "Release", 22)
+                    .begin_result_turn(&report, "Release", 22, &[])
                     .unwrap_err()
                     .contains("declined")
             );
@@ -1139,7 +1139,7 @@ fn goal_continuation_a_passed_process_wait_retains_the_recorded_exit() {
         pending: Some(json!({"event":"process_exited","process":{"pid":42,"exit_code":1}}).to_string()),
         ..proof_wait("checker")
     };
-    tree.store.insert_wait_on(&wait, Some(source)).unwrap();
+    tree.store.insert_wait_on(&wait, Some(source), &[]).unwrap();
     tree.end("book", &TurnState::Done);
     tree.store.hold_waits(Some("book"), "stop", 22).unwrap();
     tree.store.hold_wait(&wait.id, "passed", 23).unwrap();

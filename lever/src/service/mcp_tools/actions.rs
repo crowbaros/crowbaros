@@ -301,10 +301,18 @@ impl Action {
             request.model.clone_from(&args.model);
             request.mode = (args.mode.is_some() || current != id).then(|| target_mode.to_owned());
             request.effort = args.effort;
-            request.sent_by = service
+            let source = service
                 .recorded()
-                .turn_id(owner, caller.turn)
-                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
+                .message_source(owner, caller.turn)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+                .ok_or_else(stale)?;
+            if !service.recorded().message_notes_visible(thread, source.input) {
+                return Err(error_outcome(
+                    ErrorCode::Refused,
+                    "A project note used for this message changed or is unavailable.",
+                ));
+            }
+            request.sent_by = Some(source);
             Some(request)
         } else {
             None
@@ -322,6 +330,7 @@ impl Action {
             scope,
             instance,
             send: request.is_some(),
+            sent_input: request.as_ref().and_then(|request| request.sent_by?.input),
             alias: service.pending_share_alias(thread),
             verified: None,
             target_mode: target_mode.into(),

@@ -7,6 +7,7 @@ mod delegates;
 mod discussion;
 mod fleet;
 mod forks;
+mod goal_notes;
 mod instructions;
 mod launches;
 mod links;
@@ -67,6 +68,18 @@ fn read_switches(row: &rusqlite::Row<'_>, column: &str) -> rusqlite::Result<Swit
 
 fn switches_column(switches: &Switches) -> Option<String> {
     (!switches.is_empty()).then(|| serde_json::json!(switches).to_string())
+}
+
+pub(super) fn task_for_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
+    let mut task = task_summary(row)?;
+    if row.get("protected_brief")? {
+        task.purpose = None;
+        task.group_purpose = None;
+        for earlier in &mut task.after {
+            earlier.purpose = None;
+        }
+    }
+    Ok(task)
 }
 
 fn thread_copy_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<crowbar_protocol::lever::ThreadCopy>>> {
@@ -353,7 +366,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit,
                     coalesce((SELECT summary FROM fleet_outbox WHERE task=t.id),
                              (SELECT summary FROM fleet_inbox WHERE task=t.id)) AS fleet,
-                    t.stop_scope IS NOT NULL AS stopping";
+                    t.stop_scope IS NOT NULL AS stopping,t.used_goal_notes";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -487,6 +500,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             *state = FleetTaskState::Stopping;
         }
     }
+    let used_goal_notes: bool = r.get("used_goal_notes")?;
     Ok(TaskSummary {
         fleet,
         access: limited_to(r)?,
@@ -517,10 +531,18 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         error,
         group_purpose: r.get(14)?,
         purpose: r.get(15)?,
-        activity: first_line_preview(r.get(18)?),
+        activity: if used_goal_notes {
+            None
+        } else {
+            first_line_preview(r.get(18)?)
+        },
         progress_turn: r.get::<_, Option<i64>>("progress_turn")?.map(|turn| turn as u64),
         prompt_may_have_been_sent: maybe_sent,
-        excerpt: single_line_preview(r.get(19)?),
+        excerpt: if used_goal_notes {
+            None
+        } else {
+            single_line_preview(r.get(19)?)
+        },
         at: Some(r.get::<_, i64>(20)? as u64),
         seq: Some(r.get::<_, i64>(21)? as u64),
         group_stopped,
@@ -1681,7 +1703,7 @@ impl Store {
         commit: &CommitThreadMove<'_>,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
-        self.commit_move_with_access(thread_id, commit, None, now)
+        self.commit_move_with_access(thread_id, commit, None, false, now)
     }
 
     pub(crate) fn commit_move_with_access(
@@ -1689,6 +1711,7 @@ impl Store {
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
         configured: Option<&str>,
+        goal_handoff: bool,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
         self.all_or_none("commit thread move", || {
@@ -1795,6 +1818,10 @@ impl Store {
                     (cur_needs_handoff, cur_handoff_kind, cur_handoff_from)
                 };
 
+            let movement = self.upsert_thread_move_unguarded(thread_id, &commit.move_record, now)?;
+            if goal_handoff && self.has_open_goals(thread_id).map_err(|error| error.message().to_owned())? {
+                self.stage_goal_move(thread_id, &movement.id, commit.new_session_id)?;
+            }
             self.conn
                 .execute(
                     "UPDATE threads \
@@ -1825,7 +1852,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not update thread on move commit: {e}"))?;
 
-            self.upsert_thread_move_unguarded(thread_id, &commit.move_record, now)
+            Ok(movement)
         })
     }
 
@@ -3054,7 +3081,7 @@ impl Store {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
     ) -> Result<(), String> {
-        self.register_session(thread_id, session_id, peer_instances, continuation_key, false)
+        self.register_session(thread_id, session_id, peer_instances, continuation_key, false, false)
     }
 
     pub(crate) fn register_session(
@@ -3064,6 +3091,7 @@ impl Store {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
+        fresh_goals: bool,
     ) -> Result<(), String> {
         let both = self
             .conn
@@ -3087,6 +3115,9 @@ impl Store {
                 return Err("The fork no longer matches the requested session.".into());
             }
             self.clear_needs_handoff(thread_id)?;
+        }
+        if fresh_goals {
+            self.mark_handoff_in_transaction(thread_id, HandoffKind::Harness, None)?;
         }
         let (instance_id, stored_ck) = self.thread_session_scope(thread_id)?;
         let effective_ck = continuation_key.or(stored_ck.as_deref());

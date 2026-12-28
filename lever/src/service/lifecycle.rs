@@ -101,6 +101,7 @@ impl Service {
                 .project_goals(&query, idle, self.goal_confirmations(), self.delegation_settings())
         }) {
             Ok(mut page) => {
+                self.check_goal_files(&mut page);
                 self.check_held_report_folder(Some(&query.thread), "", log);
                 page.session_jobs = self.session_wait(&query.thread).is_some();
                 self.integration_scope(&mut page);
@@ -384,7 +385,10 @@ impl Service {
             warning: None,
         });
         self.pending_actions.videos().cancel(thread, None);
-        let effects = self.advance_pending_delete(thread, log);
+        let mut effects = self.advance_pending_delete(thread, log);
+        if self.turns.pending_delete_position(thread).is_some() {
+            self.publish_hidden_plans(crate::store::WaitPlanCheck::Sources, &mut effects.broadcasts, log);
+        }
         RequestOutcome {
             reply: effects.replies.into_iter().next().map(|r| r.message),
             subscribe: None,

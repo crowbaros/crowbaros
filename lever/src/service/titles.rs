@@ -745,7 +745,7 @@ impl Service {
         let gone = || "This thread no longer exists.".to_string();
         let meta = self.recorded().meta(&ask.thread_id)?.ok_or_else(gone)?;
         let (instance_id, model) = self.title_writer(&meta).map_err(message_of)?;
-        let record = self.recorded().as_stored(&ask.thread_id)?.ok_or_else(gone)?;
+        let record = self.recorded().history_for_handoff(&ask.thread_id)?.ok_or_else(gone)?;
         let prompt = title_prompt(&record, ask.asked);
         let config = self
             .resolve_harness_config(&instance_id)

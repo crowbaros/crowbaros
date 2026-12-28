@@ -2,6 +2,25 @@ use super::*;
 use crowbar_protocol::lever::{TaskChild, TaskMessage, TaskMessageKind};
 use serde_json::json;
 
+impl Store {
+    pub(super) fn discussion(
+        &self,
+        scope: &DiscussionScope,
+        folder: &CheckedFolder,
+    ) -> Result<Option<DiscussionPage>, String> {
+        self.read_discussion(scope, folder, 0, false, &[])
+    }
+
+    pub(super) fn post_message(
+        &self,
+        scope: &DiscussionScope,
+        folder: &CheckedFolder,
+        post: &NewTaskMessage,
+    ) -> Result<(PostResult, Option<crowbar_protocol::lever::TaskSummary>), String> {
+        self.post_task_message(scope, folder, post, &[])
+    }
+}
+
 fn group() -> Store {
     let store = three_assignments_with_queued_questions();
     store
@@ -23,6 +42,13 @@ fn group() -> Store {
         store.conn.execute(statement, [&mode]).unwrap();
     }
     store
+}
+
+fn move_third_to_another_group(store: &Store) {
+    store.conn.execute_batch("INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id)
+                                VALUES ('other','parent',1,'other','hash','collecting',10,'folder');
+                              INSERT INTO task_discussions(group_id) VALUES ('other');
+                              UPDATE tasks SET group_id='other',position=0 WHERE child_thread='three';").unwrap();
 }
 
 fn folder() -> CheckedFolder {
@@ -241,10 +267,7 @@ fn membership_requires_the_same_live_attached_assignment_and_folder() {
     let mut previous = member("two");
     previous.sender.turn += 1;
     assert!(store.discussion(&previous, &folder()).unwrap().is_none());
-    store.conn.execute_batch("INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id)
-                                VALUES ('other','parent',1,'other','hash','collecting',10,'folder');
-                              INSERT INTO task_discussions(group_id) VALUES ('other');
-                              UPDATE tasks SET group_id='other',position=0 WHERE child_thread='three';").unwrap();
+    move_third_to_another_group(&store);
     for (thread, group) in [("one", "other"), ("three", "group"), ("outside", "group")] {
         let scope = DiscussionScope {
             group: group.into(),
@@ -262,19 +285,23 @@ fn membership_requires_the_same_live_attached_assignment_and_folder() {
         store.post_message(&member("two"), &folder(), &post(1, "one")).unwrap(),
         (PostResult::Refused(_), None)
     ));
+    discard(store);
     for change in [
         "UPDATE tasks SET stop_scope='task' WHERE child_thread='two'",
         "UPDATE turns SET origin=NULL WHERE thread_id='two'",
         "UPDATE threads SET mode='full-access' WHERE id='two'",
         "DELETE FROM task_discussions",
     ] {
-        store.conn.execute_batch("SAVEPOINT policy").unwrap();
+        let store = group();
+        move_third_to_another_group(&store);
+        assert!(store.promote("one", "first").unwrap().pop().unwrap().1.independent);
+        assert!(page(&store, "two").open);
         store.conn.execute_batch(change).unwrap();
         assert!(
             store.discussion(&member("two"), &folder()).unwrap().is_none(),
             "{change}"
         );
-        store.conn.execute_batch("ROLLBACK TO policy; RELEASE policy").unwrap();
+        discard(store);
     }
 }
 
@@ -298,16 +325,15 @@ fn one_rule_of_membership_holds_for_every_access_but_for_the_mode_of_an_ordinary
         "DELETE FROM task_discussions",
     ];
     for limit in ["parent", "files-only", "commands", "commands-with-scratch"] {
-        let store = group();
-        store
-            .conn
-            .execute("UPDATE tasks SET limited_to=?1 WHERE child_thread='two'", [limit])
-            .unwrap();
         for (change, stays) in std::iter::once(("", true))
             .chain(modes.map(|change| (change, limit == "parent")))
             .chain(leaves.map(|change| (change, false)))
         {
-            store.conn.execute_batch("SAVEPOINT member").unwrap();
+            let store = group();
+            store
+                .conn
+                .execute("UPDATE tasks SET limited_to=?1 WHERE child_thread='two'", [limit])
+                .unwrap();
             store.conn.execute_batch(change).unwrap();
             let case = format!("{limit}: {change}");
             assert_eq!(
@@ -320,7 +346,7 @@ fn one_rule_of_membership_holds_for_every_access_but_for_the_mode_of_an_ordinary
                 .unwrap()
                 .is_some_and(|page| page.open && page.members.contains(&member("two").sender));
             assert_eq!(listed, stays, "{case}");
-            store.conn.execute_batch("ROLLBACK TO member; RELEASE member").unwrap();
+            discard(store);
         }
     }
 }

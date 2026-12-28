@@ -823,7 +823,9 @@ impl Service {
         }
         let session_key = self.session_store_key(&thread_key).map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
-        let protected = self.limited_slot(thread_id).is_some()
+        let fresh_goals = afresh && self.recorded().has_open_goals(thread_id).unwrap_or(true);
+        let protected = fresh_goals
+            || self.limited_slot(thread_id).is_some()
             || self.recorded().is_fork(thread_id)
             || self
                 .turns
@@ -879,7 +881,7 @@ impl Service {
                 None,
             );
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                active.handoff_pending = handoff.is_some();
+                active.handoff_pending |= handoff.is_some();
                 active.handoff_prompt = handoff;
             }
         }
@@ -940,7 +942,7 @@ impl Service {
                         Some(&mc.from_harness_name),
                     );
                     if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                        active.handoff_pending = rendered.is_some();
+                        active.handoff_pending |= rendered.is_some();
                         active.handoff_prompt = rendered;
                     }
                 }
@@ -996,10 +998,14 @@ impl Service {
                 && self
                     .thread_harness(thread_id)
                     .is_some_and(|h| h.forked_session(session_id));
-            if let Err(err) =
-                self.record()
-                    .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt, native_fork)
-            {
+            if let Err(err) = self.record().harness_session_for_peers(
+                thread_id,
+                session_id,
+                &peer_refs,
+                ck_opt,
+                native_fork,
+                fresh_goals,
+            ) {
                 store_failed(log, &err);
                 self.dispute_session(thread_id, scope_instance, session_id);
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -1025,6 +1031,16 @@ impl Service {
                     .push(thread_updated(thread_id, ThreadChange::default()));
             }
             if afresh {
+                if fresh_goals
+                    && let Some(active) = self.turns.working_turn_mut(thread_id)
+                    && active.from_person
+                    && active.task_context.is_none()
+                    && !handoff::is_harness_slash_command(&active.message)
+                {
+                    active.task_context = Some(super::turns::TaskContext::Handoff);
+                    active.handoff_pending = true;
+                    active.handoff_prompt = None;
+                }
                 let after_turn = !self.turns.has_working_turn(thread_id);
                 effects.broadcasts.extend(self.record_note(
                     thread_id,
@@ -1058,6 +1074,20 @@ impl Service {
             .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
             .and_then(|active| active.desired_model.clone());
         let waiting_turn = self.turns.turn_waiting_for_session(thread_id);
+        if let Some(turn) = waiting_turn
+            && self.turns.working_turn(thread_id).is_some_and(|active| {
+                active.from_person && active.task_context == Some(super::turns::TaskContext::Handoff)
+            })
+            && self.missing_goal_mode(thread_id, session_id)
+            && self.recorded().needs_task_handoff(thread_id).unwrap_or(true)
+        {
+            effects.broadcasts.extend(self.fail_turn(
+                thread_id, turn,
+                "This harness cannot confirm access to the assignments. Choose a harness that can confirm the same access.",
+                log,
+            ));
+            return effects;
+        }
         if let Some(turn) = waiting_turn
             && self.thread_harness(thread_id).is_some()
         {
@@ -1136,7 +1166,7 @@ impl Service {
             };
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.existing_session_id = None;
-                active.handoff_pending = handoff_prompt.is_some();
+                active.handoff_pending |= handoff_prompt.is_some();
                 active.handoff_prompt = handoff_prompt;
                 if let Some(mc) = active.move_commit.as_mut() {
                     mc.shared_resume = false;

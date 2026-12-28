@@ -1,5 +1,6 @@
 mod continuations;
 mod decisions;
+mod evidence;
 
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
 use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
@@ -15,6 +16,7 @@ const VISIBLE: &str = "WITH visible AS (
     SELECT w.id,w.goal,w.revision,w.thread,w.turn,w.assignment,w.completed,w.latest_application
     FROM goal_turns w JOIN threads h ON h.id=w.thread
     WHERE w.goal=?1 AND NOT h.archived AND h.project_choices IS NULL
+      AND NOT EXISTS (SELECT 1 FROM thread_sides s WHERE s.child=w.thread AND NOT s.independent)
       AND (h.project_id=?2 AND h.project_state IN ('chosen','matched') OR h.project_id IS NULL AND EXISTS (
         SELECT 1 FROM tasks a WHERE a.id=w.assignment AND a.child_thread=w.thread AND a.limited_to<>'parent'))
       AND w.thread NOT IN (SELECT value FROM json_each(?3)))";
@@ -136,11 +138,14 @@ impl<'a> Activity<'a> {
         &mut self,
         goal: &GoalRevision,
         queue: Option<&crowbar_protocol::lever::ProjectQueue>,
+        include_notes: bool,
     ) -> Result<GoalStatus, ProjectError> {
         let mut status = GoalStatus {
             kind: GoalAttention::Unknown,
             next: String::new(),
             requests: self.requests.remove(&goal.goal).into_iter().flatten().collect(),
+            decisions: Vec::new(),
+            instruction_turn: None,
             desktop_asks: Vec::new(),
             result: None,
             changes: None,
@@ -158,6 +163,8 @@ impl<'a> Activity<'a> {
                 })
                 .optional()?,
             wait: None,
+            evidence: Vec::new(),
+            earlier_evidence: false,
             tasks: Vec::new(),
             more_tasks: false,
         };
@@ -215,6 +222,11 @@ impl<'a> Activity<'a> {
             }
             status.changes = self.changes(&goal.goal)?;
             status.check = self.check(&goal.goal)?;
+            self.instructions(goal, &mut status)?;
+            self.file_evidence(&goal.goal, &mut status)?;
+            if include_notes {
+                self.note_evidence(&goal.goal, &mut status)?;
+            }
             status.tasks = self.tasks(&goal.goal, closed)?;
             status.more_tasks = status.tasks.len() > TASKS;
             status.tasks.truncate(TASKS);
@@ -234,13 +246,16 @@ impl<'a> Activity<'a> {
         self.db
             .prepare_cached(&format!(
                 "{VISIBLE}, latest AS (
-                SELECT w.thread,w.turn,w.revision,w.assignment,w.latest_application,t.state,t.id FROM visible w
+                SELECT w.thread,w.turn,w.revision,w.assignment,w.id AS work,w.latest_application,t.state,t.id FROM visible w
                 JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
                 WHERE t.state<>'working' AND NOT t.import_pending
                 ORDER BY w.revision>?4 DESC,(w.revision<=?4 AND t.state='stopped'),w.completed DESC,t.ended_at DESC,t.id DESC LIMIT 1)
              SELECT l.thread,l.turn,l.revision,l.assignment,l.state,
-                    CASE WHEN l.state='done' THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>'',
-                    coalesce(l.latest_application >= (SELECT max(sequence) FROM goal_integrations WHERE goal=?1),0)
+                    CASE WHEN l.state='done' AND NOT EXISTS(SELECT 1 FROM goal_note_sources WHERE work=l.work)
+                         AND NOT EXISTS(SELECT 1 FROM goal_note_readers WHERE id=l.id)
+                         AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=l.assignment AND used_goal_notes)
+                         THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>''
+                    ,coalesce(l.latest_application >= (SELECT max(sequence) FROM goal_integrations WHERE goal=?1),0)
              FROM latest l JOIN turns t ON t.id=l.id"
             ))?
             .query_row(params![goal, self.project, self.unavailable, closed as i64], |row| {
@@ -326,11 +341,12 @@ impl<'a> Activity<'a> {
     fn tasks(&self, goal: &str, closed: u64) -> rusqlite::Result<Vec<GoalTask>> {
         self.db
             .prepare_cached(&format!(
-                "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,substr(coalesce(t.purpose,g.purpose),1,512),
+                "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,
+                CASE WHEN g.note_input IS NULL THEN substr(coalesce(t.purpose,g.purpose),1,512) END,
                 c.thread,c.turn,
                 CASE WHEN p.id IS NOT NULL AND json_extract(p.setup,'$') IS NOT 'removed' THEN h.copy_id END,
                 n.need,
-                EXISTS(SELECT 1 FROM meta WHERE key='task_queue:'||t.id),
+                (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id),
                 EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks r ON r.id=d.prerequisite
                         WHERE d.task=t.id AND r.state<>'done'),
                 EXISTS (SELECT 1 FROM preparing_task_copies x WHERE x.task=t.id),
@@ -372,11 +388,9 @@ impl<'a> Activity<'a> {
                     let state = TaskState::from(row.get::<_, String>(4)?);
                     let waiting = if state == TaskState::Starting {
                         let need = row.get::<_, Option<String>>(9)?.map(StartNeed::from);
-                        let reason = task_start_status(need.as_ref(), None, row.get(12)?);
+                        let reason = task_start_status(need.as_ref(), row.get(10)?, row.get(12)?);
                         if reason.is_none() && row.get::<_, bool>(11)? {
                             Some("Waiting for earlier tasks to succeed.".into())
-                        } else if reason.is_none() && row.get::<_, bool>(10)? {
-                            Some("Waiting for a project place.".into())
                         } else {
                             reason
                         }

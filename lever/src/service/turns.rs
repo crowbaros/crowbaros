@@ -3011,7 +3011,11 @@ impl Service {
                 error: None,
             },
         };
-        match self.record().commit_thread_move(thread_id, &commit_payload) {
+        let goal_handoff = active.task_context == Some(TaskContext::Handoff) && active.from_person;
+        match self
+            .record()
+            .commit_thread_move(thread_id, &commit_payload, goal_handoff)
+        {
             Ok(move_record) => {
                 self.settle_session(&mc.to_instance, session_id);
                 if let Some(active) = self.turns.working_turn_mut(thread_id)
@@ -3601,6 +3605,14 @@ impl Service {
         }
     }
 
+    pub(super) fn check_goal_inputs(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+        if matches!(self.recorded().goal_inputs_visible(thread, turn), Ok(true)) {
+            Ok(())
+        } else {
+            Err(self.record().hold_goal_dispatch(thread, turn, "goal-note"))
+        }
+    }
+
     pub(super) fn send_ready_prompt(
         &mut self,
         thread_id: &str,
@@ -3661,6 +3673,25 @@ impl Service {
                 active.user_documents.clone(),
                 active.delegate.clone(),
             )
+        };
+        let handoff_prompt = if from_person
+            && self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.handoff_pending && active.task_context == Some(TaskContext::Handoff))
+            && self.recorded().has_open_goals(thread_id).unwrap_or(true)
+        {
+            let mut page = match self.recorded().goal_handoff(thread_id, self.goal_confirmations()) {
+                Ok(page) => page,
+                Err(error) => return self.fail_turn(thread_id, turn, error.message().to_owned(), log),
+            };
+            self.check_goal_files(&mut page);
+            if let Err(reason) = self.record().deliver_goal_handoff(thread_id, turn) {
+                return self.fail_turn(thread_id, turn, reason, log);
+            }
+            Some(super::goal_account::handoff(page, self.offers_main_tools(thread_id)))
+        } else {
+            handoff_prompt
         };
         let mut share_audits = share_audits;
         let (mut resolved_images, mut image_fallback_blocks) =
@@ -3755,6 +3786,9 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
+        if !from_person && let Err(error) = self.check_goal_inputs(thread_id, turn) {
+            return self.fail_turn(thread_id, turn, error, log);
+        }
         if scoped
             && (from_person || continuation.is_some())
             && self.thread_harness(thread_id).is_some()

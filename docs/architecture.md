@@ -2417,6 +2417,34 @@ today from the deliveries that establish these guarantees.
   link on the surface checks the owner, revision and exact destination
   again before reading saved history. Keep the return address and
   draft in the drawer.
+- **Build the project account when it is read.** Use the latest revisions,
+  actual work and decisions in the bound conversation. A fresh parent
+  gets a bounded selection of open goals, with the chosen goal first.
+  Leave excerpts and project notes out of the handoff. The Agent can
+  request details through the same main-session check as goal routing.
+  Record a file wait's root identity and observation with its return.
+  Recheck metadata beneath that root without following links. Bound the
+  displayed evidence separately from the notes that protect the work.
+- **Track which notes each turn received.** Record the project, note ID
+  and revision for each match returned by `find_notes`, even in an
+  ordinary thread. Leave the search and note text out of that record.
+  Each turn accumulates a flat set of sources and the threads that
+  received them. A brief, sent message or wait plan keeps the
+  set at acceptance, even when empty. Later reads on the same turn
+  cannot change it. A missing source or reader fails the check.
+  Index wait plans by source. Check a plan on save, on source changes
+  and on restart. Clear an unavailable plan even after its wait fires
+  and notify wait watchers. Check a brief before making copies or
+  starting children, on a start retry and again at dispatch.
+  Carry the sources of text actually delivered in a report, prerequisite,
+  message, history page, `task_result`, `list_waits` or `wait_thread`
+  preview, after applying size limits and offsets. Omitted, empty and
+  withheld answers add none. Give the title writer the same filtered
+  history as a fresh harness.
+  Reusing a child's session carries its checks through waits and later
+  assignments. A separate parent turn starts with its own inputs.
+  These rules govern what Lever replays. A running harness can remember
+  what it has already seen.
 - **The drawer keeps unfinished goals in memory.** Keep the project,
   conversation and source turn with the wording and both conditions.
   A correction also names its goal and revision. Keep an unconfirmed
@@ -2592,13 +2620,24 @@ today from the deliveries that establish these guarantees.
   such a turn gave it, so no automatic turn reaches the person through it.
   They are not in the Agent's home, whose Git history would keep what the
   person forgot, nor in the project's folder, where they would join the
-  person's repository. A lookup scans the saved notes. There is no index
-  and nothing derived from a note to go stale. Lever puts nothing about
-  notes into a prompt. The Agent learns of them from the tools
-  `find_notes` and `keep_note`. The person confirms each suggested note in
-  every mode, since text from a web page or a file would otherwise reach
-  later threads through it. A correction names the revision it read. Lever
-  refuses a stale one and returns the note as it stands.
+  person's repository. A lookup scans the saved notes without a separate
+  text index. Lever puts nothing about notes into a prompt. The Agent
+  learns of them from the tools `find_notes` and `keep_note`.
+  The person confirms each suggested note in every mode, since text
+  from a web page or a file would otherwise reach later threads through
+  it. A correction names the revision it read. Lever refuses a stale one
+  and returns the note as it stands.
+- **Check lookup, relay and history access separately.** An attached Side
+  can look up notes and read its parent. It stays private and cannot be
+  a note's source. A read-only delegate cannot receive work that used
+  notes. Before reusing a note, check the visible project, current
+  revision, every reader and sender, the recipient and the continued
+  existence of any linked message in that project. A brief or wait plan
+  can use a note without opening the message. To pass an answer or
+  discussion on, the recipient must also be able to read each ordinary
+  source thread. A note the person kept from an assignment can support
+  a report without exposing the assignment's link or opening its history.
+  Check history access separately before showing a goal's source link.
 - **Opening a project folder is a desktop action.** Lever supplies the
   saved paths and their directory identities with each project. The
   shell checks the selected project and folder against that list.
@@ -2906,7 +2945,11 @@ today from the deliveries that establish these guarantees.
   Verify the live bridge, session and turn. The [store](../lever/src/store/threads/projects.rs)
   checks both threads against the same saved membership before counting,
   paging or reading. Keep pending deletions and retiring sessions out of
-  results. Do not replay earlier history or task tool payloads through
+  results. After authorizing each `read_thread` page, apply the note
+  checks in every view, including a thread the person chose. Withhold
+  generated messages, answers and activity that fail them. Preserve the
+  person's own request and leave their saved history intact.
+  Do not replay earlier history or task tool payloads through
   activity or a handoff. On client sockets, keep the person's broad reads
   and subscriptions out of thread processes. These [history checks](../lever/README.md#who-can-read-a-thread)
   govern what Lever supplies under the [shared account](#what-is-not-separated).
@@ -2945,8 +2988,11 @@ today from the deliveries that establish these guarantees.
   access to history. Fulcrum's version 3 manager checks root and share
   allowances. A Request covers one action with its exact destination,
   settings and message. Recheck after approval, at restart, before steering
-  or queueing and before handing a prompt to the harness. Keep authority
-  in memory. Mark queued messages that depend on it so recovery drops them.
+  or queueing and before handing a prompt to the harness. Recheck the
+  message's original note inputs at delivery. Bind them to the receiving
+  turn when the message starts it or the harness accepts a steer. Keep
+  authority in memory. Mark queued messages that depend on it so recovery
+  drops them.
   See [Lever's thread tools](../lever/README.md#sending-and-stopping-another-thread).
 - **Fork at a fixed message.** Fork and Branch from here use one operation.
   Resolve the latest completed reply or the selected message when the
@@ -3379,6 +3425,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   deletion. Refuse task evidence when the identity differs. Bind an access
   confirmation to the session that gave it. A failed move cannot transfer a
   confirmation.
+  Keep a goal return's original instance, Model, access, folder and copy
+  intact. A verified move chosen by the person can name a new recipient
+  for live returns that still match the source. Accept it only when the
+  receiving message succeeds. Check the effective recipient again at
+  dispatch. A failed or interrupted turn, a settings change and a move
+  while work is held cannot redirect that work.
   Record the need for the person’s decision with the pending move so a
   restart cannot release queued messages when it holds a report.
   A request relayed by another thread keeps its origin. The thread that

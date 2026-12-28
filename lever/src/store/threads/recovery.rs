@@ -366,6 +366,9 @@ impl Store {
             for saved in &plan.turns {
                 let child = &saved.child;
                 let turn = self.create_turn(&child.thread, &saved.message, Some(TurnOrigin::Assignment), now)?;
+                if let Some(source) = self.task_note_source(&saved.task)? {
+                    self.inherit_goal_notes(source, &child.thread, turn)?;
+                }
                 let admission = match request.action {
                     RecoveryAction::SendAgain { .. } => "send-again",
                     _ => "resume",

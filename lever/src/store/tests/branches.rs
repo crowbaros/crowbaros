@@ -212,7 +212,14 @@ impl Tree {
             cwd: "/tmp".into(),
             instance: self.store.thread_meta(parent).unwrap().unwrap().harness_instance,
         };
-        let turn = self.store.begin_result_turn(&target, "Results", 23).unwrap();
+        let inputs: Vec<_> = self
+            .store
+            .group_results(&target, &[])
+            .unwrap()
+            .into_iter()
+            .filter_map(|result| result.note_input)
+            .collect();
+        let turn = self.store.begin_result_turn(&target, "Results", 23, &inputs).unwrap();
         Some((turn, tasks))
     }
 

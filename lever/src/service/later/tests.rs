@@ -327,7 +327,7 @@ fn set_and_list_waits_use_the_local_clock_and_reread_the_saved_format() {
             })
             .unwrap();
             std::fs::write(&path, &settings).unwrap();
-            let list = tool_wait(service.handle_mcp_list_waits("thread", log));
+            let list = tool_wait(service.handle_mcp_list_waits("thread", 1, log));
             let waits = &list["waits"];
             assert_eq!(waits[1]["what"], calendar_label);
             assert_eq!(waits[1]["calendar"], calendar["calendar"]);

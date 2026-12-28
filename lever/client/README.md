@@ -228,6 +228,18 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Lever waits for another machine to confirm a start. Queue positions
   put ready tasks in order across the project. A refusal has no place
   in line. You can send a message even when every place is taken.
+  **Your latest message** links a later instruction for this goal.
+  **Answered request** links a decision. **Evidence** marks a file
+  observed by Lever or a note the Agent read. **Stale** means the
+  file metadata or note revision changed. **Unavailable** means the
+  file, note or source message can no longer be checked. Follow the
+  turn link to review the original work before relying on it.
+
+  To move the project conversation, use `crowbar-agent --resume THREAD
+  --harness INSTANCE --model MODEL`, choose the same access and send a
+  message. The receiving harness must confirm its Model, access and
+  main session. If the check fails, choose a compatible harness or
+  select the original instance to cancel.
 
   You can also ask in the project conversation. With a harness that
   can verify the main session, the Agent can answer a question there,
@@ -265,6 +277,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   **Observed** with the current file in the indicated folder or copy.
   A return leaves the goal open. Use `crowbar-agent waits` and
   `crowbar-agent tasks THREAD` to inspect outstanding work.
+  If Lever cannot verify a project note used for a wait, it hides
+  the plan and holds the return. Check the source before setting
+  another wait.
 
   When the conversation and its attached work are idle,
   `--finish-goal` marks it finished and `--reopen-goal` opens it again.

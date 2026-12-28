@@ -1948,6 +1948,30 @@ impl Service {
             .unwrap_or_else(|| meta.clone())
     }
 
+    pub(super) fn check_goal_move_source(
+        &self,
+        thread: &str,
+        meta: &ThreadMeta,
+        log: &mut Log,
+    ) -> Result<bool, RequestOutcome> {
+        let goals = self.recorded().has_open_goals(thread).map_err(|err| {
+            store_failed(log, &err);
+            error_outcome(ErrorCode::StorageError, &err)
+        })?;
+        let mode = meta
+            .pending_move
+            .as_ref()
+            .and_then(|p| p.mode.as_deref())
+            .unwrap_or(&meta.mode);
+        if goals && self.access_now(thread, mode) != mode {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Finish planning on the original harness before moving this project conversation.",
+            ));
+        }
+        Ok(goals)
+    }
+
     pub(super) fn apply_target_instance_transition(
         &mut self,
         req: TargetTransition<'_>,
@@ -2041,6 +2065,7 @@ impl Service {
         if let Some(from_id) = session_inst
             && from_id != instance_id
         {
+            let goals = self.check_goal_move_source(thread_id, meta, log)?;
             let base_mode = meta
                 .pending_move
                 .as_ref()
@@ -2073,10 +2098,11 @@ impl Service {
                 target_effort: reconciled_effort.as_deref(),
                 mode_tightened,
                 mode_named: requested_mode.is_some(),
-                task_handoff: self.recorded().needs_task_handoff(thread_id).map_err(|err| {
-                    store_failed(log, &err);
-                    error_outcome(ErrorCode::StorageError, &err)
-                })?,
+                task_handoff: goals
+                    || self.recorded().needs_task_handoff(thread_id).map_err(|err| {
+                        store_failed(log, &err);
+                        error_outcome(ErrorCode::StorageError, &err)
+                    })?,
                 pre_move_harness_name: Some(from_name.as_str()),
                 pre_move_kind: from_cfg.as_ref().map(|c| c.kind),
                 pre_move_accent: from_cfg.as_ref().map(|c| c.accent.as_str()).filter(|s| !s.is_empty()),

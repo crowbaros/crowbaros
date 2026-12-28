@@ -10,23 +10,6 @@ use proptest::prelude::*;
 const MESSAGE: &str = "Check references and prepare two endings";
 
 impl Store {
-    fn read_project_goals(
-        &self,
-        query: &ProjectGoals,
-        idle: bool,
-        pending: &[crate::store::GoalRequest<'_>],
-        unavailable: &[&str],
-    ) -> Result<crowbar_protocol::lever::GoalPage, crate::project::ProjectError> {
-        self.goal_page(
-            query,
-            idle,
-            Some(pending),
-            unavailable,
-            Some(&crowbar_protocol::lever::DelegationSettings::default()),
-            |_, _| None,
-        )
-    }
-
     fn project_goals(
         &self,
         query: &ProjectGoals,

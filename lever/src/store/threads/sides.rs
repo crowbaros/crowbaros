@@ -1,7 +1,7 @@
 use super::{IN_PLACE, Store};
 use crate::excerpts;
 use crate::harness::{ForkTurn, NativeFork, kept_access};
-use crate::store::{AttachedDelegate, HandoffKind, PriorMessage, SideLink, SideStart};
+use crate::store::{AttachedDelegate, HandoffKind, MessageSource, NoteInput, PriorMessage, SideLink, SideStart};
 use crowbar_protocol::lever::{AccessMode, SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
 use std::path::Path;
@@ -24,6 +24,13 @@ pub(super) fn origin(row: &Row<'_>) -> rusqlite::Result<Option<SideOrigin>> {
 
 fn failed(e: rusqlite::Error) -> String {
     format!("Could not check the Side thread: {e}")
+}
+
+fn message_source(row: &Row<'_>) -> rusqlite::Result<MessageSource> {
+    Ok(MessageSource {
+        turn_id: row.get(0)?,
+        input: row.get::<_, Option<i64>>(1)?.map(NoteInput),
+    })
 }
 
 const BEFORE_MOVE: &str = "CASE WHEN p.session_instance IS NOT NULL AND p.harness_instance IS NOT p.session_instance THEN p.pre_move_mode END";
@@ -341,7 +348,9 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND
-                 (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2))",
+                 (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2)
+                  OR from_person AND EXISTS(SELECT 1 FROM goal_handoffs d WHERE d.thread=?1
+                            AND (d.delivery_turn=?2 OR d.delivery_turn IS NULL)))",
                 params![thread, turn as i64],
             )
             .map_err(|e| format!("could not record that the message was sent: {e}"))?;
@@ -350,24 +359,24 @@ impl Store {
             .map_err(|e| format!("could not refresh the assignment after sending: {e}"))
     }
 
-    pub(crate) fn sent_by(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {
+    pub(crate) fn sent_by(&self, thread: &str, turn: u64) -> Result<Option<MessageSource>, String> {
         self.conn
             .query_row(
-                "SELECT sent_by FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                "SELECT sent_by,sent_input FROM turns WHERE thread_id=?1 AND turn_number=?2 AND sent_by IS NOT NULL",
                 params![thread, turn as i64],
-                |r| r.get(0),
+                message_source,
             )
             .optional()
-            .map(Option::flatten)
             .map_err(|e| format!("could not find who sent the message: {e}"))
     }
 
-    pub(crate) fn turn_id(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {
+    pub(crate) fn message_source(&self, thread: &str, turn: u64) -> Result<Option<MessageSource>, String> {
         self.conn
             .query_row(
-                "SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                "SELECT id,(SELECT max(id) FROM goal_note_inputs WHERE turn_id=t.id)
+                 FROM turns t WHERE thread_id=?1 AND turn_number=?2",
                 params![thread, turn as i64],
-                |r| r.get(0),
+                message_source,
             )
             .optional()
             .map_err(|e| format!("could not find the turn: {e}"))
@@ -483,14 +492,15 @@ impl Store {
 
     fn side_history(&self, parent: &str, turn: u64) -> rusqlite::Result<String> {
         let mut query = self.conn.prepare(
-            "SELECT turn_number,state,CASE WHEN origin IS NULL OR (origin='launch' AND sender IS NOT NULL)
+            "SELECT turn_number,state,CASE WHEN sent_input IS NULL AND (origin IS NULL OR (origin='launch' AND sender IS NOT NULL))
                         THEN substr(message,1,?3) ELSE '' END,
-                    substr(answer,-?3),sender
+                    CASE WHEN EXISTS(SELECT 1 FROM goal_note_readers WHERE id=turns.id)
+                         THEN '' ELSE substr(answer,-?3) END,sender
              FROM turns WHERE thread_id=?1 AND turn_number<=?2 AND NOT import_pending
              ORDER BY turn_number DESC LIMIT 32",
         )?;
         let mut steers = self.conn.prepare(
-            "SELECT substr(text,1,?3),sender FROM steers WHERE thread_id=?1 AND turn_number=?2 ORDER BY id DESC LIMIT 8",
+            "SELECT substr(text,1,?3),sender FROM steers WHERE thread_id=?1 AND turn_number=?2 AND sent_input IS NULL ORDER BY id DESC LIMIT 8",
         )?;
         let mut history = excerpts::SideHistory::default();
         let mut rows = query.query(params![parent, turn as i64, excerpts::MAX_HANDOFF_BYTES as i64])?;
@@ -534,6 +544,7 @@ impl Store {
              AND state='done' AND ended_at IS NOT NULL AND NOT import_pending AND continuation_ref<>''
              AND shares IS NULL AND origin IS NULL AND sender IS NULL AND images IS NULL AND documents IS NULL
              AND length(CAST(message AS BLOB)) + length(CAST(answer AS BLOB))<=?3
+             AND NOT EXISTS(SELECT 1 FROM goal_note_readers WHERE id=t.id)
              AND NOT EXISTS(SELECT 1 FROM steers WHERE thread_id=t.thread_id AND turn_number=t.turn_number)
              AND NOT EXISTS(SELECT 1 FROM acts WHERE thread_id=t.thread_id AND turn_number=t.turn_number)
              ORDER BY turn_number",

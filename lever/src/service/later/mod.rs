@@ -40,7 +40,7 @@ use super::wire::{
     unix_now,
 };
 use crate::log::Log;
-use crate::store::WaitRecord;
+use crate::store::{WaitPlanCheck, WaitRecord};
 use crate::sys::{self, PidFd, ProcessExitStatus};
 use crowbar_protocol::lever::{ErrorCode, Reply as WireReply, TaskChild, TurnState, WaitWire};
 use serde_json::{Value, json};
@@ -81,6 +81,16 @@ impl Service {
             return;
         }
         self.later.load = WaitLoad::Retry;
+        match self.record().recheck_wait_plans(WaitPlanCheck::Sources) {
+            Ok(held) => {
+                let events = self.moved_waits(&held);
+                self.defer_broadcasts(events);
+            }
+            Err(err) => {
+                store_failed(log, &err);
+                return;
+            }
+        }
         let waits = match self.store.waits(None) {
             Ok(waits) => waits,
             Err(err) => {
@@ -1089,7 +1099,7 @@ impl Service {
                     Ok(rel) => rel,
                     Err(msg) => return fail(msg),
                 };
-                if linked && let Err(msg) = goals::remember_file(&mut spec, &root, rel.as_deref(), new.repeat) {
+                if linked && let Err(msg) = self.remember_goal_file(thread_id, &mut spec, rel.as_deref(), new.repeat) {
                     return fail(msg);
                 }
                 if let Err(msg) = self.add_file_scope(&id, thread_id, rel.as_deref()) {
@@ -1118,6 +1128,9 @@ impl Service {
             created_at: now,
         };
         if let Err(err) = self.record().wait_kept(&record, turn) {
+            if matches!(on, On::Event(EventMatcher::FileChanged { .. })) {
+                self.sync_machine_sources();
+            }
             store_failed(log, &err);
             return fail(format!("Lever could not keep the wait: {err}"));
         }
@@ -1159,10 +1172,10 @@ impl Service {
     }
 
     /// `list_waits`: the calling thread's waits.
-    pub(super) fn handle_mcp_list_waits(&mut self, thread_id: &str, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_mcp_list_waits(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
         let broadcasts = self.refresh_wait_clock(unix_now(), log);
-        let reply = match self.store.waits(Some(thread_id)) {
+        let reply = match self.record().receive_waits(thread_id, turn) {
             Ok(waits) => {
                 let list = self.listed_waits(&waits, Some(thread_id));
                 mcp_result(true, json!({ "waits": list }).to_string(), None)
@@ -1250,7 +1263,7 @@ impl Service {
             return error_outcome(ErrorCode::StorageError, "Lever could not read all waits. Try again.");
         }
         let broadcasts = self.refresh_wait_clock(unix_now(), log);
-        match self.store.waits(thread) {
+        match self.recorded().listed_waits(thread) {
             Ok(waits) => {
                 let list = self.listed_waits(&waits, thread);
                 RequestOutcome {
@@ -1287,7 +1300,7 @@ impl Service {
         self.load_later_waits(log);
         let now = unix_now();
         let mut broadcasts = self.refresh_wait_clock(now, log);
-        let held = match self.store.waits(Some(thread_id)) {
+        let mut held = match self.store.waits(Some(thread_id)) {
             Ok(waits) => waits
                 .into_iter()
                 .filter(WaitRecord::lifts_on_message)
@@ -1297,6 +1310,17 @@ impl Service {
                 return broadcasts;
             }
         };
+        if !held.is_empty() {
+            let hidden = match self.record().recheck_wait_plans(WaitPlanCheck::Lift(thread_id)) {
+                Ok(hidden) => hidden,
+                Err(err) => {
+                    store_failed(log, &err);
+                    return broadcasts;
+                }
+            };
+            held.retain(|record| !hidden.iter().any(|h| h.id == record.id));
+            broadcasts.extend(self.moved_waits(&hidden));
+        }
         // Mark already-passed waits as HELD_PASSED before lifting so a crash mid-lift cannot fire them.
         for record in &held {
             if !self.later.live.contains_key(&record.id) {

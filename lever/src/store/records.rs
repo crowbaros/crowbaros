@@ -3,6 +3,7 @@
 mod linked;
 pub(crate) use linked::{LinkedMessage, LinkedSearch};
 
+use super::NoteInput;
 use crate::attachments::PictureFile;
 use crate::harness::{GIVEN, LIMITED_ACCESS};
 use crate::observation::Observation;
@@ -18,6 +19,12 @@ use crowbar_protocol::lever::{
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MessageSource {
+    pub(super) turn_id: i64,
+    pub(crate) input: Option<NoteInput>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GoalTurn {
@@ -35,6 +42,15 @@ pub(crate) struct GoalRequest<'a> {
     pub link: crowbar_protocol::lever::RequestLink,
     pub helper: Option<&'a str>,
     pub target: Option<&'a crowbar_protocol::lever::GoalWork>,
+}
+
+pub(crate) struct GoalPageOptions<'pending, 'data, F> {
+    pub idle: bool,
+    pub pending: Option<&'pending [GoalRequest<'data>]>,
+    pub unavailable: &'data [&'data str],
+    pub settings: Option<&'data crowbar_protocol::lever::DelegationSettings>,
+    pub progress: F,
+    pub handoff_limit: Option<usize>,
 }
 
 #[derive(Default)]
@@ -684,6 +700,8 @@ pub(crate) struct TaskConditions {
 
 #[derive(serde::Serialize)]
 pub(crate) struct TaskResult {
+    #[serde(skip)]
+    pub note_input: Option<NoteInput>,
     #[serde(flatten)]
     pub task: TaskSummary,
     pub untrusted_evidence: bool,
@@ -753,6 +771,8 @@ pub(crate) struct TaskProgress {
     pub result: TaskResult,
     pub progress: Option<String>,
     pub activity: Option<String>,
+    #[serde(skip)]
+    pub used_goal_notes: bool,
     pub report_suppressed: bool,
 }
 

@@ -2,6 +2,56 @@ use super::super::super::forks::tab_to;
 use super::*;
 
 #[gpui::test]
+fn goal_handoff_reads_evidence_by_turn_without_replacing_the_draft(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = drawer_test_model(cx);
+    let (tx, commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| {
+        m.agent = conversation();
+        m.agent_tx = Some(tx);
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Check this draft");
+    win.simulate_keystrokes("ctrl-shift-g");
+    win.run_until_parked();
+    let query = commands
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut reply = page(&query, 1);
+    reply["status"] = json!({"g-map":{"kind":"review","next":"Check the evidence.",
+        "decisions":[{"thread":"t-1","turn":2,"request":"r-answer"}],
+        "evidence":[{"kind":"file","state":"stale","path":"proof.pdf","thread":"t-1","turn":2,"revision":1},
+                    {"kind":"note","state":"unavailable","thread":"t-1","turn":1,"revision":1}]}});
+    deliver(&view, win, reply);
+    assert!(has(win, Role::Status, "Lever observed proof.pdf · Stale"));
+    assert!(has(win, Role::Status, "Agent read a project note · Unavailable"));
+    assert!(has(win, Role::Link, "Answered request · Turn 2"));
+    tab_to(win, "Evidence · Turn 2 · Revision 1");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let visit = commands
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            AgentCommand::OpenGoalSource(read) => Some(read),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(visit.link.turn, 2);
+    assert!(matches!(
+        visit.link.target,
+        crowbar_protocol::lever::GoalDestination::Evidence { index: 0 }
+    ));
+    model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Check this draft"));
+}
+
+#[gpui::test]
 fn goal_continuation_refreshes_the_reason_and_links_the_return_without_replacing_a_draft(cx: &mut TestAppContext) {
     bind(cx);
     for theme in [nullkeel_light(), nullkeel_dark()] {

@@ -308,9 +308,12 @@ fn a_scoped_stop_between_taking_a_place_and_sending_the_prompt_closes_only_that_
         .change_goal(&stop(&query, &first, 1), false, GoalActor::Drawer, 16)
         .unwrap();
     let source = Observation::take(std::path::Path::new("/"), None, 17);
-    let refused = tree.store.record_delegate_source("references", 1, &source).unwrap_err();
+    let refused = tree
+        .store
+        .record_delegate_source("references", 1, &source, &[])
+        .unwrap_err();
     assert!(refused.contains("closed goal revision"), "{refused}");
-    tree.store.record_delegate_source("endings", 1, &source).unwrap();
+    tree.store.record_delegate_source("endings", 1, &source, &[]).unwrap();
     tree.close();
 }
 

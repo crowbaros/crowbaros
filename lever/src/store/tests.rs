@@ -65,7 +65,7 @@ fn a_cross_thread_sender_snapshot_survives_source_deletion() {
             .unwrap();
     }
     store.begin_turn("source", None, "Send this", None, 2).unwrap();
-    let source_turn_id = store.turn_id("source", 1).unwrap().unwrap();
+    let source_turn_id = store.message_source("source", 1).unwrap().unwrap();
     store
         .begin_turn_with_attachments(
             "destination",
@@ -1389,6 +1389,12 @@ fn store_in_temp(name: &str) -> Store {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     Store::open(&dir.join("lever.sqlite"), 1).unwrap()
+}
+
+fn discard(store: Store) {
+    let folder = store.path().parent().unwrap().to_owned();
+    store.close().unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 const PROJECT_LIMIT: u8 = crowbar_protocol::lever::DelegationSettings::DEFAULT_PER_PROJECT;
@@ -3511,7 +3517,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         assert_eq!(store.prior_group(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
             store
-                .task_result("parent", &first)
+                .task_result("parent", &first, &[])
                 .unwrap()
                 .unwrap()
                 .conditions
@@ -3752,6 +3758,7 @@ fn review_results_omit_task_previews() {
                 task: "task-1".into(),
                 offset: 0,
             },
+            &[],
         )
         .unwrap()
         .unwrap();
@@ -3942,6 +3949,7 @@ fn an_imported_subagent_can_have_no_place_and_results_omit_at_and_order() {
                 task: "task-1".into(),
                 offset: 0,
             },
+            &[],
         )
         .unwrap()
         .unwrap();

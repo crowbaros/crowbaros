@@ -25,13 +25,13 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
     CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
-    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult,
-    LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask,
-    PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord,
-    RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice,
-    Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult,
-    TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
-    TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GoalPageOptions, GroupStop, IncomingAssignment,
+    IncomingResult, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
+    NoteInput, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
+    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
+    StandingChoice, Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence,
+    TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary,
+    TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -522,6 +522,10 @@ impl<'a> Recorded<'a> {
         Ok(source)
     }
 
+    pub(super) fn protected_brief(&self, request: &DelegateGroup) -> Result<bool, String> {
+        Ok(self.store.note_reader(&request.thread, request.turn)?.is_some())
+    }
+
     pub(super) fn check_goal_route(&self, request: &DelegateGroup) -> Result<(), ProjectError> {
         if request.goal.is_some() {
             self.routing_source(&request.thread, request.turn)?;
@@ -535,6 +539,25 @@ impl<'a> Recorded<'a> {
         wake: crate::store::GoalWake<'_>,
     ) -> Result<Option<&'static str>, String> {
         self.store.goal_wake_hold(thread, wake)
+    }
+
+    pub(super) fn poll_goal_wake(
+        &self,
+        thread: &str,
+        wake: crate::store::GoalWake<'_>,
+    ) -> Result<std::task::Poll<Option<&'static str>>, String> {
+        self.store
+            .poll_goal_wake(thread, wake, &self.turns.unavailable_history())
+    }
+
+    pub(super) fn listed_waits(&self, thread: Option<&str>) -> Result<Vec<WaitRecord>, String> {
+        self.store
+            .listed_waits(thread, &self.turns.unavailable_history(), |_, _| {})
+    }
+
+    pub(super) fn goal_inputs_visible(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.store
+            .goal_inputs_visible(thread, turn, &self.turns.unavailable_history())
     }
 
     pub(super) fn goal_return_prompt(
@@ -588,28 +611,52 @@ impl<'a> Recorded<'a> {
         settings: Option<&crowbar_protocol::lever::DelegationSettings>,
     ) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store.goal_page(
+        self.store.goal_page_with_capacity(
             query,
-            idle,
-            Some(&self.goal_requests(confirmations)),
-            &self.turns.unavailable_history(),
-            settings,
-            |thread, turn| {
-                if self.journal.saving_assignment(thread, turn) && !self.turns.has_live_session_work(thread) {
-                    return Some(AssignmentProgress::Saving);
-                }
-                self.turns
-                    .working_prompt(thread, turn)
-                    .filter(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
-                    .map(|_| AssignmentProgress::Dispatched)
+            GoalPageOptions {
+                idle,
+                pending: Some(&self.goal_requests(confirmations)),
+                unavailable: &self.turns.unavailable_history(),
+                settings,
+                progress: |thread: &str, turn: u64| {
+                    if self.journal.saving_assignment(thread, turn) && !self.turns.has_live_session_work(thread) {
+                        return Some(AssignmentProgress::Saving);
+                    }
+                    self.turns
+                        .working_prompt(thread, turn)
+                        .filter(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
+                        .map(|_| AssignmentProgress::Dispatched)
+                },
+                handoff_limit: None,
             },
         )
     }
 
-    pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
-        self.check_goal_owner(&query.project, &query.thread)?;
-        self.store
-            .goal_page(query, false, None, &self.turns.unavailable_history(), None, |_, _| None)
+    pub(super) fn goal_handoff(
+        &self,
+        thread: &str,
+        confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+    ) -> Result<GoalPage, ProjectError> {
+        let project = self.store.goal_conversation(thread)?.ok_or(ProjectError::Changed(
+            "The project conversation changed. Reopen the project to check its goals.",
+        ))?;
+        self.check_goal_owner(&project, thread)?;
+        let query = ProjectGoals {
+            version: crowbar_protocol::lever::GOAL_VERSION,
+            project,
+            thread: thread.into(),
+            goal: None,
+            source_turn: None,
+            after: None,
+            request: None,
+        };
+        self.store.goal_page(
+            &query,
+            false,
+            &self.goal_requests(confirmations),
+            &self.turns.unavailable_history(),
+            Some(super::goal_account::HANDOFF_GOALS),
+        )
     }
 
     fn goal_requests(
@@ -887,12 +934,30 @@ impl<'a> Recorded<'a> {
         Ok(self.store.task_handoff_pending(thread)? || self.delegate_count(thread)? != 0)
     }
 
+    pub(super) fn has_open_goals(&self, thread: &str) -> Result<bool, String> {
+        self.store
+            .has_open_goals(thread)
+            .map_err(|error| error.message().to_owned())
+    }
+
+    pub(super) fn goal_file_observation(&self, thread: &str, turn: u64) -> Option<(String, serde_json::Value)> {
+        self.store.goal_file_observation(thread, turn)
+    }
+
+    pub(super) fn needs_parent_handoff(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.needs_task_handoff(thread)? || self.has_open_goals(thread)?)
+    }
+
+    pub(super) fn deferred_goal_move_matches(&self, thread: &str) -> Result<Option<bool>, String> {
+        self.store.deferred_goal_move_matches(thread)
+    }
+
     pub(super) fn tasks_running(&self, thread: &str) -> Result<bool, String> {
         Ok(self.store.tasks_collecting(thread)? || self.delegate_count(thread)? != 0)
     }
 
     pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.meta(thread)?.is_some_and(|meta| meta.has_pending_move()) && self.needs_task_handoff(thread)?)
+        Ok(self.meta(thread)?.is_some_and(|meta| meta.has_pending_move()) && self.needs_parent_handoff(thread)?)
     }
 
     pub(super) fn task_folder_matches(
@@ -1371,19 +1436,11 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<TaskResult>, String> {
-        self.store.task_result(parent, page)
+        self.store.task_result(parent, page, &self.turns.unavailable_history())
     }
 
     pub(super) fn discussion_seat(&self, member: &TaskChild) -> Result<Option<DiscussionSeat>, String> {
         self.store.discussion_seat(member)
-    }
-
-    pub(super) fn discussion(
-        &self,
-        scope: &DiscussionScope,
-        folder: &CheckedFolder,
-    ) -> Result<Option<DiscussionPage>, String> {
-        self.store.discussion(scope, folder)
     }
 
     pub(super) fn waiting_for_message(&self, scope: &DiscussionScope, after: u64) -> bool {
@@ -1496,7 +1553,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn prerequisite_results(&self, task: &str) -> Result<Vec<PrerequisiteResult>, String> {
-        self.store.prerequisite_results(task)
+        self.store.prerequisite_results(task, &self.turns.unavailable_history())
     }
 
     pub(super) fn mode_changes(&self, log: &mut Log) -> Vec<Broadcast> {
@@ -1546,7 +1603,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn group_results(&self, target: &TaskReturn) -> Result<Vec<TaskResult>, String> {
-        self.store.group_results(target)
+        self.store.group_results(target, &self.turns.unavailable_history())
     }
 
     pub(super) fn untold_tasks(&self, parent: &str, turn: u64) -> Result<Vec<UntoldTask>, String> {
@@ -1911,7 +1968,7 @@ impl<'a> Recorded<'a> {
         self.store.turn_state(thread_id, turn)
     }
 
-    pub(super) fn sent_by(&self, thread_id: &str, turn: u64) -> Result<Option<i64>, String> {
+    pub(super) fn sent_by(&self, thread_id: &str, turn: u64) -> Result<Option<crate::store::MessageSource>, String> {
         self.store.sent_by(thread_id, turn)
     }
 
@@ -1923,8 +1980,20 @@ impl<'a> Recorded<'a> {
         self.store.message_sender(thread, turn)
     }
 
-    pub(super) fn turn_id(&self, thread_id: &str, turn: u64) -> Result<Option<i64>, String> {
-        self.store.turn_id(thread_id, turn)
+    pub(super) fn message_source(
+        &self,
+        thread_id: &str,
+        turn: u64,
+    ) -> Result<Option<crate::store::MessageSource>, String> {
+        self.store.message_source(thread_id, turn)
+    }
+
+    pub(super) fn message_notes_visible(&self, recipient: &str, input: Option<NoteInput>) -> bool {
+        input.is_none_or(|input| {
+            self.store
+                .message_notes_visible(recipient, input, &self.turns.unavailable_history())
+                == Ok(true)
+        })
     }
 
     pub(super) fn last_turn_mode(&self, thread_id: &str) -> Option<String> {
@@ -1936,10 +2005,8 @@ impl<'a> Recorded<'a> {
         self.store.thread_title(thread_id)
     }
 
-    /// A thread's whole record as the store holds it, without the ends the
-    /// store has yet to take.
-    pub(super) fn as_stored(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
-        self.store.get_thread(thread_id)
+    pub(super) fn history_for_handoff(&self, thread: &str) -> Result<Option<ThreadRecord>, String> {
+        self.store.history_for_handoff(thread)
     }
 
     /// The `(harness_instance, harness_session_id, continuation_key)` tuples a
@@ -2004,14 +2071,6 @@ impl<'a> Recorded<'a> {
             return None;
         }
         self.store.agent_history_access(caller, target).ok().flatten()
-    }
-
-    pub(super) fn waited_turn(&self, target: &str, turn: Option<u64>) -> Option<crate::store::WaitedTurn> {
-        let mut result = self.store.waited_turn(target, turn).ok()?;
-        if let Some(state) = result.turn.and_then(|n| self.journal.turn_ending(target, n)) {
-            result.state = state.into();
-        }
-        Some(result)
     }
 
     pub(super) fn add_pending_requests(&self, threads: &mut [crowbar_protocol::lever::ThreadSummary]) {
@@ -2643,8 +2702,9 @@ impl<'a> Recorder<'a> {
         thread: &str,
         turn: u64,
         source: &crate::observation::Observation,
+        inputs: &[NoteInput],
     ) -> Result<(), String> {
-        self.store.record_delegate_source(thread, turn, source)
+        self.store.record_delegate_source(thread, turn, source, inputs)
     }
 
     pub(super) fn begin_group(
@@ -3053,6 +3113,10 @@ impl<'a> Recorder<'a> {
         self.store.begin_goal_dispatch(thread, turn)
     }
 
+    pub(super) fn deliver_goal_handoff(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.deliver_goal_handoff(thread, turn)
+    }
+
     pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64, log: &mut Log) {
         if let Err(err) = self.store.prompt_sent(thread, turn) {
             store_failed(log, &err);
@@ -3112,13 +3176,26 @@ impl<'a> Recorder<'a> {
         self.store.cancel_task(&stop.child)
     }
 
+    pub(super) fn discussion(
+        &mut self,
+        scope: &DiscussionScope,
+        folder: &CheckedFolder,
+        after: u64,
+        wait: bool,
+    ) -> Result<Option<DiscussionPage>, String> {
+        self.store
+            .read_discussion(scope, folder, after, wait, &self.turns.unavailable_history())
+    }
+
     pub(super) fn post_message(
         &mut self,
         scope: &DiscussionScope,
         folder: &CheckedFolder,
         post: &NewTaskMessage,
     ) -> Result<(PostResult, Vec<Broadcast>), String> {
-        let (result, update) = self.store.post_message(scope, folder, post)?;
+        let (result, update) = self
+            .store
+            .post_task_message(scope, folder, post, &self.turns.unavailable_history())?;
         Ok((
             result,
             update
@@ -3192,16 +3269,37 @@ impl<'a> Recorder<'a> {
         self.store.close_heard_group(&target.group)
     }
 
-    pub(super) fn result_turn_begun(&mut self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
+    pub(super) fn result_turn_begun(
+        &mut self,
+        target: &TaskReturn,
+        message: &str,
+        now: i64,
+        inputs: &[NoteInput],
+    ) -> Result<u64, String> {
         self.turns
             .remember_parent(&target.parent, self.store.task_for_child(&target.parent)?.as_ref());
-        let turn = self.store.begin_result_turn(target, message, now)?;
+        let turn = self.store.begin_result_turn(target, message, now, inputs)?;
         self.journal.group_changed(&target.parent, &target.group);
         Ok(turn)
     }
 
     pub(super) fn heard_of(&mut self, parent: &str, turn: u64, work: &[&str]) -> Result<(), String> {
         self.store.heard_of(parent, turn, work)
+    }
+
+    pub(super) fn receive_result_page(
+        &self,
+        parent: &str,
+        turn: u64,
+        page: &TaskResultPage,
+    ) -> Result<Option<TaskResult>, String> {
+        self.store.replay_notes(parent, turn, || {
+            let result = self
+                .store
+                .task_result(parent, page, &self.turns.unavailable_history())?;
+            let input = result.as_ref().and_then(|result| result.note_input);
+            Ok((result, input))
+        })
     }
 
     pub(super) fn result_read(
@@ -3477,7 +3575,35 @@ impl<'a> Recorder<'a> {
 
     /// Keeps a wait that outlasts its turn.
     pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64) -> Result<(), String> {
-        self.store.insert_wait_on(wait, Some(turn))
+        self.store
+            .insert_wait_on(wait, Some(turn), &self.turns.unavailable_history())
+    }
+
+    pub(super) fn receive_waits(&self, thread: &str, turn: u64) -> Result<Vec<WaitRecord>, String> {
+        self.store.replay_notes(thread, turn, || {
+            let mut inputs = Vec::new();
+            let waits = self
+                .store
+                .listed_waits(Some(thread), &self.turns.unavailable_history(), |wait, input| {
+                    if wait_has_note(wait) {
+                        inputs.push(input);
+                    }
+                })?;
+            Ok((waits, inputs))
+        })
+    }
+
+    pub(super) fn recheck_wait_plans(
+        &mut self,
+        check: crate::store::WaitPlanCheck<'_>,
+    ) -> Result<Vec<WaitRecord>, String> {
+        let changes = self
+            .store
+            .recheck_wait_plans(check, &self.turns.unavailable_history(), unix_now())?;
+        for (thread, turn) in changes.turns {
+            self.turns.goal_work_changed(&thread, turn);
+        }
+        Ok(changes.held)
     }
 
     /// Ends a wait, and says whether the record still had it.
@@ -3948,9 +4074,16 @@ impl<'a> Recorder<'a> {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
+        fresh_goals: bool,
     ) -> Result<(), String> {
-        self.store
-            .register_session(thread_id, session_id, peer_instances, continuation_key, native_fork)
+        self.store.register_session(
+            thread_id,
+            session_id,
+            peer_instances,
+            continuation_key,
+            native_fork,
+            fresh_goals,
+        )
     }
 
     /// Enters or retargets an uncommitted cross-harness move.
@@ -3994,6 +4127,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
+        goal_handoff: bool,
     ) -> Result<ThreadMoveRecord, String> {
         let configured = self
             .turns
@@ -4004,7 +4138,7 @@ impl<'a> Recorder<'a> {
             .map(|(_, configured)| configured.as_str());
         let moved = self
             .store
-            .commit_move_with_access(thread_id, commit, configured, unix_now())?;
+            .commit_move_with_access(thread_id, commit, configured, goal_handoff, unix_now())?;
         self.turns.retire_secret_files(thread_id);
         self.journal
             .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
@@ -4956,4 +5090,10 @@ impl<'a> Recorder<'a> {
         };
         Some((placed(record, actual_turn, None), event))
     }
+}
+
+fn wait_has_note(wait: &WaitRecord) -> bool {
+    serde_json::from_str::<serde_json::Value>(&wait.spec)
+        .ok()
+        .is_some_and(|spec| spec.get("note").and_then(serde_json::Value::as_str).is_some())
 }

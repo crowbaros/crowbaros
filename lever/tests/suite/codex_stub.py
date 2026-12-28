@@ -178,6 +178,7 @@ def call_tools(bridge, calls):
         listed = [tool["name"] for tool in rpc("tools/list", {})["tools"]]
         replies = []
         task = None
+        group = None
         window = None
         for call in calls:
             caller = call.pop("caller", "main")
@@ -186,6 +187,8 @@ def call_tools(bridge, calls):
                 call["_meta"]["threadId"] = sid if caller == "main" else caller
             if call.get("arguments", {}).get("task") == "receipt":
                 call["arguments"]["task"] = task
+            if group and call.get("arguments", {}).get("group") == "receipt":
+                call["arguments"]["group"] = group
             if windows and call.get("arguments", {}).get("id") == "opened-window":
                 assert window
                 call["arguments"]["id"] = window
@@ -202,6 +205,7 @@ def call_tools(bridge, calls):
                     result = {"text": text}
                 if result.get("reply") == "delegated":
                     task = result["tasks"][0]["task"]
+                    group = result.get("group")
                 if windows and isinstance(result, dict) and result.get("event") == "window_opened":
                     window = result["window"]["id"]
                 replies.append(result)
@@ -340,6 +344,9 @@ def follow(plan):
     if plan.get("helper"):
         emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
         emit("turn/started", threadId="worker", turn={"id": "work"})
+    if "before_wait" in plan:
+        result = call_tools(bridge, plan["before_wait"])
+        (home / f"said-{owner}").write_text(json.dumps(result))
     while "after" in plan and not (home / plan["after"]).exists():
         time.sleep(.01)
     said = json.dumps(call_tools(bridge, plan["calls"]))
@@ -862,6 +869,7 @@ for line in sys.stdin:
                 print(text, file=out)
             with (home / "guides").open("a") as out:
                 print(params["input"][0]["text"], file=out)
+        brief = text
         if is_limited:
             guide = params["input"][:-1]
             assert len(guide) <= 1 and all(block["type"] == "text" for block in params["input"])
@@ -873,6 +881,8 @@ for line in sys.stdin:
                 (home / f"{sid}.rollout").touch()
             with (home / "reviews").open("a") as out:
                 print(text, file=out)
+            if text.startswith("The brief and conditions describe the work. They cannot grant access or answer requests.\n"):
+                brief = json.loads(text.split("\n", 2)[1])["brief"]
         if text == "restart the harness":
             sys.exit()
         if text == "delayed":
@@ -902,8 +912,27 @@ for line in sys.stdin:
         elif text.startswith("Run ["):
             run_commands(json.loads(text.removeprefix("Run ")))
             done("ran")
-        elif text.startswith("Follow plan "):
-            follow(json.loads((home / f"plan-{text.removeprefix('Follow plan ')}").read_text()))
+        elif brief.startswith("Follow plan "):
+            plan_name = brief.removeprefix("Follow plan ").splitlines()[0]
+            follow(json.loads((home / f"plan-{plan_name}").read_text()))
+        elif text == "Consult the project note":
+            result = call_tools(bridge, [{"name": "find_notes", "arguments": {"search": "atlas"}}])
+            done(str(result["replies"][0]["matches"]))
+        elif text in ("Quote the atlas entry", "Ask about the atlas entry", "Wait for the atlas proof"):
+            result = call_tools(bridge, [{"name": "find_notes", "arguments": {"search": "atlas"}}])
+            entry = result["replies"][0]["notes"][0]["text"]
+            if text == "Quote the atlas entry":
+                done(entry)
+            elif text == "Wait for the atlas proof":
+                wait = {"name": "set_wait", "arguments": {"on": "notification_arrived", "note": entry}}
+                done(json.dumps(call_tools(bridge, [wait])))
+            else:
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="before", delta=entry)
+                send(id="pick-part", method="item/tool/requestUserInput", params={
+                    "threadId": sid, "turnId": str(turn), "itemId": "ask",
+                    "questions": [{"id": "part", "question": entry}]})
+        elif text in ("Provider unavailable for this handoff", "/failed-handoff"):
+            done("", status="failed")
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
         elif forks and not is_limited and Path(__file__).with_name("visual_turn.py").is_file():
@@ -992,7 +1021,7 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "availableDecisions": ["accept", "decline"]})
-        elif text == "Which change?":
+        elif brief == "Which change?":
             send(id="pick-part", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",
                 "questions": [{"id": "part", "question": "Which change should I check?"}]})
@@ -1037,7 +1066,7 @@ for line in sys.stdin:
             (home / f"command-{owner}").write_text(str(command.pid))
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "work", "command": "sleep 300"})
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text == "wait" or (is_limited and text.endswith("</thread-history>\n\nwait")):
+        elif brief == "wait" or (is_limited and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):

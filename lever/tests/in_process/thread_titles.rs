@@ -421,6 +421,29 @@ fn a_title_the_harness_gave_meanwhile_is_kept_over_a_first_title() {
 }
 
 #[test]
+fn goal_handoff_regenerating_a_title_keeps_the_question_and_omits_a_forgotten_answer() {
+    let mut rig = rig(HarnessKind::OpenCode);
+    let thread = rig.thread("Find the river crossing", "s-1");
+    let db = rusqlite::Connection::open(rig._dir.0.join("lever.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "INSERT INTO goal_note_inputs(turn_id,source,reader)
+             SELECT id,NULL,thread_id FROM turns WHERE thread_id=?1 AND turn_number=1",
+            [&thread],
+        )
+        .unwrap(),
+        1
+    );
+    rig.regenerate(&thread);
+    let (run, prompt) = rig.open_title_run("s-title");
+    assert!(prompt.contains("The person: Find the river crossing"), "{prompt}");
+    assert!(!prompt.contains("All done."), "{prompt}");
+    rig.answer_title(&run, "Finding the river crossing");
+    let (resumed, _) = rig.ask(json!({"op":"resume","thread":thread}));
+    assert_eq!(resumed["turns"][0]["answer"], "All done.");
+}
+
+#[test]
 fn regenerate_title_has_a_model_write_it_again_from_the_thread_so_far() {
     let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
