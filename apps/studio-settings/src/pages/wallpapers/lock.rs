@@ -326,7 +326,7 @@ mod tests {
         tree_tests::tests::{FakeSettingsBridge, fake_backends},
     };
     use crowbar_actions::{appearance, fulcrum::FulcrumError};
-    use crowbar_theme::{lock_screen::LockScreenLayout, wallpaper::Dim};
+    use crowbar_theme::lock_screen::LockScreenLayout;
     use gpui::{Context, Entity, TestAppContext, VisualTestContext};
     use std::sync::{
         Arc,
