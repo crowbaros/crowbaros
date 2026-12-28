@@ -2433,12 +2433,28 @@ today from the deliveries that establish these guarantees.
   continues after a report so Stop, Retry and queued messages follow
   that prompt, including across a restart. Show both turns in the Stop
   scope when a single goal owns both. A late callback with no verified
-  source still observes the preceding turn's Stop. Keep the original turn on a
-  wait or parked answer. A correction sent to a working child follows
+  source follows the last turn the harness ran, including its Stop. A
+  message held or stopped before dispatch cannot own a callback. A
+  session without prompt IDs is assumed to work on one prompt at a time.
+  Once Lever sends a prompt, a new root call without other evidence
+  belongs to that prompt. Keep the original turn on a wait or parked
+  answer. A correction sent to a working child follows
   its assignment even when queued. Promotion releases the independent
   branch and its queued corrections.
   Reusing a child for another assignment gives its new turn its own
   origin. Keep the existing access, folder, confirmation and return checks.
+- **Identify the run before giving it control.** A native helper session
+  can work more than once. The adapter reports the sender of each call
+  and which calls could have started each run. The Service records the
+  sender as it reads the call, in stream order. A nested call follows
+  the run that made it. A later reply can identify a run's sender once.
+  Neither a new prompt nor the end of a batch can change it. Keep the
+  turn where a helper appears separate from its confirmed owner.
+  If several calls could own the run, show it outside goal counts until
+  they agree on a turn or the harness identifies the sender. Stop thread
+  still reaches it. Apply an earlier Stop for its turn or goal as soon as
+  the owner is known. Keep uncertainty through restart. A title, the
+  order of replies and the passage of time cannot establish ownership.
 - **Close admission before asking work to stop.** In one transaction
   append the stopped revision, stop attached assignments and pending
   starts, suppress outstanding reports, hold the goal's waits, retire

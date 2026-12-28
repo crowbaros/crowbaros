@@ -1376,9 +1376,19 @@ ACP today:
   it. Lever shows the subagent, its steps and its questions immediately.
   Once the harness identifies the sender, the whole run follows that
   turn, including work the subagent gave another subagent. Stop goal
-  and Stop turn apply then. Stop thread applies at once. Until the
-  sender is clear, Lever asks the subagent to retry tools that need a
-  turn, such as setting a wait.
+  and Stop turn apply then. Stop thread applies at once. The drawer
+  and terminal say how many helpers still have no confirmed goal.
+  Until the sender is clear, Lever asks the subagent to retry tools
+  that need a turn, such as setting a wait. A permission request can
+  go ahead only if every possible sender is known and still allowed
+  to act. The person can always decline. Restarting Lever cannot make
+  an unconfirmed turn the owner.
+
+  A callback without a verified source follows the last prompt the
+  session received or the turn it began itself. A message still waiting
+  to be sent has no part in this. OpenCode gives no prompt ID for a
+  new call from the main session. Once Lever sends the next prompt,
+  it treats such a call as work for that prompt.
 - **Models and their providers.** The Models are the values of the session
   configuration option of category `model`. A Model's provider is the group
   the harness lists it under. A harness that lists its Models with no groups,
@@ -7054,6 +7064,11 @@ record to check the outcome, including any lost contact.
 When `session_jobs` is true, the conversation has jobs scheduled in
 its Claude Code session. They continue after Stop goal. Stop thread
 ends them. The field is omitted when there are no scheduled jobs.
+
+A current listing and change receipt include `unmatched_helpers` when
+native helpers are working or have background work and Lever cannot
+confirm their turn. These helpers count separately from every goal.
+Stop thread includes them. The field is omitted when the count is zero.
 
 ```json
 {"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000002","change":{"kind":"stop","goal":"g-01a2b3c4d5e6","expected_revision":1}}

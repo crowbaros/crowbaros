@@ -209,6 +209,16 @@ struct HelperSession {
     answer_end: AnswerEnd,
 }
 
+impl HelperSession {
+    fn launch(&self) -> crate::harness::SubagentLaunch {
+        crate::harness::SubagentLaunch {
+            turn: self.turn,
+            pending: self.pending.map(PendingHelper::id),
+            ..Default::default()
+        }
+    }
+}
+
 struct HelperInput {
     sender: String,
     turn: u64,
@@ -925,9 +935,6 @@ impl Harness for Codex {
     }
     fn launcher_of(&self, sid: &str) -> Option<&str> {
         self.protocol.children.get(sid).map(|helper| helper.parent.as_str())
-    }
-    fn launch_turn_of(&self, sid: &str) -> Option<u64> {
-        self.protocol.children.get(sid)?.turn
     }
     fn retired_turn_of(&self, _: &str) -> Option<u64> {
         None

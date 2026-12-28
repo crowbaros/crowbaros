@@ -620,7 +620,8 @@ impl Codex {
                 p.assign_helpers(pending, None, None);
             }
             if let Some(helper) = p.children.get_mut(sid) {
-                let mut launch = None;
+                let ended = p.ended_helpers.contains_key(sid);
+                let mut started = !ended;
                 if !p.child_turns.contains_key(sid)
                     && let Some(input) = helper.input.as_mut().filter(|input| !input.consumed)
                 {
@@ -628,31 +629,11 @@ impl Codex {
                     helper.turn = Some(input.turn);
                     input.consumed = true;
                     helper.pending = input.pending.map(PendingHelper::Inherited);
-                    launch = Some(crate::harness::SubagentLaunch {
-                        run: None,
-                        turn: helper.turn,
-                        unfollowed: false,
-                        pending: helper.pending.map(PendingHelper::id),
-                    });
-                } else if (helper.turn.is_none() || p.turn.is_some() && helper.turn != p.turn)
-                    && p.ended_helpers.contains_key(sid)
-                {
-                    let id = crate::harness::SubagentLaunch::next_id();
-                    helper.pending = Some(PendingHelper::Direct(id));
-                    launch = Some(crate::harness::SubagentLaunch {
-                        run: None,
-                        turn: helper.turn,
-                        unfollowed: false,
-                        pending: Some(id),
-                    });
-                } else if let Some(pending) = helper.pending.map(PendingHelper::id) {
-                    launch = Some(crate::harness::SubagentLaunch {
-                        run: None,
-                        turn: helper.turn,
-                        unfollowed: false,
-                        pending: Some(pending),
-                    });
+                    started = true;
+                } else if ended && (helper.turn.is_none() || p.turn.is_some() && helper.turn != p.turn) {
+                    helper.pending = Some(PendingHelper::Direct(crate::harness::SubagentLaunch::next_id()));
                 }
+                let launch = (started || helper.pending.is_some()).then(|| helper.launch());
                 p.child_turns.insert(sid.into(), HelperTurn::new(id, helper.turn));
                 p.ended_helpers.remove(sid);
                 p.events.push(Event::SubagentUpdated {
@@ -1079,17 +1060,12 @@ impl Protocol {
                 return;
             }
         }
-        if launch.is_none()
-            && let Some(helper) = self.children.get(sid)
-            && let Some(pending) = helper.pending.map(PendingHelper::id)
-        {
-            launch = Some(crate::harness::SubagentLaunch {
-                run: None,
-                turn: helper.turn,
-                pending: Some(pending),
-                unfollowed: false,
-            });
-        }
+        let launch = launch.or_else(|| {
+            self.children
+                .get(sid)
+                .filter(|helper| helper.pending.is_some() || !self.ended_helpers.contains_key(sid) || claimed)
+                .map(HelperSession::launch)
+        });
         if title.is_none() && state.is_none() && error.is_none() {
             return;
         }

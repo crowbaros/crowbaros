@@ -1134,28 +1134,36 @@ impl AcpHarness {
             .map(str::to_string)
             .or_else(|| self.child_titles.get(child_sid).cloned());
 
+        let first = self
+            .child_launchers
+            .get(child_sid)
+            .is_none_or(|launch| launch.run.is_none());
+        let sender = parent_sid.or(root_sid);
         match envelope.body {
             ChildUpdateBody::Status { created, state, error } => {
-                let mut launched = !had_child && created;
-                if state.as_deref() == Some("working") {
-                    let starting = !had_child
-                        || self
-                            .child_launchers
-                            .get_mut(child_sid)
-                            .is_some_and(|launch| std::mem::take(&mut launch.status) != ChildStatus::Active);
-                    if starting {
-                        let creator = parent_sid.filter(|_| created);
-                        let calls = self.pending_launcher(&thread_id, child_sid, creator);
-                        if !calls.is_empty() || creator.is_some() {
-                            self.start_run(&thread_id, child_sid, calls, creator, false, events);
-                            launched = true;
-                        }
-                    }
-                } else if state.is_some() {
-                    if !had_child && let Some(sender) = parent_sid.or(root_sid) {
-                        self.start_run(&thread_id, child_sid, Vec::new(), Some(sender), true, events);
+                let working = state.as_deref() == Some("working");
+                let resumed = working
+                    && self
+                        .child_launchers
+                        .get_mut(child_sid)
+                        .is_some_and(|launch| std::mem::take(&mut launch.status) != ChildStatus::Active);
+                let mut launched = false;
+                if first || resumed {
+                    let creator = sender.filter(|_| first || created);
+                    let calls = self.pending_launcher(&thread_id, child_sid, creator);
+                    if !calls.is_empty() || creator.is_some() {
+                        self.start_run(
+                            &thread_id,
+                            child_sid,
+                            calls,
+                            creator,
+                            !working && state.is_some(),
+                            events,
+                        );
                         launched = true;
                     }
+                }
+                if !working && state.is_some() {
                     self.child_launchers.entry(child_sid.into()).or_default().status = ChildStatus::Ended;
                     if let Some(run) = self
                         .child_launchers
@@ -1183,6 +1191,18 @@ impl AcpHarness {
                 });
             }
             ChildUpdateBody::Update(raw_update) => {
+                if first {
+                    let calls = self.pending_launcher(&thread_id, child_sid, sender);
+                    self.start_run(&thread_id, child_sid, calls, sender, false, events);
+                    events.push(HarnessEvent::SubagentUpdated {
+                        thread_id: thread_id.clone(),
+                        harness_subagent_id: child_sid.to_string(),
+                        title: effective_title.clone(),
+                        state: Some("working".into()),
+                        error: None,
+                        launch: Some(self.child_launch(child_sid)),
+                    });
+                }
                 self.handle_child_session_update(&thread_id, child_sid, effective_title.as_deref(), raw_update, events);
             }
             ChildUpdateBody::Ignored => {}

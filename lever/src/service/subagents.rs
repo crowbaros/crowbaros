@@ -62,10 +62,10 @@ impl Service {
         harness_subagent_id: &str,
         recorded_turn: u64,
     ) -> Option<Instant> {
-        if self.thread_harness(thread_id).and_then(|h| {
-            h.launch_turn_of(harness_subagent_id)
-                .or_else(|| h.retired_turn_of(harness_subagent_id))
-        }) == Some(recorded_turn)
+        if self
+            .thread_harness(thread_id)
+            .and_then(|h| h.retired_turn_of(harness_subagent_id))
+            == Some(recorded_turn)
             && self
                 .recorded()
                 .stopped_launch(thread_id, harness_subagent_id, recorded_turn)
@@ -449,8 +449,9 @@ impl Service {
     /// session keeps that session's turn, and otherwise the thread's current or
     /// latest turn.
     pub(super) fn turn_for_subagent(&self, thread_id: &str, harness_subagent_id: &str) -> Option<u64> {
-        self.thread_harness(thread_id)
-            .and_then(|h| h.launch_turn_of(harness_subagent_id))
+        self.recorded()
+            .working_subagent_of_session(thread_id, harness_subagent_id)
+            .map(|s| s.turn)
             .or_else(|| self.launcher(thread_id, harness_subagent_id).map(|s| s.turn))
             .or_else(|| {
                 let launcher_sid = self.launcher_session(thread_id, harness_subagent_id)?;

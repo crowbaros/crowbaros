@@ -3741,6 +3741,52 @@ fn goal_shutdown_a_reply_naming_a_session_cannot_choose_between_two_runs_of_it()
 }
 
 #[test]
+fn goal_shutdown_the_first_child_update_keeps_every_possible_call() {
+    use crate::harness::LaunchEvent;
+    for first in [
+        json!({"type":"status","status":"running"}),
+        json!({"type":"status","status":"created"}),
+        json!({"type":"status","status":"completed"}),
+        json!({"type":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Working"}}}),
+    ] {
+        for parent in [None, Some("root")] {
+            let mut launches = Launches::new();
+            for id in ["dates", "names"] {
+                let mut call = launch(id, id, None, "completed");
+                call.pop();
+                launches.told(call);
+            }
+            let mut events = Vec::new();
+            let mut report = first.clone();
+            report["rootSessionId"] = json!("root");
+            report["parentSessionId"] = json!(parent);
+            report["childSessionId"] = json!("kid");
+            launches
+                .harness
+                .handle_child_update_notification(Some(&report), &mut events);
+            let run = observed_run(&events, "kid");
+            assert!(
+                matches!(&events[..], [
+                HarnessEvent::Launch {event: LaunchEvent::Started {run:id,calls},..},
+                HarnessEvent::SubagentUpdated {..},..
+            ] if *id == run && calls.len()==2),
+                "{report}: {events:?}"
+            );
+            events.clear();
+            let next = json!({"type":"status","status":"completed","rootSessionId":"root","childSessionId":"kid"});
+            launches
+                .harness
+                .handle_child_update_notification(Some(&next), &mut events);
+            assert!(
+                !events.iter().any(|e| matches!(e, HarnessEvent::Launch { .. })),
+                "{events:?}"
+            );
+            launches.end();
+        }
+    }
+}
+
+#[test]
 fn goal_shutdown_one_remaining_call_cannot_own_two_anonymous_children() {
     use crate::harness::LaunchEvent;
     let mut launches = Launches::new();

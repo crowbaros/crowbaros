@@ -2432,6 +2432,48 @@ fn goal_shutdown_a_request_from_an_early_helper_stays_with_its_launcher() {
 }
 
 #[test]
+fn goal_shutdown_codex_reports_the_original_launch_before_the_session_takes_another_turn() {
+    for named in [false, true] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.notification(
+            "thread/started",
+            &json!({"thread":{"id":"helper","parentThreadId":"main","agentNickname":named.then_some("Index")}}),
+        );
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"original"}}));
+        codex.notification(
+            "turn/completed",
+            &json!({"threadId":"helper","turn":{"id":"original","status":"completed"}}),
+        );
+        codex.protocol.turn = Some(2);
+        codex.protocol.turn_id = Some("second".into());
+        let item = json!({"type":"collabAgentToolCall","id":"follow","tool":"sendInput","status":"inProgress","senderThreadId":"main","receiverThreadIds":["helper"],"agentsStates":{}});
+        codex.notification(
+            "item/started",
+            &json!({"threadId":"main","turnId":"second","item":item}),
+        );
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"again"}}));
+        let senders: Vec<_> = codex
+            .protocol
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::SubagentUpdated { state, launch, .. } if state.as_deref() != Some("done") => {
+                    Some(launch.and_then(|l| l.turn))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![Some(1), Some(2)];
+        if named {
+            expected.insert(0, Some(1));
+        }
+        assert_eq!(senders, expected, "{named}");
+    }
+}
+
+#[test]
 fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
     for (tool, status, starts) in [
         ("sendInput", "inProgress", true),

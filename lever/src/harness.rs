@@ -1252,10 +1252,6 @@ pub trait Harness {
     fn is_subagent_session(&self, session_id: &str) -> bool;
     /// Session IDs currently owned by this harness (active threads + probes).
     fn own_session_ids(&self) -> Vec<String>;
-    /// The Lever turn known to have launched this run, even if its parent has since taken on new work.
-    fn launch_turn_of(&self, _session: &str) -> Option<u64> {
-        None
-    }
     /// Parent subagent session ID that launched `child_session_id`, if nested.
     fn launcher_of(&self, child_session_id: &str) -> Option<&str>;
     /// Original turn of a subagent reported after its prompt or root session retired.
