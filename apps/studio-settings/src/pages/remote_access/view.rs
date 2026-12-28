@@ -353,6 +353,9 @@ impl RemoteAccessPage {
             });
         }
         let Some(snapshot) = self.state.value() else {
+            if self.content_focus.contains_focused(window, cx) {
+                window.focus(fallback, cx);
+            }
             self.rows.clear();
             self.confirming = None;
             return;
@@ -396,13 +399,16 @@ impl RemoteAccessPage {
             cx,
             enabled: self.state.can_refresh(),
         };
-        let page = column().gap_5().children(common::page_header(
-            "Remote Access",
-            "Use Lever from another device over Tailscale.",
-            None,
-            p,
-            window,
-        ));
+        let page = column()
+            .track_focus(&self.content_focus)
+            .gap_5()
+            .children(common::page_header(
+                "Remote Access",
+                "Use Lever from another device over Tailscale.",
+                None,
+                p,
+                window,
+            ));
         let Some(snapshot) = self.state.value() else {
             let message = if self.state.is_loading() {
                 "Checking remote access…"

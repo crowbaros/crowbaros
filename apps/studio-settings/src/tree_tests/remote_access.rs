@@ -21,6 +21,7 @@ const TAKEN: &str = "Tailscale Serve already uses port 443. Choose a different H
 const CODE: &str = "sample_pairing-code";
 
 pub(super) struct Remote {
+    offline: Mutex<bool>,
     status: Mutex<Status>,
     devices: Mutex<Vec<Device>>,
     grants: Mutex<Vec<Scopes>>,
@@ -29,6 +30,7 @@ pub(super) struct Remote {
 impl Default for Remote {
     fn default() -> Self {
         Self {
+            offline: Mutex::default(),
             status: Mutex::new(Status {
                 enabled: false,
                 machine: Machine {
@@ -47,6 +49,9 @@ impl Default for Remote {
 
 impl RemoteBackend for Remote {
     fn status(&self) -> Result<Status, String> {
+        if *self.offline.lock().unwrap() {
+            return Err("Remote access unavailable.".into());
+        }
         let mut status = self.status.lock().unwrap().clone();
         status.sessions = self.devices.lock().unwrap().len();
         Ok(status)
@@ -336,4 +341,82 @@ fn the_whole_code_stays_beside_copy_in_a_compact_window_and_disappears_on_expiry
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Image, "Pairing QR code").is_none());
     assert!(tree.find(Role::Button, "Copy code").is_none());
+}
+
+fn poll(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(std::time::Duration::from_secs(11));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn losing_the_service_while_pairing_moves_focus_to_refresh(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let remote = Arc::new(Remote::default());
+    remote.enable(HTTPS_PORT).unwrap();
+    backends.remote = remote.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+    resize(cx, 980., 720.);
+    activate(cx, Role::Button, "Pair device");
+    focused(cx, Role::Button, "Copy link");
+    *remote.offline.lock().unwrap() = true;
+    poll(cx);
+    focused(cx, Role::Button, "Refresh");
+    assert!(assert_window_tree(cx).find(Role::Image, "Pairing QR code").is_none());
+    *remote.offline.lock().unwrap() = false;
+    keypress(cx, "enter");
+    visible(cx, Role::Button, "Pair device");
+}
+
+#[gpui::test]
+fn a_transient_outage_preserves_the_machine_name_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let remote = Arc::new(Remote::default());
+    backends.remote = remote.clone();
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+    resize(cx, 980., 720.);
+    edit(cx, "Machine name", "Workshop");
+    *remote.offline.lock().unwrap() = true;
+    poll(cx);
+    *remote.offline.lock().unwrap() = false;
+    poll(cx);
+    let tree = assert_window_tree(cx);
+    assert_eq!(
+        tree.assert_visible(Role::TextInput, "Machine name").value.as_deref(),
+        Some("Workshop")
+    );
+    activate(cx, Role::Button, "Save name");
+    assert_eq!(remote.status().unwrap().machine.name, "Workshop");
+}
+
+#[gpui::test]
+fn a_device_using_another_grant_does_not_hide_this_code(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let remote = Arc::new(Remote::default());
+    remote.enable(HTTPS_PORT).unwrap();
+    backends.remote = remote.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+    resize(cx, 980., 900.);
+    activate(cx, Role::Button, "Pair device");
+    remote.devices.lock().unwrap().push(Device {
+        device_id: "other".into(),
+        device_name: "Tablet".into(),
+        scopes: Scopes::READ_ONLY,
+        created_at: 1_700_000_000,
+        last_used_at: 1_700_123_456,
+    });
+    poll(cx);
+    visible(cx, Role::Button, "Revoke Tablet");
+    visible(cx, Role::Image, "Pairing QR code");
+    focused(cx, Role::Button, "Copy link");
+    remote.disable().unwrap();
+    poll(cx);
+    assert!(assert_window_tree(cx).find(Role::Image, "Pairing QR code").is_none());
+    focused(cx, Role::Switch, "Remote access");
 }

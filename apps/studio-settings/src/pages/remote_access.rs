@@ -39,6 +39,8 @@ pub(crate) struct RemoteAccessPage {
     revision: u64,
     port: Entity<TextInput>,
     name: Entity<TextInput>,
+    loaded_name: Option<String>,
+    content_focus: FocusHandle,
     power: FocusHandle,
     save: FocusHandle,
     scope: FocusHandle,
@@ -105,6 +107,8 @@ impl RemoteAccessPage {
             revision: 0,
             port,
             name,
+            loaded_name: None,
+            content_focus: cx.focus_handle(),
             power: tab_focus(cx),
             save: tab_focus(cx),
             scope: tab_focus(cx),
@@ -246,15 +250,21 @@ impl RemoteAccessPage {
             }
         };
         let status = &snapshot.status;
-        let before = self.state.value();
-        if saved || before.is_none_or(|old| old.status.machine.name == self.name.read(cx).text()) {
+        let first = self.loaded_name.is_none();
+        if saved
+            || self
+                .loaded_name
+                .as_deref()
+                .is_none_or(|old| old == self.name.read(cx).text())
+        {
             self.name.update(cx, |input, cx| {
                 if input.text() != status.machine.name {
                     input.set_text(status.machine.name.clone(), cx);
                 }
             });
         }
-        if (status.enabled || before.is_none())
+        self.loaded_name = Some(status.machine.name.clone());
+        if (status.enabled || first)
             && let Some(origin) = status.origin.as_deref()
         {
             let port = origin
@@ -267,16 +277,13 @@ impl RemoteAccessPage {
                 }
             });
         }
-        if let Some(pairing) = &self.pairing {
-            let new_device = snapshot.devices.as_ref().is_ok_and(|list| {
-                list.devices
-                    .iter()
-                    .any(|device| !self.rows.iter().any(|row| row.id == device.device_id))
-            });
-            if !status.enabled || status.origin.as_ref() != Some(&pairing.grant.origin) || new_device {
-                self.pairing = None;
-                self.state.status.clear();
-            }
+        if let Some(pairing) = &self.pairing
+            && (!status.enabled
+                || status.machine.id != pairing.grant.machine.id
+                || status.origin.as_ref() != Some(&pairing.grant.origin))
+        {
+            self.pairing = None;
+            self.state.status.clear();
         }
         self.state.finish_ready(snapshot);
     }
