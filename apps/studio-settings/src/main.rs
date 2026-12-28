@@ -798,6 +798,10 @@ enum CliAction {
     PrintSettings,
 }
 
+fn page_slugs(separator: &str) -> String {
+    PageId::ALL.map(|page| page.to_protocol().slug()).join(separator)
+}
+
 fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     let mut page = None;
     let mut part = None;
@@ -808,14 +812,13 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             "--help" | "-h" => return Ok(CliAction::PrintHelp),
             "--print-settings" => return Ok(CliAction::PrintSettings),
             "--page" => {
-                let val = iter.next().ok_or(
-                    "--page requires appearance, wallpapers, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage",
-                )?;
-                page = Some(PageId::from_arg(val).ok_or_else(|| {
-                    format!(
-                        "unknown page '{val}' (expected appearance, wallpapers, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage)"
-                    )
-                })?);
+                let val = iter
+                    .next()
+                    .ok_or_else(|| format!("--page requires one of {}", page_slugs(", ")))?;
+                page = Some(
+                    PageId::from_arg(val)
+                        .ok_or_else(|| format!("unknown page '{val}' (expected one of {})", page_slugs(", ")))?,
+                );
                 part = PagePart::from_arg(val);
             }
             other => {
@@ -914,7 +917,8 @@ fn main() -> std::process::ExitCode {
         }
         Ok(CliAction::PrintHelp) => {
             println!(
-                "crowbaros-studio-settings [--version|--print-settings|--page appearance|wallpapers|displays|network|sound|bluetooth|input|power|date-time|default-apps|about|storage] [crowbar-studio-settings://PAGE]"
+                "crowbaros-studio-settings [--version|--print-settings|--page {}] [crowbar-studio-settings://PAGE]",
+                page_slugs("|")
             );
             return std::process::ExitCode::SUCCESS;
         }

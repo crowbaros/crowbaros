@@ -304,7 +304,7 @@ impl Settings {
     pub(crate) fn compact_status(&self, status: String, p: Palette, window: &Window) -> Div {
         let bluetooth;
         let notice = match self.page {
-            PageId::Appearance | PageId::Wallpapers => None,
+            PageId::Appearance | PageId::Wallpapers | PageId::RemoteAccess => None,
             PageId::Displays => self.pages.displays.state.compact_notice(),
             PageId::Windows => self.pages.windows.focused_app(window),
             PageId::Network => self.pages.network.state.compact_notice(),

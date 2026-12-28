@@ -12,6 +12,7 @@ pub(crate) mod displays;
 pub(crate) mod input;
 pub(crate) mod network;
 pub(crate) mod power;
+pub(crate) mod remote_access;
 pub(crate) mod sound;
 pub(crate) mod storage;
 pub(crate) mod wallpapers;
@@ -55,6 +56,7 @@ pub(crate) struct Backends {
     pub(crate) windows: Arc<dyn windows::DesktopSource>,
     pub(crate) settings_bridge: Arc<dyn FulcrumBridge>,
     pub(crate) network: Arc<dyn NetworkBackend>,
+    pub(crate) remote: Arc<dyn remote_access::RemoteBackend>,
     pub(crate) bluetooth: Arc<dyn BluetoothBackend>,
     pub(crate) audio: Arc<dyn AudioBackend>,
     pub(crate) clock: Arc<dyn ClockBackend>,
@@ -77,6 +79,7 @@ impl Backends {
             windows: Arc::new(crowbar_actions::windows::SocketWindows::from_env()),
             settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),
             network: Arc::new(SystemNetworkBackend::default()),
+            remote: Arc::new(remote_access::SystemRemoteBackend),
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
             clock: Arc::new(SystemClockBackend::default()),
@@ -96,6 +99,7 @@ pub(crate) enum PageId {
     Displays,
     Windows,
     Network,
+    RemoteAccess,
     Sound,
     Bluetooth,
     Input,
@@ -107,12 +111,13 @@ pub(crate) enum PageId {
 }
 
 impl PageId {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Appearance,
         Self::Wallpapers,
         Self::Displays,
         Self::Windows,
         Self::Network,
+        Self::RemoteAccess,
         Self::Sound,
         Self::Bluetooth,
         Self::Input,
@@ -130,14 +135,15 @@ impl PageId {
             Self::Displays => 2,
             Self::Windows => 3,
             Self::Network => 4,
-            Self::Sound => 5,
-            Self::Bluetooth => 6,
-            Self::Input => 7,
-            Self::Power => 8,
-            Self::DateTime => 9,
-            Self::DefaultApps => 10,
-            Self::About => 11,
-            Self::Storage => 12,
+            Self::RemoteAccess => 5,
+            Self::Sound => 6,
+            Self::Bluetooth => 7,
+            Self::Input => 8,
+            Self::Power => 9,
+            Self::DateTime => 10,
+            Self::DefaultApps => 11,
+            Self::About => 12,
+            Self::Storage => 13,
         }
     }
 
@@ -149,6 +155,7 @@ impl PageId {
             Self::Displays => Icon::Display,
             Self::Windows => Icon::Columns,
             Self::Network => Icon::Wifi,
+            Self::RemoteAccess => Icon::Link,
             Self::Sound => Icon::Volume,
             Self::Bluetooth => Icon::Bluetooth,
             Self::Input => Icon::Keyboard,
@@ -167,6 +174,7 @@ impl PageId {
             Self::Displays => "Displays",
             Self::Windows => "Windows",
             Self::Network => "Network",
+            Self::RemoteAccess => "Remote Access",
             Self::Sound => "Sound",
             Self::Bluetooth => "Bluetooth",
             Self::Input => "Input",
@@ -186,6 +194,7 @@ impl PageId {
             Self::Displays => StudioSettingsPage::Displays,
             Self::Windows => StudioSettingsPage::Windows,
             Self::Network => StudioSettingsPage::Network,
+            Self::RemoteAccess => StudioSettingsPage::RemoteAccess,
             Self::Sound => StudioSettingsPage::Sound,
             Self::Bluetooth => StudioSettingsPage::Bluetooth,
             Self::Input => StudioSettingsPage::Input,
@@ -205,6 +214,7 @@ impl PageId {
             StudioSettingsPage::Displays => Self::Displays,
             StudioSettingsPage::Windows => Self::Windows,
             StudioSettingsPage::Network => Self::Network,
+            StudioSettingsPage::RemoteAccess => Self::RemoteAccess,
             StudioSettingsPage::Sound => Self::Sound,
             StudioSettingsPage::Bluetooth => Self::Bluetooth,
             StudioSettingsPage::Input => Self::Input,
@@ -312,6 +322,7 @@ pub(crate) struct Pages {
     pub(crate) wallpapers: wallpapers::WallpapersPage,
     pub(crate) displays: displays::DisplaysPage,
     pub(crate) network: network::NetworkPage,
+    pub(crate) remote_access: remote_access::RemoteAccessPage,
     pub(crate) sound: sound::SoundPage,
     pub(crate) bluetooth: bluetooth::BluetoothPage,
     pub(crate) input: input::InputPage,
@@ -354,6 +365,7 @@ impl Pages {
                 cx,
             ),
             network: network::NetworkPage::new(backends.network, window, cx),
+            remote_access: remote_access::RemoteAccessPage::new(backends.remote, window, cx),
             sound: sound::SoundPage::new(backends.audio),
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
             input: input::InputPage::new(
@@ -378,6 +390,7 @@ impl Pages {
             PageId::Displays => &self.displays,
             PageId::Windows => &self.windows,
             PageId::Network => &self.network,
+            PageId::RemoteAccess => &self.remote_access,
             PageId::Sound => &self.sound,
             PageId::Bluetooth => &self.bluetooth,
             PageId::Input => &self.input,
@@ -396,6 +409,7 @@ impl Pages {
             PageId::Displays => &mut self.displays,
             PageId::Windows => &mut self.windows,
             PageId::Network => &mut self.network,
+            PageId::RemoteAccess => &mut self.remote_access,
             PageId::Sound => &mut self.sound,
             PageId::Bluetooth => &mut self.bluetooth,
             PageId::Input => &mut self.input,
@@ -429,6 +443,7 @@ mod tests {
             .zip(&STUDIO_SETTINGS_PAGES)
         {
             assert_eq!(page.to_protocol(), *proto);
+            assert_eq!(PageId::ALL[page.index()], *page);
             assert_eq!(PageId::from_protocol(*proto), *page);
             assert_eq!(page.label(), entry.title);
             assert_eq!(page.icon().name(), entry.icon);

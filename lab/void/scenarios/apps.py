@@ -651,7 +651,8 @@ def run_theme_apps(session, theme):
 
 
 SETTINGS_PAGES = (
-    ('', 'wallpapers'), ('0', 'displays'), ('00', 'windows'), ('a', 'network'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
+    ('', 'wallpapers'), ('0', 'displays'), ('00', 'windows'), ('a', 'network'),
+    ('a0', 'remote-access'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
     ('e', 'power'), ('e0', 'date-time'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
 )
 
@@ -825,6 +826,9 @@ def check_settings_page(session, page, log_offset):
         session.check('Settings Network page loads Ethernet and calm Wi-Fi unavailable state',
                       'STUDIO event=network-loaded ethernet=1 wifi=unavailable' in log
                       and 'wifi-scan-failed' not in log)
+    elif page == 'remote-access':
+        session.check('Settings shows remote access off or unavailable on a fresh desktop',
+                      bool(re.search(r'STUDIO event=remote-access-loaded (enabled=false|unavailable)\b', log)))
     elif page == 'sound':
         session.check('Settings Sound page loads live PipeWire output',
                       bool(re.search(r'STUDIO event=sound-loaded sinks=[1-9]', log)))
