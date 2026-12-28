@@ -121,6 +121,7 @@ pub enum StudioSettingsPage {
     Displays,
     Windows,
     Network,
+    RemoteAccess,
     Sound,
     Bluetooth,
     Input,
@@ -133,12 +134,13 @@ pub enum StudioSettingsPage {
 
 impl StudioSettingsPage {
     /// All Studio Settings pages in sidebar order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Appearance,
         Self::Wallpapers,
         Self::Displays,
         Self::Windows,
         Self::Network,
+        Self::RemoteAccess,
         Self::Sound,
         Self::Bluetooth,
         Self::Input,
@@ -167,14 +169,15 @@ impl StudioSettingsPage {
             Self::Displays => &STUDIO_SETTINGS_PAGES[2],
             Self::Windows => &STUDIO_SETTINGS_PAGES[3],
             Self::Network => &STUDIO_SETTINGS_PAGES[4],
-            Self::Sound => &STUDIO_SETTINGS_PAGES[5],
-            Self::Bluetooth => &STUDIO_SETTINGS_PAGES[6],
-            Self::Input => &STUDIO_SETTINGS_PAGES[7],
-            Self::Power => &STUDIO_SETTINGS_PAGES[8],
-            Self::DateTime => &STUDIO_SETTINGS_PAGES[9],
-            Self::DefaultApps => &STUDIO_SETTINGS_PAGES[10],
-            Self::About => &STUDIO_SETTINGS_PAGES[11],
-            Self::Storage => &STUDIO_SETTINGS_PAGES[12],
+            Self::RemoteAccess => &STUDIO_SETTINGS_PAGES[5],
+            Self::Sound => &STUDIO_SETTINGS_PAGES[6],
+            Self::Bluetooth => &STUDIO_SETTINGS_PAGES[7],
+            Self::Input => &STUDIO_SETTINGS_PAGES[8],
+            Self::Power => &STUDIO_SETTINGS_PAGES[9],
+            Self::DateTime => &STUDIO_SETTINGS_PAGES[10],
+            Self::DefaultApps => &STUDIO_SETTINGS_PAGES[11],
+            Self::About => &STUDIO_SETTINGS_PAGES[12],
+            Self::Storage => &STUDIO_SETTINGS_PAGES[13],
         }
     }
 }
@@ -283,8 +286,8 @@ impl SettingsPageEntry {
     }
 }
 
-/// All 13 Studio Settings pages in sidebar order.
-pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 13] = [
+/// All Studio Settings pages in sidebar order.
+pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 14] = [
     SettingsPageEntry {
         app: SettingsApp::StudioSettings,
         slug: "appearance",
@@ -379,6 +382,24 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 13] = [
         summary: "Wi-Fi, Ethernet, IP, DNS",
         keywords: &[
             "wifi", "wi-fi", "wireless", "ethernet", "ip", "dns", "proxy", "vpn", "internet", "ssid",
+        ],
+    },
+    SettingsPageEntry {
+        app: SettingsApp::StudioSettings,
+        slug: "remote-access",
+        title: "Remote Access",
+        breadcrumb: "Studio Settings › Remote Access",
+        uri: "crowbar-studio-settings://remote-access",
+        icon: "link",
+        summary: "Tailscale, pair a phone, revoke access",
+        keywords: &[
+            "tailscale",
+            "pair device",
+            "phone",
+            "qr code",
+            "https",
+            "revoke",
+            "read-only",
         ],
     },
     SettingsPageEntry {
@@ -669,7 +690,7 @@ pub const LOCK_SCREEN_TAB: SettingsPageEntry = SettingsPageEntry {
 pub const SETTINGS_PAGE_PARTS: [SettingsPageEntry; 2] = [TIME_ZONE_PICKER, LOCK_SCREEN_TAB];
 
 /// Every Settings page entry across both Studio Settings and Lever Settings.
-pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 19] = [
+pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 20] = [
     STUDIO_SETTINGS_PAGES[0],
     STUDIO_SETTINGS_PAGES[1],
     STUDIO_SETTINGS_PAGES[2],
@@ -683,6 +704,7 @@ pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 19] = [
     STUDIO_SETTINGS_PAGES[10],
     STUDIO_SETTINGS_PAGES[11],
     STUDIO_SETTINGS_PAGES[12],
+    STUDIO_SETTINGS_PAGES[13],
     LEVER_SETTINGS_PAGES[0],
     LEVER_SETTINGS_PAGES[1],
     LEVER_SETTINGS_PAGES[2],
@@ -714,6 +736,7 @@ fn parse_studio_slug(raw: &str) -> Option<StudioSettingsPage> {
         "displays" | "display" => Some(StudioSettingsPage::Displays),
         "windows" | "window" => Some(StudioSettingsPage::Windows),
         "network" => Some(StudioSettingsPage::Network),
+        "remote-access" => Some(StudioSettingsPage::RemoteAccess),
         "sound" | "audio" => Some(StudioSettingsPage::Sound),
         "bluetooth" => Some(StudioSettingsPage::Bluetooth),
         "input" => Some(StudioSettingsPage::Input),
