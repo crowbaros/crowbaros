@@ -5,7 +5,7 @@ use crate::input::{
     REPEAT_RATE_MIN,
 };
 use crate::power::{LOCK_AFTER_MAX_SECS, SUSPEND_AFTER_MAX_SECS};
-use crowbar_theme::lock_screen::LockScreenLayout;
+use crowbar_theme::lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreenLayout};
 use serde_json::{Value, json};
 
 pub(super) enum Action {
@@ -89,13 +89,37 @@ fn lock_layout() -> Value {
     })
 }
 
+fn card_timeout() -> Value {
+    json!({
+        "type": "string", "enum": CardTimeout::ALL,
+        "description": "Hide the sign-in card after this much inactivity. Never keeps it visible."
+    })
+}
+
+fn card_reveal() -> Value {
+    json!({
+        "type": "string", "enum": CardReveal::ALL,
+        "description": "Show the hidden card on a keypress, mouse movement or click, or both. Enter always brings it back."
+    })
+}
+
+fn clock_dim() -> Value {
+    json!({
+        "type": "integer", "minimum": 0, "maximum": ClockDim::MAX,
+        "description": "Dim the clock by this percentage independently of the wallpaper. Zero gives normal brightness."
+    })
+}
+
 fn lock_screen() -> Value {
     json!({
         "type": "object", "additionalProperties": false,
-        "required": ["layout", "follows_desktop", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_choice", "wallpaper_adjustments"],
+        "required": ["layout", "card_timeout", "card_reveal", "clock_dim", "follows_desktop", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_choice", "wallpaper_adjustments"],
         "description": "The lock screen and the wallpaper on show there.",
         "properties": {
             "layout": lock_layout(),
+            "card_timeout": card_timeout(),
+            "card_reveal": card_reveal(),
+            "clock_dim": clock_dim(),
             "follows_desktop": { "type": "boolean", "description": "It shows the desktop's wallpaper and adjustments, so these are the desktop's. False when it has its own." },
             "wallpaper": { "type": "string", "enum": Wallpaper::ALL },
             "wallpaper_origin": wallpaper_origin(),
@@ -362,6 +386,9 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "cursor": super::cursor::edits(),
                     "reduced_motion": { "type": "boolean", "description": "Prefer less motion." },
                     "lock_layout": lock_layout(),
+                    "lock_card_timeout": card_timeout(),
+                    "lock_card_reveal": card_reveal(),
+                    "lock_clock_dim": clock_dim(),
                     "lock_wallpaper": super::wallpaper::lock_choice(),
                     "lock_adjustments": super::wallpaper::lock_adjustments(),
                     "expected_revision": expected_revision("Zero means no saved choice. Include a setting to change.")

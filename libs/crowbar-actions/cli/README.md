@@ -123,8 +123,9 @@ without changing the theme, or a color with `@solid` and `@gradient`.
 `--tint on|off` and `--keep on|off`. `crowbar wallpaper add PATH` copies a
 picture to `Pictures/Wallpapers` and `crowbar wallpaper remove ID` moves it
 to the Trash. Add `--lock` to `wallpaper set`, `adjust`, `pin` or `follow` to
-change the [lock screen](../README.md#lock-screen) alone, and set its layout
-with `crowbar appearance set --lock-layout`.
+change the [lock screen](../README.md#lock-screen) alone.
+`crowbar appearance set` takes `--lock-layout`, `--lock-card-timeout`,
+`--lock-card-reveal` and `--lock-clock-dim` with either wallpaper.
 
 [`crowbar theme artwork --json`](../README.md#agent-artwork) checks Lever's
 image generation capability. Review the Provider or Harness and Model, then use

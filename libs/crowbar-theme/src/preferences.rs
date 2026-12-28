@@ -6,7 +6,7 @@ use crate::{
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, IconStyle},
     json::present,
-    lock_layout::LockScreenLayout,
+    lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreenLayout},
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, TextSize, Typography},
     wallpaper,
@@ -107,6 +107,9 @@ pub struct AppearancePreferences {
     pub cursor: Cursor,
     pub reduced_motion: bool,
     pub lock_layout: LockScreenLayout,
+    pub lock_card_timeout: CardTimeout,
+    pub lock_card_reveal: CardReveal,
+    pub lock_clock_dim: ClockDim,
 }
 
 impl Default for AppearancePreferences {
@@ -119,6 +122,9 @@ impl Default for AppearancePreferences {
             cursor: Cursor::default(),
             reduced_motion: true,
             lock_layout: LockScreenLayout::default(),
+            lock_card_timeout: CardTimeout::default(),
+            lock_card_reveal: CardReveal::default(),
+            lock_clock_dim: ClockDim::default(),
         }
     }
 }
@@ -141,6 +147,12 @@ pub struct PreferenceEdits {
     pub reduced_motion: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub lock_layout: Option<LockScreenLayout>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub lock_card_timeout: Option<CardTimeout>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub lock_card_reveal: Option<CardReveal>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub lock_clock_dim: Option<ClockDim>,
 }
 
 impl PreferenceEdits {
@@ -178,6 +190,9 @@ impl PreferenceEdits {
             text_size: change(saved.text_size, wanted.text_size),
             reduced_motion: change(saved.reduced_motion, wanted.reduced_motion),
             lock_layout: change(saved.lock_layout, wanted.lock_layout),
+            lock_card_timeout: change(saved.lock_card_timeout, wanted.lock_card_timeout),
+            lock_card_reveal: change(saved.lock_card_reveal, wanted.lock_card_reveal),
+            lock_clock_dim: change(saved.lock_clock_dim, wanted.lock_clock_dim),
         }
     }
 
@@ -192,9 +207,10 @@ impl PreferenceEdits {
         if let Some(reduced) = self.reduced_motion {
             to.reduced_motion = reduced;
         }
-        if let Some(layout) = self.lock_layout {
-            to.lock_layout = layout;
-        }
+        to.lock_layout = self.lock_layout.unwrap_or(to.lock_layout);
+        to.lock_card_timeout = self.lock_card_timeout.unwrap_or(to.lock_card_timeout);
+        to.lock_card_reveal = self.lock_card_reveal.unwrap_or(to.lock_card_reveal);
+        to.lock_clock_dim = self.lock_clock_dim.unwrap_or(to.lock_clock_dim);
     }
 }
 

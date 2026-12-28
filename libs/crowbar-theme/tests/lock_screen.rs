@@ -3,7 +3,7 @@
 
 use crowbar_theme::{
     ActiveTheme, Theme, ThemeStore, builtin,
-    lock_screen::{LockScreen, LockScreenLayout},
+    lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreen, LockScreenLayout},
     preferences::{AppearancePreferences, PreferenceEdits, Wallpaper},
     store::{DesktopChange, LockEdit, SavedAppearance, WallpaperEdit},
     wallpaper::{Dim, Fit, HEADER_LEN, Origin, Plain, SetupEdits, Source},
@@ -105,13 +105,45 @@ fn a_layout_has_one_name_everywhere_it_is_written() {
 }
 
 #[test]
+fn clock_dimming_and_card_edits_round_trip_independently() {
+    for percent in 0..=u8::MAX {
+        let dim = ClockDim::new(percent);
+        let wire = serde_json::json!({"lock_clock_dim": percent});
+        let edits = serde_json::from_value::<PreferenceEdits>(wire.clone());
+        assert_eq!(dim.is_ok(), percent <= 50);
+        assert_eq!(edits.is_ok(), dim.is_ok());
+        let Ok(dim) = dim else { continue };
+        assert_eq!(serde_json::to_value(edits.unwrap()).unwrap(), wire);
+        for timeout in CardTimeout::ALL {
+            for reveal in CardReveal::ALL {
+                let wanted = AppearancePreferences {
+                    lock_card_timeout: timeout,
+                    lock_card_reveal: reveal,
+                    lock_clock_dim: dim,
+                    ..Default::default()
+                };
+                let mut before = AppearancePreferences::default();
+                let edits = PreferenceEdits::between(&before, &wanted);
+                assert_eq!(edits.lock_card_timeout.is_some(), timeout != CardTimeout::Never);
+                assert_eq!(edits.lock_card_reveal.is_some(), reveal != CardReveal::Both);
+                assert_eq!(edits.lock_clock_dim.is_some(), percent != 0);
+                edits.apply(&mut before);
+                assert_eq!(before, wanted);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_record_from_before_the_lock_screen_choices_loads_centered_and_following() {
     let home = Home::new();
     home.store.apply_theme("nord", None).unwrap();
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(home.store.active_path()).unwrap()).unwrap();
     assert!(record["desktop"].get("lock_wallpaper").is_none());
     let preferences = record["desktop"]["preferences"].as_object_mut().unwrap();
-    preferences.remove("lock_layout").unwrap();
+    for key in ["lock_layout", "lock_card_timeout", "lock_card_reveal", "lock_clock_dim"] {
+        preferences.remove(key).unwrap();
+    }
     fs::write(home.store.active_path(), record.to_string()).unwrap();
     let saved = home.store.saved_appearance().unwrap().unwrap();
     assert_eq!(saved.theme_id(), "nord");

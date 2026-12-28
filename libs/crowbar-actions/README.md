@@ -2452,7 +2452,7 @@ did there. It is absent if the lock screen looks and acts as before.
 | `wallpaper_pinned` | The wallpaper stays when the theme changes. |
 | `wallpaper_choice` | What `wallpaper set` takes to show this wallpaper again, unless its picture or theme was removed since. Null for pixels without a file. |
 | `wallpaper_adjustments` | [`fit`, `dim` and `tint`](#wallpapers). |
-| `lock_screen` | The [lock screen](#lock-screen): its `layout`, whether it `follows_desktop`, and the wallpaper on show there in `wallpaper`, `wallpaper_origin`, `wallpaper_revision`, `wallpaper_choice` and `wallpaper_adjustments`. While it follows, these are the desktop's. |
+| `lock_screen` | The [lock screen](#lock-screen) reports `layout`, `card_timeout`, `card_reveal`, `clock_dim` and `follows_desktop`. While it follows the desktop, `wallpaper`, `wallpaper_origin`, `wallpaper_revision`, `wallpaper_choice` and `wallpaper_adjustments` describe the desktop wallpaper. |
 | `visuals` | [Style, density and overrides](#desktop-style-and-density). |
 | `typography`, `text_size` | [Fonts](#typography) and the [size of body text](#text-size) in pixels. |
 | `icons`, `cursor` | [Icon treatment, folder color and app icons](#icons), and [cursor family and size](#cursors). |
@@ -2809,6 +2809,7 @@ it was chosen in. None of these commands changes the desktop.
 
 ```sh
 crowbar appearance set --lock-layout split
+crowbar appearance set --lock-card-timeout 30s --lock-card-reveal both --lock-clock-dim 25
 crowbar wallpaper set nord/long-night.webp --lock
 crowbar wallpaper pin ./portrait.png --lock
 crowbar wallpaper adjust --lock --dim 20
@@ -2833,6 +2834,9 @@ as one revision and one [Undo](#undo).
 | Flag | JSON key | Values |
 | --- | --- | --- |
 | `--lock-layout` | `lock_layout` | `centered` (default), `left`, `split`, `minimal` |
+| `--lock-card-timeout` | `lock_card_timeout` | Hide the sign-in card after `10s`, `30s` or `1m` of inactivity, or `never` (default). |
+| `--lock-card-reveal` | `lock_card_reveal` | `keyboard`, `mouse` (movement or a click) or `both` (default). Enter always brings back the card. |
+| `--lock-clock-dim` | `lock_clock_dim` | 0 (normal brightness, the default) to 50 percent, independently of the wallpaper. |
 | `--lock-wallpaper` | `lock_wallpaper` | What `wallpaper set` takes, where a filename is a background of the theme in the same change or of the applied one. `@desktop` follows the desktop. |
 | `--lock-fit`, `--lock-dim`, `--lock-tint` | `fit`, `dim` and `tint` in `lock_adjustments` | As for `wallpaper adjust`. They are refused beside `@desktop`. |
 

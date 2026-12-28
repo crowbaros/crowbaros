@@ -408,9 +408,21 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 };
                 match flag {
-                    "--theme" | "--wallpaper" | "--lock-layout" | "--lock-wallpaper" => {
+                    "--theme"
+                    | "--wallpaper"
+                    | "--lock-layout"
+                    | "--lock-wallpaper"
+                    | "--lock-card-timeout"
+                    | "--lock-card-reveal" => {
                         let key = flag[2..].replace('-', "_");
                         if map.insert(key, Value::from(take_val(&mut i)?)).is_some() {
+                            return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
+                        }
+                    }
+                    "--lock-clock-dim" => {
+                        let value = adjustment("dim", &take_val(&mut i)?)
+                            .ok_or_else(|| ActionError::invalid_input("Use --lock-clock-dim <0-50>."))?;
+                        if map.insert("lock_clock_dim".into(), value).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }

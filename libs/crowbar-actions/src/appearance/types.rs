@@ -11,7 +11,7 @@ use crowbar_theme::{
     color::Rgb,
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, IconStyle},
-    lock_screen::{LockScreenLayout, LockWallpaper},
+    lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreenLayout, LockWallpaper},
     store::{AppSupport, Application, SavedAppearance, ThemeOrigin},
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, Typography},
@@ -80,6 +80,9 @@ fn choice(setup: &Setup) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockScreenAppearance {
     pub layout: LockScreenLayout,
+    pub card_timeout: CardTimeout,
+    pub card_reveal: CardReveal,
+    pub clock_dim: ClockDim,
     pub follows_desktop: bool,
     pub wallpaper: Wallpaper,
     pub wallpaper_origin: WallpaperKind,
@@ -90,9 +93,12 @@ pub struct LockScreenAppearance {
 }
 
 impl LockScreenAppearance {
-    fn own(layout: LockScreenLayout, own: &LockWallpaper, pixels: Option<&Info>) -> Self {
+    fn own(preferences: &AppearancePreferences, own: &LockWallpaper, pixels: Option<&Info>) -> Self {
         Self {
-            layout,
+            layout: preferences.lock_layout,
+            card_timeout: preferences.lock_card_timeout,
+            card_reveal: preferences.lock_card_reveal,
+            clock_dim: preferences.lock_clock_dim,
             follows_desktop: false,
             wallpaper: own.builtin,
             wallpaper_origin: WallpaperKind::of(&own.setup, pixels),
@@ -154,9 +160,12 @@ impl Appearance {
             Some(format!("{}/{name}", saved.theme_id()))
         });
         let lock_screen = match saved.lock_wallpaper() {
-            Some(own) => LockScreenAppearance::own(preferences.lock_layout, &own, saved.lock_wallpaper_info()),
+            Some(own) => LockScreenAppearance::own(&preferences, &own, saved.lock_wallpaper_info()),
             None => LockScreenAppearance {
                 layout: preferences.lock_layout,
+                card_timeout: preferences.lock_card_timeout,
+                card_reveal: preferences.lock_card_reveal,
+                clock_dim: preferences.lock_clock_dim,
                 follows_desktop: true,
                 wallpaper: saved.builtin_wallpaper(),
                 wallpaper_origin,
@@ -475,6 +484,24 @@ pub struct AppearanceSetArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub lock_layout: Option<LockScreenLayout>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_card_timeout: Option<CardTimeout>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_card_reveal: Option<CardReveal>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_clock_dim: Option<ClockDim>,
     /// What `wallpaper set` takes, or `@desktop` to follow the desktop.
     #[serde(
         default,

@@ -300,6 +300,9 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         },
         text_size: crowbar_theme::typography::TextSize::new(16),
         lock_layout: Some(crowbar_theme::lock_screen::LockScreenLayout::Split),
+        lock_card_timeout: Some(crowbar_theme::lock_screen::CardTimeout::Seconds30),
+        lock_card_reveal: Some(crowbar_theme::lock_screen::CardReveal::Keyboard),
+        lock_clock_dim: Some(crowbar_theme::lock_screen::ClockDim::new(45).unwrap()),
     });
     assert_eq!(next(&mut watch)["revision"], saved.revision);
     let shown = d.snapshot();
@@ -316,8 +319,15 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         ),
         ("cursor", serde_json::json!({"family":"solid","size":40})),
     ];
-    assert_eq!(shown["preferences"]["lock_layout"], "split");
-    assert_eq!(shown["active"]["lock_screen"]["layout"], "split");
+    for (name, value) in [
+        ("layout", serde_json::json!("split")),
+        ("card_timeout", serde_json::json!("30s")),
+        ("card_reveal", serde_json::json!("keyboard")),
+        ("clock_dim", serde_json::json!(45)),
+    ] {
+        assert_eq!(shown["preferences"][format!("lock_{name}")], value);
+        assert_eq!(shown["active"]["lock_screen"][name], value);
+    }
     for (name, value) in &choices {
         assert_eq!(shown["active"][name], *value, "{name}");
         assert_eq!(shown["preferences"][name], *value, "{name}");
