@@ -482,6 +482,11 @@ impl Service {
         self.root_asks.in_turn_wait = wait;
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn retry_parked_questions_for_test(&mut self) {
+        self.root_asks.resume_retry_at = Some(Instant::now());
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn expire_root_asks_in_turn_for_test(&mut self) {
         for in_turn in self.root_asks.asks.values_mut().filter_map(|ask| ask.in_turn.as_mut()) {

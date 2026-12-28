@@ -389,59 +389,70 @@ fn project_capacity_counts_a_harness_reporting_after_the_helper_finishes() {
 
 #[test]
 fn project_capacity_stops_asking_while_an_answer_waits_to_be_saved() {
-    for ended in [true, false] {
-        let mut plan = limited(&[assign("fake")]);
-        let book = Conversation::open(&mut plan);
-        let child = plan.child(0).unwrap();
-        plan.working.pair.harness.push_event(HarnessEvent::PermissionRequested {
-            thread_id: child.clone(),
-            harness_subagent_id: None,
-            subagent_title: None,
-            handle: 77,
-            harness_call_id: "check".into(),
-            kind: Some("command".into()),
-            title: "Check the book".into(),
-            detail: None,
-            path: None,
-            answers: vec![("once".into(), "Allow once".into())],
-            questions: Vec::new(),
-        });
-        plan.working.rows_until(|w| w.pair.count("requests") == 1);
-        let request = plan.working.text("SELECT id FROM requests WHERE thread_id=?1", &child);
-        if ended {
-            plan.working.finishes(&child, 1);
+    for trigger in ["RAISE(ABORT,'full')", "RAISE(IGNORE)"] {
+        for ended in [true, false] {
+            permission_answer_while_saving(trigger, ended);
         }
-        let before = book.status(&mut plan);
-        assert_eq!(
-            before["capacity"]["tasks"][0]["waiting_for"],
-            "Holding a project place · Waiting for you"
-        );
-        let pair = &mut plan.working.pair;
-        pair.db
-            .execute_batch(
-                "CREATE TRIGGER deny_answer BEFORE UPDATE ON requests BEGIN SELECT RAISE(ABORT,'full'); END;",
-            )
-            .unwrap();
-        let answer = person(
-            pair,
-            &json!({"op":"answer","thread":child,"request":request,"answer":"once"}),
-        );
-        assert_eq!(answer["reply"], "ok", "{answer}");
-        let after = book.status(&mut plan);
-        let status = &after["capacity"];
-        assert_eq!(status["running"], u64::from(!ended), "{status}");
-        assert_eq!(status["waiting_with_place"], u64::from(ended));
-        assert_eq!(
-            status["tasks"][0]["waiting_for"].as_str(),
-            ended.then_some("Holding a project place · Saving the result")
-        );
-        plan.working.pair.db.execute_batch("DROP TRIGGER deny_answer").unwrap();
-        if !ended {
-            plan.working.finishes(&child, 1);
-        }
-        plan.until("the answer and outcome are saved", |p| p.row(0).get("ended").is_some());
-        assert_eq!(book.status(&mut plan)["capacity"]["waiting_with_place"], 0);
     }
+}
+
+fn permission_answer_while_saving(trigger: &str, ended: bool) {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let child = plan.child(0).unwrap();
+    plan.working.pair.harness.push_event(HarnessEvent::PermissionRequested {
+        thread_id: child.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 77,
+        harness_call_id: "check".into(),
+        kind: Some("command".into()),
+        title: "Check the book".into(),
+        detail: None,
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+        questions: Vec::new(),
+    });
+    plan.working.rows_until(|w| w.pair.count("requests") == 1);
+    let request = plan.working.text("SELECT id FROM requests WHERE thread_id=?1", &child);
+    if ended {
+        plan.working.finishes(&child, 1);
+    }
+    let before = book.status(&mut plan);
+    assert_eq!(
+        before["capacity"]["tasks"][0]["waiting_for"],
+        "Holding a project place · Waiting for you"
+    );
+    let pair = &mut plan.working.pair;
+    pair.db
+        .execute_batch(&format!(
+            "CREATE TRIGGER deny_answer BEFORE UPDATE ON requests BEGIN SELECT {trigger}; END;"
+        ))
+        .unwrap();
+    let answer = person(
+        pair,
+        &json!({"op":"answer","thread":child,"request":request,"answer":"once"}),
+    );
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    let after = book.status(&mut plan);
+    let status = &after["capacity"];
+    assert_eq!(status["running"], u64::from(!ended), "{status}");
+    assert_eq!(status["waiting_with_place"], u64::from(ended));
+    assert_eq!(
+        status["tasks"][0]["waiting_for"].as_str(),
+        ended.then_some("Holding a project place · Saving the result")
+    );
+    plan.working.pair.db.execute_batch("DROP TRIGGER deny_answer").unwrap();
+    if !ended {
+        plan.working.finishes(&child, 1);
+    }
+    plan.until("the answer and outcome are saved", |p| p.row(0).get("ended").is_some());
+    assert_eq!(book.status(&mut plan)["capacity"]["waiting_with_place"], 0);
+    assert_eq!(
+        plan.working
+            .text("SELECT state||':'||answer FROM requests WHERE id=?1", &request),
+        "answered:once"
+    );
 }
 
 #[test]

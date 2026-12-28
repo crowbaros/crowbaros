@@ -19,6 +19,13 @@ pub struct RootAskRecord {
 }
 
 impl Store {
+    #[cfg(feature = "test-support")]
+    pub fn refuse_desktop_retirement_for_test(&self) {
+        self.conn.execute_batch(
+            "CREATE TEMP TRIGGER deny_marker BEFORE INSERT ON retired_root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        ).unwrap();
+    }
+
     /// Keeps an act as root that waits on an ask.
     pub fn insert_root_ask(&self, record: &RootAskRecord, now: i64) -> Result<(), String> {
         self.check_goal_turn(&record.thread_id, record.turn)?;
