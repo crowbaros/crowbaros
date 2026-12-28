@@ -277,7 +277,13 @@ impl RemoteAccessPage {
                 }
             });
         }
-        if let Some(pairing) = &self.pairing
+        if self
+            .pairing
+            .as_ref()
+            .is_some_and(|pairing| lifetime(&pairing.grant).is_none())
+        {
+            self.expired(cx);
+        } else if let Some(pairing) = &self.pairing
             && (!status.enabled
                 || status.machine.id != pairing.grant.machine.id
                 || status.origin.as_ref() != Some(&pairing.grant.origin))
@@ -408,5 +414,29 @@ impl SettingsPage for RemoteAccessPage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         self.content(p, window, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{pages::PageId, tree_tests::tests::fake_backends};
+
+    #[gpui::test]
+    fn refresh_hides_a_grant_past_its_deadline_even_if_the_timer_has_not_run(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        backends.remote.enable(HTTPS_PORT).unwrap();
+        let grant = backends.remote.pair(Scopes::PAIRING).unwrap();
+        let (view, cx) =
+            cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+        cx.run_until_parked();
+        view.update(cx, |settings, cx| {
+            let page = &mut settings.pages.remote_access;
+            page.show(grant, cx);
+            page.pairing.as_mut().unwrap().grant.expires_at = 0;
+            page.receive(Snapshot::read(page.backend.as_ref()), false, cx);
+            assert!(page.pairing.is_none());
+        });
     }
 }

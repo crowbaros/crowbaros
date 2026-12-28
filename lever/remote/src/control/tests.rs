@@ -130,7 +130,7 @@ fn disabled_stays_off_when_teardown_fails_and_cleanup_can_be_retried_after_resta
     host.handle(Request::Name { name: "Studio".into() }).unwrap();
     host.enable(None).unwrap();
     host.enable(None).unwrap();
-    assert!(host.enable(Some(443)).is_err());
+    assert!(host.enable(Some(443)).unwrap_err().contains("Turn off remote access"));
     assert_eq!(
         host.status().unwrap().origin.as_deref(),
         Some("https://example.org:8443")
@@ -171,7 +171,7 @@ fn a_busy_local_port_or_tailscale_error_cannot_switch_on_access() {
     let mut host = open(root.path(), &run);
     let busy = server::bind(0).unwrap();
     host.local = busy.local_addr().unwrap().port();
-    assert_eq!(host.enable(None).unwrap_err(), LISTEN);
+    assert!(host.enable(None).unwrap_err().contains("turn on remote access again"));
     drop(busy);
     net.offline.set(true);
     assert!(host.enable(None).is_err());
