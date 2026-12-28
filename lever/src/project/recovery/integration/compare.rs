@@ -378,7 +378,6 @@ impl Comparison {
                 let base = kept(book, before)?;
                 let edits = parts(base.as_ref(), contents(new)?.as_ref());
                 if self.record_edits
-                    && !self.incomplete.contains(&copy.id)
                     && !self.unrecordable.contains(&copy.id)
                     && blocked.is_none()
                     && !destination_now.holds(before)
@@ -418,7 +417,6 @@ impl Comparison {
                 }
                 self.remaining -= size;
                 if self.record_edits
-                    && !self.incomplete.contains(&copy.id)
                     && !self.unrecordable.contains(&copy.id)
                     && blocked.is_none()
                     && (destination_now.holds(after)
@@ -459,13 +457,13 @@ impl Comparison {
         }
         for file in &self.files {
             let source = &self.shown.sources[file.source];
-            if self.incomplete.contains(&source.copy)
-                || self.unrecordable.contains(&source.copy)
+            if self.unrecordable.contains(&source.copy)
                 || !self.shown.changes.iter().any(|change| change.copy == source.copy)
             {
                 continue;
             }
             let edits = copies.entry(source.copy.clone()).or_default();
+            edits.pending |= self.incomplete.contains(&source.copy);
             let written = wanted.iter().any(|item| item.path == file.path);
             for (id, hunk) in &file.parts {
                 let version = fingerprint((
