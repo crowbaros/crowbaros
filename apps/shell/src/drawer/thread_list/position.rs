@@ -2,20 +2,130 @@
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 
+pub(super) enum SidebarFocus {
+    Row(String),
+    Activity(requests::Kind),
+}
+
+pub(super) struct DraftSelection {
+    key: String,
+    text: u64,
+    selection: (usize, usize),
+    sidebar: Option<SidebarFocus>,
+}
+
+fn return_target(id: &str) -> &str {
+    id.strip_prefix("stop-")
+        .filter(|row| row.starts_with("thread:"))
+        .unwrap_or(id)
+}
+
 impl Navigation {
+    pub(super) fn chooser_origin(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let focus = window.focused(cx)?;
+        if self.stop_all_focus.as_ref() == Some(&focus) {
+            return None;
+        }
+        let Some(row) = self.rows.iter().find(|row| row.focus == focus) else {
+            return Some(focus);
+        };
+        let target = return_target(&row.id);
+        self.rows
+            .iter()
+            .find(|row| row.id == target)
+            .map(|row| row.focus.clone())
+    }
+
+    pub(in crate::drawer) fn remember_draft(
+        &mut self,
+        intent: &AgentIntent,
+        agent: &agent::AgentController,
+        input: &crate::composer::Composer,
+        window: &Window,
+        filter: &FocusHandle,
+    ) -> bool {
+        let leaving = match intent {
+            AgentIntent::Action(ThreadAction::List) => true,
+            AgentIntent::VisitHistory { .. }
+            | AgentIntent::Action(
+                ThreadAction::OpenRequest(_)
+                | ThreadAction::OpenDecision(_)
+                | ThreadAction::VisitActivity(_)
+                | ThreadAction::Goal(agent::controller::GoalAction::Follow(_)),
+            ) => !agent.visiting_activity(),
+            _ => false,
+        };
+        if !leaving || agent.state().list_view() || agent.pending_question().is_some() {
+            return false;
+        }
+        let sidebar = if !self.list_shown || self.in_thread_area {
+            None
+        } else if self.keeps_focus(filter, window) {
+            Some(SidebarFocus::Row("filter".to_owned()))
+        } else if let Some(row) = self.rows.iter().find(|row| self.keeps_focus(&row.focus, window)) {
+            Some(SidebarFocus::Row(return_target(&row.id).to_owned()))
+        } else {
+            requests::Kind::ALL
+                .into_iter()
+                .zip(&self.activity_focus)
+                .find_map(|(kind, focus)| {
+                    self.keeps_focus(focus.as_ref()?, window)
+                        .then_some(SidebarFocus::Activity(kind))
+                })
+        };
+        self.before_visit = Some(DraftSelection {
+            key: agent.current_draft_key(),
+            text: gpui::hash(&input.text()),
+            selection: input.selection(),
+            sidebar,
+        });
+        true
+    }
+
+    pub(super) fn returning_row(&mut self) -> Option<String> {
+        match self
+            .sidebar_return
+            .take_if(|focus| matches!(focus, SidebarFocus::Row(_)))
+        {
+            Some(SidebarFocus::Row(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(in crate::drawer) fn forget_visit(&mut self) {
+        self.before_visit = None;
+        self.sidebar_return = None;
+    }
+
+    pub(in crate::drawer) fn returning_selection(
+        &mut self,
+        agent: &agent::AgentController,
+        input: &crate::composer::Composer,
+    ) -> Option<(usize, usize)> {
+        if agent.visiting_activity() || agent.state().list_view() {
+            return None;
+        }
+        let saved = self.before_visit.take()?;
+        if agent.pending_question().is_some() || saved.key != agent.current_draft_key() {
+            return None;
+        }
+        self.sidebar_return = saved.sidebar;
+        (saved.text == gpui::hash(&input.text())).then_some(saved.selection)
+    }
+
     pub(in crate::drawer) fn from_place(place: agent::controller::ListPlace) -> Self {
         Self {
             expanded: place.expanded,
             details: place.details,
             pages: place.pages,
             restore_offset: Some(place.offset),
-            restore_focus: place.focus,
+            restore_focus: place.focus.as_deref().map(return_target).map(str::to_owned),
             ..Self::default()
         }
     }
 
     pub(in crate::drawer) fn restore_position(&mut self, place: &agent::controller::ListPlace) {
-        self.restore_focus.clone_from(&place.focus);
+        self.restore_focus = place.focus.as_deref().map(return_target).map(str::to_owned);
         self.page_end = None;
         self.restore_offset = Some(place.offset);
     }

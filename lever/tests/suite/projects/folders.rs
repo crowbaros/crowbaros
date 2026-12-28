@@ -818,8 +818,16 @@ fn two_projects_can_wait_on_the_same_harness_request_without_crossing_answers() 
                 .unwrap();
             if surface {
                 assert_eq!(row["pending"], json!([{"link":expected,"title":request["title"]}]));
+                let [item] = row["decisions"].as_array().unwrap().as_slice() else {
+                    panic!("one request")
+                };
+                assert_eq!(item["project_name"], name);
+                assert_eq!(item["project"], project);
+                assert!(item.get("goal").is_none());
+                assert_eq!(item["link"]["target"]["id"], request["request"]);
+                assert!(!item.to_string().contains("echo hi"));
             } else {
-                assert!(row.get("pending").is_none());
+                assert!(row.get("pending").is_none() && row.get("decisions").is_none());
             }
         }
         requests.push(expected);
@@ -828,6 +836,20 @@ fn two_projects_can_wait_on_the_same_harness_request_without_crossing_answers() 
         unreachable!()
     };
     assert_ne!(first["request"], second["request"]);
+    let decisions = |peer: &mut UnixStream| {
+        let reply = ask_lever(peer, json!({"op":"decisions","version":1}));
+        assert_eq!(reply["reply"], "decisions");
+        assert!(!reply.to_string().contains("echo hi"));
+        reply["decisions"].as_array().unwrap().clone()
+    };
+    let listed = decisions(&mut observer);
+    assert_eq!(listed, decisions(&mut drawer));
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["project_name"], "Book");
+    assert_eq!(listed[1]["project_name"], "Music");
+    assert_eq!(listed[0]["link"]["thread"], first["thread"]);
+    assert_eq!(listed[1]["link"]["thread"], second["thread"]);
+    assert!(stub_heard(&log).is_empty());
     assert!(threads(&mut observer).iter().all(|row| row.get("pending").is_none()));
     let open_request = |peer: &mut UnixStream, link: &Value| {
         let reply = ask_lever(peer, json!({"op":"open-request","link":link}));
@@ -851,14 +873,35 @@ fn two_projects_can_wait_on_the_same_harness_request_without_crossing_answers() 
     assert_eq!(ask_lever(&mut drawer, answer(&first["thread"]))["code"], "no-request");
     assert_eq!(ask_lever(&mut drawer, answer(&second["thread"]))["reply"], "ok");
     read_until(&mut drawer, |f| f["event"] == "done" && f["thread"] == second["thread"]);
+    assert_eq!(
+        ask_lever(&mut observer, answer(&second["thread"]))["code"],
+        "no-request"
+    );
     assert_eq!(stub_heard(&log), ["once"]);
+    assert_eq!(decisions(&mut observer), [listed[0].clone()]);
     assert!(open_request(&mut drawer, second).is_null());
+    let remove = json!({"op":"remove-project","project":listed[0]["project"]});
+    assert_eq!(ask_lever(&mut sender, remove)["reply"], "ok");
+    let hidden = decisions(&mut observer);
+    assert_eq!(hidden.len(), 1);
+    assert_eq!(hidden[0]["project"], listed[0]["project"]);
+    assert_eq!(hidden[0]["link"], listed[0]["link"]);
+    assert!(hidden[0].get("project_name").is_none());
+    let refreshed = read_until(&mut drawer, |event| {
+        event["event"] == "thread-changes"
+            && event["threads"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["decisions"][0] == hidden[0]))
+    });
+    assert!(!refreshed["finished"].as_bool().unwrap_or(false));
     let still_waiting = open_request(&mut drawer, first);
     assert_eq!(still_waiting["turns"][0]["requests"][0]["state"], "waiting");
     ask_lever(&mut sender, json!({"op":"stop","thread":first["thread"]}));
     read_until(&mut drawer, |f| f["event"] == "request" && f["state"] == "withdrawn");
     assert!(open_request(&mut drawer, first).is_null());
     assert!(threads(&mut drawer).iter().all(|row| row.get("pending").is_none()));
+    assert!(decisions(&mut sender).is_empty());
+    assert!(decisions(&mut drawer).is_empty());
 }
 
 #[test]

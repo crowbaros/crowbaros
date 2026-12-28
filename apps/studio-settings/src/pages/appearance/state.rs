@@ -44,6 +44,7 @@ pub(in crate::pages) struct Listed {
 
 pub(in crate::pages) struct Entry {
     pub(in crate::pages) listed: LibraryTheme,
+    pub(in crate::pages) shipped: Vec<String>,
     pub(in crate::pages) pictures: Vec<Option<PictureFile>>,
 }
 

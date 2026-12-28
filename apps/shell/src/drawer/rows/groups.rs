@@ -7,7 +7,7 @@ use crate::agent::{
 };
 use crate::drawer::style::thread_matches;
 use crowbar_actions::time_format::TimeFormat;
-use crowbar_protocol::lever::{ProjectSummary, RequestLink, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{Decision, DecisionLink, ProjectSummary, RequestLink, ThreadState, ThreadSummary};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const PAGE_SIZE: usize = 5;
@@ -15,6 +15,7 @@ pub(crate) const PAGE_SIZE: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ActivityTarget {
     Request(RequestLink),
+    Decision(DecisionLink),
     Holder(String),
     Thread(String, u64),
     Finished(String, FinishedTurn),
@@ -32,9 +33,18 @@ impl ActivityTarget {
         }
     }
 
+    pub(crate) fn decision<'a>(&self, thread: &'a ThreadSummary) -> Option<&'a Decision> {
+        thread.decisions.iter().find(|d| match self {
+            Self::Request(link) => d.link.matches_request(link),
+            Self::Decision(link) => d.link == *link,
+            _ => false,
+        })
+    }
+
     pub(crate) fn thread(&self) -> &str {
         match self {
             Self::Request(link) => &link.thread,
+            Self::Decision(link) => &link.thread,
             Self::Holder(id) | Self::Thread(id, _) | Self::Finished(id, _) => id,
         }
     }
@@ -58,13 +68,22 @@ impl Activity {
         let target = || ActivityTarget::Thread(thread.thread.clone(), thread.turns);
         if stopping.contains(&thread.thread) && (thread.working || thread.waiting) {
             self.stopping.push(target());
-        } else if thread.waiting {
-            if thread.pending.is_empty() {
-                self.waiting.push(target());
-            } else {
-                self.waiting
-                    .extend(thread.pending.iter().map(|r| ActivityTarget::Request(r.link.clone())));
+        } else if thread.waiting && thread.closing.is_none() {
+            let mut tasks = false;
+            for decision in &thread.decisions {
+                let link = &decision.link;
+                if link.thread == thread.thread && link.target.group().is_some() {
+                    tasks = true;
+                    if !thread.result_on_hold || !link.target.held() {
+                        self.waiting.push(ActivityTarget::Decision(link.clone()));
+                    }
+                }
             }
+            if !tasks && thread.pending.is_empty() {
+                self.waiting.push(target());
+            }
+            self.waiting
+                .extend(thread.pending.iter().map(|r| ActivityTarget::Request(r.link.clone())));
         } else if thread.working {
             self.working.push(target());
         } else if thread.state == ThreadState::Failed {
@@ -77,9 +96,36 @@ impl Activity {
         if thread.queued {
             self.queued.push(target());
         }
-        if thread.result_on_hold {
-            self.held.push(ActivityTarget::Holder(thread.thread.clone()));
+        self.include_held(thread);
+    }
+
+    fn include_held(&mut self, thread: &ThreadSummary) {
+        if thread.result_on_hold && thread.closing.is_none() {
+            let before = self.held.len();
+            self.held.extend(
+                thread
+                    .held_decisions()
+                    .map(|d| ActivityTarget::Decision(d.link.clone())),
+            );
+            if before == self.held.len() {
+                self.held.push(ActivityTarget::Holder(thread.thread.clone()));
+            }
         }
+    }
+
+    pub(crate) fn for_mark(agent: &AgentController) -> Self {
+        let stopping = agent.stopping_threads();
+        let mut activity = Self::all(agent.marked_threads(), stopping);
+        activity.waiting.extend(
+            agent
+                .state()
+                .threads()
+                .iter()
+                .filter(|thread| !stopping.contains(&thread.thread))
+                .flat_map(ThreadSummary::held_decisions)
+                .map(|decision| ActivityTarget::Decision(decision.link.clone())),
+        );
+        activity
     }
 
     pub(crate) fn all<'a>(threads: impl IntoIterator<Item = &'a ThreadSummary>, stopping: &HashSet<String>) -> Self {
@@ -122,7 +168,7 @@ impl Activity {
                 if observed.contains(id) {
                     activity.include(thread, false, &controller.stopping);
                 } else if thread.result_on_hold {
-                    activity.held.push(ActivityTarget::Holder(id.clone()));
+                    activity.include_held(thread);
                 }
             }
         }

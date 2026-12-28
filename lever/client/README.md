@@ -14,6 +14,7 @@ crowbar-agent                          # talk with the Agent, a line at a time
 crowbar-agent "<request>"              # one turn, and out
 crowbar-agent --harness ID ["<req>"]   # start a thread on harness instance ID
 crowbar-agent --list                   # list unarchived threads
+crowbar-agent decisions                # find decisions across projects
 crowbar-agent projects                 # list project IDs, names and primary folders
 crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
               [--exclude PATH]... [--branch NAME] [--harness ID] [--model M]
@@ -300,6 +301,21 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   reply is lost, repeat the same change with the same `--key` and
   project ID. The receipt describes the original save. Use `--status`
   for the latest wording. Use a fresh key for a different change.
+- **Decisions across projects.** Run [`crowbar-agent decisions`](../README.md#decisions)
+  from any folder. It lists each decision under its project and goal,
+  when known. The ID, thread, turn and reason distinguish requests even
+  when two goals have the same name. A hidden project keeps its ID and
+  says **Project unavailable**. Reading the list starts no Model and
+  answers nothing.
+
+  For **Waiting for an answer**, follow the printed `--resume THREAD`
+  command to the request in its own thread. Share cards need the Agent
+  drawer (`Ctrl+Shift+L`). An ask to act as root needs the desktop.
+  **Recovery needed** means work stopped early or a task needs help
+  starting. **Ready for review** means results wait for your decision.
+  Use the listed `crowbar-agent tasks THREAD` command to check the group
+  before you act. A repeat can run an action or incur a charge again.
+  A reply to the project cannot approve a delegate's request.
 - **Project notes.** `crowbar-agent notes "My book"` prints all the
   [notes](../README.md#project-notes) of a project as Markdown, newest
   first, with each note's ID and revision. `--search` finds notes that have

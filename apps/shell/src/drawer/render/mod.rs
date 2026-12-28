@@ -52,6 +52,7 @@ mod changes;
 mod chrome;
 mod closing;
 mod controls;
+mod decisions;
 mod evidence;
 mod forks;
 mod generated_image;
@@ -351,6 +352,11 @@ impl Render for AgentSurface {
         }
         self.scroll.stops.retain_visible(window);
         if (self.stop_focus().focused(window).is_some()
+            || self
+                .scroll
+                .task_decision
+                .as_ref()
+                .is_some_and(|handle| handle.is_focused(window))
             || self
                 .frame
                 .borrow()
@@ -1184,14 +1190,39 @@ impl Render for AgentSurface {
         let available = attachments::decision_height(&controller, window, p);
         let tucked =
             compact_composer && (ask.is_some() || self.scroll.composer_tools) && style::shorter_than(window, 180., p);
+        let lists_threads = ask.is_some_and(|ask| ask.needs_height());
         let show_header = if reviewing {
-            available >= p.grow(180.)
+            available >= p.grow(if lists_threads { 260. } else { 180. })
         } else {
             !tucked || !attachments::has_material(&controller)
         };
         let show_thread = !reviewing && !tucked;
-        let lists_threads = ask.is_some_and(|ask| ask.needs_height());
         let notice = error.map(|err| {
+            let limit = if reviewing {
+                attachments::decision_notice_height(window, p)
+            } else if controller.pending_question.is_some() || lists_threads {
+                p.grow(36.)
+            } else {
+                p.grow(90.)
+            };
+            let alert = div()
+                .id("agent-thread-error")
+                .role(Role::Alert)
+                .aria_label(err.clone())
+                .w_full()
+                .max_h(limit)
+                .overflow_y_scroll()
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.line(18.))
+                .text_color(rgb(if reviewing { p.warning() } else { p.text }))
+                .child(err);
+            if reviewing {
+                return div()
+                    .flex_none()
+                    .w(px(column - 2. * style::GUTTER))
+                    .mx_auto()
+                    .child(alert);
+            }
             div().flex_none().w_full().pb(px(4.)).child(
                 div()
                     .debug_selector(|| "thread-notice".into())
@@ -1217,23 +1248,7 @@ impl Render for AgentSurface {
                             .flex_col()
                             .items_start()
                             .gap(px(6.))
-                            .child(
-                                div()
-                                    .id("agent-thread-error")
-                                    .role(Role::Alert)
-                                    .aria_label(err.clone())
-                                    .w_full()
-                                    .max_h(p.grow(if controller.pending_question.is_some() || lists_threads {
-                                        36.
-                                    } else {
-                                        90.
-                                    }))
-                                    .overflow_y_scroll()
-                                    .text_size(p.interface.px(style::SMALL))
-                                    .line_height(p.interface.line(18.))
-                                    .text_color(rgb(p.text))
-                                    .child(err),
-                            )
+                            .child(alert)
                             .when_some(controller.draft_recovery.clone(), |body, recovery| {
                                 body.child(self.recovery_button(recovery, p, cx))
                             }),
@@ -1259,7 +1274,12 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
-            .when(show_thread && view != View::Form && !split, |main| {
+        });
+        let main = main.when(in_thread, |main| {
+            main.children(decisions::request_context(&controller, window, p).map(in_column))
+        });
+        let main = main.when(show_header, |main| {
+            main.when(show_thread && view != View::Form && !split, |main| {
                 main.children(self.scope_bar(&controller, p, cx).map(in_column))
             })
             .when(view == View::List && !split, |main| {
@@ -1341,7 +1361,8 @@ impl Render for AgentSurface {
                 )
             },
         );
-        let main = main.children(lone_notice.filter(|_| attachments::notice_beside_threads(&controller, window, p)));
+        let main =
+            main.children(lone_notice.filter(|_| reviewing && attachments::room_for_notice(&controller, window, p)));
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
                 main.when(!state.turns().is_empty(), |main| {
@@ -1458,6 +1479,7 @@ impl Render for AgentSurface {
                     &controller,
                     chrome::ComposerView {
                         layout: composer_layout,
+                        back_in_panel: controller.back_from_visit && !show_header,
                         column,
                         room,
                         focused: composer_focused,

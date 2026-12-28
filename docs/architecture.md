@@ -2877,6 +2877,16 @@ today from the deliveries that establish these guarantees.
   checks that the person still wants that link and the record still
   contains the waiting request before changing selection or focus.
   A list update alone never summons the drawer.
+- **A decision link is read-only.** Derive the person's
+  [decisions across projects](../lever/README.md#decisions) from live
+  requests, desktop asks, blocked task starts and held groups. Use
+  the same ownership checks as project status. Keep request bodies,
+  results and private fields out of the list. A held result remains
+  reachable at its owner even after that thread's own assignment ends.
+  Check the group, turn, kind and recovery revision or the exact task
+  and start need on both sides of a visit. Only the original controls
+  can answer, resume work or return results. Keep the previous draft
+  and reading position for Back.
 - **Check access before returning history.** Apply one visibility decision
   to lists, counts, snippets, direct reads, links, search and handoffs.
   A person's search can find their Side threads. General Agent discovery

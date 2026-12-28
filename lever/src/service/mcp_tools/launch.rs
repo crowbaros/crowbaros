@@ -78,6 +78,10 @@ pub(super) struct PendingLaunch {
 }
 
 impl PendingLaunch {
+    pub(super) fn prepares_copy(&self) -> bool {
+        matches!(self.workspace, Workspace::Create(_))
+    }
+
     fn join_copy(&mut self, service: &mut Service, peer: u64) -> Result<bool, RequestOutcome> {
         let caller = self.source.as_ref().map(|s| s.thread.as_str());
         match service.join_launch_copy(

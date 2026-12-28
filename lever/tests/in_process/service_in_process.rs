@@ -4570,6 +4570,22 @@ fn resume_reaches_a_waiting_share_even_when_the_store_has_only_finished_turns() 
     assert_eq!(turns.len(), 100);
     assert_eq!(turns[0]["share_requests"][0]["state"], "waiting");
     assert_eq!(turns[0]["share_requests"][0]["kind"], "clipboard");
+    let list = service.handle_request(3, true, false, &json!({"op":"decisions","version":1}), &mut log);
+    assert!(list.broadcasts.is_empty());
+    let list = list.reply.unwrap();
+    let request = &turns[0]["share_requests"][0]["request"];
+    assert_eq!(
+        list["decisions"],
+        json!([{
+            "reason":"clipboard", "origin":"thread", "link":{"thread":thread,"turn":1,"target":{"kind":"share","id":request}}
+        }])
+    );
+    for share in [false, true] {
+        let open = json!({"op":"open-request","link":{"thread":thread,"turn":1,"request":request,"share":share}});
+        let visit = service.handle_request(4, false, false, &open, &mut log);
+        assert_eq!(visit.subscribe.is_some(), share);
+        assert_eq!(visit.reply.unwrap()["source"].is_object(), share);
+    }
 }
 
 #[test]
@@ -5951,6 +5967,12 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     let link = &waiting["pending"][0]["link"];
     assert_eq!(link["request"], req_id);
     assert_eq!(link["share"], true);
+    assert_eq!(waiting["pending"][0]["title"], "Share request");
+    assert_eq!(waiting["decisions"][0]["reason"], "capture");
+    for field in ["decisions", "pending"] {
+        assert!(!waiting[field].to_string().contains("notes.md"));
+        assert!(!waiting[field].to_string().contains("0x1"));
+    }
 
     let answer = json!({"op":"answer-share", "thread":tid, "request":req_id, "answer":"allowance"});
     let started = svc.handle_request(1, false, false, &answer, &mut log);
@@ -5958,6 +5980,7 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     let resolving = &drawer_list(&mut svc, &mut log)["threads"][0];
     assert_eq!(resolving["waiting"], false);
     assert!(resolving.get("pending").is_none());
+    assert!(resolving.get("decisions").is_none());
     let rejected = wait_capture(&mut svc, &mut log);
     assert_eq!(rejected.replies.len(), 1);
     assert_eq!(rejected.replies[0].peer_id, 1);
@@ -5965,6 +5988,7 @@ fn mcp_capture_window_and_display_pause_for_inline_card_return_image_blocks_and_
     let restored = &drawer_list(&mut svc, &mut log)["threads"][0];
     assert_eq!(restored["waiting"], true);
     assert_eq!(&restored["pending"][0]["link"], link);
+    assert_eq!(restored["decisions"], waiting["decisions"]);
     for broadcasts in [started.broadcasts, rejected.broadcasts] {
         assert!(
             broadcasts

@@ -598,6 +598,85 @@ fn a_kept_wallpaper_of_the_theme_chosen_next_is_shown_as_its_own_before_it_is_sa
 }
 
 #[test]
+fn a_personal_picture_named_like_the_kept_builtin_stays_selectable() {
+    let account = Account::new();
+    let nord = crowbar_theme::builtin::nord();
+    let store = account.paths.theme_store();
+    let file = "signal-feather.png";
+    let picture = account.dir.path().join(file);
+    draw(&picture, 192);
+    store
+        .save_custom_theme("Zenith", nord.colors.clone(), nord.appearance, &[])
+        .unwrap();
+    let harbor = store
+        .save_custom_theme("Harbor", nord.colors, nord.appearance, &[picture])
+        .unwrap();
+    assert_eq!(harbor.backgrounds, [file]);
+    assert!(store.shipped_backgrounds(&harbor).is_empty());
+    for before_write in [false, true] {
+        account.apply_theme("nullkeel-dark", file);
+        let mut state = account.open();
+        assert!(choose(&mut state, "zenith"));
+        let sent = state.next().unwrap();
+        state.adjust(keep(true));
+        assert!(choose(&mut state, "harbor"));
+        assert_eq!(state.selected_background(), None);
+        if before_write {
+            assert!(background(&mut state, file));
+        }
+        account.write(&mut state, sent);
+        account.settle(&mut state);
+        assert_eq!(state.error, None);
+        if !before_write {
+            assert_eq!(state.selected_background(), None);
+            assert_eq!(state.latest().unwrap().selected_background(), None);
+            assert!(background(&mut state, file));
+            account.settle(&mut state);
+        }
+        assert_eq!(state.error, None);
+        assert_eq!(state.latest().unwrap().selected_background(), Some(file));
+        assert!(!state.setup().keep);
+    }
+}
+
+#[test]
+fn returning_to_a_theme_without_its_old_background_cannot_send_a_bare_follow() {
+    let account = Account::new();
+    let nord = crowbar_theme::builtin::nord();
+    let store = account.paths.theme_store();
+    add_harbor(&account.paths);
+    store
+        .save_custom_theme("Zenith", nord.colors, nord.appearance, &[])
+        .unwrap();
+    account.apply_theme("nullkeel-dark", "signal-feather.png");
+    let mut state = account.open();
+    assert!(choose(&mut state, "zenith"));
+    account.settle(&mut state);
+    state.adjust(keep(true));
+    assert!(choose(&mut state, "harbor"));
+    account.settle(&mut state);
+    assert!(state.setup().keep);
+    assert_eq!(state.selected_background(), None);
+    assert!(state.saved().background().is_some());
+    let mut theme = appearance::library::open_theme(&account.paths, "harbor").unwrap();
+    theme.remove(1).unwrap();
+    theme.remove(0).unwrap();
+    appearance::library::save_theme(&account.paths, &theme).unwrap();
+    account.read(&mut state);
+    assert!(state.theme().unwrap().backgrounds.is_empty());
+    state.adjust(keep(false));
+    let release = state.next().unwrap();
+    assert!(choose(&mut state, "nord"));
+    assert!(choose(&mut state, "harbor"));
+    account.write(&mut state, release);
+    account.settle(&mut state);
+    assert_eq!(state.error, None);
+    assert!(!state.setup().keep);
+    assert_eq!(state.saved().theme_id(), "harbor");
+    assert_eq!(state.selected_background(), None);
+}
+
+#[test]
 fn a_wallpaper_kept_on_the_way_through_two_themes_stays_with_the_third() {
     let account = Account::new();
     add_harbor(&account.paths);

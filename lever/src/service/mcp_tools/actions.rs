@@ -195,6 +195,10 @@ pub(super) struct Action {
 }
 
 impl Action {
+    pub(super) fn sends_message(&self) -> bool {
+        self.request.is_some()
+    }
+
     pub(super) fn confirming(&self) -> bool {
         matches!(self.stage, Stage::Confirming)
     }

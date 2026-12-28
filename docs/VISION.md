@@ -451,6 +451,13 @@ the place and draft the person left. A link, request or search result
 opens the work it names. The person can focus on one project and still
 see what needs them elsewhere.
 
+The mark and the drawer's request list lead to each decision, including
+a result held by a child whose own task has ended. The terminal shows
+the same reasons and where to decide. The person can tell which project,
+goal and thread the work belongs to and what their answer would allow.
+Each decision stays with its owner. A reply to the project cannot grant
+another thread permission. Reading the list starts no work.
+
 Renaming or putting the project away keeps its conversation. Restoring
 it starts no work. Deleting the conversation or moving it out of the
 project leaves the project ready for a new first message.

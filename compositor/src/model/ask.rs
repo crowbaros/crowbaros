@@ -454,14 +454,22 @@ impl Asks {
         self.queue.len() + self.thread_queue.len() != before
     }
 
+    pub(crate) fn waiting_ask_owners(&self) -> impl Iterator<Item = &String> {
+        self.active
+            .iter()
+            .map(|ask| &ask.caller)
+            .chain(self.thread_queue.iter().map(|ask| &ask.caller))
+            .filter_map(|caller| match caller {
+                AskCaller::Thread(thread) => Some(thread),
+                AskCaller::Person => None,
+            })
+    }
+
     /// The thread IDs whose asks wait or show, in order, each once.
     pub(crate) fn waiting_threads(&self) -> Vec<String> {
-        let mut threads: Vec<String> = Vec::new();
-        let active = self.active.as_ref().map(|a| &a.caller);
-        for caller in active.into_iter().chain(self.thread_queue.iter().map(|q| &q.caller)) {
-            if let AskCaller::Thread(thread) = caller
-                && !threads.contains(thread)
-            {
+        let mut threads = Vec::new();
+        for thread in self.waiting_ask_owners() {
+            if !threads.contains(thread) {
                 threads.push(thread.clone());
             }
         }

@@ -94,6 +94,13 @@ fn goal_native_work_stop_discloses_an_unmatched_run_until_the_harness_identifies
                 .clone()
         };
         let pending = permission(&mut book, 71);
+        let list = book.call_as(TERMINAL, &json!({"op":"decisions","version":1}));
+        let [item] = list["decisions"].as_array().unwrap().as_slice() else {
+            panic!("one helper request")
+        };
+        assert_eq!(item["origin"], "subagent");
+        assert_eq!(item["link"]["target"]["id"], pending);
+        assert!(item.get("goal").is_none());
         let allow = json!({"op":"answer","thread":thread,"request":pending,"answer":"once"});
         let request = book.change(
             &thread,

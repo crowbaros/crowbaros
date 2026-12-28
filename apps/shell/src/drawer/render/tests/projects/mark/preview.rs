@@ -100,6 +100,58 @@ fn hovering_shows_only_counts_below_the_strip_without_moving_stop_or_opening_the
 }
 
 #[gpui::test]
+fn preview_counts_two_held_groups_and_one_private_request_once_each_on_the_same_thread(cx: &mut TestAppContext) {
+    let (model, mut win) = desktop(cx, false, 0);
+    let (tx, rx) = crate::agent::CommandSender::capture_commands();
+    model.update(cx, |m, _| m.agent_tx = Some(tx));
+    let mut row = decisions::holder();
+    row["working"] = json!(true);
+    row["waiting"] = json!(true);
+    row["turns"] = json!(2);
+    row["state"] = json!("working");
+    row["pending"] = json!([{"link":{"thread":"reader","turn":2,"request":"card"},"title":"Protected title"}]);
+    let items = row["decisions"].as_array_mut().unwrap();
+    items.push(
+        json!({"link":{"thread":"reader","turn":1,"target":{"kind":"review","group":"titles","revision":3}},
+        "reason":"result-on-hold","origin":"delegate"}),
+    );
+    items.push(
+        json!({"link":{"thread":"reader","turn":2,"target":{"kind":"request","id":"card"}},
+        "reason":"private-input","origin":"delegate"}),
+    );
+    desktop_update(&model, cx, json!({"event":"threads","threads":[row]}));
+    desktop_update(
+        &model,
+        cx,
+        json!({"event":"activity","working":[],"waiting":["reader"]}),
+    );
+    win.run_until_parked();
+    hover(&mut win, true);
+    assert!(has(&mut win, Role::Status, "3 waiting"));
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    for (_, node) in tree.nodes {
+        for text in [node.label(), node.description()].into_iter().flatten() {
+            assert!(
+                !["Protected", "Private", "Check titles", "reader", "Music"]
+                    .iter()
+                    .any(|word| text.contains(word))
+            );
+        }
+    }
+    row["decisions"].as_array_mut().unwrap().remove(1);
+    desktop_update(
+        &model,
+        cx,
+        json!({"event":"thread-changes","threads":[row],"removed":[]}),
+    );
+    win.run_until_parked();
+    assert!(has(&mut win, Role::Status, "2 waiting"));
+    assert_eq!(hint(&mut win), "Click to refresh");
+    assert_draft_parked(&model, cx);
+    assert!(rx.try_iter().next().is_none());
+}
+
+#[gpui::test]
 fn keyboard_preview_has_the_same_counts_and_escape_preserves_the_draft(cx: &mut TestAppContext) {
     let (model, _bar) = desktop(cx, false, 2);
     let mut launcher = open_launcher(&model, cx);
@@ -250,7 +302,7 @@ fn opening_the_drawer_or_locking_takes_the_summary_away(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_thread_waiting_on_a_protected_ask_is_counted_once(cx: &mut TestAppContext) {
+fn a_thread_waiting_on_a_protected_ask_is_counted_once_per_ask(cx: &mut TestAppContext) {
     let (model, mut bar) = desktop(cx, false, 0);
     model.update(cx, |m, cx| {
         m.agent.handle_intent(AgentIntent::AsksWaiting(vec!["other".into()]));
@@ -258,6 +310,14 @@ fn a_thread_waiting_on_a_protected_ask_is_counted_once(cx: &mut TestAppContext) 
     });
     hover(&mut bar, true);
     assert!(has(&mut bar, Role::Status, "1 waiting"));
+    model.update(cx, |m, cx| {
+        m.agent
+            .handle_intent(AgentIntent::AsksWaiting(vec!["other".into(), "other".into()]));
+        cx.refresh_windows();
+    });
+    bar.run_until_parked();
+    assert!(has(&mut bar, Role::Status, "2 waiting"));
+    assert_eq!(hint(&mut bar), "Click to refresh");
 }
 
 #[gpui::test]

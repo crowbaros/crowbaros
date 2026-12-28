@@ -778,6 +778,10 @@ def exercise_project_requests(stub, terminal):
                             lambda: (v := session.agent_view()) and stub.control(v, 'close-waiting')
                             and all(stub.control(v, waiting_control(link)) for link in (first, second)) and v)
 
+    def has_request(summary, link):
+        origin = f"Thread {link['thread']} · Turn {link['turn']} · request {link['request']}"
+        return origin in summary and 'crowbar-agent --resume ' + link['thread'] in summary
+
     first = send(repo, 'first')
     second = send(book, 'second')
     hidden = session.agent_view()
@@ -785,6 +789,11 @@ def exercise_project_requests(stub, terminal):
                   first['thread'] != second['thread'] and len(waiting_links(hidden)) == 2
                   and hidden['state']['mark'] == 'waiting' and not hidden['drawer_up']
                   and session.snapshot()['active']['address'] == terminal)
+    summary = stub.crowbar_agent('decisions')
+    session.check('the terminal distinguishes both projects without showing the command',
+                  summary.count('Waiting for an answer') == 2 and 'PROJECT_REQUEST_OK' not in summary
+                  and all(catalog[path][0] in summary for path in (repo, book))
+                  and all(has_request(summary, link) for link in (first, second)))
     frame(session, '19-waiting-away', terminal=terminal)
     preview_activity(session, terminal)
     session.key(*AGENT_SUMMON)
@@ -819,6 +828,10 @@ def exercise_project_requests(stub, terminal):
                   answered['message'] == 'project-request second' and 'PROJECT_REQUEST_OK' in answered['answer']
                   and sum('PROJECT_REQUEST_OK' in (entry.get('tool_output') or '')
                           for entry in stub.stub_requests()) == 1)
+    summary = stub.crowbar_agent('decisions')
+    session.check('the answered request disappears once and the other project still waits',
+                  summary.count('Waiting for an answer') == 1 and has_request(summary, first)
+                  and f"Thread {second['thread']} ·" not in summary)
     click('request-back')
     in_draft(text)
     session.type(' here')
@@ -855,6 +868,8 @@ def exercise_project_requests(stub, terminal):
                  lambda: (v := session.agent_view()) and v['state']['list_view'] and not waiting_links(v)
                  and not stub.control(v, 'waiting') and not stub.control(v, 'stop-thread:' + first['thread'])
                  and any(t['thread'] == first['thread'] and t['state'] == 'stopped' for t in v['state']['threads']))
+    session.check('the withdrawn requests are gone in the terminal',
+                  'No decisions waiting.' in stub.crowbar_agent('decisions'))
     frame(session, '27-stopped', min_canvas=0.28)
     click('close')
     session.wait('the terminal regains focus after the last request',
@@ -884,6 +899,11 @@ def exercise_private_requests(stub, terminal):
                     and links[0]['request'])
 
         request = session.wait('the mark and Waiting for you include the private request', waiting, timeout=45)
+        summary = stub.crowbar_agent('decisions')
+        form = rule['tool_call']['arguments']
+        session.check('the private request has a destination without exposing the label or reason',
+                      'Private input' in summary and request in summary and thread in summary
+                      and form['label'] not in summary and form['reason'] not in summary)
         if not session.agent_view()['drawer_up']:
             session.key(*AGENT_SUMMON)
             session.wait('the drawer opens for the private request', lambda: session.agent_view()['drawer_up'])

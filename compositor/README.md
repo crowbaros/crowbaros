@@ -778,7 +778,7 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"put_agent_away"}` | Lever Settings is opening on a display where the Agent's drawer shows, and is too wide for the room beside it. Fulcrum centres it on the display, and the shell puts the drawer away so it covers no part of it. Lever Settings that fits beside the drawer opens centred in that room, and the drawer stays |
 | `{"event":"outputs","outputs":["HDMI-A-1"]}` | The connected display list changed (output added or removed) |
 | `{"event":"display_scale","output":"DP-1","scale_120":126}` | The person adjusted a display's scale in real time via Super+scroll on bare desktop space |
-| `{"event":"asks","threads":["t-1"]}` | The threads whose asks wait over the Agent's surface, or show there, changed: the shell shows them in the mark. A connection is first sent it when a thread's ask comes |
+| `{"event":"asks","threads":["t-1"]}` | Each ask that waits or shows over the Agent's surface contributes its thread ID, including repeats. The shell counts the asks in the mark. The first ask starts the list. |
 | `{"event":"root","yolo":true,"until":1765310400,"allowances":["t-1"]}` | YOLO mode, its deadline, or the threads that hold a root allowance, changed: the shell shows them in its header and in the mark. `until`, when a timed YOLO mode ends in Unix seconds, is there only while YOLO mode is on for a time. A connection is first sent it when either is on |
 | `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `crowbar_agent_ops_v1.read_clipboard` or Wayland `ext-image-copy-capture-v1` window/display frame take for a thread, so the shell can highlight the bar mark |
 

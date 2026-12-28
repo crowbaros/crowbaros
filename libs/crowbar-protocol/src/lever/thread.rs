@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::copies::ThreadCopy;
+use super::decisions::{Decision, DecisionLink, DecisionTarget, PendingRequest};
 use super::delegate::{DelegateAccess, TurnDelegate};
 use super::desktop::{ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
@@ -596,6 +597,37 @@ pub fn task_start_status(needs: Option<&StartNeed>, project_limit: Option<u8>, p
         return Some(sentence.map_or_else(|| project_wait(limit), str::to_owned));
     }
     sentence.map(|need| format!("Ready to start. {need}"))
+}
+
+impl DecisionLink {
+    pub fn matches_tasks(&self, tasks: &[TaskSummary]) -> bool {
+        let Some(id) = self.target.group() else { return false };
+        let mut group = tasks.iter().filter(|task| task.group == id);
+        match &self.target {
+            DecisionTarget::Start { task: key, need, .. } => group.any(|task| {
+                task.id == *key
+                    && task.turn == self.turn
+                    && !task.group_stopped
+                    && task.state == TaskState::Starting
+                    && task.needs.as_ref() == Some(need)
+            }),
+            DecisionTarget::Recovery { revision, .. } | DecisionTarget::Review { revision, .. } => {
+                let mut held = false;
+                let mut interrupted = false;
+                for task in group {
+                    let Some(recovery) = task.recovery else { return false };
+                    if task.turn != self.turn || task.group_stopped || recovery.revision != *revision || *revision == 0
+                    {
+                        return false;
+                    }
+                    held |= recovery.state.held();
+                    interrupted |= matches!(task.state, TaskState::Interrupted | TaskState::Starting);
+                }
+                held && interrupted == matches!(self.target, DecisionTarget::Recovery { .. })
+            }
+            _ => false,
+        }
+    }
 }
 
 impl TaskSummary {
@@ -1273,21 +1305,6 @@ impl ProjectSummary {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct RequestLink {
-    pub thread: String,
-    pub turn: u64,
-    pub request: String,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub share: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingRequest {
-    pub link: RequestLink,
-    pub title: String,
-}
-
 /// One entry in a thread list or a list update.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
@@ -1343,6 +1360,12 @@ pub struct ThreadSummary {
     pub result_on_hold: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<PendingRequest>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub decisions: Vec<Decision>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub queued: bool,
     #[serde(default)]
@@ -1361,6 +1384,16 @@ pub struct ThreadSummary {
 }
 
 impl ThreadSummary {
+    pub fn held_decisions(&self) -> impl Iterator<Item = &Decision> {
+        self.decisions.iter().filter(|d| {
+            self.result_on_hold
+                && !self.archived
+                && self.closing.is_none()
+                && d.link.thread == self.thread
+                && d.link.target.held()
+        })
+    }
+
     /// Whether `thread` gave this one its work and still holds it.
     pub fn is_delegate_of(&self, thread: &str) -> bool {
         self.parent

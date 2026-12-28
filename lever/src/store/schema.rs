@@ -409,6 +409,25 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;
+         CREATE TEMP VIEW decision_threads(id) AS
+             SELECT thread_id FROM requests WHERE state='waiting'
+             UNION SELECT thread_id FROM waiting_shares
+             UNION SELECT parent_thread FROM task_groups WHERE delivery='held'
+             UNION SELECT g.parent_thread FROM start_needs n JOIN tasks t ON t.id=n.task
+                  JOIN task_groups g ON g.id=t.group_id;
+         CREATE TEMP TRIGGER decision_goal_change AFTER INSERT ON main.goal_revisions WHEN NEW.revision>1
+         BEGIN
+             INSERT INTO changed_threads SELECT id FROM decision_threads WHERE id IN (
+                 SELECT thread FROM goal_turns WHERE goal=NEW.goal
+                 UNION SELECT thread FROM project_goals WHERE id=NEW.goal)
+             ON CONFLICT(id) DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER decision_project_change AFTER UPDATE OF name,visibility,archive_id ON main.projects
+         WHEN NEW.name IS NOT OLD.name OR NEW.visibility IS NOT OLD.visibility OR NEW.archive_id IS NOT OLD.archive_id
+         BEGIN
+             INSERT INTO changed_threads SELECT d.id FROM decision_threads d JOIN threads h ON h.id=d.id
+             WHERE h.project_id=NEW.id OR h.project_id IS NULL ON CONFLICT(id) DO NOTHING;
+         END;
          CREATE TEMP TRIGGER held_group_change AFTER UPDATE OF delivery,on_hold,needs_decision,recovery_version ON main.task_groups
          WHEN OLD.delivery='held' OR NEW.delivery='held'
          BEGIN

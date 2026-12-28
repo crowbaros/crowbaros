@@ -7,6 +7,7 @@ use crowbar_protocol::lever::{ForkMessage, ForkPoint, UpdateProject};
 use gpui::{prelude::FluentBuilder as _, *};
 pub(super) use menu::search::SearchHit;
 pub(super) use requests::control_id as request_control;
+pub(super) use requests::decision_control;
 pub(super) use requests::visit;
 use std::collections::{HashMap, HashSet};
 
@@ -34,6 +35,8 @@ pub(super) struct Navigation {
     pub(super) thread_menu: Option<ThreadMenu>,
     search: Option<menu::search::Search>,
     return_focus: Option<menu::search::ReturnFocus>,
+    before_visit: Option<position::DraftSelection>,
+    sidebar_return: Option<position::SidebarFocus>,
     pressed_activity: Option<(requests::Kind, std::rc::Rc<[rows::ActivityTarget]>)>,
     activity_focus: [Option<FocusHandle>; requests::Kind::ALL.len()],
     activity_height: std::rc::Rc<std::cell::Cell<Pixels>>,
@@ -1134,7 +1137,7 @@ impl AgentSurface {
             }
             if key == "l" && modifiers.shift {
                 let agent = &self.model.read(cx).agent;
-                let activity = rows::Activity::live(agent.state().threads(), agent.stopping_threads());
+                let activity = rows::Activity::for_mark(agent);
                 self.show_requests(&activity.waiting, w, cx);
                 return true;
             }
@@ -1582,7 +1585,8 @@ impl AgentSurface {
         let in_thread_area = sidebar_width.is_none();
         let nav = self.navigation_mut();
         nav.in_thread_area = in_thread_area;
-        let targets = if nav.query == query && !nav.focus_first && nav.restore_focus.is_none() {
+        let returning = nav.returning_row();
+        let targets = if nav.query == query && !nav.focus_first && nav.restore_focus.is_none() && returning.is_none() {
             nav.targets(window)
         } else {
             HashMap::new()
@@ -1609,6 +1613,9 @@ impl AgentSurface {
             visible: Vec::new(),
         };
         let groups = rows::groups(controller, &query);
+        if let Some(id) = returning.filter(|id| id == "filter" || !groups.is_empty()) {
+            nav.restore_focus = Some(id);
+        }
         if groups.is_empty() {
             let says = if !query.is_empty() {
                 format!("No thread has “{query}” in its title or folder.")
@@ -1640,7 +1647,7 @@ impl AgentSurface {
             .gap(px(4.));
         let child_notes = rows::child_activity(state.threads(), &controller.draft_threads, &controller.stopping);
         let restoring = self.navigation().restore_focus.as_deref().and_then(|key| {
-            ["thread:", "thread-details:", "stop-thread:"]
+            ["thread:", "thread-details:"]
                 .iter()
                 .find_map(|prefix| key.strip_prefix(prefix))
         });

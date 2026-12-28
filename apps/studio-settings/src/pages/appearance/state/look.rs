@@ -110,10 +110,17 @@ impl<'a> Look<'a> {
             Picture::Theme(_) | Picture::Builtin => true,
             Picture::Picked(_) | Picture::Plain(_) | Picture::SavedLock => false,
             Picture::Saved => {
-                let bundled = |info: &Info| info.origin == WallpaperOrigin::Bundled;
-                self.theme() == self.record().theme_id()
-                    && self.record().wallpaper().source.is_none()
-                    && self.record().wallpaper_info().is_none_or(bundled)
+                let saved = self.record();
+                let nameless_builtin = saved.wallpaper_info().is_none()
+                    && self
+                        .desktop
+                        .is_none_or(|desktop| desktop.revision.selected_background().is_none());
+                saved.wallpaper().source.is_none()
+                    && (nameless_builtin
+                        || self.theme() == saved.theme_id()
+                            && saved
+                                .wallpaper_info()
+                                .is_none_or(|info| info.origin == WallpaperOrigin::Bundled))
             }
         };
         own && !self.keep
@@ -236,9 +243,9 @@ impl AppearanceState {
         look.kept = plain.map(|kind| look.kept.unwrap_or_else(|| kind.ground(&self.colors_of(look).colors)));
     }
 
-    fn joined(&self, look: &Look<'_>) -> Option<&str> {
+    fn joined(&self, look: &Look<'_>, recorded: Option<&Source>) -> Option<&str> {
         let source = match &look.picture {
-            Picture::Saved => look.record().wallpaper().source.as_ref()?,
+            Picture::Saved => recorded.or(look.record().wallpaper().source.as_ref())?,
             Picture::Picked(source) => source.as_ref(),
             Picture::SavedLock | Picture::Builtin | Picture::Theme(_) | Picture::Plain(_) => return None,
         };
@@ -281,7 +288,7 @@ impl AppearanceState {
                 look.picture = follow.clone();
             }
             if choice.wallpaper.is_none()
-                && let Some(name) = self.joined(&look)
+                && let Some(name) = self.joined(&look, recorded.as_ref().filter(|_| another))
             {
                 look.background = Some(name);
                 look.picture = Picture::Theme(name);
@@ -323,7 +330,7 @@ impl AppearanceState {
         if choice.theme.is_some() {
             let file = look.builtin.background_filename();
             let entry = self.entry(look.theme());
-            let lists = |entry: &Entry| entry.theme().backgrounds.iter().any(|name| name == file);
+            let lists = |entry: &Entry| entry.shipped.iter().any(|name| name == file);
             look.listed_builtin = entry.is_some_and(lists).then_some(file);
         }
         let mut setup = look.setup();

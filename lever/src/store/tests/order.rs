@@ -2,8 +2,8 @@ use super::limits::{limited, ordinary, task};
 use super::*;
 use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, FinishedTask, SavedAccess, TaskResultPage, TaskReturn};
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateOutcome, DelegateReceipt, RecoverTasks, RecoveryAction, RecoveryState, StartNeed,
-    TaskReport, TaskState, TaskSummary,
+    DecisionLink, DecisionTarget, DelegateAccess, DelegateOutcome, DelegateReceipt, RecoverTasks, RecoveryAction,
+    RecoveryState, StartNeed, TaskReport, TaskState, TaskSummary,
 };
 use rusqlite::{params_from_iter, types::Value};
 use std::collections::{BTreeSet, HashSet};
@@ -1185,12 +1185,27 @@ fn a_task_that_no_longer_waits_is_not_announced_again_with_what_its_start_needed
         let changed = store.take_changed_waits().unwrap();
         changed.into_iter().map(|(_, task)| task.id).collect::<BTreeSet<_>>()
     };
+    let start = |task: &TaskSummary| DecisionLink {
+        thread: "parent".into(),
+        turn: 1,
+        target: DecisionTarget::Start {
+            group: task.group.clone(),
+            task: task.id.clone(),
+            need: StartNeed::Message,
+        },
+    };
     assert_eq!(needs(&[ended, waits]), [ended.id.clone(), waits.id.clone()].into());
+    assert_eq!(
+        store.task_decision_links("parent").unwrap(),
+        [start(ended), start(waits)]
+    );
     store.cancel_waiting(&ended.id, 20).unwrap();
     let over = store.take_changed_waits().unwrap();
     assert_eq!(over.iter().map(|(_, task)| &task.id).collect::<Vec<_>>(), [&ended.id]);
     assert!(needs(&[waits]).is_empty());
+    assert_eq!(store.task_decision_links("parent").unwrap(), [start(waits)]);
     assert_eq!(needs(&[]), [waits.id.clone()].into());
+    assert!(store.task_decision_links("parent").unwrap().is_empty());
     discard(store);
 }
 

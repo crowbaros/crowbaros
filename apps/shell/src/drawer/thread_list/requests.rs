@@ -3,7 +3,7 @@
 use super::super::focus::activate_with_source;
 use super::*;
 use crate::agent::controller::DraftPlace;
-use crowbar_protocol::lever::{RequestLink, ThreadState};
+use crowbar_protocol::lever::{Decision, DecisionLink, DecisionTarget, RequestLink, ThreadState};
 use rows::ActivityTarget;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -11,6 +11,21 @@ use std::rc::Rc;
 pub(in crate::drawer) fn control_id(link: &RequestLink) -> String {
     let kind = if link.share { "share" } else { "request" };
     format!("waiting:{}:{}:{kind}:{}", link.thread, link.turn, link.request)
+}
+
+pub(in crate::drawer) fn decision_control(link: &DecisionLink) -> String {
+    let (kind, id) = link.target.identity();
+    let mut key = format!("waiting:{}:{}:{kind}:{id}", link.thread, link.turn);
+    match &link.target {
+        DecisionTarget::Start { group, need, .. } => {
+            let _ = write!(key, ":{group}:{}", need.as_str());
+        }
+        DecisionTarget::Recovery { revision, .. } | DecisionTarget::Review { revision, .. } => {
+            let _ = write!(key, ":{revision}");
+        }
+        _ => {}
+    }
+    key
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -115,16 +130,23 @@ impl Kind {
         }
     }
 
+    fn count<'a>(self, targets: impl Iterator<Item = &'a ActivityTarget>) -> usize {
+        if self == Self::Held {
+            targets.map(ActivityTarget::thread).collect::<HashSet<_>>().len()
+        } else {
+            targets.count()
+        }
+    }
+
     fn current<'a>(
         self,
         agent: &agent::AgentController,
         targets: impl IntoIterator<Item = &'a ActivityTarget>,
     ) -> rows::Activity {
-        let ids: HashSet<_> = targets.into_iter().map(ActivityTarget::thread).collect();
         if matches!(self, Self::Waiting | Self::Working) {
-            let threads = agent.marked_threads().filter(|t| ids.contains(t.thread.as_str()));
-            return rows::Activity::live(threads, agent.stopping_threads());
+            return rows::Activity::for_mark(agent);
         }
+        let ids: HashSet<_> = targets.into_iter().map(ActivityTarget::thread).collect();
         let threads = agent
             .state()
             .threads()
@@ -182,6 +204,7 @@ impl Navigation {
     pub(in crate::drawer) fn show_list(&mut self, shown: bool) {
         self.list_shown = shown;
         if !shown {
+            self.sidebar_return = None;
             self.clear_activity();
         }
     }
@@ -258,7 +281,7 @@ impl AgentSurface {
         };
         let targets = kind.targets(activity);
         if let [target] = targets
-            && !matches!(target, ActivityTarget::Request(_))
+            && !matches!(target, ActivityTarget::Request(_) | ActivityTarget::Decision(_))
             && state.thread() == Some(target.thread())
             && !state.list_view()
         {
@@ -301,6 +324,7 @@ impl AgentSurface {
         }
         let action = match target {
             ActivityTarget::Request(link) => ThreadAction::OpenRequest(link.clone()),
+            ActivityTarget::Decision(link) => ThreadAction::OpenDecision(link.clone()),
             ActivityTarget::Holder(id) | ActivityTarget::Thread(id, _) | ActivityTarget::Finished(id, _)
                 if !state.list_view() =>
             {
@@ -346,6 +370,13 @@ impl AgentSurface {
             .filter(|target| active.contains(target))
             .filter_map(|target| {
                 let thread = threads.get(target.thread())?;
+                if let Some(decision) = target.decision(thread) {
+                    return Some(Choice {
+                        target: target.clone(),
+                        title: rows::decision_title(decision),
+                        source: rows::decision_origin(decision),
+                    });
+                }
                 let parent = attachments.above(thread).last();
                 let project = parent.unwrap_or(thread).project.as_deref().map_or_else(
                     || "No project".to_owned(),
@@ -396,6 +427,11 @@ impl AgentSurface {
         if choices.is_empty() {
             return;
         }
+        choices.sort_by(|a, b| {
+            let left = a.target.decision(threads[a.target.thread()]);
+            let right = b.target.decision(threads[b.target.thread()]);
+            left.map(Decision::order).cmp(&right.map(Decision::order))
+        });
         let harness = |choice: &Choice| {
             threads[choice.target.thread()]
                 .harness_name
@@ -406,12 +442,15 @@ impl AgentSurface {
         let identifiers = shared_sources(&choices, harness);
         let hints = rows::thread_hints(agent, crowbar_ui::time_format::current(cx));
         for choice in &mut choices {
+            if choice.target.decision(threads[choice.target.thread()]).is_some() {
+                continue;
+            }
             if let Some(hint) = hints.get(choice.target.thread()) {
                 let label = match choice.target {
                     ActivityTarget::Holder(_) | ActivityTarget::Thread(..) | ActivityTarget::Finished(..) => {
                         &mut choice.title
                     }
-                    ActivityTarget::Request(_) => &mut choice.source,
+                    ActivityTarget::Request(_) | ActivityTarget::Decision(_) => &mut choice.source,
                 };
                 let _ = write!(label, " #{}", hint.number);
             }
@@ -426,13 +465,24 @@ impl AgentSurface {
             let choice = &mut choices[i];
             choice.source = format!("{} · {}", choice.source, choice.target.thread());
         }
+        for choice in &mut choices {
+            if let ActivityTarget::Request(link) = &choice.target
+                && choice.target.decision(threads[choice.target.thread()]).is_none()
+            {
+                let _ = write!(choice.source, " · Turn {}", link.turn);
+            }
+        }
         if !state.list_view() {
             self.remember_place(Some(w), cx);
         }
         self.put_away_header_menus(w, cx);
         self.dispatch_intent(AgentIntent::ThreadCovered(true), w, cx);
         self.dispatch_intent(AgentIntent::CancelOpenRequest, w, cx);
-        let previous = w.focused(cx);
+        let previous = if self.stop_focus().focused(w).is_some() {
+            None
+        } else {
+            self.navigation().chooser_origin(w, cx)
+        };
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         self.navigation_mut().chooser = Some(Chooser {
@@ -484,7 +534,7 @@ impl AgentSurface {
             Scope::Project(id, name) => (id, Some(name)),
             Scope::Folder(path, _) => ("folder-activity", Some(path)),
         };
-        let count = targets.len();
+        let count = kind.count(targets.iter());
         let enabled = count > 0 && self.model.read(cx).agent.state().connected();
         let updates = kind == Kind::Unread && targets.iter().any(|t| t.outcome() != Some(&ThreadState::Done));
         let label = match (kind, count) {
@@ -597,7 +647,7 @@ impl AgentSurface {
             .when(enabled, |r| {
                 r.child(
                     p.icon(
-                        if count == 1 {
+                        if targets.len() == 1 {
                             crowbar_ui::Icon::ArrowRight
                         } else {
                             crowbar_ui::Icon::ChevronDown
@@ -764,6 +814,10 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<Div>, Option<Div>) {
+        let returning = self
+            .navigation_mut()
+            .sidebar_return
+            .take_if(|focus| matches!(focus, position::SidebarFocus::Activity(_)));
         if !controller.state.connected() || controller.state.no_harness() {
             self.navigation_mut().clear_activity();
             return (None, None);
@@ -824,6 +878,9 @@ impl AgentSurface {
             let focus = self.navigation_mut().activity_focus[i]
                 .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
                 .clone();
+            if !targets.is_empty() && matches!(returning, Some(position::SidebarFocus::Activity(id)) if id == kind) {
+                window.focus(&focus, cx);
+            }
             if !targets.is_empty() || self.navigation().keeps_focus(&focus, window) {
                 buttons.push(
                     self.activity_button(kind, targets, Scope::All, p, window, cx)
@@ -901,11 +958,23 @@ impl AgentSurface {
             .gap(px(4.));
         let activity = kind.current(&self.model.read(cx).agent, chooser.choices.iter().map(|c| &c.target));
         let active: HashSet<_> = kind.targets(&activity).iter().collect();
-        let mut remaining = 0;
+        let threads: HashMap<_, _> = controller
+            .state
+            .threads()
+            .iter()
+            .map(|row| (row.thread.as_str(), row))
+            .collect();
+        let remaining = kind.count(
+            chooser
+                .choices
+                .iter()
+                .map(|choice| &choice.target)
+                .filter(|target| active.contains(target)),
+        );
+        let mut previous_group = None;
         for (index, choice) in chooser.choices.iter().enumerate() {
             let target = &choice.target;
             let outstanding = active.contains(target);
-            remaining += usize::from(outstanding);
             let available = controller.state.connected() && outstanding;
             let selected = chooser.index == index;
             let status = if !controller.state.connected() {
@@ -923,10 +992,22 @@ impl AgentSurface {
             } else {
                 &choice.title
             };
-            let (id, description, identity) = match target {
+            let decision = threads
+                .get(target.thread())
+                .and_then(|row| target.decision(row))
+                .filter(|_| available);
+            let group = decision.map(|d| (&d.project, d.goal.as_ref().map(|g| &g.goal)));
+            let separate = index > 0 && previous_group != group;
+            previous_group = group;
+            let (id, mut description, identity) = match target {
+                ActivityTarget::Decision(link) => (
+                    decision_control(link),
+                    choice.source.clone(),
+                    format!("{} · {}", link.thread, link.target.identity().1),
+                ),
                 ActivityTarget::Request(link) => (
                     control_id(link),
-                    format!("{} · Turn {}", choice.source, link.turn),
+                    choice.source.clone(),
                     format!("{} · {}", link.thread, link.request),
                 ),
                 ActivityTarget::Holder(thread)
@@ -941,14 +1022,20 @@ impl AgentSurface {
                     thread.clone(),
                 ),
             };
+            if let Some(decision) = decision {
+                let context = rows::decision_context(decision, &controller.project);
+                description = format!("{context}\n{}\n{}", choice.source, decision.consequence());
+            }
             let label = format!("{status}, {description}");
             let title = div()
                 .w_full()
                 .text_size(p.interface.px(style::UI))
                 .text_color(rgb(if available { p.text } else { p.muted }))
-                .font_weight(FontWeight::MEDIUM)
-                .text_ellipsis();
-            let title = if available {
+                .font_weight(FontWeight::MEDIUM);
+            let title = if decision.is_some() {
+                title.whitespace_normal().child(status.to_owned())
+            } else if available {
+                let title = title.text_ellipsis();
                 title.child(style::clipped_text(status.to_owned().into(), label.clone().into(), p))
             } else {
                 title.child(status.to_owned())
@@ -961,6 +1048,7 @@ impl AgentSurface {
                     .aria_label(label)
                     .aria_disabled(!available)
                     .aria_selected(selected)
+                    .when(separate, |row| row.mt(px(8.)))
                     .when(selected, |row| row.track_focus(&chooser.focus))
                     .aria_description(format!("{} of {} · {identity}", index + 1, chooser.choices.len()))
                     .relative()

@@ -11,6 +11,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent \"<request>\"              one turn, and out
        crowbar-agent --harness ID [\"<req>\"]   start a thread on harness instance ID
        crowbar-agent --list                   list the threads
+       crowbar-agent decisions                show decisions across projects and where to answer
        crowbar-agent projects                 list project names, IDs and folders
        crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
                      [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]...
@@ -229,6 +230,7 @@ pub(crate) enum Command {
         id: String,
     },
     List,
+    Decisions,
     Projects,
     Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
@@ -1140,6 +1142,13 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Command::Models { instance }
             });
+        }
+        if first == "decisions" {
+            return if args.len() == 1 {
+                Ok(Command::Decisions)
+            } else {
+                Err("decisions takes no arguments".into())
+            };
         }
         if first == "retry" {
             return match &args[1..] {
@@ -2484,6 +2493,8 @@ mod tests {
             })
         );
         assert_eq!(read(&["--list"]), Ok(Command::List));
+        assert_eq!(read(&["decisions"]), Ok(Command::Decisions));
+        assert!(read(&["decisions", "yes"]).is_err());
         assert_eq!(
             read(&["--resume", "t-k3f9q2xz"]),
             Ok(Command::Talk {

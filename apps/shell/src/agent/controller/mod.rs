@@ -56,7 +56,7 @@ use slash_menu::SlashMenu;
 #[cfg(test)]
 pub(crate) use slash_menu::list_for_key;
 pub(crate) use snapshot::AgentRenderSnapshot;
-use threads_in_hand::{ThreadsInHand, Visit};
+use threads_in_hand::{Origin, ThreadsInHand, Visit};
 pub(crate) use types::NoteAction;
 pub(crate) use types::*;
 use unfolded::Unfolded;
@@ -186,7 +186,8 @@ impl AgentController {
     }
 
     pub(crate) fn has_marked_threads(&self) -> bool {
-        self.state.connected() && self.in_hand.has_marked_threads(self.state.mark())
+        self.state.connected()
+            && (self.in_hand.has_marked_threads(self.state.mark()) || self.state.has_held_decisions())
     }
 
     pub(crate) fn stopping_threads(&self) -> &std::collections::HashSet<String> {
@@ -195,6 +196,7 @@ impl AgentController {
 
     pub(crate) fn stopping(&self) -> bool {
         self.in_hand.all_stopping()
+            && !self.state.has_held_decisions()
             && matches!(self.state.mark(), super::Mark::Waiting | super::Mark::Working)
             && self.state.ask_threads().is_empty()
             && !self.state.any_window_in_use()

@@ -253,7 +253,7 @@ impl State {
         let share_ids = self
             .controls
             .ids_where(|connection| connection.hears_events() && connection.told_shares != shares_key);
-        let asks = self.ask_waiting_threads();
+        let asks = self.waiting_ask_owners();
         let ask_ids = self
             .controls
             .ids_where(|connection| connection.hears_events() && connection.told_asks.as_ref() != Some(&asks));
