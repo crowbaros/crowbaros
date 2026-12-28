@@ -1,17 +1,35 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 enum Comparison {
     Empty,
     Changed,
     Incomplete,
+    Executable,
+    EmptyFolder,
+    FolderMode,
+    LostCoverage,
 }
 
 fn compare_sibling_turn(comparison: Comparison) {
     let edit = !matches!(comparison, Comparison::Empty);
     let incomplete = matches!(comparison, Comparison::Incomplete);
-    let (mut work, owner, saved, check) = ready_to_check("grep -qx 'from task' text && grep -qx original dependency");
+    let command = if matches!(comparison, Comparison::Executable) {
+        "grep -qx 'from task' text && test -x dependency"
+    } else {
+        "grep -qx 'from task' text && grep -qx original dependency"
+    };
+    let (mut work, owner, saved, check) = ready_to_check(command);
     let dependency = work.pair.project.join("dependency");
     fs::write(&dependency, "original\n").unwrap();
+    let folder = work.pair.project.join("figures");
+    if matches!(comparison, Comparison::Executable) {
+        fs::set_permissions(&dependency, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    if matches!(comparison, Comparison::FolderMode) {
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     verify(&mut work.pair, &saved, &check);
     let review = json!({"op":"integrate-copies","project":saved["project"],
         "action":{"type":"review","point":saved["point"]}});
@@ -28,10 +46,15 @@ fn compare_sibling_turn(comparison: Comparison) {
         work.text("SELECT count(*)||'' FROM goal_turns WHERE thread=?1", sibling),
         "0"
     );
-    if edit {
-        fs::write(&dependency, "different\n").unwrap();
-    }
     let pair = &mut work.pair;
+    match comparison {
+        Comparison::Empty => {}
+        Comparison::Changed | Comparison::Incomplete => fs::write(&dependency, "different\n").unwrap(),
+        Comparison::Executable => fs::set_permissions(&dependency, fs::Permissions::from_mode(0o600)).unwrap(),
+        Comparison::EmptyFolder => fs::create_dir(&folder).unwrap(),
+        Comparison::FolderMode => fs::set_permissions(&folder, fs::Permissions::from_mode(0o750)).unwrap(),
+        Comparison::LostCoverage => fs::create_dir(pair.project.join("target")).unwrap(),
+    }
     if incomplete {
         let nested = pair.project.join("Edition");
         fs::create_dir(&nested).unwrap();
@@ -55,14 +78,21 @@ fn compare_sibling_turn(comparison: Comparison) {
         events.extend(pair.service.on_wake(&mut pair.log).broadcasts);
         std::thread::yield_now();
     };
-    assert_eq!(summary["incomplete"], incomplete, "{summary}");
-    assert_eq!(summary["files"], usize::from(edit && !incomplete), "{summary}");
-    let observed = by_person(pair, &json!({"op":"read-changes","thread":sibling,"turn":1}));
-    if incomplete {
-        assert!(observed.get("files").is_none(), "{observed}");
-    } else if edit {
-        assert_eq!(observed["files"][0]["path"], "dependency", "{observed}");
-        assert_eq!(observed["files"][0]["kind"], "modified", "{observed}");
+    if matches!(
+        comparison,
+        Comparison::Empty | Comparison::Changed | Comparison::Incomplete
+    ) {
+        assert_eq!(summary["incomplete"], incomplete, "{summary}");
+        assert_eq!(summary["files"], usize::from(edit && !incomplete), "{summary}");
+        let observed = by_person(pair, &json!({"op":"read-changes","thread":sibling,"turn":1}));
+        if incomplete {
+            assert!(observed.get("files").is_none(), "{observed}");
+        } else if edit {
+            assert_eq!(observed["files"][0]["path"], "dependency", "{observed}");
+            assert_eq!(observed["files"][0]["kind"], "modified", "{observed}");
+        }
+    } else {
+        assert_eq!(fs::read(&dependency).unwrap(), b"original\n");
     }
     let current = inspect(pair, &saved);
     assert_eq!(current["receipt"]["check"], visible["receipt"]["check"], "{current}");
@@ -80,6 +110,18 @@ fn compare_sibling_turn(comparison: Comparison) {
         invalidated, edit,
         "A visible check and the recorded comparison disagree: {summary}"
     );
+    if edit {
+        assert!(
+            events.iter().any(|event| {
+                event.thread_id == "@projects"
+                    && event.message["event"] == "files-edited"
+                    && event.message["thread"] == sibling
+                    && event.message["run_id"].is_null()
+                    && event.message["review_id"].is_null()
+            }),
+            "Missing untagged notice for the sibling’s comparison: {summary}"
+        );
+    }
 }
 
 #[test]
@@ -95,4 +137,24 @@ fn goal_integration_an_incomplete_sibling_comparison_also_invalidates_the_review
 #[test]
 fn goal_integration_a_siblings_complete_empty_comparison_leaves_the_verified_result_alone() {
     compare_sibling_turn(Comparison::Empty);
+}
+
+#[test]
+fn goal_integration_a_sibling_removing_execute_permission_invalidates_the_verified_result() {
+    compare_sibling_turn(Comparison::Executable);
+}
+
+#[test]
+fn goal_integration_a_sibling_creating_an_empty_folder_invalidates_the_verified_result() {
+    compare_sibling_turn(Comparison::EmptyFolder);
+}
+
+#[test]
+fn goal_integration_a_sibling_changing_folder_permissions_invalidates_the_verified_result() {
+    compare_sibling_turn(Comparison::FolderMode);
+}
+
+#[test]
+fn goal_integration_a_sibling_losing_check_coverage_invalidates_the_verified_result() {
+    compare_sibling_turn(Comparison::LostCoverage);
 }

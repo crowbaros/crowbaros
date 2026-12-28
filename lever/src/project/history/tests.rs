@@ -32,6 +32,19 @@ fn compare(before: Snapshot, after: Snapshot) -> Comparison {
     super::compare(&before, &after, UNHURRIED)
 }
 
+impl Comparison {
+    pub(crate) fn group_change_for_test(scope: &Scope, path: &Path) -> Self {
+        let before = capture(scope, &[]);
+        crate::project::entries::group_fixture::change(path);
+        let after = capture(scope, &[]);
+        assert!(before.covers_project() && after.covers_project());
+        assert_ne!(before.groups, after.groups);
+        assert_eq!(before.modes, after.modes);
+        assert_eq!(before.folders, after.folders);
+        compare(before, after)
+    }
+}
+
 impl Project {
     fn new() -> Self {
         let outer = std::env::temp_dir()

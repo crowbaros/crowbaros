@@ -1,3 +1,4 @@
+mod assignments;
 mod comparison;
 mod continued;
 mod partial;
@@ -14,6 +15,15 @@ fn inspect(pair: &mut Pair, saved: &Value) -> Value {
     assert_eq!(result["type"], "inspection", "{result}");
     assert_eq!(result["receipt"]["point"], saved["point"], "{result}");
     result
+}
+
+fn compared_turn(work: &mut Working, child: &str, turn: u64) -> Value {
+    let compared = format!(
+        "SELECT EXISTS(SELECT 1 FROM turn_changes c JOIN turns t ON t.id=c.turn_id
+         WHERE t.thread_id=?1 AND t.turn_number={turn} AND c.compared_at IS NOT NULL AND NOT c.incomplete)||''"
+    );
+    work.rows_until(|work| work.text(&compared, child) == "1");
+    by_person(&mut work.pair, &json!({"op":"read-changes","thread":child,"turn":turn}))
 }
 
 #[test]

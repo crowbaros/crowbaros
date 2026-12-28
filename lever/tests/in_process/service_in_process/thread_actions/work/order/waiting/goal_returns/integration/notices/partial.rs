@@ -30,12 +30,7 @@ fn follow_up(work: &mut Working, thread: &str, child: &str, turn: u64, image: bo
         draw_map(work, child, &folder);
     }
     work.done(child, turn);
-    let compared = format!(
-        "SELECT EXISTS(SELECT 1 FROM turn_changes c JOIN turns t ON t.id=c.turn_id
-         WHERE t.thread_id=?1 AND t.turn_number={turn} AND c.compared_at IS NOT NULL AND NOT c.incomplete)||''"
-    );
-    work.rows_until(|work| work.text(&compared, child) == "1");
-    let observed = by_person(&mut work.pair, &json!({"op":"read-changes","thread":child,"turn":turn}));
+    let observed = compared_turn(work, child, turn);
     let expected = if image {
         json!([{"path":"map.ppm","kind":"added","detail":"binary"}])
     } else {
@@ -292,6 +287,15 @@ fn goal_integration_an_earlier_application_cannot_hide_a_new_copy_version_or_a_m
 
 #[test]
 fn goal_integration_recovering_an_older_selection_restores_only_its_proposal() {
+    recover_chapter(false);
+}
+
+#[test]
+fn goal_integration_reselecting_an_unchanged_chapter_cannot_hide_its_later_recovery() {
+    recover_chapter(true);
+}
+
+fn recover_chapter(reselect: bool) {
     let (mut work, thread, goal, child) = assigned_copy();
     let (copy, _) = work.copy_of(&child);
     let project = json!(work.text("SELECT project_id FROM threads WHERE id=?1", &thread));
@@ -299,7 +303,31 @@ fn goal_integration_recovering_an_older_selection_restores_only_its_proposal() {
     let chapter = apply_one(&mut work.pair, &project, &owner, &copy, "text");
     follow_up(&mut work, &thread, &child, 2, true);
     let pair = &mut work.pair;
-    let map = apply_one(pair, &project, &owner, &copy, "map.ppm");
+    let map = if reselect {
+        let (shown, request) = preview(pair, &project, &owner, &copy, &["text", "map.ppm"]);
+        assert!(shown["digest"].is_string(), "{shown}");
+        let files = shown["files"].as_array().unwrap();
+        assert!(
+            files
+                .iter()
+                .any(|file| file["path"] == "text" && file["unchanged"] == true),
+            "{shown}"
+        );
+        assert!(
+            files
+                .iter()
+                .any(|file| file["path"] == "map.ppm" && file["unchanged"] == false),
+            "{shown}"
+        );
+        let applied = by_person(pair, &request);
+        assert_eq!(applied["state"], "applied", "{applied}");
+        assert_eq!(applied["selected"].as_array().unwrap().len(), 2, "{applied}");
+        assert_eq!(applied["written"], json!(["map.ppm"]), "{applied}");
+        applied
+    } else {
+        apply_one(pair, &project, &owner, &copy, "map.ppm")
+    };
+    assert_ne!(map["point"], chapter["point"]);
     assert!(proposals(pair, &map, 2).is_empty());
     let point = &chapter["point"];
     let review = by_person(
@@ -315,5 +343,11 @@ fn goal_integration_recovering_an_older_selection_restores_only_its_proposal() {
     assert_eq!(back["state"], "recovered", "{back}");
     assert_eq!(fs::read(pair.project.join("map.ppm")).unwrap(), IMAGE);
     assert_eq!(fs::read(pair.project.join("text")).unwrap(), b"start\nsame\nlast\n");
+    let later = inspect(pair, &map);
+    assert_eq!(later["receipt"]["state"], "applied", "{later}");
+    assert_eq!(later["current"], !reselect, "{later}");
+    let (pending, _) = preview(pair, &project, &owner, &copy, &["text"]);
+    assert!(pending["digest"].is_string(), "{pending}");
+    assert_eq!(pending["files"][0]["unchanged"], false, "{pending}");
     assert_eq!(proposals(pair, &map, 2), [copy]);
 }

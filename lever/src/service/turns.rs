@@ -4609,6 +4609,52 @@ mod tests {
         (service, db)
     }
 
+    #[test]
+    fn goal_integration_a_group_change_alone_notifies_project_watchers() {
+        for changed in ["dependency", "figures"] {
+            let dir = TempDir::new();
+            let project = TempDir::new();
+            let root = project.0.canonicalize().unwrap();
+            std::fs::write(root.join("dependency"), "original").unwrap();
+            std::fs::create_dir(root.join("figures")).unwrap();
+            let (mut service, db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            let folder = crate::project::Folder {
+                path: root.to_str().unwrap().to_owned(),
+                identity: crowbar_protocol::lever::DirectoryIdentity::at(&root).unwrap().0,
+            };
+            let id = service.record().open_project(&folder, None).unwrap();
+            db.execute(
+                "UPDATE threads SET cwd=?1,project_id=?2,project_state='chosen' WHERE id='thread'",
+                [&folder.path, &id],
+            )
+            .unwrap();
+            let target = service.change_target("thread", 2, &mut log).unwrap();
+            service.record().begin_changes(&target).unwrap();
+            let comparison =
+                crate::project::history::Comparison::group_change_for_test(&target.scope, &root.join(changed));
+            let finished = changes::Finished {
+                thread: "thread".into(),
+                turn: 2,
+                target,
+                result: Some((comparison, unix_now())),
+            };
+            let notices = service.record_changes(finished, &mut log);
+            assert!(
+                notices.iter().any(|notice| {
+                    let crate::channel::EventFrame::Event(event) = &notice.message else {
+                        return false;
+                    };
+                    notice.thread_id == "@projects"
+                        && matches!(event.as_ref(), WireEvent::FilesEdited {
+                            thread: Some(thread), run_id: None, review_id: None
+                        } if thread == "thread")
+                }),
+                "The group change on {changed} went unreported"
+            );
+        }
+    }
+
     fn worker(id: &str, turn: u64) -> WorkingSubagent {
         WorkingSubagent {
             thread_id: "thread".into(),
