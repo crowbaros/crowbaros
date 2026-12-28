@@ -2362,7 +2362,7 @@ fn goal_shutdown_a_request_from_an_early_helper_stays_with_its_launcher() {
         codex.protocol.turn = Some(1);
         codex.protocol.turn_id = Some("first".into());
         if restart {
-            codex.protocol.ended_helpers.insert("helper".into());
+            codex.protocol.ended_helpers.insert("helper".into(), Some(1));
         } else {
             codex.notification(
                 "thread/started",

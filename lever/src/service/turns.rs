@@ -3103,7 +3103,7 @@ impl Service {
                 harness.remember_tool_ids(thread_id, ids);
             }
             if let Some(ids) = sub_ids {
-                harness.remember_subagent_ids(thread_id, ids);
+                harness.remember_subagents(thread_id, ids);
             }
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForSession;
@@ -4510,6 +4510,8 @@ mod tests {
                 .subagent_id
                 .clone();
             assert!(!service.recorded().subagent_stop_asked(&id));
+            let caller = |s: &Service| s.recorded().tool_caller("thread", true, Some("reader"), "Stopped.");
+            assert!(caller(&service).unwrap_err().contains("turn"));
             assert!(service.track_command("thread", 1, Some(&id), "run", &ActState::Background));
             assert!(service.track_command("thread", 2, None, "other", &ActState::Background));
             if finished {
@@ -4537,6 +4539,11 @@ mod tests {
             );
             assert_eq!(service.recorded().subagent_stop_asked(&id), whole_thread);
             service.identify_launch("thread", pending, Some(owner), &mut log);
+            if whole_thread || owner == 1 || finished {
+                assert!(caller(&service).is_err());
+            } else {
+                assert_eq!(caller(&service).unwrap(), (owner, Some(id.clone())));
+            }
             let commands = &service.turns.moved_commands["thread"];
             assert_eq!(commands["run"].turn, owner);
             assert_eq!(commands["run"].stop_asked.is_some(), whole_thread || owner == 1);
@@ -4549,6 +4556,53 @@ mod tests {
                 service.recorded().subagent_turn("thread", "reader").unwrap(),
                 Some(owner)
             );
+        }
+    }
+
+    #[test]
+    fn goal_shutdown_a_pending_helper_remains_live_across_an_unrelated_turn_stop() {
+        for owner in [1, 2] {
+            let dir = TempDir::new();
+            let (mut service, db) = stopped_launcher(&dir);
+            db.execute("UPDATE turns SET state='done' WHERE turn_number=1", [])
+                .unwrap();
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            service.stop_timeout = Duration::ZERO;
+            let meta = service.recorded().meta("thread").unwrap().unwrap();
+            let prompt = WorkingTurn::harness(
+                2,
+                meta,
+                TurnDispatch::PromptInFlight {
+                    session_id: "root".into(),
+                },
+            );
+            service.turns.begin_working_turn("thread".into(), prompt);
+            let pending = crate::harness::SubagentLaunch::pending_id();
+            service.handle_subagent_updated(
+                "thread",
+                "reader",
+                crate::service::subagents::SubagentUpdate {
+                    title: Some("Reader"),
+                    state: Some(SubagentState::Working),
+                    error: None,
+                    launch: Some(crate::harness::SubagentLaunch {
+                        turn: Some(1),
+                        pending: Some(pending),
+                        unfollowed: false,
+                    }),
+                },
+                &mut log,
+            );
+            service.stop_turn("thread", Some(2), true, &mut log);
+            let (_, record) = service
+                .ensure_subagent("thread", "reader", None, None, &mut Vec::new(), &mut log)
+                .unwrap();
+            assert!(!service.recorded().subagent_stop_asked(&record.id));
+            assert!(!service.recorded().request_comes_too_late("thread", Some("reader")));
+            service.identify_launch("thread", pending, Some(owner), &mut log);
+            assert_eq!(service.recorded().subagent_stop_asked(&record.id), owner == 2);
+            service.turns.take_working_turn("thread");
+            assert_eq!(service.threads_overdue_to_stop_a_subagent().is_empty(), owner == 1);
         }
     }
 

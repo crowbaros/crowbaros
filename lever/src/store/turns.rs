@@ -19,7 +19,7 @@ use crowbar_protocol::lever::{
     TurnDelegate, TurnFailure, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub(super) use viewed_images::ActOwner;
 
@@ -700,17 +700,21 @@ impl Store {
             .map_err(|e| format!("could not read tool call ID row: {e}"))
     }
 
-    /// The harness's session IDs of a thread's recorded subagents, used to
-    /// redact them after a harness restart and never list them as threads.
-    pub fn subagent_harness_session_ids(&self, thread_id: &str) -> Result<Vec<String>, String> {
+    /// Each recorded subagent session and the turn that launched its latest run.
+    pub fn subagent_sessions(&self, thread_id: &str) -> Result<HashMap<String, u64>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT harness_session_id FROM subagents WHERE thread_id = ?1")
+            .prepare(
+                "SELECT harness_session_id,turn_number,max(seq)
+                 FROM subagents WHERE thread_id=?1 GROUP BY harness_session_id",
+            )
             .map_err(|e| format!("could not prepare subagent session ID query: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id], |r| r.get::<_, String>(0))
+            .query_map(params![thread_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+            })
             .map_err(|e| format!("could not query subagent session IDs: {e}"))?;
-        rows.collect::<Result<Vec<_>, _>>()
+        rows.collect::<Result<HashMap<_, _>, _>>()
             .map_err(|e| format!("could not read subagent session ID row: {e}"))
     }
 

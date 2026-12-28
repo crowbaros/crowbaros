@@ -599,7 +599,7 @@ impl Codex {
             && p.session.as_deref() != Some(sid)
             && let Some(id) = params["turn"]["id"].as_str()
         {
-            if p.ended_helpers.contains(sid)
+            if let Some(&previous) = p.ended_helpers.get(sid)
                 && !p.children.contains_key(sid)
                 && let Some(parent) = p.session.clone()
             {
@@ -607,17 +607,17 @@ impl Codex {
                     sid.into(),
                     HelperSession {
                         parent,
-                        turn: None,
+                        turn: previous,
                         input: None,
                         pending: None,
                         answer_end: AnswerEnd::default(),
                     },
                 );
             }
-            if let Some(pending) = p.children.get(sid).and_then(|helper| helper.pending)
-                && p.ended_helpers.contains(sid)
+            if let Some(PendingHelper::Direct(pending)) = p.children.get(sid).and_then(|helper| helper.pending)
+                && p.ended_helpers.contains_key(sid)
             {
-                p.identify_helpers(pending, None);
+                p.assign_helpers(pending, None, None);
             }
             if let Some(helper) = p.children.get_mut(sid) {
                 let mut launch = None;
@@ -627,20 +627,21 @@ impl Codex {
                     helper.parent.clone_from(&input.sender);
                     helper.turn = Some(input.turn);
                     input.consumed = true;
+                    helper.pending = input.pending.map(PendingHelper::Inherited);
                     launch = Some(crate::harness::SubagentLaunch {
                         turn: helper.turn,
                         unfollowed: false,
-                        pending: helper.pending,
+                        pending: helper.pending.map(PendingHelper::id),
                     });
-                } else if p.turn.is_some() && helper.turn != p.turn && p.ended_helpers.contains(sid) {
+                } else if p.turn.is_some() && helper.turn != p.turn && p.ended_helpers.contains_key(sid) {
                     let id = crate::harness::SubagentLaunch::pending_id();
-                    helper.pending = Some(id);
+                    helper.pending = Some(PendingHelper::Direct(id));
                     launch = Some(crate::harness::SubagentLaunch {
                         turn: helper.turn,
                         unfollowed: false,
                         pending: Some(id),
                     });
-                } else if let Some(pending) = helper.pending {
+                } else if let Some(pending) = helper.pending.map(PendingHelper::id) {
                     launch = Some(crate::harness::SubagentLaunch {
                         turn: helper.turn,
                         unfollowed: false,
@@ -784,7 +785,7 @@ impl Codex {
                 if child {
                     let (state, error) = super::helper_end(outcome);
                     p.child_turns.remove(sid);
-                    p.ended_helpers.insert(sid.into());
+                    p.ended_helpers.insert(sid.into(), p.sender_turn(sid));
                     p.withdraw_child(sid);
                     p.child(sid, "", None, Some(state), error, None);
                 } else {
@@ -964,6 +965,7 @@ impl Protocol {
             return None;
         }
         let turn = self.sender_turn(sender)?;
+        let pending = self.children.get(sender).and_then(|s| s.pending).map(PendingHelper::id);
         let helper = self.children.get_mut(receiver)?;
         let same = helper
             .input
@@ -979,6 +981,7 @@ impl Protocol {
                 helper.input = Some(HelperInput {
                     sender: sender.into(),
                     turn,
+                    pending,
                     call: call.into(),
                     consumed: claimed,
                 });
@@ -992,7 +995,7 @@ impl Protocol {
                 return Some(crate::harness::SubagentLaunch {
                     turn: Some(turn),
                     unfollowed: false,
-                    pending: None,
+                    pending,
                 });
             }
         }
@@ -1000,7 +1003,7 @@ impl Protocol {
     }
 
     fn helper_state(&self, sid: &str, status: Option<&str>) -> Option<&'static str> {
-        if self.ended_helpers.contains(sid) && !self.unclaimed_turns.contains_key(sid) {
+        if self.ended_helpers.contains_key(sid) && !self.unclaimed_turns.contains_key(sid) {
             return None;
         }
         match status {
@@ -1034,13 +1037,17 @@ impl Protocol {
                 sid.into(),
                 HelperSession {
                     parent: parent.to_owned(),
-                    turn: if self.ended_helpers.contains(sid) && !claimed {
-                        None
+                    turn: if let Some(&turn) = self.ended_helpers.get(sid).filter(|_| !claimed) {
+                        turn
                     } else {
                         self.sender_turn(parent)
                     },
                     input: None,
-                    pending: self.children.get(parent).and_then(|helper| helper.pending),
+                    pending: self
+                        .children
+                        .get(parent)
+                        .and_then(|helper| helper.pending)
+                        .map(|origin| PendingHelper::Inherited(origin.id())),
                     answer_end: AnswerEnd::default(),
                 },
             );
@@ -1048,7 +1055,7 @@ impl Protocol {
                 early_answer = std::mem::take(&mut turn.early_answer);
                 if let Some((end, reason)) = turn.ended.take() {
                     (state, error) = (Some(end), reason);
-                    self.ended_helpers.insert(sid.into());
+                    self.ended_helpers.insert(sid.into(), self.sender_turn(sid));
                 } else {
                     self.ended_helpers.remove(sid);
                     self.child_turns.insert(sid.into(), turn);
@@ -1058,18 +1065,19 @@ impl Protocol {
         let mut launch = None;
         if let Some((call, item)) = input {
             let pending = self.children.get(sid).and_then(|helper| helper.pending);
-            launch = self.helper_input(parent, sid, call, item, claimed || pending.is_some());
-            if let (Some(token), Some(origin)) = (pending, launch) {
+            let direct = matches!(pending, Some(PendingHelper::Direct(_)));
+            launch = self.helper_input(parent, sid, call, item, claimed || direct);
+            if let (Some(PendingHelper::Direct(token)), Some(origin)) = (pending, launch) {
                 if let Some(helper) = self.children.get_mut(sid) {
                     helper.parent = parent.to_string();
                 }
-                self.identify_helpers(token, origin.turn);
+                self.assign_helpers(token, origin.turn, origin.pending);
                 return;
             }
         }
         if launch.is_none()
             && let Some(helper) = self.children.get(sid)
-            && let Some(pending) = helper.pending
+            && let Some(pending) = helper.pending.map(PendingHelper::id)
         {
             launch = Some(crate::harness::SubagentLaunch {
                 turn: helper.turn,

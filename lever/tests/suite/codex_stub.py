@@ -1096,6 +1096,37 @@ for line in sys.stdin:
                     helper_turn = f"work-{turn}"
                     emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
                     emit("turn/started", threadId="worker", turn={"id": helper_turn})
+                elif who == "nested":
+                    nested = {"id": "nested", "parentThreadId": "worker"}
+                    if what == "named":
+                        nested["agentNickname"] = "Reader"
+                    act = {"type": "collabAgentToolCall", "id": f"more-{turn}", "tool": "sendInput",
+                           "senderThreadId": "worker", "receiverThreadIds": ["nested"], "agentsStates": {}}
+                    if what in ("named", "prompted", "unnamed", "earlier"):
+                        emit("thread/started", thread=nested)
+                    if what in ("after", "send"):
+                        emit("item/started", threadId="worker", turnId=helper_turn, item={**act, "status": "inProgress"})
+                    if what == "send":
+                        emit("item/completed", threadId="worker", turnId=helper_turn, item={**act, "status": "completed"})
+                        continue
+                    nested_turn = f"reading-{turn}"
+                    emit("turn/started", threadId="nested", turn={"id": nested_turn})
+                    if what in ("prompted", "before", "unclaimed"):
+                        emit("item/started", threadId="worker", turnId=helper_turn, item={**act, "status": "inProgress"})
+                    if what in ("prompted", "before", "after", "unclaimed"):
+                        emit("item/completed", threadId="worker", turnId=helper_turn, item={**act, "status": "completed"})
+                    emit("item/agentMessage/delta", threadId="nested", turnId=nested_turn, itemId=f"paragraph-{turn}", delta="Read.")
+                    if what == "earlier":
+                        emit("turn/completed", threadId="nested", turn={"id": nested_turn, "status": "completed"})
+                elif step == "helper schedules":
+                    request = {"id": 1, "jsonrpc": "2.0", "method": "tools/call", "params": {
+                        "name": "set_wait", "_meta": {"sessionId": sid, "threadId": "worker"},
+                        "arguments": {"on": "time", "in_minutes": 20, "note": "Review the index."}}}
+                    output = subprocess.check_output([bridge["command"], *bridge["args"]],
+                        env={**os.environ, **bridge["env"]}, input=json.dumps(request)+"\n", text=True)
+                    result = json.loads(output)["result"]
+                    emit("item/agentMessage/delta", **where, itemId="schedule",
+                         delta="declined" if result["isError"] else "scheduled")
                 elif step == "helper races":
                     helper_turn = f"work-{turn}"
                     emit("turn/started", threadId="worker", turn={"id": helper_turn})

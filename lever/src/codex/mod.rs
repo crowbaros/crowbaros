@@ -170,7 +170,8 @@ struct Protocol {
     cursors: HashSet<String>,
     child_turns: HashMap<String, HelperTurn>,
     unclaimed_turns: HashMap<String, HelperTurn>,
-    ended_helpers: HashSet<String>,
+    ended_helpers: HashMap<String, Option<u64>>,
+    linked_launches: HashMap<u64, Vec<u64>>,
     instructions: GivenInstructions,
     configured_instructions: Option<String>,
     instruction_change: Option<String>,
@@ -186,17 +187,32 @@ enum AnswerEnd {
     QuestionLine,
 }
 
+#[derive(Clone, Copy)]
+enum PendingHelper {
+    Direct(u64),
+    Inherited(u64),
+}
+
+impl PendingHelper {
+    fn id(self) -> u64 {
+        match self {
+            Self::Direct(id) | Self::Inherited(id) => id,
+        }
+    }
+}
+
 struct HelperSession {
     parent: String,
     turn: Option<u64>,
     input: Option<HelperInput>,
-    pending: Option<u64>,
+    pending: Option<PendingHelper>,
     answer_end: AnswerEnd,
 }
 
 struct HelperInput {
     sender: String,
     turn: u64,
+    pending: Option<u64>,
     call: String,
     consumed: bool,
 }
@@ -598,27 +614,52 @@ impl Protocol {
         self.events.push(event);
     }
 
-    fn identify_helpers(&mut self, pending: u64, owner: Option<u64>) {
+    fn assign_helpers(&mut self, pending: u64, owner: Option<u64>, parent: Option<u64>) {
+        if parent == Some(pending) {
+            return;
+        }
+        let owner = owner.or_else(|| {
+            self.children.values().find_map(|helper| match helper.pending {
+                Some(PendingHelper::Direct(id)) if id == pending => helper.turn,
+                _ => None,
+            })
+        });
         for (sid, helper) in &mut self.children {
-            if helper.pending == Some(pending) {
-                helper.pending = None;
+            if let Some(input) = helper.input.as_mut().filter(|i| i.pending == Some(pending)) {
+                input.pending = parent;
+                input.turn = owner.unwrap_or(input.turn);
+            }
+            if helper.pending.map(PendingHelper::id) == Some(pending) {
+                helper.pending = parent.map(PendingHelper::Inherited);
                 helper.turn = owner.or(helper.turn);
                 if let Some(turn) = self.child_turns.get_mut(sid) {
                     turn.parent_turn = helper.turn;
                 }
             }
         }
-        self.events.push(Event::SubagentOwner {
-            thread_id: self.thread.clone(),
-            pending,
-            turn: owner,
-        });
+        let mut linked = self.linked_launches.remove(&pending).unwrap_or_default();
+        linked.push(pending);
+        if let Some(parent) = parent {
+            self.linked_launches.entry(parent).or_default().extend(linked);
+        } else {
+            for pending in linked {
+                self.events.push(Event::SubagentOwner {
+                    thread_id: self.thread.clone(),
+                    pending,
+                    turn: owner,
+                });
+            }
+        }
     }
 
     fn report_early_helpers(&mut self) {
-        let pending: HashSet<_> = self.children.values().filter_map(|helper| helper.pending).collect();
+        let pending: HashSet<_> = self
+            .children
+            .values()
+            .filter_map(|helper| helper.pending.map(PendingHelper::id))
+            .collect();
         for id in pending {
-            self.identify_helpers(id, None);
+            self.assign_helpers(id, None, None);
         }
     }
 
@@ -1200,6 +1241,7 @@ impl Harness for Codex {
         self.protocol.child_turns.clear();
         self.protocol.unclaimed_turns.clear();
         self.protocol.ended_helpers.clear();
+        self.protocol.linked_launches.clear();
         self.protocol.commands = Default::default();
         self.protocol.withdraw(None);
         self.protocol.work = None;
@@ -1429,10 +1471,13 @@ impl Harness for Codex {
         false
     }
     fn remember_tool_ids(&mut self, _: &str, _: Vec<String>) {}
-    fn remember_subagent_ids(&mut self, _: &str, ids: Vec<String>) {
+    fn remember_subagents(&mut self, _: &str, sessions: HashMap<String, u64>) {
         let p = &mut self.protocol;
-        p.ended_helpers
-            .extend(ids.into_iter().filter(|sid| !p.children.contains_key(sid)));
+        for (sid, turn) in sessions {
+            if !p.children.contains_key(&sid) {
+                p.ended_helpers.insert(sid, Some(turn));
+            }
+        }
     }
 }
 

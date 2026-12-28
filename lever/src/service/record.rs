@@ -853,7 +853,7 @@ impl<'a> Recorded<'a> {
             .map_or_else(|| self.turns.stop_held(thread), |active| active.stop_asked.is_some())
     }
 
-    pub(super) fn stop_covers_thread(&self, thread: &str) -> bool {
+    pub(super) fn stop_holds_paired_work(&self, thread: &str) -> bool {
         self.turns.stop_held(thread)
             || self
                 .turns
@@ -926,11 +926,14 @@ impl<'a> Recorded<'a> {
         stopped: &str,
     ) -> Result<(u64, Option<String>), String> {
         if is_subagent {
-            return session
+            let sub = session
                 .and_then(|sid| self.turns.working_subagent_of_session(thread_id, sid))
                 .filter(|sub| sub.stop_asked.is_none())
-                .map(|sub| (sub.turn, Some(sub.subagent_id.clone())))
-                .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string());
+                .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string())?;
+            if self.launch_pending(thread_id, &sub.subagent_id) {
+                return Err("Lever is waiting for the harness to identify the turn that sent this subagent. Try again when it does.".into());
+            }
+            return Ok((sub.turn, Some(sub.subagent_id.clone())));
         }
         let Some(active) = self.turns.working_turn(thread_id) else {
             return Err("Could not identify an active turn for this tool call.".to_string());
@@ -1883,10 +1886,10 @@ impl<'a> Recorded<'a> {
 
     /// The IDs a harness gave a thread's acts, and those it gave the
     /// sessions of its subagents, each where the store could be read.
-    pub(super) fn harness_ids(&self, thread_id: &str) -> (Option<Vec<String>>, Option<Vec<String>>) {
+    pub(super) fn harness_ids(&self, thread_id: &str) -> (Option<Vec<String>>, Option<HashMap<String, u64>>) {
         (
             self.store.harness_call_ids(thread_id).ok(),
-            self.store.subagent_harness_session_ids(thread_id).ok(),
+            self.store.subagent_sessions(thread_id).ok(),
         )
     }
 

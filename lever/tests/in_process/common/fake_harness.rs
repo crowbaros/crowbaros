@@ -1126,7 +1126,7 @@ impl Harness for FakeHarness {
 
     fn remember_tool_ids(&mut self, _thread_id: &str, _ids: Vec<String>) {}
 
-    fn remember_subagent_ids(&mut self, _thread_id: &str, _ids: Vec<String>) {}
+    fn remember_subagents(&mut self, _thread_id: &str, _sessions: HashMap<String, u64>) {}
 }
 
 /// Simple in-memory [`SessionDiscoverer`] for in-process discovery tests.

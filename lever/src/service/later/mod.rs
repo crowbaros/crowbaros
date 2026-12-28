@@ -707,7 +707,7 @@ impl Service {
 
     pub(super) fn allows_paired_work(&self, thread: &str) -> bool {
         !self.later.stopped.contains(thread)
-            && !self.recorded().stop_covers_thread(thread)
+            && !self.recorded().stop_holds_paired_work(thread)
             && self.store.waits_allowed(thread).unwrap_or(false)
     }
 

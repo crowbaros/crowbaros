@@ -1595,8 +1595,8 @@ impl Harness for AcpHarness {
             .extend(ids);
     }
 
-    fn remember_subagent_ids(&mut self, thread_id: &str, ids: Vec<String>) {
-        for id in ids {
+    fn remember_subagents(&mut self, thread_id: &str, sessions: HashMap<String, u64>) {
+        for id in sessions.into_keys() {
             if !id.is_empty() {
                 self.thread_subagent_ids
                     .entry(thread_id.to_string())

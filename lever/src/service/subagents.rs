@@ -31,12 +31,13 @@ impl Service {
             .is_some_and(|existing| existing.title != record.title);
         // Apply Stop to subagents first reported after their parent turn or thread was already stopped.
         let stop_asked = stop_asked.or_else(|| {
-            if self.recorded().launch_pending(thread_id, &record.id) {
-                return self.recorded().stop_covers_thread(thread_id).then(Instant::now);
+            if !is_new {
+                return None;
             }
-            is_new
-                .then(|| self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn))
-                .flatten()
+            if self.recorded().launch_pending(thread_id, &record.id) {
+                return self.turns.stop_held(thread_id).then(Instant::now);
+            }
+            self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn)
         });
         if is_new && stop_asked.is_some() {
             self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
@@ -203,7 +204,7 @@ impl Service {
         }
         let origin = if let Some(pending) = launch
             .and_then(|l| l.pending)
-            .filter(|_| state == Some(SubagentState::Working))
+            .filter(|_| state == Some(SubagentState::Working) || before.is_none())
         {
             SubagentOrigin::Pending(pending)
         } else if from_launcher && state.is_some() {
@@ -244,7 +245,7 @@ impl Service {
             .and_then(|id| self.recorded().working_subagent(id))
         {
             Some(sub) => sub.stop_asked,
-            None if state == Some(SubagentState::Working) => None,
+            None if state == Some(SubagentState::Working) || matches!(origin, SubagentOrigin::Pending(_)) => None,
             None => self.stop_for_new_subagent(thread_id, harness_subagent_id, turn),
         };
         let effective_state = match state {

@@ -1602,8 +1602,8 @@ pub trait Harness {
     /// Restores opaque turn references. Missing history cannot prove freshness.
     fn remember_turn_references(&mut self, _references: Option<Vec<String>>) {}
 
-    /// Seeds previously recorded subagent session IDs for redaction after restart.
-    fn remember_subagent_ids(&mut self, thread_id: &str, ids: Vec<String>);
+    /// Restores each recorded subagent session and the turn that last launched it.
+    fn remember_subagents(&mut self, thread_id: &str, sessions: HashMap<String, u64>);
 }
 
 /// When Lever asks a Model to write a new thread's first title.

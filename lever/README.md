@@ -1371,6 +1371,14 @@ ACP today:
   keeps its requests out of the waiting list. The same Stop applies if the
   child ran before. A new turn from the person can resume that child.
   When a launcher resumes, its new children follow the resumed work.
+
+  Codex and OpenCode can report work before they say which turn sent
+  it. Lever shows the subagent, its steps and its questions immediately.
+  Once the harness identifies the sender, the whole run follows that
+  turn, including work the subagent gave another subagent. Stop goal
+  and Stop turn apply then. Stop thread applies at once. Until the
+  sender is clear, Lever asks the subagent to retry tools that need a
+  turn, such as setting a wait.
 - **Models and their providers.** The Models are the values of the session
   configuration option of category `model`. A Model's provider is the group
   the harness lists it under. A harness that lists its Models with no groups,
