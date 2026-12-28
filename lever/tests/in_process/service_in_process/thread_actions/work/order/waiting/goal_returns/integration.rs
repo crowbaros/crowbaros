@@ -1,3 +1,5 @@
+mod notices;
+
 use super::super::super::super::integration::{proposed, report};
 use super::*;
 use std::fs;
@@ -55,8 +57,7 @@ fn goal_integration_a_continued_copy_keeps_its_owning_goal() {
     );
 }
 
-#[test]
-fn goal_integration_stop_reaches_the_active_project_check_and_preserves_the_applied_point() {
+fn ready_to_check(command: &str) -> (Working, String, Value, Value) {
     let (mut work, thread, goal, child) = assigned_copy();
     let task = work.task_id(&child);
     let session = work.turn_to(&thread);
@@ -91,7 +92,7 @@ fn goal_integration_stop_reaches_the_active_project_check_and_preserves_the_appl
     let update = by_person(
         pair,
         &json!({"op":"update-project","project":project,"scripts":[
-        {"id":"proof","name":"Proof","command":"sleep 3 && grep -qx 'from task' text"}]}),
+        {"id":"proof","name":"Proof","command":command}]}),
     );
     assert_eq!(update["reply"], "project-updated", "{update}");
     let call = tool(
@@ -101,24 +102,42 @@ fn goal_integration_stop_reaches_the_active_project_check_and_preserves_the_appl
         json!({"project":project,
         "script_id":"proof","integration":saved["point"],"expected_revision":update["revision"]}),
     );
-    assert_eq!(pair.begin(&call), None);
+    (work, thread, saved, call)
+}
+
+fn start_check(pair: &mut Pair, call: &Value) -> Value {
+    assert_eq!(pair.begin(call), None);
     let deadline = Instant::now() + LIMIT;
-    let run = loop {
+    loop {
         let effects = pair.service.on_wake(&mut pair.log);
         assert!(
             !effects.replies.iter().any(|reply| reply.peer_id == TOOL),
-            "The check ended before Stop"
+            "The check ended before it could be stopped"
         );
         if let Some(event) = effects
             .broadcasts
             .iter()
             .find(|event| event.message["event"] == "project-script")
         {
-            break event.message["run_id"].clone();
+            let run = event.message["run_id"].clone();
+            assert!(run.is_string());
+            assert!(effects.broadcasts.iter().any(|notice| notice.thread_id == "@projects"
+                && notice.message["event"] == "goals-changed"
+                && notice.message["check_run"] == run));
+            return run;
         }
         assert!(Instant::now() < deadline, "No project check started");
         std::thread::yield_now();
-    };
+    }
+}
+
+#[test]
+fn goal_integration_stop_reaches_the_active_project_check_and_preserves_the_applied_point() {
+    let (mut work, thread, saved, call) = ready_to_check("sleep 3 && grep -qx 'from task' text");
+    let pair = &mut work.pair;
+    let run = start_check(pair, &call);
+    let project = &saved["project"];
+    let goal = &saved["goal"]["goal"];
     let stop = by_person(
         pair,
         &json!({"op":"change-goal","version":1,"thread":thread,"project":project,

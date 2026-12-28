@@ -1,3 +1,5 @@
+mod lifecycle;
+
 use super::*;
 use crate::agent::controller::{FolderPicker, IntegrationChoice as Choice};
 use crowbar_protocol::lever::{IntegrateCopies, IntegrationResult as View, IntegrationState};

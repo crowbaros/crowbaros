@@ -11,8 +11,12 @@ pub(super) fn proposed() -> Value {
 }
 
 pub(super) fn report(work: &mut Working, child: &str, path: &Path) {
+    report_text(work, child, path, "from task\nsame\nlast\n");
+}
+
+pub(super) fn report_text(work: &mut Working, child: &str, path: &Path, text: &str) {
     let file = path.join("text");
-    fs::write(&file, "from task\nsame\nlast\n").unwrap();
+    fs::write(&file, text).unwrap();
     work.pair.harness.push_event(HarnessEvent::FilesEdited {
         thread_id: child.into(),
         paths: vec![file],

@@ -210,6 +210,20 @@ fn goal_integration_status_uses_only_a_current_project_inspection_even_when_a_ch
 
 #[test]
 fn goal_integration_status_distinguishes_the_applied_source_from_another_proposal() {
+    status_of_copies("applied", "Applied · no project check");
+}
+
+#[test]
+fn goal_integration_status_keeps_the_copy_available_as_a_proposal_after_recovery() {
+    status_of_copies("recovered", "Recovered");
+}
+
+#[test]
+fn goal_integration_status_keeps_the_copy_available_when_the_selection_changed_nothing() {
+    status_of_copies("unchanged", "No files changed");
+}
+
+fn status_of_copies(state: &str, outcome: &str) {
     let lab = Lab::empty();
     let (mut client, mut peer) = project_connection(&lab, &["project", "Book", "--status"]);
     project_list(
@@ -233,20 +247,30 @@ fn goal_integration_status_distinguishes_the_applied_source_from_another_proposa
         json!({"type":"inspect","point":"i-one"}),
         "{inspect}"
     );
+    let written = if state == "unchanged" {
+        json!([])
+    } else {
+        json!(["map"])
+    };
+    let restored = if state == "recovered" {
+        json!(["map"])
+    } else {
+        json!([])
+    };
     write_framed(
         &mut peer,
-        &json!({"reply":"copy-integration","type":"inspection","current":true,
+        &json!({"reply":"copy-integration","type":"inspection","current":state == "applied",
         "check_current":false,"verified":false,"receipt":{"project":"book","point":"i-one",
         "goal":{"goal":"g-one","revision":1,"current_revision":1,"thread":"t-1","text":"Check the book","state":"open"},
         "destination":{"path":"/book","identity":"root"},"destination_revision":"saved","at":1,
         "sources":[{"copy":"c-used","folder":{"path":"/copies/map","identity":"copy"},
             "start":"initial","task":"k-used","revision":"saved"}],
         "selected":[{"copy":"c-used","id":"edit","path":"map","kind":"modified","detail":"-A\n+B\n"}],
-        "written":["map"],"left":[],"other_acts":0,"state":"applied"}}),
+        "written":written,"restored":restored,"left":[],"other_acts":0,"state":state}}),
     );
     assert_eq!(client.ended(), 0);
     let out = client.out.lock().unwrap();
-    assert!(out.contains("Applied · no project check"), "{out}");
+    assert!(out.contains(outcome) && !out.contains("Verified in project"), "{out}");
     assert!(
         out.lines()
             .any(|line| line.contains("From copy") && line.contains("c-used")),
@@ -257,5 +281,5 @@ fn goal_integration_status_distinguishes_the_applied_source_from_another_proposa
             .any(|line| line.contains(id) && line.to_lowercase().contains("proposed"))
     };
     assert!(proposal("c-left"), "The other copy was never applied: {out}");
-    assert!(!proposal("c-used"), "{out}");
+    assert_eq!(proposal("c-used"), state != "applied", "{out}");
 }

@@ -30,6 +30,9 @@ impl Selection {
     }
 
     fn request(&self, goal: &Value, action: Value) -> Value {
+        if goal.is_null() {
+            return json!({"op":"integrate-copies","project":self.book.project,"action":action});
+        }
         json!({"op":"integrate-copies","project":self.book.project,
             "goal":{"goal":goal["goal"],"expected_revision":goal["revision"]},"action":action})
     }
@@ -150,8 +153,7 @@ fn goal_integration_a_second_edit_in_the_same_turn_invalidates_the_intervening_r
     );
 }
 
-#[test]
-fn goal_integration_recovery_retention_drops_only_expired_goal_links() {
+fn at_retention_limit() -> (Selection, Value) {
     let mut work = Selection::new();
     let first = work.first.clone();
     let other = work.other.clone();
@@ -160,11 +162,21 @@ fn goal_integration_recovery_retention_drops_only_expired_goal_links() {
     let status = work.page();
     let id = first["goal"].as_str().unwrap();
     assert_eq!(status["status"][id]["integration"]["point"], expired, "{status}");
-    let mut retained = Value::Null;
-    for _ in 0..32 {
-        retained = work.apply(&other);
+    for _ in 0..31 {
+        let retained = work.apply(&other);
         work.recover(&retained);
     }
+    assert_eq!(work.page()["status"][id]["integration"]["point"], expired);
+    (work, expired)
+}
+
+#[test]
+fn goal_integration_recovery_retention_drops_only_expired_goal_links() {
+    let (mut work, expired) = at_retention_limit();
+    let other = work.other.clone();
+    let retained = work.apply(&other);
+    work.recover(&retained);
+    let id = work.first["goal"].as_str().unwrap().to_owned();
     let missing = work.review(&expired);
     assert_eq!(missing["reply"], "error", "{missing}");
     let review = work.review(&retained);
@@ -177,13 +189,55 @@ fn goal_integration_recovery_retention_drops_only_expired_goal_links() {
         "{page}"
     );
     assert!(
-        status[id]["integration"].is_null(),
+        status[&id]["integration"].is_null(),
         "An expired point is still offered for review: {page}"
     );
 }
 
 #[test]
-fn goal_integration_restart_reconciles_only_links_lost_after_journal_retention() {
+fn goal_integration_expiring_a_goal_link_during_unscoped_recovery_notifies_the_open_conversation() {
+    let (mut work, expired) = at_retention_limit();
+    let point = work.apply(&Value::Null);
+    let review = work.review(&point);
+    assert!(review["receipt"]["goal"].is_null(), "{review}");
+    let request = work.request(
+        &Value::Null,
+        json!({"type":"recover","point":point,
+        "preview":review["recovery"]["digest"]}),
+    );
+    assert!(work.book.ask(TERMINAL, &request).is_none());
+    let mut notices = Vec::new();
+    let deadline = Instant::now() + LIMIT;
+    let done = loop {
+        let effects = work.book.svc.on_wake(&mut work.book.log);
+        notices.extend(effects.broadcasts);
+        if let Some(reply) = effects.replies.into_iter().find(|reply| reply.peer_id == TERMINAL) {
+            break reply.message;
+        }
+        assert!(Instant::now() < deadline, "The recovery did not finish");
+        std::thread::yield_now();
+    };
+    assert_eq!(done["state"], "recovered", "{done}");
+    let page = work.page();
+    assert!(
+        page["status"][work.first["goal"].as_str().unwrap()]["integration"].is_null(),
+        "{page}"
+    );
+    assert!(
+        page["status"][work.other["goal"].as_str().unwrap()]["integration"]["point"].is_string(),
+        "{page}"
+    );
+    assert_eq!(work.review(&expired)["reply"], "error");
+    assert!(
+        notices.iter().any(|event| event.thread_id == "@projects"
+            && event.message["event"] == "goals-changed"
+            && event.message["thread"] == work.thread
+            && event.message["project"] == work.book.project),
+        "The goal list was not told that its recovery point expired"
+    );
+}
+
+fn restarted_after_retention() -> (Selection, Value, Value) {
     let mut work = Selection::new();
     let first = work.first.clone();
     let other = work.other.clone();
@@ -212,23 +266,81 @@ fn goal_integration_restart_reconciles_only_links_lost_after_journal_retention()
     work.book.svc = svc;
     work.book.harness = harness;
     work.book.log = log;
+    (work, expired, retained)
+}
+
+#[test]
+fn goal_integration_restart_reconciles_only_links_lost_after_journal_retention() {
+    let (mut work, _, retained) = restarted_after_retention();
     let review = work.review(&retained);
     assert_eq!(review["receipt"]["point"], retained, "{review}");
     assert_eq!(review["current"], true, "{review}");
     let page = work.page();
     let status = &page["status"];
     assert!(
-        status[first["goal"].as_str().unwrap()]["integration"].is_null(),
+        status[work.first["goal"].as_str().unwrap()]["integration"].is_null(),
         "{page}"
     );
     assert_eq!(
-        status[other["goal"].as_str().unwrap()]["integration"]["point"],
+        status[work.other["goal"].as_str().unwrap()]["integration"]["point"],
         retained,
         "{page}"
     );
     assert_eq!(
         fs::read(work.book.folder.join("map")).unwrap(),
         b"South\nMiddle\nWest\n"
+    );
+}
+
+#[test]
+fn goal_integration_restart_refreshes_an_expired_link_without_opening_another_receipt() {
+    let (mut work, expired, retained) = restarted_after_retention();
+    let first = work.first["goal"].as_str().unwrap().to_owned();
+    let initial = work.page();
+    if !initial["status"][&first]["integration"].is_null() {
+        assert_eq!(initial["status"][&first]["integration"]["point"], expired, "{initial}");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let effects = work.book.svc.on_wake(&mut work.book.log);
+            if effects.broadcasts.iter().any(|event| {
+                event.thread_id == "@projects"
+                    && event.message["event"] == "goals-changed"
+                    && event.message["thread"] == work.thread
+                    && event.message["project"] == work.book.project
+            }) {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "No wake and goal update for the expired link");
+            let mut fds: Vec<_> = work
+                .book
+                .svc
+                .wait_poll_fds()
+                .into_iter()
+                .map(|fd| libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            let limit = remaining.as_millis() as i32;
+            let timeout = match work.book.svc.poll_timeout_ms() {
+                -1 => limit,
+                timeout => timeout.min(limit),
+            };
+            let ready = crowbar_lever::sys::poll(&mut fds, timeout).unwrap();
+            assert!(
+                ready > 0 || timeout < limit,
+                "The recovery worker never woke Lever for the expired link"
+            );
+        }
+    }
+    let page = work.page();
+    assert!(page["status"][&first]["integration"].is_null(), "{page}");
+    assert_eq!(
+        page["status"][work.other["goal"].as_str().unwrap()]["integration"]["point"],
+        retained,
+        "{page}"
     );
 }
 
@@ -336,6 +448,82 @@ fn start_action(book: &mut Book, peer: u64, request: &Value) {
         effects.replies.iter().all(|reply| reply.peer_id != peer),
         "The folder check refused {request} before the worker could start: {:?}",
         effects.replies.iter().map(|reply| &reply.message).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn goal_integration_an_interrupted_unscoped_write_notifies_watchers_after_the_peer_leaves() {
+    let mut work = Selection::new();
+    let point = work.apply(&work.first.clone());
+    let made = work
+        .book
+        .call(json!({"op":"create-project-copy","project":work.book.project,"key":"index"}));
+    assert_eq!(made["reply"], "project-copy", "{made}");
+    let copy = &made["copy"];
+    let folder = PathBuf::from(copy["working"]["path"].as_str().unwrap());
+    let paths = ["index", "notes"];
+    for path in paths {
+        fs::write(folder.join(path), path).unwrap();
+    }
+    let copies = json!([copy["id"]]);
+    let compare = work.request(&Value::Null, json!({"type":"compare","copies":copies}));
+    let view = work.book.call(compare);
+    assert_eq!(view["changes"].as_array().unwrap().len(), 2, "{view}");
+    let selected = json!([view["changes"][0]["id"], view["changes"][1]["id"]]);
+    let request = work.request(
+        &Value::Null,
+        json!({"type":"preview","copies":copies,"selected":selected}),
+    );
+    let preview = work.book.call(request);
+    assert!(preview["digest"].is_string(), "{preview}");
+    let apply = work.request(
+        &Value::Null,
+        json!({"type":"apply","copies":copies,"selected":selected,"preview":preview["digest"]}),
+    );
+    let book = &mut work.book;
+    let previous = book.svc.wait_poll_fds();
+    start_action(book, TERMINAL, &apply);
+    let written = |book: &Book| paths.iter().filter(|path| book.folder.join(path).exists()).count();
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        wait_for_worker(book, &previous);
+        if written(book) > 0 {
+            break;
+        }
+        let effects = book.svc.on_wake(&mut book.log);
+        assert!(effects.replies.iter().all(|reply| reply.peer_id != TERMINAL));
+        assert!(Instant::now() < deadline, "The first write never reached the project");
+    }
+    assert_eq!(written(book), 1);
+    book.svc.on_peer_gone(TERMINAL);
+    let mut notices = Vec::new();
+    loop {
+        let effects = book.svc.on_wake(&mut book.log);
+        assert!(effects.replies.iter().all(|reply| reply.peer_id != TERMINAL));
+        notices.extend(effects.broadcasts);
+        if book.svc.wait_poll_fds().iter().all(|fd| previous.contains(fd)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "The interrupted application did not stop");
+        wait_for_worker(book, &previous);
+    }
+    assert_eq!(written(book), 1);
+    let history = book.call(json!({"op":"integrate-copies","project":book.project,"action":{"type":"history"}}));
+    let interrupted = &history["receipts"][0];
+    assert_eq!(interrupted["state"], "interrupted", "{history}");
+    assert_eq!(interrupted["written"].as_array().unwrap().len(), 1);
+    assert_eq!(interrupted["left"].as_array().unwrap().len(), 1);
+    assert_eq!(history["receipts"][1]["point"], point, "{history}");
+    for path in paths {
+        assert_eq!(fs::read_to_string(folder.join(path)).unwrap(), path);
+    }
+    assert!(
+        notices.iter().any(|event| event.thread_id == "@projects"
+            && (event.message["event"] == "files-edited"
+                || event.message["event"] == "goals-changed"
+                    && event.message["project"] == book.project
+                    && event.message["thread"] == work.thread)),
+        "The partial application changed the destination silently"
     );
 }
 
