@@ -522,6 +522,14 @@ pub struct Store {
 }
 
 impl Store {
+    fn with_full_sync<T, E: From<rusqlite::Error>>(&self, write: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let synchronous: i64 = self.conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        let result = write();
+        self.conn.pragma_update(None, "synchronous", synchronous)?;
+        result
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn count_queries_for_test(&self) -> usize {
         use rusqlite::trace::TraceEventCodes;

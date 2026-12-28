@@ -1145,7 +1145,7 @@ CREATE TABLE goal_requests (
 );
 CREATE INDEX goal_requests_by_turn ON goal_requests(thread,turn);
 CREATE TABLE goal_integrations (
-    sequence INTEGER PRIMARY KEY,
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     point TEXT NOT NULL UNIQUE,
     goal TEXT NOT NULL,
     revision INTEGER NOT NULL,
@@ -1161,6 +1161,7 @@ CREATE TABLE goal_turns (
     assignment TEXT REFERENCES tasks(id) ON DELETE CASCADE,
     dispatch_attempted INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_attempted IN (0,1)),
     completed INTEGER UNIQUE,
+    latest_application INTEGER,
     instance TEXT,
     copy_id TEXT,
     cwd TEXT,
@@ -1187,7 +1188,8 @@ END;
 CREATE TRIGGER goal_completion AFTER UPDATE OF ended_at ON turns
 WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
 BEGIN
-    UPDATE goal_turns SET completed=(SELECT coalesce(max(completed),0)+1 FROM goal_turns)
+    UPDATE goal_turns SET completed=(SELECT coalesce(max(completed),0)+1 FROM goal_turns),
+        latest_application=(SELECT max(sequence) FROM goal_integrations WHERE goal=goal_turns.goal)
         WHERE thread=NEW.thread_id AND turn=NEW.turn_number;
 END;
 CREATE TRIGGER goal_assignment_dispatch AFTER UPDATE OF prompted,started_from ON turns

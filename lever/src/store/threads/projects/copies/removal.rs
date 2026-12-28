@@ -279,11 +279,7 @@ impl Store {
 
     pub(crate) fn begin_removal(&self, plan: &Plan, caller: Option<&str>, seals: &[String]) -> Result<Vec<Approved>> {
         let approved = plan.approved(seals)?;
-        let synchronous: i64 = self.conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
-        self.conn.pragma_update(None, "synchronous", "FULL")?;
-        let result = self.reserve_removal(plan, caller, &approved);
-        self.conn.pragma_update(None, "synchronous", synchronous)?;
-        result?;
+        self.with_full_sync(|| self.reserve_removal(plan, caller, &approved))?;
         Ok(approved)
     }
 

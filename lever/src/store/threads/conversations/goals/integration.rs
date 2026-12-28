@@ -16,20 +16,30 @@ impl Store {
             .optional()?)
     }
 
-    pub(crate) fn task_goal(&self, task: &str) -> Result<Option<GoalWork>, ProjectError> {
+    pub(crate) fn copy_goals(&self, copy: &str) -> Result<Vec<Option<GoalWork>>, ProjectError> {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT w.goal,w.revision FROM tasks t JOIN goal_group_origins w ON w.group_id=t.group_id
-             WHERE t.id=?1",
+                "SELECT DISTINCT w.goal,w.revision FROM tasks t LEFT JOIN goal_group_origins w ON w.group_id=t.group_id
+                 WHERE t.copy->>'$.copy_id'=?1",
             )?
-            .query_row([task], |row| {
-                Ok(GoalWork {
-                    goal: row.get(0)?,
+            .query_map([copy], |row| {
+                let Some(goal) = row.get::<_, Option<String>>(0)? else {
+                    return Ok(None);
+                };
+                Ok(Some(GoalWork {
+                    goal,
                     expected_revision: row.get::<_, i64>(1)? as u64,
-                })
-            })
-            .optional()?)
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn has_goal_applications(&self) -> bool {
+        self.conn
+            .prepare_cached("SELECT 1 FROM goal_integrations")
+            .and_then(|mut query| query.exists([]))
+            .unwrap_or(true)
     }
 
     pub(crate) fn integration_goal(&self, project: &str, id: &str) -> Result<IntegrationGoal, ProjectError> {
@@ -82,15 +92,17 @@ impl Store {
         point: &str,
         goal: &IntegrationGoal,
     ) -> Result<(), ProjectError> {
-        let tx = self.conn.unchecked_transaction()?;
-        if goal.state != GoalState::Open || self.integration_goal(project, &goal.goal)? != *goal {
-            return Err(STALE);
-        }
-        tx.execute(
-            "INSERT INTO goal_integrations(point,goal,revision) VALUES(?1,?2,?3)",
-            params![point, goal.goal, goal.revision as i64],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.with_full_sync(|| {
+            let tx = self.conn.unchecked_transaction()?;
+            if goal.state != GoalState::Open || self.integration_goal(project, &goal.goal)? != *goal {
+                return Err(STALE);
+            }
+            tx.execute(
+                "INSERT INTO goal_integrations(point,goal,revision) VALUES(?1,?2,?3)",
+                params![point, goal.goal, goal.revision as i64],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 }

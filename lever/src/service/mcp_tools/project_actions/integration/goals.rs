@@ -70,10 +70,11 @@ pub(super) fn selection(
         _ => {}
     }
     let mut origins = Vec::new();
+    let mut unscoped = false;
     for source in sources {
-        if let Some(assignment) = &source.assignment
-            && let Some(work) = record.task_goal(&assignment.task).map_err(project_error)?
-        {
+        let assignments = record.copy_goals(&source.copy.id).map_err(project_error)?;
+        unscoped |= assignments.is_empty() || assignments.iter().any(Option::is_none);
+        for work in assignments.into_iter().flatten() {
             if expected.is_some_and(|selected| selected.goal != work.goal) {
                 return Err(refused(
                     "This copy belongs to another goal. Review its assignment before choosing changes.",
@@ -84,7 +85,7 @@ pub(super) fn selection(
     }
     let common = origins
         .first()
-        .filter(|first| origins.len() == sources.len() && origins.iter().all(|origin| origin == *first));
+        .filter(|first| !unscoped && origins.iter().all(|origin| origin == *first));
     if expected.is_none() && common.is_none() && !origins.is_empty() {
         return Err(refused(
             "These copies don’t share one goal revision. Review their assignments and choose a goal before comparing.",

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const TASKS: usize = 8;
 const VISIBLE: &str = "WITH visible AS (
-    SELECT w.id,w.goal,w.revision,w.thread,w.turn,w.assignment,w.completed
+    SELECT w.id,w.goal,w.revision,w.thread,w.turn,w.assignment,w.completed,w.latest_application
     FROM goal_turns w JOIN threads h ON h.id=w.thread
     WHERE w.goal=?1 AND NOT h.archived AND h.project_choices IS NULL
       AND (h.project_id=?2 AND h.project_state IN ('chosen','matched') OR h.project_id IS NULL AND EXISTS (
@@ -157,6 +157,7 @@ impl<'a> Activity<'a> {
             more_tasks: false,
         };
         let mut closed = 0;
+        let mut later_failure = false;
         if goal.scope.as_ref().is_some_and(|scope| scope.groups > 0)
             || self
                 .db
@@ -197,31 +198,40 @@ impl<'a> Activity<'a> {
                     status.wait = self.wait(&goal.goal, closed)?;
                 }
             }
-            status.result = self.result(&goal.goal, closed)?;
+            if let Some((result, after_application)) = self.result(&goal.goal, closed)? {
+                later_failure = after_application
+                    && result.revision > closed
+                    && matches!(
+                        result.state,
+                        TurnState::Failed | TurnState::Interrupted | TurnState::Stopped
+                    );
+                status.result = Some(result);
+            }
             status.changes = self.changes(&goal.goal)?;
             status.check = self.check(&goal.goal)?;
             status.tasks = self.tasks(&goal.goal, closed)?;
             status.more_tasks = status.tasks.len() > TASKS;
             status.tasks.truncate(TASKS);
         }
-        (status.kind, status.next) = attention(goal, &status, closed);
+        (status.kind, status.next) = attention(goal, &status, closed, later_failure);
         Ok(status)
     }
 
-    fn result(&self, goal: &str, closed: u64) -> rusqlite::Result<Option<GoalResult>> {
+    fn result(&self, goal: &str, closed: u64) -> rusqlite::Result<Option<(GoalResult, bool)>> {
         self.db
             .prepare_cached(&format!(
                 "{VISIBLE}, latest AS (
-                SELECT w.thread,w.turn,w.revision,w.assignment,t.state,t.id FROM visible w
+                SELECT w.thread,w.turn,w.revision,w.assignment,w.latest_application,t.state,t.id FROM visible w
                 JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
                 WHERE t.state<>'working' AND NOT t.import_pending
                 ORDER BY w.revision>?4 DESC,(w.revision<=?4 AND t.state='stopped'),w.completed DESC,t.ended_at DESC,t.id DESC LIMIT 1)
              SELECT l.thread,l.turn,l.revision,l.assignment,l.state,
-                    CASE WHEN l.state='done' THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>''
+                    CASE WHEN l.state='done' THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>'',
+                    coalesce(l.latest_application >= (SELECT max(sequence) FROM goal_integrations WHERE goal=?1),0)
              FROM latest l JOIN turns t ON t.id=l.id"
             ))?
             .query_row(params![goal, self.project, self.unavailable, closed as i64], |row| {
-                Ok(GoalResult {
+                Ok((GoalResult {
                     thread: row.get(0)?,
                     turn: row.get::<_, i64>(1)? as u64,
                     revision: row.get::<_, i64>(2)? as u64,
@@ -229,7 +239,7 @@ impl<'a> Activity<'a> {
                     state: TurnState::from(row.get::<_, String>(4)?),
                     excerpt: preview(row.get(5)?),
                     answered: row.get(6)?,
-                })
+                }, row.get(7)?))
             })
             .optional()
     }
@@ -362,7 +372,7 @@ impl<'a> Activity<'a> {
     }
 }
 
-fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64) -> (GoalAttention, String) {
+fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failure: bool) -> (GoalAttention, String) {
     use GoalAttention::*;
     match goal.state {
         GoalState::Finished => return (Finished, "Reopen to continue.".into()),
@@ -407,7 +417,9 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64) -> (GoalAtte
         }
         return (Waiting, "Waiting for task results.".into());
     }
-    if let Some(application) = &status.integration {
+    if let Some(application) = &status.integration
+        && !later_failure
+    {
         let next = if application.revision == goal.revision {
             "Review the selected changes and the check in the project."
         } else {

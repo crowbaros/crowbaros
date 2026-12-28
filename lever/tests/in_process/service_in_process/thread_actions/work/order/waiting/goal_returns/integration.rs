@@ -160,6 +160,12 @@ fn goal_integration_an_independent_follow_up_cannot_hide_the_goal_that_produced_
     assert_eq!(work.reads(&middle, &child).0["state"], "done");
     work.done(&middle, 1);
     let task = work.task_id(&middle);
+    let stopped = person(
+        &mut work.pair,
+        &json!({"op":"change-goal","version":1,"project":project,
+        "thread":thread,"key":format!("{:032x}",3),"change":{"kind":"stop","goal":original,"expected_revision":1}}),
+    );
+    assert_eq!(stopped["goal"]["state"], "stopped", "{stopped}");
     let independent = person(&mut work.pair, &json!({"op":"promote","thread":middle,"task":task}));
     assert_eq!(independent["reply"], "ok", "{independent}");
     let continued = person(

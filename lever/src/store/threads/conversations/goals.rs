@@ -435,7 +435,7 @@ impl Store {
         actor: GoalActor,
         now: i64,
     ) -> Result<(GoalChanged, GoalStop), ProjectError> {
-        self.save_goal(request, idle, actor, None, now)
+        self.with_full_sync(|| self.save_goal(request, idle, actor, None, now))
     }
 
     pub(crate) fn route_goal(
@@ -444,7 +444,7 @@ impl Store {
         turn: u64,
         now: i64,
     ) -> Result<(GoalChanged, GoalStop), ProjectError> {
-        self.save_goal(request, false, GoalActor::Agent, Some(turn), now)
+        self.with_full_sync(|| self.save_goal(request, false, GoalActor::Agent, Some(turn), now))
     }
 
     fn save_goal(

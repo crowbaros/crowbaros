@@ -305,8 +305,8 @@ impl<'a> Recorded<'a> {
         self.store.integration_source(copy, users)
     }
 
-    pub(super) fn task_goal(&self, task: &str) -> Result<Option<GoalWork>, ProjectError> {
-        self.store.task_goal(task)
+    pub(super) fn copy_goals(&self, copy: &str) -> Result<Vec<Option<GoalWork>>, ProjectError> {
+        self.store.copy_goals(copy)
     }
 
     pub(super) fn integration_turn(&self, thread: &str, turn: u64) -> Result<Option<GoalWork>, ProjectError> {
@@ -2876,7 +2876,9 @@ impl<'a> Recorder<'a> {
         match self.store.files_edited(thread, turn, paths, unix_now()) {
             Ok(saved) => {
                 let mut broadcasts = self.file_events(thread, turn, saved.newer_edit, log);
-                broadcasts.extend(saved.new_file.then(|| super::wire::files_edited(thread.to_owned())));
+                if saved.new_file || !paths.is_empty() && self.store.has_goal_applications() {
+                    broadcasts.push(super::wire::files_edited(thread.to_owned()));
+                }
                 broadcasts
             }
             Err(err) => {
