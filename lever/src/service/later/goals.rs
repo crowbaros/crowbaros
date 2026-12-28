@@ -3,7 +3,7 @@ use crate::project::FolderFingerprint;
 use crate::project_files::FileChange;
 use crate::service::machine_events::{MachineEvent, format_machine_event_json, project_root};
 use crate::service::wire::EventFrame;
-use crate::store::GoalWake;
+use crate::store::{GoalWake, WaitPlanCheck};
 use crowbar_protocol::lever::{DirectoryIdentity, Event, GoalEvidence, GoalEvidenceKind, GoalEvidenceState, GoalPage};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
@@ -48,17 +48,35 @@ fn observed(state: &Value) -> Value {
 
 impl Service {
     pub(in crate::service) fn update_wait_plans(&mut self, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
-        if broadcasts.iter().any(|broadcast| {
-            matches!(&broadcast.message, EventFrame::Event(event) if matches!(event.as_ref(),
-                Event::NotesChanged { .. } | Event::Archived { archived: true, .. } | Event::Deleted { .. }
-                | Event::Projects { .. } | Event::ThreadUpdated { cwd: Some(_), .. }))
-        }) {
-            self.publish_hidden_plans(broadcasts, log);
+        let mut check = None;
+        for broadcast in broadcasts.iter() {
+            let EventFrame::Event(event) = &broadcast.message else {
+                continue;
+            };
+            match event.as_ref() {
+                Event::NotesChanged { .. } => check = Some(WaitPlanCheck::Notes),
+                Event::Archived { archived: true, .. }
+                | Event::Deleted { .. }
+                | Event::Projects { .. }
+                | Event::ThreadUpdated { cwd: Some(_), .. } => {
+                    check = Some(WaitPlanCheck::Sources);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(check) = check {
+            self.publish_hidden_plans(check, broadcasts, log);
         }
     }
 
-    pub(in crate::service) fn publish_hidden_plans(&mut self, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
-        match self.record().recheck_wait_plans(None) {
+    pub(in crate::service) fn publish_hidden_plans(
+        &mut self,
+        check: WaitPlanCheck<'_>,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) {
+        match self.record().recheck_wait_plans(check) {
             Ok(held) if !held.is_empty() => {
                 broadcasts.retain(|broadcast| {
                     !matches!(&broadcast.message, EventFrame::Event(event) if matches!(event.as_ref(),

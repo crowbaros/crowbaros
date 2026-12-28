@@ -107,6 +107,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE delegates_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_waits (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE changed_note_plans (id TEXT PRIMARY KEY,thread TEXT NOT NULL,turn INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE start_needs (task TEXT PRIMARY KEY, need TEXT NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE preparing_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE resting_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -1218,6 +1219,7 @@ CREATE TABLE goal_turns (
 );
 CREATE INDEX goal_work ON goal_turns(goal,revision);
 CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT NULL;
+CREATE INDEX returned_plans ON goal_turns(thread,wake_turn) WHERE wake_note IS NOT NULL;
 CREATE TABLE goal_note_sources (
     sequence INTEGER PRIMARY KEY,
     turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,

@@ -33,7 +33,7 @@ pub(crate) use turns::{
     MAX_SHARED_PICTURES, NewQueuedTurn, NewSteer, PictureDigest, QueuedFolder, TurnAttachments, full_path, meeting,
 };
 pub use waits::WaitRecord;
-pub(crate) use waits::{GoalWake, ReportFolder};
+pub(crate) use waits::{GoalWake, ReportFolder, WaitPlanCheck};
 
 use crate::attachments::previews::{self, Kept};
 use crate::harness::STARTING_MODE;

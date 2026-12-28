@@ -40,7 +40,7 @@ use super::wire::{
     unix_now,
 };
 use crate::log::Log;
-use crate::store::WaitRecord;
+use crate::store::{WaitPlanCheck, WaitRecord};
 use crate::sys::{self, PidFd, ProcessExitStatus};
 use crowbar_protocol::lever::{ErrorCode, Reply as WireReply, TaskChild, TurnState, WaitWire};
 use serde_json::{Value, json};
@@ -81,7 +81,7 @@ impl Service {
             return;
         }
         self.later.load = WaitLoad::Retry;
-        match self.record().recheck_wait_plans(None) {
+        match self.record().recheck_wait_plans(WaitPlanCheck::Sources) {
             Ok(held) => {
                 let events = self.moved_waits(&held);
                 self.defer_broadcasts(events);
@@ -1128,6 +1128,9 @@ impl Service {
             created_at: now,
         };
         if let Err(err) = self.record().wait_kept(&record, turn) {
+            if matches!(on, On::Event(EventMatcher::FileChanged { .. })) {
+                self.sync_machine_sources();
+            }
             store_failed(log, &err);
             return fail(format!("Lever could not keep the wait: {err}"));
         }
@@ -1319,7 +1322,7 @@ impl Service {
             }
         };
         if !held.is_empty() {
-            let hidden = match self.record().recheck_wait_plans(Some(thread_id)) {
+            let hidden = match self.record().recheck_wait_plans(WaitPlanCheck::Lift(thread_id)) {
                 Ok(hidden) => hidden,
                 Err(err) => {
                     store_failed(log, &err);

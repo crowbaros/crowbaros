@@ -22,6 +22,12 @@ pub(crate) enum GoalWake<'a> {
     Turn(u64),
 }
 
+pub(crate) enum WaitPlanCheck<'a> {
+    Notes,
+    Sources,
+    Lift(&'a str),
+}
+
 /// One wait that outlasts its turn, as the record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WaitRecord {

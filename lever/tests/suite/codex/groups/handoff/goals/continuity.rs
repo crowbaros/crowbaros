@@ -2,23 +2,24 @@ use super::*;
 
 mod recovery;
 
+fn start_acp(dir: &TempDir, modes: bool, prefix: &str) -> RunningLever {
+    let script = crate::common::write_script(
+        &dir.0,
+        &json!({
+            "load_session":false, "session_prefix":prefix,"modes":modes,"mode_values":["ask-first","full-access"],
+            "models":[{"id":"editor","name":"Editor"}], "default_model":"editor",
+            "turns":[{"match":"","steps":[{"kind":"text","text":"Ready."}]}]
+        }),
+    );
+    let instance = json!({"id":"editor","name":"Editor","kind":"acp","enabled":true,
+            "program":crate::common::stub_bin(),"args":["--script",script,"--log",dir.0.join("editor.log")]});
+    start_with_instances(&dir.0, vec![instance])
+}
+
 fn fresh_acp(dir: &TempDir, modes: bool) -> Project {
     let folder = dir.0.join("Draft");
     fs::create_dir(&folder).unwrap();
-    let start = |prefix: &str| {
-        let script = crate::common::write_script(
-            &dir.0,
-            &json!({
-                "load_session":false, "session_prefix":prefix,"modes":modes,"mode_values":["ask-first","full-access"],
-                "models":[{"id":"editor","name":"Editor"}], "default_model":"editor",
-                "turns":[{"match":"","steps":[{"kind":"text","text":"Ready."}]}]
-            }),
-        );
-        let instance = json!({"id":"editor","name":"Editor","kind":"acp","enabled":true,
-            "program":crate::common::stub_bin(),"args":["--script",script,"--log",dir.0.join("editor.log")]});
-        start_with_instances(&dir.0, vec![instance])
-    };
-    let mut lever = start("original-");
+    let mut lever = start_acp(dir, modes, "original-");
     let mut peer = handshake(&lever.person);
     let project = call(&mut peer, json!({"op":"open-project","path":folder}))["project"].clone();
     let first = call(
@@ -36,7 +37,7 @@ fn fresh_acp(dir: &TempDir, modes: bool) -> Project {
     );
     assert_eq!(added["reply"], "goal-changed", "{added}");
     lever.kill_and_wait();
-    let lever = start("fresh-");
+    let lever = start_acp(dir, modes, "fresh-");
     Project {
         peer: handshake(&lever.person),
         lever,
@@ -106,7 +107,7 @@ fn goal_handoff_access_a_session_without_modes_explains_the_omitted_goals_only_o
     let dir = TempDir::new();
     let mut project = fresh_acp(&dir, false);
     let mut explanations = Vec::new();
-    for text in ["What remains?", "Continue here", "Check the title"] {
+    let mut send = |project: &mut Project, text: &str| {
         let sent = call(
             &mut project.peer,
             json!({"op":"send","thread":project.parent,"text":text}),
@@ -121,18 +122,28 @@ fn goal_handoff_access_a_session_without_modes_explains_the_omitted_goals_only_o
                 explanations.push(turn);
             }
         }
-    }
+    };
+    send(&mut project, "What remains?");
+    send(&mut project, "Continue here");
+    send(&mut project, "Check the title");
+    project.lever.kill_and_wait();
+    project.lever = start_acp(&dir, false, "second-");
+    project.peer = handshake(&project.lever.person);
+    send(&mut project, "Check the cover");
+    send(&mut project, "Continue again");
     assert_eq!(
         crate::common::stub_prompts(&dir.0.join("editor.log")),
         [
             "Unrelated earlier message",
             "What remains?",
             "Continue here",
-            "Check the title"
+            "Check the title",
+            "Check the cover",
+            "Continue again"
         ]
     );
     assert_eq!(project.page()["goals"][0]["state"], "open");
-    assert_eq!(explanations, [2]);
+    assert_eq!(explanations, [2, 5]);
 }
 
 #[test]

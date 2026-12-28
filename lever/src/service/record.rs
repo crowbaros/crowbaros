@@ -3571,17 +3571,17 @@ impl<'a> Recorder<'a> {
             .insert_wait_on(wait, Some(turn), &self.turns.unavailable_history())
     }
 
-    pub(super) fn recheck_wait_plans(&mut self, lifting: Option<&str>) -> Result<Vec<WaitRecord>, String> {
-        let hidden = self
+    pub(super) fn recheck_wait_plans(
+        &mut self,
+        check: crate::store::WaitPlanCheck<'_>,
+    ) -> Result<Vec<WaitRecord>, String> {
+        let changes = self
             .store
-            .recheck_wait_plans(lifting, &self.turns.unavailable_history(), unix_now())?;
-        Ok(hidden
-            .into_iter()
-            .map(|(wait, turn)| {
-                self.turns.goal_work_changed(&wait.thread_id, turn);
-                wait
-            })
-            .collect())
+            .recheck_wait_plans(check, &self.turns.unavailable_history(), unix_now())?;
+        for (thread, turn) in changes.turns {
+            self.turns.goal_work_changed(&thread, turn);
+        }
+        Ok(changes.held)
     }
 
     /// Ends a wait, and says whether the record still had it.

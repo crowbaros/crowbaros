@@ -387,7 +387,7 @@ impl Service {
         self.pending_actions.videos().cancel(thread, None);
         let mut effects = self.advance_pending_delete(thread, log);
         if self.turns.pending_delete_position(thread).is_some() {
-            self.publish_hidden_plans(&mut effects.broadcasts, log);
+            self.publish_hidden_plans(crate::store::WaitPlanCheck::Sources, &mut effects.broadcasts, log);
         }
         RequestOutcome {
             reply: effects.replies.into_iter().next().map(|r| r.message),

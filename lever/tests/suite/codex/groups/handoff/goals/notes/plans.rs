@@ -165,12 +165,34 @@ fn returned_plan_in_drawer(change: Change) {
     assert_eq!(row["state"], "returned");
     assert_eq!(row["return_turn"], source + 1);
     atlas.private(&row.to_string());
-    assert!(
-        events.iter().any(|event| event["event"] == "goals-changed"
-            && event["project"] == project.project
-            && event["thread"] == project.parent),
-        "{events:?}"
+    let refreshes = |events: &[Value]| {
+        events
+            .iter()
+            .filter(|event| {
+                event["event"] == "goals-changed"
+                    && event["project"] == project.project
+                    && event["thread"] == project.parent
+            })
+            .count()
+    };
+    assert_eq!(refreshes(&events), 1, "{events:?}");
+    let removed: bool = store(&project.lever)
+        .query_row(
+            "SELECT wake_note IS NULL FROM goal_turns WHERE wake_wait=?1",
+            [wait.as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(removed);
+    let added = call(
+        &mut project.peer,
+        json!({"op":"keep-note","project":project.project,
+            "draft":{"kind":"fact","text":"The cover is blue"}}),
     );
+    assert_eq!(added["reply"], "note-kept", "{added}");
+    let (events, unchanged) = drawer_events(&mut drawer, &query);
+    assert_eq!(unchanged["goals"][0]["continuations"][0], *row);
+    assert_eq!(refreshes(&events), 0, "{events:?}");
 }
 
 #[test]
@@ -186,4 +208,9 @@ fn goal_handoff_access_correcting_a_returned_plan_updates_the_open_goals_drawer(
 #[test]
 fn goal_handoff_access_archiving_the_source_of_a_returned_plan_updates_the_open_goals_drawer() {
     returned_plan_in_drawer(Change::Archive);
+}
+
+#[test]
+fn goal_handoff_access_deleting_the_source_of_a_returned_plan_updates_the_open_goals_drawer() {
+    returned_plan_in_drawer(Change::Delete);
 }

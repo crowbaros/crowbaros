@@ -2254,11 +2254,13 @@ ACP today:
 
   Lever checks the plan before saving it. If a note the turn used has
   already changed or become unavailable, `set_wait` refuses the plan.
-  If access changes later, connected clients receive a `wait` event
-  without the plan. Lever checks saved plans again on restart, including
-  one-time and repeating schedules. A thread Stop stays in effect until
-  your next message. That message can lift the other waits while a wait
-  with an unavailable plan stays held for review.
+  If access changes later, clients watching the wait receive a `wait`
+  event without the plan. Clients watching projects receive
+  `goals-changed` when a return loses its plan, even after a one-time
+  wait ends. Lever checks saved plans again on restart, including one-time
+  and repeating schedules. A thread Stop stays in effect until your next
+  message. That message can lift the other waits while a wait with an
+  unavailable plan stays held for review.
 
   **Stopping a thread holds its saved waits.** A `stop` holds the saved waits of the
   thread it stops, whether or not a turn works, and `stop-all` holds every
@@ -5519,10 +5521,10 @@ used goal notes.
 
 Some ACP harnesses report no access modes. On the original instance,
 you can still send an ordinary message when there are no assignments
-to hand over. Lever tells you why it left out the goals. If you chose
-a goal for the message, Lever asks you to send it without a goal or
-choose a harness that can confirm access. Moves and assignment handoffs
-also require confirmed access.
+to hand over. Once per live session, Lever tells you why it left out the
+goals. If you chose a goal for the message, Lever asks you to send it
+without a goal or choose a harness that can confirm access. Moves and
+assignment handoffs also require confirmed access.
 
 The receiving message must succeed before live goal waits and reports
 can return there. The source, assignment IDs and conditions stay with

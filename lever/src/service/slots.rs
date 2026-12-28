@@ -57,6 +57,7 @@ struct ManagedHarness {
     idle_since: Option<Instant>,
     context: LiveContext,
     given: Option<super::turns::Given>,
+    goals_omitted_for: Option<String>,
     suggestion: Option<super::suggestions::Suggestion>,
     /// True when launch settings, `free_hosted_models`, or OS action
     /// permissions changed while this harness was running, so it should be
@@ -719,6 +720,17 @@ impl Service {
     pub(super) fn ordinary_slot(&self, thread: &str) -> Option<&str> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
         (slot.limited.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
+    }
+
+    pub(super) fn first_goal_omission(&mut self, thread: &str, session: &str) -> bool {
+        let Some(slot) = self.harnesses.slots.get_mut(&HarnessKey::Thread(thread.into())) else {
+            return false;
+        };
+        if slot.goals_omitted_for.as_deref() == Some(session) {
+            return false;
+        }
+        slot.goals_omitted_for = Some(session.to_owned());
+        true
     }
 
     pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
@@ -2127,6 +2139,7 @@ impl Service {
                 idle_since: None,
                 context: Default::default(),
                 given: None,
+                goals_omitted_for: None,
                 suggestion: prompt_suggestions.then(Default::default),
                 env_stale: false,
                 free_models_stale: false,
@@ -2857,6 +2870,7 @@ mod tests {
             idle_since: None,
             context: LiveContext::default(),
             given: None,
+            goals_omitted_for: None,
             suggestion: None,
             env_stale,
             free_models_stale: false,

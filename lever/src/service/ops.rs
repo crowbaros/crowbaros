@@ -4295,11 +4295,14 @@ impl Service {
                         active.handoff_pending = false;
                         active.handoff_prompt = None;
                     }
-                    let mut events = self.record_note(
-                        thread, super::wire::NEW_SESSION_SOURCE,
-                        "Lever left out the project goals because this harness cannot confirm access. You can keep talking here or choose a harness that can confirm access.",
-                        false, log,
-                    );
+                    let mut events = Vec::new();
+                    if self.first_goal_omission(thread, &session) {
+                        events.extend(self.record_note(
+                            thread, super::wire::NEW_SESSION_SOURCE,
+                            "Lever left out the project goals because this harness cannot confirm access. You can keep talking here or choose a harness that can confirm access.",
+                            false, log,
+                        ));
+                    }
                     events.extend(self.send_ready_prompt(thread, session, None, log));
                     return events;
                 }

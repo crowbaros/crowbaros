@@ -1,3 +1,5 @@
+mod plans;
+
 use super::Store;
 use super::projects::{AGENT_HISTORY, has_message};
 use crate::store::ThreadRecord;
@@ -174,90 +176,6 @@ impl Store {
         Ok(Self::check_notes(&self.conn, id, recipient, unavailable, NoteUse::Relay)? != Some(true))
     }
 
-    pub(in crate::store) fn plan_visible(
-        db: &Connection,
-        thread: &str,
-        turn: u64,
-        unavailable: &[&str],
-    ) -> rusqlite::Result<bool> {
-        let source = db
-            .prepare_cached("SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2")?
-            .query_row(params![thread, turn as i64], |r| r.get(0))
-            .optional()?;
-        let Some(source) = source else { return Ok(false) };
-        Ok(Self::goal_notes_visible(db, source, thread, unavailable)? != Some(false))
-    }
-
-    pub(crate) fn wait_plan_visible(&self, thread: &str, wait: &str, unavailable: &[&str]) -> Result<bool, String> {
-        let plan = self
-            .conn
-            .prepare_cached(
-                "SELECT note_turn,CASE WHEN held IS NOT 'goal-note' AND json_valid(spec) THEN json_type(spec,'$.note') IS 'text' ELSE 0 END
-                 FROM waits WHERE id=?1 AND thread_id=?2 AND note_turn IS NOT NULL",
-            )
-            .and_then(|mut q| {
-                q.query_row([wait, thread], |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)))
-                    .optional()
-            })
-            .map_err(failed)?;
-        let Some((source, present)) = plan else { return Ok(true) };
-        Ok(
-            present
-                && Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)? != Some(false),
-        )
-    }
-
-    pub(in crate::store) fn remove_wait_plan(&self, id: &str) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE waits SET spec=json_remove(spec,'$.note') WHERE id=?1 AND json_valid(spec)",
-                [id],
-            )
-            .map(drop)
-            .map_err(failed)
-    }
-
-    pub(crate) fn recheck_wait_plans(
-        &self,
-        lifting: Option<&str>,
-        unavailable: &[&str],
-        now: i64,
-    ) -> Result<Vec<(crate::store::WaitRecord, u64)>, String> {
-        self.all_or_none("check the saved wait plans", || {
-            let plans = self
-                .conn
-                .prepare_cached(
-                    "SELECT w.id,w.thread_id,t.turn_number FROM waits w JOIN turns t ON t.id=w.note_turn
-                 WHERE w.note_turn IS NOT NULL
-                   AND (w.held IS NOT 'goal-note' OR CASE WHEN json_valid(w.spec) THEN json_type(w.spec,'$.note')='text' END)
-                   AND (?1 IS NULL OR w.thread_id=?1 AND w.held IS NOT NULL) ORDER BY w.seq",
-                )
-                .and_then(|mut q| {
-                    q.query_map([lifting], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                })
-                .map_err(failed)?;
-            let mut hidden = Vec::new();
-            for (id, thread, turn) in plans {
-                if self.wait_plan_visible(&thread, &id, unavailable)? {
-                    continue;
-                }
-                self.remove_wait_plan(&id)?;
-                let Some(mut record) = self.wait(&id)? else { continue };
-                if record.held.is_none() || lifting.is_some() && record.lifts_on_message() {
-                    let Some(held) = self.hold_wait(&id, "goal-note", now)? else {
-                        continue;
-                    };
-                    record = held;
-                }
-                hidden.push((record, turn as u64));
-            }
-            Ok(hidden)
-        })
-    }
-
     pub(crate) fn goal_inputs_visible(&self, thread: &str, turn: u64, unavailable: &[&str]) -> Result<bool, String> {
         let source = self
             .conn
@@ -367,29 +285,6 @@ impl Store {
         {
             self.inherit_task_notes(&task.map_err(failed)?, thread, turn, unavailable)?;
         }
-        Ok(())
-    }
-
-    pub(in crate::store::threads) fn clear_note_plans(db: &Connection, note: &str) -> rusqlite::Result<()> {
-        const AFFECTED: &str = "WITH RECURSIVE affected(id) AS (
-            SELECT turn_id FROM goal_note_sources WHERE note=?1
-            UNION SELECT i.turn_id FROM goal_note_inputs i JOIN affected a ON i.source=a.id
-        )";
-        db.execute(
-            &format!(
-                "{AFFECTED} UPDATE waits SET spec=json_remove(spec,'$.note')
-            WHERE note_turn IN (SELECT id FROM affected) AND json_valid(spec)"
-            ),
-            [note],
-        )?;
-        db.execute(
-            &format!(
-                "{AFFECTED} UPDATE goal_turns SET wake_note=NULL
-            WHERE wake_note IS NOT NULL AND (thread,turn) IN (
-                SELECT t.thread_id,t.turn_number FROM turns t JOIN affected a ON t.id=a.id)"
-            ),
-            [note],
-        )?;
         Ok(())
     }
 
