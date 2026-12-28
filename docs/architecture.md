@@ -3271,20 +3271,41 @@ from what [Lever supports today](../lever/README.md#delegate).
   are gone. A check in that destination uses the ordinary project action
   path and records its own outcome. Applying an edit authorizes no further act.
 - **Project places are shared by parents.** Count attached assignments under
-  the originating thread's project, including work in copies. A delegate
-  waiting only for its own delegates yields its project place. Keep parent
-  and branch places for the whole assignment. A fresh task can
+  the originating thread's project, including work in copies. All goals and
+  ordinary parents share this queue. A conversation turn needs no place.
+  Both clients read the current limit, its source, counts and wait reasons
+  from the same records that govern starts. A refusal takes no place or
+  position. Count each assignment once. A task waiting for its first or
+  return prompt, an answer from the person, a retry or confirmation of
+  a remote start still holds its place. Count it as waiting. A running
+  harness can confirm a send for this count even if saving its receipt
+  failed. Recovery after a restart still relies on the saved evidence.
+  The decision list, goal status and queue count only questions that
+  still need an answer. Lever tracks answers and withdrawals it could
+  not save on the open connection and retries them through the same
+  journal as other requests and Stops. Stop and Finish also check the
+  work that could return on restart. Archiving withdraws questions only
+  if the archive commits.
+  A delegate waiting only for its own delegates yields its
+  project place. Keep parent and branch places for the whole assignment.
+  A fresh task can
   [wait for a project place](../lever/README.md#waiting-for-a-project-place)
   only after the ordinary checks and approval. Bind the group to its
   project and save the limit that held the task back alongside the
   assignment. The request and its retry key keep their meaning. No queued
   message can turn into an assignment. Consider eligible tasks in saved
-  group and member order within each project. Recheck the project, policy
+  group and member order within each project. The scheduler records which
+  starts it is checking and which it deferred in the open connection.
+  Read these decisions with the goals to show queue positions. Each
+  restart checks eligibility afresh. Recheck the project, policy
   and approved access at launch, including for orders saved without a
   project binding. Work held for a decision, message or unlock reserves no
   project place. [The store](../lever/src/store/threads/project_queue.rs)
   checks the binding and room in the transaction that starts or resumes
-  work. Check the originating parent's project again just before sending
+  work. For a goal, check the owning conversation and the revision that
+  authorized the work. An edit keeps the assignment, while a correction
+  or Stop prevents a late start even after the goal reopens. Check the
+  goal and the originating parent's project again just before sending
   the first prompt, including on an automatic retry. Returning saved results
   starts no assignment. Withdrawing a pending start ends the task, so no late
   check can create its child. Removing a project from the list keeps its

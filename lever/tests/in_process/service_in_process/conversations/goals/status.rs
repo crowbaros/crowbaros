@@ -125,6 +125,257 @@ fn working_child() -> (Book, String, Value, String) {
 }
 
 #[test]
+fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unavailable() {
+    use crate::common::fake_root_helper::{Answer, FakeRootHelper};
+    use std::sync::mpsc;
+    let (mut book, thread, goal) = working_goal();
+    let (_send, hold) = mpsc::channel();
+    let mut replies = Some(hold);
+    let root = FakeRootHelper::spawn(&book.dir.0.join("approval.sock"), move |_| {
+        Answer::Hold(replies.take().unwrap())
+    });
+    book.svc.set_root_helper_socket(root.path.clone());
+    let (auth, session) = mcp_credentials(&book.harness, &thread);
+    let ask = json!({"op":"mcp-call","tool":"run_as_root","auth":auth,"session":session,"arguments":{"argv":["true"]}});
+    let asked = book.svc.handle_request(81, false, true, &ask, &mut book.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    root.wait_for_requests(1);
+    drop(book.svc);
+    root.wait_for_withdrawn(1);
+    let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+    book.svc = svc;
+    book.harness = harness;
+    book.log = log;
+    book.svc.set_root_helper_socket(book.dir.0.join("offline.sock"));
+    book.svc.on_wake(&mut book.log);
+    let query = book.goals(&thread);
+    let before = book.call(query.clone());
+    let key = goal["goal"].as_str().unwrap();
+    assert_eq!(before["status"][key]["kind"], "decision", "{before}");
+    let archive = json!({"op":"preview-project-archive","project":book.project});
+    let pending = book.call(archive.clone());
+    assert_eq!(pending["requests"], 1, "{pending}");
+    book.db
+        .execute_batch(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let change = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});
+    let stop = json!({"op":"stop-all"});
+    let withdrawn = book.svc.handle_request(TERMINAL, true, false, &stop, &mut book.log);
+    let failed = withdrawn.reply.unwrap();
+    assert_eq!(failed["code"], "storage-error", "{failed}");
+    let refreshed = withdrawn
+        .broadcasts
+        .iter()
+        .filter(|event| event.message == change)
+        .count();
+    let decisions = book.call_as(TERMINAL, &json!({"op":"decisions","version":1}));
+    assert_eq!(decisions["decisions"], json!([]), "{decisions}");
+    let after = book.call(query.clone());
+    assert_eq!(after["idle"], false, "{after}");
+    assert_ne!(after["status"][key]["kind"], "decision", "{after}");
+    assert_eq!(refreshed, 1);
+    let blocked = book.call(archive.clone());
+    assert_eq!(blocked["code"], "project-error", "{blocked}");
+    assert!(blocked["revision"].is_null());
+    book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    let saved = book.svc.on_wake(&mut book.log);
+    let ready = book.call(query);
+    assert_eq!(ready["idle"], true, "{ready}");
+    assert_eq!(
+        saved.broadcasts.iter().filter(|event| event.message == change).count(),
+        1
+    );
+    let again = book.svc.on_wake(&mut book.log);
+    assert!(again.broadcasts.iter().all(|event| event.message != change));
+    let cleared = book.call(archive);
+    assert_eq!(cleared["requests"], 0, "{cleared}");
+    assert_ne!(pending["revision"], cleared["revision"]);
+    assert_eq!(book.harness.spawns(), 0);
+}
+
+#[test]
+fn project_capacity_finishing_is_available_when_an_attached_side_saves_its_stop() {
+    recover_side_question(false);
+}
+
+#[test]
+fn project_capacity_attached_side_recovery_after_an_unreadable_question_refreshes_finish() {
+    recover_side_question(true);
+}
+
+fn recover_side_question(unreadable: bool) {
+    use crate::common::fake_root_helper::{Answer, FakeRootHelper};
+    use std::sync::mpsc;
+    let mut book = Book::open();
+    let parent = book.idle();
+    let [first, _] = book.two_goals(&parent);
+    let side = book.working_side(&parent);
+    let (_send, hold) = mpsc::channel();
+    let mut replies = Some(hold);
+    let root = FakeRootHelper::spawn(&book.dir.0.join("side.sock"), move |_| {
+        Answer::Hold(replies.take().unwrap())
+    });
+    book.svc.set_root_helper_socket(root.path.clone());
+    let (auth, session) = mcp_credentials(&book.harness, &side);
+    let ask = json!({"op":"mcp-call","tool":"run_as_root","auth":auth,"session":session,"arguments":{"argv":["true"]}});
+    let asked = book.svc.handle_request(81, false, true, &ask, &mut book.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    root.wait_for_requests(1);
+    let (interrupt, restore) = if unreadable {
+        (
+            "ALTER TABLE root_asks RENAME TO parked",
+            "ALTER TABLE parked RENAME TO root_asks",
+        )
+    } else {
+        (
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+            "DROP TRIGGER deny_retirement",
+        )
+    };
+    book.db.execute_batch(interrupt).unwrap();
+    let stopped = book.call_as(TERMINAL, &json!({"op":"stop","thread":side}));
+    assert_eq!(stopped["code"], "storage-error", "{stopped}");
+    root.wait_for_withdrawn(1);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &side, 1);
+    let query = book.goals(&parent);
+    if !unreadable {
+        let before = book.call(query.clone());
+        assert_eq!(before["idle"], false, "{before}");
+    }
+    let change = json!({"event":"goals-changed","version":1,"project":book.project,"thread":parent});
+    book.db.execute_batch(restore).unwrap();
+    let saved = book.svc.on_wake(&mut book.log);
+    let after = book.call(query);
+    assert_eq!(after["idle"], true, "{after}");
+    assert_eq!(
+        saved.broadcasts.iter().filter(|event| event.message == change).count(),
+        1
+    );
+    assert!(
+        saved
+            .broadcasts
+            .iter()
+            .filter(|event| event.message["event"] == "goals-changed")
+            .all(|event| event.message == change)
+    );
+    let finish = book.change(
+        &parent,
+        3,
+        json!({"kind":"finish","goal":first["goal"],"expected_revision":1}),
+    );
+    let finished = book.call(finish);
+    assert_eq!(finished["goal"]["state"], "finished", "{finished}");
+}
+
+#[test]
+fn project_capacity_an_unanswered_desktop_request_holds_one_place_until_execution() {
+    desktop_execution(false);
+}
+
+#[test]
+fn project_capacity_a_running_desktop_act_has_no_answer_due_when_the_delete_is_delayed() {
+    desktop_execution(true);
+}
+
+fn desktop_execution(delayed: bool) {
+    use crate::common::fake_root_helper::{Answer, FakeRootHelper};
+    use std::sync::mpsc;
+    let (mut book, thread, goal, child) = working_child();
+    let (answer, hold) = mpsc::channel();
+    let mut replies = Some(hold);
+    let root = FakeRootHelper::spawn(&book.dir.0.join("approval.sock"), move |_| {
+        Answer::Hold(replies.take().unwrap())
+    });
+    book.svc.set_root_helper_socket(root.path.clone());
+    let (auth, session) = mcp_credentials(&book.harness, &child);
+    let call = json!({"op":"mcp-call","tool":"run_as_root","auth":auth,"session":session,
+        "arguments":{"argv":["true","protected-argument"]}});
+    let query = book.goals(&thread);
+    let outcome = book.svc.handle_request(81, false, true, &call, &mut book.log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    root.wait_for_requests(1);
+    let before = book.call(query.clone());
+    let decisions = json!({"op":"decisions","version":1});
+    let initial = book.call_as(TERMINAL, &decisions);
+    let items = initial["decisions"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item["link"]["thread"], child);
+    assert_eq!(item["link"]["target"]["kind"], "desktop-ask");
+    assert_eq!(item["goal"]["goal"], goal["goal"]);
+    assert!(!initial.to_string().contains("protected-argument"));
+    let archive = json!({"op":"preview-project-archive","project":book.project});
+    let pending = book.call(archive.clone());
+    assert_eq!(pending["requests"], 1, "{pending}");
+    if delayed {
+        book.db
+            .execute_batch(
+                "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+    }
+    let (finish, active) = mpsc::channel();
+    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
+    let deadline = Instant::now() + LIMIT;
+    let after = loop {
+        book.svc.on_wake(&mut book.log);
+        let page = book.call(query.clone());
+        if page["capacity"]["running"] == 1 {
+            break page;
+        }
+        assert!(Instant::now() < deadline, "{page}");
+        std::thread::yield_now();
+    };
+    assert_eq!(
+        book.db
+            .query_row("SELECT count(*) FROM root_asks", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        i64::from(delayed)
+    );
+    let running = book.call_as(TERMINAL, &decisions);
+    assert_eq!(running["decisions"], json!([]), "{running}");
+    let retired = book.call(archive.clone());
+    assert_eq!(retired["requests"], 0, "{retired}");
+    assert_ne!(pending["revision"], retired["revision"]);
+    if delayed {
+        book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+        book.svc.on_wake(&mut book.log);
+        assert_eq!(
+            book.db
+                .query_row("SELECT count(*) FROM root_asks", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(book.call(query)["capacity"]["running"], 1);
+        let cleared = book.call(archive);
+        assert_eq!(cleared["requests"], 0, "{cleared}");
+        assert_ne!(retired["revision"], cleared["revision"]);
+    }
+    finish.send(Answer::Stopped).unwrap();
+    let row = &after["status"][goal["goal"].as_str().unwrap()];
+    assert_ne!(row["kind"], "decision", "{row}");
+    assert!(row["desktop_asks"].as_array().is_none_or(Vec::is_empty));
+    assert_eq!(
+        before["status"][goal["goal"].as_str().unwrap()]["kind"],
+        "decision",
+        "{before}"
+    );
+    let capacity = &before["capacity"];
+    assert_eq!(capacity["running"], 0, "{capacity}");
+    assert_eq!(capacity["waiting"], 1);
+    assert_eq!(capacity["waiting_with_place"], 1);
+    assert_eq!(
+        capacity["tasks"][0]["waiting_for"],
+        "Holding a project place · Waiting for you"
+    );
+    assert!(!capacity.to_string().contains("protected-argument"));
+    assert_eq!(after["capacity"]["running"], 1, "{after}");
+    assert_eq!(after["capacity"]["waiting"], 0);
+}
+
+#[test]
 fn goal_status_a_late_file_comparison_notifies_the_owning_conversation() {
     let (mut book, thread, goal, child) = working_child();
     let changed = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});

@@ -26,6 +26,11 @@ pub(crate) enum GoalTurn {
     Closed,
 }
 
+pub(crate) enum AssignmentProgress {
+    Dispatched,
+    Saving,
+}
+
 pub(crate) struct GoalRequest<'a> {
     pub link: crowbar_protocol::lever::RequestLink,
     pub helper: Option<&'a str>,
@@ -57,6 +62,7 @@ pub(crate) struct ArchiveThread {
     pub working: bool,
     pub queued: Vec<String>,
     pub asks: Vec<String>,
+    pub pending_asks: usize,
     pub reports: Vec<String>,
     pub waits: Vec<super::WaitRecord>,
 }

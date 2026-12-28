@@ -96,6 +96,15 @@ fn work_made_independent_while_it_waits_starts_no_harness() {
 
 #[test]
 fn work_that_never_starts_reports_no_changed_files() {
+    exhausted_starts(false);
+}
+
+#[test]
+fn project_capacity_exhausted_starts_wait_for_the_failed_outcome_to_save() {
+    exhausted_starts(true);
+}
+
+fn exhausted_starts(delayed: bool) {
     let mut working = waiting();
     let (parent, child) = (working.parent.clone(), working.child.clone());
     for start in [2, 3] {
@@ -111,7 +120,34 @@ fn work_that_never_starts_reports_no_changed_files() {
             "full-access",
         );
         std::fs::write(pair.project.join("notes.md"), format!("{start}")).unwrap();
+        if delayed && start == 3 {
+            pair.db
+                .execute_batch(
+                    "CREATE TRIGGER deny_failure BEFORE UPDATE OF state ON tasks
+                 WHEN NEW.state='failed' BEGIN SELECT RAISE(ABORT,'full'); END;",
+                )
+                .unwrap();
+        }
         working = fail_folder_check(working, start);
+    }
+    if delayed {
+        let project = working.text("SELECT project_id FROM threads WHERE id=?1", &parent);
+        let send = json!({"op":"send","project":project,"conversation":project,"draft_key":format!("{:032x}", 1),
+            "text":"Check the project.","cwd":working.pair.project,"mode":"full-access","instance":"fake"});
+        let sent = asking::by_person(&mut working.pair, &send);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let query = json!({"op":"project-goals","version":1,"project":project,"thread":sent["thread"]});
+        let page = person(&mut working.pair, &query);
+        assert_eq!(page["reply"], "project-goals", "{page}");
+        let capacity = &page["capacity"];
+        assert_eq!(capacity["running"], 0, "{capacity}");
+        assert_eq!(capacity["waiting"], 1);
+        assert_eq!(capacity["waiting_with_place"], 1);
+        assert_eq!(
+            capacity["tasks"][0]["waiting_for"],
+            "Holding a project place · Saving the result"
+        );
+        working.pair.db.execute_batch("DROP TRIGGER deny_failure").unwrap();
     }
     working.settle(&child);
     assert_eq!(working.task(), "failed");

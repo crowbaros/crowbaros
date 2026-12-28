@@ -707,6 +707,317 @@ fn goal_status_identifies_each_desktop_ask_without_its_title_or_content() {
 }
 
 #[test]
+fn project_capacity_only_live_decisions_follow_a_project_rename_while_answers_save() {
+    let (tree, _, [first, _]) = setup("goal-rename-decisions");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let mut questions = ["Check the map", "Check the index"]
+        .map(|title| {
+            store
+                .insert_request(
+                    &NewRequest {
+                        thread_id: "book",
+                        turn_number: turn,
+                        act: None,
+                        subagent: None,
+                        kind: "command",
+                        title,
+                        detail: None,
+                        path: None,
+                        answers: &[("once".into(), "Allow once".into())],
+                        questions: &[],
+                    },
+                    10,
+                )
+                .unwrap()
+                .id
+        })
+        .into_iter();
+    for (name, waiting) in [("Atlas", true), ("Gazetteer", true), ("Guide", false)] {
+        store.take_list_changes().unwrap();
+        store
+            .conn
+            .execute("UPDATE projects SET name=?1 WHERE id='p-book'", [name])
+            .unwrap();
+        assert_eq!(store.take_list_changes().unwrap().contains("book"), waiting);
+        if let Some(id) = questions.next() {
+            store.conn.execute_batch("PRAGMA query_only=ON").unwrap();
+            store.request_end_pending(&id);
+            store.conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+        }
+    }
+    tree.close();
+}
+
+#[test]
+fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_visible() {
+    let (mut tree, query, [first, _]) = setup("goal-status-retired");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    for id in ["ra-a", "ra-b"] {
+        let ask = RootAskRecord {
+            id: id.into(),
+            thread_id: "book".into(),
+            turn,
+            request: "Private content".into(),
+            title: "Private title".into(),
+        };
+        store.insert_root_ask(&ask, 11).unwrap();
+    }
+    tree.end("book", &TurnState::Done);
+    let read = || store.project_goals(&query, true).unwrap();
+    let before = read();
+    let row = &before.status[&first];
+    assert_eq!(row.request_count(), 2);
+    let link = source(&query, &first, GoalLink::for_desktop_ask(&row.desktop_asks[0]));
+    assert!(!before.idle);
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(store.forget_root_ask("ra-a").is_err());
+    assert!(!store.goal_source_available(&link, &[], &[]).unwrap());
+    let during = read();
+    let row = &during.status[&first];
+    assert_eq!(row.request_count(), 1);
+    assert_eq!(row.desktop_asks[0].id, "ra-b");
+    assert_eq!(store.root_asks().unwrap().len(), 1);
+    assert_eq!(store.root_asks().unwrap()[0].id, "ra-b");
+    assert!(!during.idle);
+    let ids: Vec<_> = store
+        .root_asks_to_stop("book")
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(store.retire_root_asks("book", &ids).is_err());
+    let after = read();
+    assert!(after.idle);
+    assert_eq!(after.status[&first].request_count(), 0);
+    assert!(after.goals.iter().find(|g| g.goal == first).unwrap().scope.is_none());
+    assert!(store.root_asks().unwrap().is_empty());
+    let finish = request(
+        &query,
+        3,
+        GoalChange::Finish {
+            goal: first.clone(),
+            expected_revision: 1,
+        },
+    );
+    assert!(store.change_goal(&finish, true, GoalActor::Drawer, 21).is_err());
+    store.conn.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    store.change_goal(&finish, true, GoalActor::Drawer, 22).unwrap();
+    tree.reopen();
+    assert!(tree.store.root_asks().unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
+fn project_capacity_retry_remembers_which_questions_stopped_when_all_writes_were_refused() {
+    let (tree, query, [first, _]) = setup("goal-status-marker");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let ask = |id: &str| RootAskRecord {
+        id: id.into(),
+        thread_id: "book".into(),
+        turn,
+        request: "Question".into(),
+        title: "Check the map".into(),
+    };
+    store.insert_root_ask(&ask("ra-1"), 11).unwrap();
+    store.conn.execute_batch("PRAGMA query_only=ON").unwrap();
+    let targets = store.root_asks_to_stop("book").unwrap();
+    assert_eq!(targets, [("ra-1".to_owned(), Some(turn))]);
+    let ids: Vec<_> = targets.into_iter().map(|(id, _)| id).collect();
+    assert!(store.retire_root_asks("book", &ids).is_err());
+    assert!(store.root_asks().unwrap().is_empty());
+    assert!(store.desktop_decisions().unwrap().is_empty());
+    assert_eq!(
+        store.project_goals(&query, true).unwrap().status[&first].request_count(),
+        0
+    );
+    store.conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+    store.insert_root_ask(&ask("ra-2"), 12).unwrap();
+    assert_eq!(store.root_asks().unwrap(), [ask("ra-2")]);
+    let decisions = store.desktop_decisions().unwrap();
+    assert_eq!(decisions.len(), 1);
+    let status = &store.project_goals(&query, true).unwrap().status[&first];
+    assert_eq!(status.request_count(), 1);
+    assert_eq!(status.desktop_asks[0].id, "ra-2");
+    assert_eq!(
+        store.root_asks_to_stop("book").unwrap(),
+        [("ra-1".to_owned(), None), ("ra-2".to_owned(), Some(turn))]
+    );
+    store.retire_root_asks("book", &ids).unwrap();
+    assert_eq!(store.root_asks().unwrap(), [ask("ra-2")]);
+    tree.close();
+}
+
+#[test]
+fn project_capacity_a_skipped_desktop_delete_cannot_stop_a_goal() {
+    skipped_goal_delete("stop");
+}
+
+#[test]
+fn project_capacity_a_skipped_desktop_delete_cannot_correct_a_goal() {
+    skipped_goal_delete("correct");
+}
+
+#[test]
+fn project_capacity_a_skipped_desktop_delete_cannot_finish_a_goal() {
+    skipped_goal_delete("finish");
+}
+
+fn skipped_goal_delete(action: &str) {
+    let (mut tree, query, [first, other]) = setup(&format!("goal-skip-{action}"));
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let ask = RootAskRecord {
+        id: "ra-await".into(),
+        thread_id: "book".into(),
+        turn,
+        request: "Question".into(),
+        title: "Check the chapter".into(),
+    };
+    store.insert_root_ask(&ask, 11).unwrap();
+    tree.end("book", &TurnState::Done);
+    store
+        .conn
+        .execute_batch("CREATE TRIGGER skip_question BEFORE DELETE ON root_asks BEGIN SELECT RAISE(IGNORE); END;")
+        .unwrap();
+    let change = match action {
+        "stop" => GoalChange::Stop {
+            goal: first.clone(),
+            expected_revision: 1,
+        },
+        "correct" => GoalChange::Correct {
+            goal: first.clone(),
+            expected_revision: 1,
+            text: "Check the index".to_owned(),
+            done_when: None,
+            stop_when: None,
+        },
+        _ => {
+            assert!(store.forget_root_ask(&ask.id).is_err());
+            assert!(store.root_asks().unwrap().is_empty());
+            GoalChange::Finish {
+                goal: first.clone(),
+                expected_revision: 1,
+            }
+        }
+    };
+    let command = request(&query, 12, change);
+    let before = store.project_goals(&query, true).unwrap();
+    assert!(
+        store.change_goal(&command, true, GoalActor::Terminal, 14).is_err(),
+        "{action}"
+    );
+    let after = store.project_goals(&query, true).unwrap();
+    assert_eq!(after, before, "{action}");
+    assert_eq!(store.stored_root_ask_threads().unwrap(), ["book"]);
+    assert!(after.goals.iter().any(|goal| goal.goal == other && goal.revision == 1));
+    store.conn.execute_batch("DROP TRIGGER skip_question").unwrap();
+    let (saved, _) = store.change_goal(&command, true, GoalActor::Terminal, 16).unwrap();
+    assert_eq!(saved.goal.revision, 2);
+    assert!(!saved.replayed);
+    assert!(store.stored_root_ask_threads().unwrap().is_empty());
+    tree.reopen();
+    assert!(tree.store.root_asks().unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
+fn project_capacity_a_failed_archive_keeps_unanswered_desktop_questions() {
+    let (mut tree, query, [first, _]) = setup("goal-archive-rollback");
+    tree.store
+        .conn
+        .execute_batch("INSERT INTO project_folders(project,path,identity,main) VALUES('p-book','/tmp','folder',1)")
+        .unwrap();
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let ask = RootAskRecord {
+        id: "ra-archive".into(),
+        thread_id: "book".into(),
+        turn,
+        request: "Private content".into(),
+        title: "Private title".into(),
+    };
+    store.insert_root_ask(&ask, 11).unwrap();
+    tree.end("book", &TurnState::Done);
+    let scope = store.archive_scope(&query.project).unwrap();
+    let finish = request(
+        &query,
+        3,
+        GoalChange::Finish {
+            goal: first.clone(),
+            expected_revision: 1,
+        },
+    );
+    for raise in ["RAISE(ABORT,'full')", "RAISE(ROLLBACK,'full')", "RAISE(IGNORE)"] {
+        store
+            .conn
+            .execute_batch(&format!(
+                "CREATE TRIGGER deny_archive BEFORE DELETE ON root_asks BEGIN SELECT {raise}; END;"
+            ))
+            .unwrap();
+        assert!(store.archive_project(&scope, 12).is_err(), "{raise}");
+        store.conn.execute_batch("DROP TRIGGER deny_archive").unwrap();
+        assert!(store.archive_scope(&query.project).unwrap() == scope);
+        assert_eq!(store.desktop_decisions().unwrap().len(), 1);
+        assert_eq!(
+            store.root_asks().unwrap().as_slice(),
+            std::slice::from_ref(&ask),
+            "{raise}"
+        );
+        let page = store.project_goals(&query, true).unwrap();
+        assert!(!page.idle);
+        let row = &page.status[&first];
+        assert_eq!(row.kind, GoalAttention::Decision);
+        assert_eq!(row.desktop_asks[0].id, ask.id);
+        assert!(store.change_goal(&finish, true, GoalActor::Drawer, 13).is_err());
+    }
+    tree.reopen();
+    let store = &tree.store;
+    assert_eq!(store.root_asks().unwrap(), [ask]);
+    assert_eq!(store.desktop_decisions().unwrap().len(), 1);
+    assert!(store.change_goal(&finish, true, GoalActor::Drawer, 31).is_err());
+    store.archive_project(&scope, 32).unwrap();
+    assert!(store.root_asks().unwrap().is_empty());
+    assert!(store.stored_root_ask_threads().unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
+fn project_capacity_finishing_a_thread_requires_durable_retirement() {
+    let (tree, _, [first, _]) = setup("goal-thread-retired");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let ask = RootAskRecord {
+        id: "ra-a".into(),
+        thread_id: "book".into(),
+        turn,
+        request: "Private content".into(),
+        title: "Private title".into(),
+    };
+    store.insert_root_ask(&ask, 11).unwrap();
+    tree.end("book", &TurnState::Done);
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(store.forget_root_ask("ra-a").is_err());
+    assert!(!store.finish_thread("book", turn, true).unwrap());
+    store.conn.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    store.forget_root_ask("ra-a").unwrap();
+    assert!(store.finish_thread("book", turn, true).unwrap());
+    tree.close();
+}
+
+#[test]
 fn goal_status_old_evidence_cannot_make_an_empty_or_stopped_new_turn_ready_to_review() {
     let (tree, query, [first, _]) = setup("goal-status-generations");
     let turn = start(&tree, &message(&first, 1, "original")).unwrap();

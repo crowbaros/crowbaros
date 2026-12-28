@@ -9,7 +9,7 @@ use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, GoalsEvent, next_history_request};
 use crowbar_protocol::lever::{
     ChangeGoal, GOAL_VERSION, GoalChange, GoalPage, GoalRevision, GoalSource, GoalState, GoalStatus, MAX_GOAL_BYTES,
-    OpenGoalSource, ProjectGoals, order_goals,
+    OpenGoalSource, ProjectGoals, ProjectQueue, order_goals,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -144,6 +144,8 @@ impl GoalEdit {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Listing {
+    capacity: Option<Box<ProjectQueue>>,
+    retried: bool,
     rows: Vec<GoalRevision>,
     status: BTreeMap<String, GoalStatus>,
 }
@@ -156,6 +158,7 @@ pub(crate) struct GoalsPanel {
     pub(crate) status: Arc<BTreeMap<String, GoalStatus>>,
     pub(crate) restored: Option<(u64, Box<GoalPlace>)>,
     opening: Option<(u64, Box<GoalPlace>)>,
+    pub(crate) capacity: Option<Arc<ProjectQueue>>,
     pub(crate) latest: Option<GoalSource>,
     pub(crate) edit: Option<GoalEdit>,
     pub(crate) history: Option<String>,
@@ -376,6 +379,7 @@ impl GoalsPanel {
 
     fn clear_rows(&mut self) {
         self.ready = false;
+        self.capacity = None;
         self.session_jobs = false;
         self.unmatched_helpers = 0;
         self.latest = None;
@@ -426,7 +430,18 @@ impl GoalsPanel {
             self.error = Some("Could not confirm the conversation. Reopen the project.".into());
             return;
         }
+        if query.after.is_some() && page.capacity != self.incoming.capacity {
+            if self.incoming.retried && !self.dirty {
+                self.clear_rows();
+                self.error = Some("Project work changed while reading its status. Reopen Goals.".into());
+            } else {
+                self.read(None, effects);
+                Arc::make_mut(&mut self.incoming).retried = true;
+            }
+            return;
+        }
         let incoming = Arc::make_mut(&mut self.incoming);
+        incoming.capacity = page.capacity;
         incoming.rows.extend(page.goals);
         if self.history.is_none() {
             incoming.status.extend(page.status);
@@ -436,7 +451,12 @@ impl GoalsPanel {
             return;
         }
         self.reading = None;
-        let Listing { mut rows, status } = Arc::unwrap_or_clone(std::mem::take(&mut self.incoming));
+        let Listing {
+            mut rows,
+            status,
+            capacity,
+            ..
+        } = Arc::unwrap_or_clone(std::mem::take(&mut self.incoming));
         if self.history.is_none() {
             order_goals(&mut rows, &status);
         }
@@ -463,6 +483,7 @@ impl GoalsPanel {
                 .map(GoalTarget::from)
         };
         self.idle = page.idle;
+        self.capacity = capacity.map(Arc::from);
         self.session_jobs = page.session_jobs;
         self.unmatched_helpers = page.unmatched_helpers;
         self.latest = page.latest;
@@ -693,7 +714,7 @@ impl GoalsPanel {
 
     pub(super) fn hear(&mut self, event: GoalsEvent, effects: &mut Vec<AgentEffect>) {
         match event {
-            GoalsEvent::Page(page) => self.page(page, effects),
+            GoalsEvent::Page(page) => self.page(*page, effects),
             GoalsEvent::Changed { project, thread } if self.project == project && self.thread == thread => {
                 self.refresh(effects);
             }

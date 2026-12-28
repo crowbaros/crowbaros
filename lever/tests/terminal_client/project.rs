@@ -1,3 +1,5 @@
+#[path = "project/capacity.rs"]
+mod capacity;
 #[path = "project/ordering.rs"]
 mod ordering;
 #[path = "project/routing.rs"]
@@ -972,6 +974,8 @@ fn project_status_and_goal_changes_never_prompt_or_start_a_harness() {
     let status = lab.run(&["project", "Notes", "--status"], "");
     assert_eq!(status.status, 0, "{status:?}");
     for expected in [
+        "Project delegates · 0 running · 0 waiting",
+        "Default in Lever Settings · Estimated cost unknown",
         "Latest turn you started  Turn 1",
         message,
         "Check references",
@@ -987,6 +991,7 @@ fn project_status_and_goal_changes_never_prompt_or_start_a_harness() {
     assert!(!status.out.contains("Two versions") && !status.out.contains("Compare endings"));
     let history = lab.run(&["project", "Notes", "--goal-history", id], "");
     assert_eq!(history.status, 0, "{history:?}");
+    assert!(!history.out.contains("Project delegates"));
     assert!(history.out.contains("Two versions"));
     assert!(history.out.find("Compare endings").unwrap() < history.out.find("Keep the second ending").unwrap());
     let finish = lab.run(&["project", "Notes", "--finish-goal", id, "--expect", "2"], "");

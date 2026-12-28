@@ -1979,16 +1979,22 @@ ACP today:
   Lever's record (`root_asks`) from the moment it is asked until the person
   says yes and it begins (the root helper's `running`), so if Lever restarts
   it sends every kept act again, as parked, and Fulcrum shows each afresh
-  with its half-second wait; one that had begun is never asked for again. A
-  kept act Lever cannot send because the root helper is not there yet, as
-  at boot, stays kept and is tried again every 2 seconds. A Stop of the
-  thread or of every thread, archiving it, or deleting it withdraws its
-  acts as root: Lever closes their connections, the root helper cancels
-  each ask with Fulcrum, nothing runs (of one that had begun, a command is ended, and a
-  software, power, snapshot, or file change finishes), and a tool that waits is told. A Stop at Fulcrum begins no turn
-  from a parked act. A thread may have 4 acts as
-  root waiting, and Lever 8 in all. A thread's act never falls back to a
-  password.
+  with its half-second wait. If the record cannot be updated, Lever leaves
+  an answered or withdrawn ask out of the decision list, the goals and
+  the queue's count of tasks waiting for an answer. An assignment keeps
+  its project place while the act runs. Lever retries the write on each
+  wake and tells the person when it could not save a Stop. If the record
+  still holds the ask when Lever restarts, Fulcrum asks again. The earlier
+  answer gives no permission to run it again. When the root helper is
+  unavailable, as at boot, Lever keeps the ask and tries again every
+  2 seconds.
+  Stopping, archiving or deleting the thread withdraws its acts as root.
+  Stop all does the same for every thread. Lever closes the connections
+  and tells any waiting tool. The root helper cancels each ask with Fulcrum.
+  If an act has begun, a command ends and a software, power, snapshot or
+  file change finishes. A Stop at Fulcrum begins no turn from a parked
+  act. A thread may have 4 acts as root waiting, and Lever 8 in all.
+  A thread's act never falls back to a password.
 - Explicit clipboard, window, and display Shares attached on `send` (`shares`) are
   fetched once from Fulcrum on send — including when a message is queued or
   steered, so one-shot shares stay bound to send time — wrapping UTF-8 text in
@@ -2993,6 +2999,15 @@ In the drawer, open **Project goals** with `Ctrl+Shift+G`. In the
 Both show the current wording and original message. Use **History** or
 `--goal-history GOAL` for earlier revisions. You can say when the
 work is done and where to stop.
+
+**Project delegates** shows how many assignments are running and
+waiting across all goals and other parents in the project. Check the
+[project limit](#waiting-for-a-project-place), where it comes from and
+each task's reason for waiting. A task can hold a place while it waits
+for its first or return prompt, a retry, your answer or a reply from
+another machine. The count says how many do.
+Only tasks ready to start have a queue position. You can still send a
+message when every place is in use.
 
 Ask in ordinary language. On a harness that lets Lever verify the
 main session, the Agent can answer a quick question in place, record
@@ -4654,6 +4669,12 @@ copy, cannot request new copies of a removed project. A new thread in
 that folder stays outside the removed project. When a missing folder
 returns, Lever can verify it even before the project list refreshes.
 Lowering the project limit leaves work in progress alone.
+
+Work for a [goal](#project-goals) joins this same queue. A refusal never
+joins it. The goal keeps the revision that authorized each assignment.
+Editing the wording preserves its place in line. Correcting or stopping
+one goal cancels its pending starts, leaving the other goals and
+independent parents in order. Resuming the goal starts nothing.
 
 A delegate waiting only for its own delegates frees its project place so
 they can start. It needs a place again to answer with their results. Lever
@@ -7028,7 +7049,7 @@ for a read.
 ```
 
 ```json
-{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}],"status":{"g-01a2b3c4d5e6":{"kind":"waiting","next":"No work underway. Send a message for this goal.","requests":[]}}}
+{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"capacity":{"running":0,"waiting":0,"waiting_with_place":0,"limit":8,"source":"default","tasks":[]},"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}],"status":{"g-01a2b3c4d5e6":{"kind":"waiting","next":"No work underway. Send a message for this goal.","requests":[]}}}
 ```
 
 Omit `goal` for current revisions in creation order. To inspect earlier
@@ -7048,6 +7069,35 @@ For a change made by the Agent, `actor` is `agent` and `changed_turn`
 names the person's request for that change. A link such as
 `crowbar-thread://t-01a2b3c4d5e6#goal-g-01a2b3c4d5e6` identifies the
 goal in its owning conversation.
+
+Current pages include `capacity` for the whole project. History omits it.
+`running` and `waiting` count each admitted assignment once. A task can
+wait for its prompt, an answer from the person, a prerequisite, its
+own delegates, a retry or another machine. A delegate that reclaims a
+place to answer waits until its return prompt is sent. A live session
+can confirm a send even if Lever could not save its receipt. Waiting for
+desktop approval or for Lever to save a result also holds a place.
+`waiting_with_place` counts the waiting tasks that still hold a place.
+Add it to `running` to find how many places are in use. Refusals and
+queued conversation messages count toward neither total.
+`source` is `project` for a project setting, `default` for the default in
+Lever Settings or `unavailable` when the settings cannot be read. Only the
+first two include `limit`. There is no cost estimate.
+
+`tasks` lists up to 32 assignments for goals and 32 other assignments in
+saved group and member order. Both counts include omitted rows. Each row
+names the `task` and `parent`, with `purpose` when given and `goal` and
+`revision` when assigned to a goal. A waiting task includes `waiting_for`.
+Only ready starts have a one-based `position` in the shared queue.
+Tasks already checking a place come first. A task waiting for the parent
+or for another attempt has no position. If the queue changes between
+pages, both clients discard the partial list and try once more.
+
+The list leaves out briefs. A group still counts against the project
+that admitted it if its parent moves. A row appears only when the
+project and every thread from the parent to the origin are visible.
+Attached Side threads stay private. Use [tasks](#tasks) in the parent
+for details.
 
 `routes` lists up to eight recent local destinations. A history entry
 shows just its revision. A correction receipt shows earlier work.
