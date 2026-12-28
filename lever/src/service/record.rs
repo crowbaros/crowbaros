@@ -2565,8 +2565,12 @@ impl<'a> Recorder<'a> {
         self.journal.end_desktop_ask(self.store, id)
     }
 
-    pub(super) fn stop_desktop_asks(&self, thread: &str) -> Result<(), String> {
-        self.store.forget_root_asks_of(thread)
+    pub(super) fn stop_desktop_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
+        if ids.is_empty() {
+            self.store.forget_root_asks_of(thread)
+        } else {
+            self.store.retire_root_asks(thread, ids)
+        }
     }
 
     pub(super) fn retry_desktop_asks(&self, thread: &str, ids: &[String]) -> Result<Vec<Broadcast>, String> {
@@ -2574,7 +2578,7 @@ impl<'a> Recorder<'a> {
             .store
             .attached_goal_conversations(thread)
             .map_err(|err| err.to_string())?;
-        self.store.retry_retired_root_asks(thread, ids)?;
+        self.store.retire_root_asks(thread, ids)?;
         Ok(conversations
             .into_iter()
             .map(|(project, owner)| super::wire::goals_changed(project, owner))
@@ -4628,9 +4632,7 @@ impl<'a> Recorder<'a> {
                 store_failed(log, &err);
                 self.journal
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer, question_answers);
-                if let Err(err) = self.store.request_end_pending(request_id) {
-                    store_failed(log, &err);
-                }
+                self.store.request_end_pending(request_id);
                 let mut record = waiting.record;
                 crate::store::answer_questions(&mut record.questions, question_answers);
                 record.secret = None;

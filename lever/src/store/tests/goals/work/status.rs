@@ -742,7 +742,7 @@ fn project_capacity_only_live_decisions_follow_a_project_rename_while_answers_sa
         assert_eq!(store.take_list_changes().unwrap().contains("book"), waiting);
         if let Some(id) = questions.next() {
             store.conn.execute_batch("PRAGMA query_only=ON").unwrap();
-            store.request_end_pending(&id).unwrap();
+            store.request_end_pending(&id);
             store.conn.execute_batch("PRAGMA query_only=OFF").unwrap();
         }
     }
@@ -809,7 +809,7 @@ fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_vi
 }
 
 #[test]
-fn project_capacity_retry_remembers_which_questions_stopped_if_the_temporary_table_was_full() {
+fn project_capacity_retry_remembers_which_questions_stopped_when_all_writes_were_refused() {
     let (tree, query, [first, _]) = setup("goal-status-marker");
     let turn = start(&tree, &message(&first, 1, "one")).unwrap();
     let store = &tree.store;
@@ -821,17 +821,18 @@ fn project_capacity_retry_remembers_which_questions_stopped_if_the_temporary_tab
         title: "Check the map".into(),
     };
     store.insert_root_ask(&ask("ra-1"), 11).unwrap();
-    store
-        .conn
-        .execute_batch(
-            "CREATE TRIGGER deny_delete BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;
-         CREATE TEMP TRIGGER deny_marker BEFORE INSERT ON retired_root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
-        )
-        .unwrap();
+    store.conn.execute_batch("PRAGMA query_only=ON").unwrap();
     let targets = store.root_asks_to_stop("book").unwrap();
     assert_eq!(targets, [("ra-1".to_owned(), Some(turn))]);
     let ids: Vec<_> = targets.into_iter().map(|(id, _)| id).collect();
     assert!(store.forget_root_asks_of("book").is_err());
+    assert!(store.root_asks().unwrap().is_empty());
+    assert!(store.desktop_decisions().unwrap().is_empty());
+    assert_eq!(
+        store.project_goals(&query, true).unwrap().status[&first].request_count(),
+        0
+    );
+    store.conn.execute_batch("PRAGMA query_only=OFF").unwrap();
     store.insert_root_ask(&ask("ra-2"), 12).unwrap();
     assert_eq!(store.root_asks().unwrap(), [ask("ra-2")]);
     let decisions = store.desktop_decisions().unwrap();
@@ -843,11 +844,7 @@ fn project_capacity_retry_remembers_which_questions_stopped_if_the_temporary_tab
         store.root_asks_to_stop("book").unwrap(),
         [("ra-1".to_owned(), None), ("ra-2".to_owned(), Some(turn))]
     );
-    store
-        .conn
-        .execute_batch("DROP TRIGGER deny_delete; DROP TRIGGER deny_marker;")
-        .unwrap();
-    store.retry_retired_root_asks("book", &ids).unwrap();
+    store.retire_root_asks("book", &ids).unwrap();
     assert_eq!(store.root_asks().unwrap(), [ask("ra-2")]);
     tree.close();
 }

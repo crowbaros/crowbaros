@@ -535,16 +535,6 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn request_end_pending(&self, id: &str) -> Result<(), String> {
-        self.conn
-            .execute(
-                "INSERT OR IGNORE INTO pending_request_ends SELECT id FROM requests WHERE id=?1 AND state='waiting'",
-                [id],
-            )
-            .map(drop)
-            .map_err(|e| format!("could not record a pending request end: {e}"))
-    }
-
     pub(crate) fn set_waiting_shares(&self, shares: &BTreeSet<(String, u64)>) -> Result<(), String> {
         let shares = serde_json::to_string(shares).map_err(|e| e.to_string())?;
         self.conn

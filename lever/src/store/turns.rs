@@ -1934,6 +1934,10 @@ impl Store {
         })
     }
 
+    pub(crate) fn request_end_pending(&self, id: &str) {
+        self.request_ends.set(id, true);
+    }
+
     /// Ends a request that waits, as `answered` with `answer` or as
     /// `withdrawn`. `question_answers` holds what the person answered each
     /// question of the request, by question ID, and is kept with the
@@ -1966,11 +1970,13 @@ impl Store {
                 .prepare_cached("SELECT 1 FROM requests WHERE id=?1 AND state='waiting'")
                 .and_then(|mut query| query.exists([request_id]))
                 .map_err(|err| format!("could not check the request: {err}"))?;
-            return if waiting {
-                Err("The request is still waiting for its answer to be saved.".into())
-            } else {
-                Ok(None)
-            };
+            if waiting {
+                return Err("The request is still waiting for its answer to be saved.".into());
+            }
+        }
+        self.request_ends.set(request_id, false);
+        if changed == 0 {
+            return Ok(None);
         }
         let thread_id: String = self
             .conn

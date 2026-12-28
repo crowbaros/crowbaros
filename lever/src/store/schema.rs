@@ -154,24 +154,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
          CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, PRIMARY KEY(thread_id,turn_number)) WITHOUT ROWID;
-         CREATE TEMP TABLE pending_request_ends (request TEXT PRIMARY KEY) WITHOUT ROWID;
-         CREATE TEMP TABLE retired_root_asks (ask TEXT PRIMARY KEY) WITHOUT ROWID;
-         CREATE TEMP TRIGGER request_end_saved AFTER UPDATE OF state ON main.requests
-         WHEN OLD.state='waiting' AND NEW.state<>'waiting' BEGIN
-             DELETE FROM pending_request_ends WHERE request=OLD.id;
-         END;
-         CREATE TEMP TRIGGER request_removed AFTER DELETE ON main.requests BEGIN
-             DELETE FROM pending_request_ends WHERE request=OLD.id;
-         END;
-         CREATE TEMP TRIGGER root_ask_removed AFTER DELETE ON main.root_asks BEGIN
-             DELETE FROM retired_root_asks WHERE ask=OLD.id;
-         END;
          CREATE TEMP VIEW pending_requests AS
          SELECT thread_id,turn_number FROM main.requests
-         WHERE state='waiting' AND id NOT IN (SELECT request FROM pending_request_ends);
+         WHERE state='waiting' AND NOT request_ended(id);
          CREATE TEMP VIEW pending_root_asks AS
          SELECT rowid AS position, * FROM main.root_asks
-         WHERE id NOT IN (SELECT ask FROM retired_root_asks);
+         WHERE NOT desktop_ask_ended(id);
          CREATE TEMP VIEW tasks_asking AS
          SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND (EXISTS (
              SELECT 1 FROM (

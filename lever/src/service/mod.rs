@@ -1001,6 +1001,7 @@ impl Service {
         self.withdraw_root_asks_for(thread_id, None, why, log);
         let mut ids = Vec::new();
         match self.store.root_asks_to_stop(thread_id) {
+            Ok(asks) if asks.is_empty() => return,
             Ok(asks) => {
                 for (id, turn) in asks {
                     ids.push(id);
@@ -1016,7 +1017,7 @@ impl Service {
                 );
             }
         }
-        if let Err(err) = self.record().stop_desktop_asks(thread_id) {
+        if let Err(err) = self.record().stop_desktop_asks(thread_id, &ids) {
             self.record().retry_stop(journal::PendingStop::DesktopAsks {
                 thread: thread_id.into(),
                 ids,

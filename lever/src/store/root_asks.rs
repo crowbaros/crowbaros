@@ -19,13 +19,6 @@ pub struct RootAskRecord {
 }
 
 impl Store {
-    #[cfg(feature = "test-support")]
-    pub fn refuse_desktop_retirement_for_test(&self) -> rusqlite::Result<()> {
-        self.conn.execute_batch(
-            "CREATE TEMP TRIGGER deny_marker BEFORE INSERT ON retired_root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
-        )
-    }
-
     /// Keeps an act as root that waits on an ask.
     pub fn insert_root_ask(&self, record: &RootAskRecord, now: i64) -> Result<(), String> {
         self.check_goal_turn(&record.thread_id, record.turn)?;
@@ -72,8 +65,8 @@ impl Store {
     pub(crate) fn root_asks_to_stop(&self, thread: &str) -> rusqlite::Result<Vec<(String, Option<u64>)>> {
         self.conn
             .prepare_cached(
-                "SELECT id,CASE WHEN r.ask IS NULL THEN turn_number END
-                 FROM root_asks a LEFT JOIN retired_root_asks r ON a.id=r.ask WHERE a.thread_id=?1 ORDER BY id",
+                "SELECT id,CASE WHEN NOT desktop_ask_ended(id) THEN turn_number END
+                 FROM root_asks WHERE thread_id=?1 ORDER BY id",
             )?
             .query_map([thread], |row| {
                 Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?.map(|turn| turn as u64)))
@@ -90,29 +83,55 @@ impl Store {
 
     /// Withdraws a stopped thread's acts as root even if the record cannot be updated.
     pub fn forget_root_asks_of(&self, thread_id: &str) -> Result<(), String> {
-        self.retire_asks("thread_id", thread_id, "the thread's acts as root")
-            .map(drop)
+        let ids: Vec<_> = self
+            .root_asks_to_stop(thread_id)
+            .map_err(|e| format!("could not find the thread's acts as root: {e}"))?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.retire_root_asks(thread_id, &ids)
     }
 
     /// Forgets an act as root: it was answered, stopped, or its thread went.
     /// Returns whether this call deleted the persisted ask.
     pub fn forget_root_ask(&self, id: &str) -> Result<bool, String> {
-        self.retire_asks("id", id, "the act as root")
+        let result = self.delete_root_asks("id=?1", [id]);
+        self.desktop_ends.set(id, result.is_err());
+        result
             .map(|removed| removed != 0)
+            .map_err(|error| format!("could not forget the act as root: {error}"))
     }
 
-    pub(crate) fn retry_retired_root_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
-        if ids.is_empty() {
-            return self
-                .delete_root_asks("thread_id=?1 AND id IN (SELECT ask FROM retired_root_asks)", [thread])
-                .map(drop);
+    pub(crate) fn retire_root_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
+        let retired;
+        let targets = if ids.is_empty() {
+            retired = self
+                .root_asks_to_stop(thread)
+                .map_err(|err| err.to_string())?
+                .into_iter()
+                .filter_map(|(id, turn)| turn.is_none().then_some(id))
+                .collect::<Vec<_>>();
+            &retired[..]
+        } else {
+            ids
+        };
+        if targets.is_empty() {
+            return Ok(());
         }
-        let ids = serde_json::to_string(ids).map_err(|err| err.to_string())?;
-        self.delete_root_asks(
+        let encoded = serde_json::to_string(targets).map_err(|err| err.to_string())?;
+        let result = self.delete_root_asks(
             "thread_id=?1 AND id IN (SELECT value FROM json_each(?2))",
-            [thread, ids.as_str()],
-        )
-        .map(drop)
+            [thread, encoded.as_str()],
+        );
+        for id in targets {
+            self.desktop_ends.set(id, result.is_err());
+        }
+        result
+            .map(drop)
+            .map_err(|error| format!("could not forget the thread's acts as root: {error}"))
     }
 
     pub(in crate::store) fn delete_root_asks(
@@ -133,19 +152,5 @@ impl Store {
             return Err("Some desktop questions were not removed.".into());
         }
         Ok(removed)
-    }
-
-    fn retire_asks(&self, column: &str, value: &str, what: &str) -> Result<usize, String> {
-        let predicate = format!("{column}=?1");
-        self.delete_root_asks(&predicate, [value]).map_err(|error| {
-            let err = format!("could not forget {what}: {error}");
-            match self.conn.execute(
-                &format!("INSERT OR IGNORE INTO retired_root_asks SELECT id FROM root_asks WHERE {predicate}"),
-                [value],
-            ) {
-                Ok(_) => err,
-                Err(overlay) => format!("{err}. Could not retire the question: {overlay}"),
-            }
-        })
     }
 }
