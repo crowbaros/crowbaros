@@ -1,6 +1,6 @@
 use super::*;
 use crowbar_protocol::lever::{
-    ActState, GoalAttention, GoalDestination, GoalLink, OpenGoalSource, RequestLink, order_goals,
+    ActState, GoalAttention, GoalDestination, GoalLink, NoteDraft, NoteKind, OpenGoalSource, RequestLink, order_goals,
 };
 
 fn pending(thread: &str, turn: u64, id: &str, share: bool) -> RequestLink {
@@ -371,6 +371,45 @@ fn goal_status_returns_the_last_answer_when_two_children_finish_in_the_same_seco
         assert_eq!(page.status[&goal].result.as_ref().unwrap().thread, last);
         tree.close();
     }
+}
+
+#[test]
+fn goal_status_keeps_a_result_preview_when_another_goal_read_a_note() {
+    let (tree, query, [first, second]) = setup("goal-result-note-scope");
+    let first_turn = start(&tree, &message(&first, 1, "first")).unwrap();
+    tree.store
+        .append_answer("book", first_turn, "First result", 20)
+        .unwrap();
+    tree.end("book", &TurnState::Done);
+
+    let second_turn = start(&tree, &message(&second, 1, "second")).unwrap();
+    let note = tree
+        .store
+        .add_note(
+            "p-book",
+            NoteDraft {
+                kind: NoteKind::Fact,
+                text: "A note for the second goal".into(),
+                source: None,
+            },
+            false,
+            21,
+        )
+        .unwrap();
+    tree.store
+        .remember_goal_notes("book", second_turn, &[(note.id, note.revision)])
+        .unwrap();
+    tree.store
+        .append_answer("book", second_turn, "Second result", 22)
+        .unwrap();
+    tree.end("book", &TurnState::Done);
+
+    let page = tree.store.project_goals(&query, false).unwrap();
+    assert_eq!(
+        page.status[&first].result.as_ref().unwrap().excerpt.as_deref(),
+        Some("First result")
+    );
+    tree.close();
 }
 
 #[test]

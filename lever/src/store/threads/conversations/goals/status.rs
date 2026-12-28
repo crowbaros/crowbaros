@@ -251,7 +251,7 @@ impl<'a> Activity<'a> {
                 WHERE t.state<>'working' AND NOT t.import_pending
                 ORDER BY w.revision>?4 DESC,(w.revision<=?4 AND t.state='stopped'),w.completed DESC,t.ended_at DESC,t.id DESC LIMIT 1)
              SELECT l.thread,l.turn,l.revision,l.assignment,l.state,
-                    CASE WHEN l.state='done' AND NOT EXISTS(SELECT 1 FROM goal_note_sources WHERE work=l.work)
+                    CASE WHEN l.state='done' AND NOT EXISTS(SELECT 1 FROM goal_note_sources WHERE turn_id=l.id)
                          AND NOT EXISTS(SELECT 1 FROM goal_note_readers WHERE id=l.id)
                          AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=l.assignment AND used_goal_notes)
                          THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>''
