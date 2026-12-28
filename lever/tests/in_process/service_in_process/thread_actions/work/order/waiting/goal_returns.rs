@@ -539,6 +539,29 @@ fn claimed_reader() -> (Working, String, String) {
 }
 
 #[test]
+fn project_capacity_a_delegate_reclaims_its_place_before_its_return_prompt_is_sent() {
+    let (mut work, thread, reader) = claimed_reader();
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let query = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    let before = person(&mut work.pair, &query);
+    let waiting = &before["capacity"];
+    assert_eq!(waiting["running"], 0, "{waiting}");
+    assert_eq!(waiting["waiting"], 1);
+    assert_eq!(waiting["waiting_with_place"], 1);
+    assert_eq!(
+        waiting["tasks"][0]["waiting_for"],
+        "Holding a project place · Waiting to start"
+    );
+    work.opens(&reader, 2, "gpt");
+    let after = person(&mut work.pair, &query);
+    let running = &after["capacity"];
+    assert_eq!(running["running"], 1, "{running}");
+    assert_eq!(running["waiting"], 0);
+    assert_eq!(running["tasks"][0]["task"], waiting["tasks"][0]["task"]);
+    assert!(running["tasks"][0].get("waiting_for").is_none());
+}
+
+#[test]
 fn goal_continuation_a_read_only_child_receives_only_its_own_return_and_marks_the_attempt_before_sending() {
     let (mut work, thread, reader) = claimed_reader();
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);

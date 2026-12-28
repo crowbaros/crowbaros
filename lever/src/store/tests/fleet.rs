@@ -258,7 +258,7 @@ fn closing_an_unconfirmed_member_is_final_and_releases_its_parent_branch_and_pro
         )
     };
     assert_eq!(places(), (2, 2, 2));
-    let queue = || store.project_queue("book", None, &[]).unwrap();
+    let queue = || store.project_queue("book", None, &[], |_| None).unwrap();
     let unsent = queue();
     assert!(
         unsent.tasks.iter().all(|task| task.label().contains("fleet sync")),

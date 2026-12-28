@@ -12,6 +12,7 @@ impl Store {
         project: &str,
         settings: Option<&DelegationSettings>,
         unavailable: &[&str],
+        session_turn: impl Fn(&str) -> Option<u64>,
     ) -> Result<ProjectQueue, String> {
         let source = match settings {
             Some(s) if s.project_limits.contains_key(project) => ProjectLimitSource::Project,
@@ -49,8 +50,9 @@ impl Store {
                     (SELECT waiting_for FROM project_start_checks WHERE task=t.id) AS deferred,
                     t.last_start_failed OR t.child_thread IS NULL AS check_progress,
                     t.child_thread IS NOT NULL AND EXISTS (SELECT 1 FROM tasks_asking a WHERE a.task=t.id) AS asking,
+                    t.child_thread, t.child_turn,
                     EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                         AND c.origin='assignment' AND c.state='working' AND NOT c.prompted) AS unsent
+                         AND c.origin IN ('assignment','task-result') AND c.state='working' AND NOT c.prompted) AS no_receipt
              {PROJECT_TASKS}
                AND (({ATTACHED}) OR t.id IN (SELECT task FROM waiting_tasks))
              ORDER BY g.seq,t.position"
@@ -81,7 +83,10 @@ impl Store {
                 Some("Waiting for you".into())
             } else if row.get::<_, bool>("check_progress").map_err(failed)? {
                 self.occupied_wait(&task)?
-            } else if row.get::<_, bool>("unsent").map_err(failed)? {
+            } else if row.get::<_, bool>("no_receipt").map_err(failed)?
+                && session_turn(&row.get::<_, String>("child_thread").map_err(failed)?)
+                    != Some(row.get::<_, i64>("child_turn").map_err(failed)? as u64)
+            {
                 Some("Waiting to start".into())
             } else {
                 None
@@ -151,7 +156,8 @@ impl Store {
                     Some(n) if position > usize::from(n).saturating_sub(running + waiting_with_place) => {
                         project_wait(n)
                     }
-                    Some(_) => "Checking the assignment before it starts".into(),
+                    Some(_) if position <= checking => "Checking the assignment before it starts".into(),
+                    Some(_) => "Waiting for a start check".into(),
                 });
             }
         }

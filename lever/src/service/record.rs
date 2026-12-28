@@ -559,13 +559,16 @@ impl<'a> Recorded<'a> {
             Some(&self.goal_requests(confirmations)),
             &self.turns.unavailable_history(),
             settings,
+            |thread| self.turns.session_turn(thread),
         )
     }
 
     pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store
-            .goal_page(query, false, None, &self.turns.unavailable_history(), None)
+            .goal_page(query, false, None, &self.turns.unavailable_history(), None, |thread| {
+                self.turns.session_turn(thread)
+            })
     }
 
     fn goal_requests(

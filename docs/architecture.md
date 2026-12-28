@@ -3265,9 +3265,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   ordinary parents share this queue. A conversation turn needs no place.
   Both clients read the current limit, its source, counts and wait reasons
   from the same records that govern starts. A refusal takes no place or
-  position. Count each assignment once. Include a pending retry or
-  unconfirmed remote start in the waiting count and show that it still
-  holds a place. A delegate waiting only for its own delegates yields its
+  position. Count each assignment once. A task waiting for its first or
+  return prompt, an answer from the person, a retry or confirmation of
+  a remote start still holds its place. Count it as waiting. A running
+  harness can confirm a send for this count even if saving its receipt
+  failed. Recovery after a restart still relies on the saved evidence.
+  A delegate waiting only for its own delegates yields its
   project place. Keep parent and branch places for the whole assignment.
   A fresh task can
   [wait for a project place](../lever/README.md#waiting-for-a-project-place)

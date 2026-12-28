@@ -331,14 +331,23 @@ impl Store {
     }
 
     pub(crate) fn prompt_sent(&self, thread: &str, turn: u64) -> Result<(), String> {
+        let refresh = self.conn.execute(
+            "INSERT OR IGNORE INTO changed_waits SELECT t.id FROM tasks t
+             JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+             WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
+               AND c.origin IN ('assignment','task-result') AND NOT c.prompted",
+            params![thread, turn as i64],
+        );
         self.conn
             .execute(
                 "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND
                  (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2))",
                 params![thread, turn as i64],
             )
-            .map(|_| ())
-            .map_err(|e| format!("could not record that the message was sent: {e}"))
+            .map_err(|e| format!("could not record that the message was sent: {e}"))?;
+        refresh
+            .map(drop)
+            .map_err(|e| format!("could not refresh the assignment after sending: {e}"))
     }
 
     pub(crate) fn sent_by(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {

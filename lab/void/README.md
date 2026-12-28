@@ -437,7 +437,7 @@ is needed. Check the six `drawer-capacity-*.png` captures in order.
 | Input | Frames | What to check |
 | --- | --- | --- |
 | Give an independent parent Atlas's only place. Send messages for two goals in the terminal and assign a task from each turn. Open Project goals with Ctrl+Shift+G and press Down. | 01–02 | One running, two waiting, the limit of one from the project setting and unknown cost. Check each reason, position and Stop condition. |
-| Press Up, S and Down. Correct the remaining goal in the terminal, repeat the command with the same key and give the new revision a task. | 03–04 | The ending moves to position one. Only the new revision waits after the correction. The index keeps running. |
+| Press Up, S and Home. Correct the remaining goal in the terminal, repeat the command with the same key and give the new revision a task. | 03–04 | The ending moves to position one. Only the new revision waits after the correction. The index keeps running. |
 | Release the index, then the new ending. Remove the project setting and press Escape. Type in the conversation. | 05–06 | One running, none waiting, then both counts zero and a default limit of two. Check the original draft takes the next keystroke. |
 
 Check `results.json` for the two prompts that reached delegates, the

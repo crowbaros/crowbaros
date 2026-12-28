@@ -343,10 +343,47 @@ fn the_project_queue_and_next_step_use_the_same_limit_during_a_change() {
 }
 
 #[test]
+fn project_capacity_a_lost_prompt_receipt_does_not_put_a_running_assignment_back_in_line() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let waiting = book.admit(&mut plan, 0, 1, "references");
+    plan.ends(0, "Index started.", TurnOutcome::Done);
+    plan.until("the task holds the project place", |plan| {
+        !child_of(&plan.working, &waiting).is_empty()
+    });
+    let child = child_of(&plan.working, &waiting);
+    assert_eq!(book.status(&mut plan)["capacity"]["waiting_with_place"], 1);
+    plan.working
+        .pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER lose_prompt_receipt BEFORE UPDATE OF prompted ON turns
+         WHEN NEW.prompted AND NOT OLD.prompted BEGIN SELECT RAISE(ABORT,'lost'); END;",
+        )
+        .unwrap();
+    plan.working.opens(&child, 1, MODEL);
+    assert_eq!(
+        plan.working.text(
+            "SELECT prompted||'' FROM turns WHERE thread_id=?1 AND turn_number=1",
+            &child
+        ),
+        "0"
+    );
+    let page = book.status(&mut plan);
+    let queue = &page["capacity"];
+    assert_eq!(queue["running"], 1, "{queue}");
+    assert_eq!(queue["waiting"], 0);
+    assert_eq!(queue["waiting_with_place"], 0);
+    assert_eq!(queue["tasks"][0]["task"], waiting);
+    assert!(queue["tasks"][0].get("waiting_for").is_none());
+}
+
+#[test]
 fn a_full_check_pool_leaves_the_start_waiting_without_a_position() {
     let mut plan = limited(&[assign("fake")]);
     let book = Conversation::open(&mut plan);
     let waiting = book.admit(&mut plan, 0, 1, "references");
+    let next = book.admit(&mut plan, 1, 1, "ending");
     plan.rest();
     settings(&mut plan.working, json!({"per_project":2}));
     let pair = &mut plan.working.pair;
@@ -362,10 +399,18 @@ fn a_full_check_pool_leaves_the_start_waiting_without_a_position() {
     assert_eq!(row["waiting_for"], "Waiting to try the start again", "{row}");
     assert!(row.get("position").is_none());
     assert!(child_of(&plan.working, &waiting).is_empty());
-    plan.until("the start proceeds once there is room for the check", |plan| {
-        !child_of(&plan.working, &waiting).is_empty()
+    let queued = &page["capacity"]["tasks"][2];
+    assert_eq!(queued["task"], next);
+    assert_eq!(queued["position"], 1);
+    assert_eq!(queued["waiting_for"], "Waiting for a start check", "{queued}");
+    assert!(child_of(&plan.working, &next).is_empty());
+    plan.until("a start proceeds once there is room for the check", |plan| {
+        !child_of(&plan.working, &waiting).is_empty() || !child_of(&plan.working, &next).is_empty()
     });
-    let child = child_of(&plan.working, &waiting);
+    let children = [&waiting, &next].map(|id| child_of(&plan.working, id));
+    let mut started = children.into_iter().filter(|id| !id.is_empty());
+    let child = started.next().unwrap();
+    assert!(started.next().is_none());
     plan.working.opens(&child, 1, MODEL);
     assert_eq!(book.status(&mut plan)["capacity"]["running"], 2);
 }

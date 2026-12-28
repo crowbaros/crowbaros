@@ -7061,7 +7061,10 @@ goal in its owning conversation.
 
 Current pages include `capacity` for the whole project. History omits it.
 `running` and `waiting` count each admitted assignment once. A task can
-wait for a prerequisite, its own delegates, a retry or another machine.
+wait for its prompt, an answer from the person, a prerequisite, its
+own delegates, a retry or another machine. A delegate that reclaims a
+place to answer waits until its return prompt is sent. A live session
+can confirm a send even if Lever could not save its receipt.
 `waiting_with_place` counts the waiting tasks that still hold a place.
 Add it to `running` to find how many places are in use. Refusals and
 queued conversation messages count toward neither total.
