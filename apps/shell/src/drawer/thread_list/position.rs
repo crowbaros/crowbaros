@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::drawer::focus::ListedWork;
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) enum SidebarFocus {
     Row(String),
-    Stop(String, ListedWork),
     Activity(requests::Kind),
 }
 
@@ -16,7 +14,28 @@ pub(super) struct DraftSelection {
     sidebar: Option<SidebarFocus>,
 }
 
+fn return_target(id: &str) -> &str {
+    id.strip_prefix("stop-")
+        .filter(|row| row.starts_with("thread:"))
+        .unwrap_or(id)
+}
+
 impl Navigation {
+    pub(super) fn chooser_origin(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let focus = window.focused(cx)?;
+        if self.stop_all_focus.as_ref() == Some(&focus) {
+            return None;
+        }
+        let Some(row) = self.rows.iter().find(|row| row.focus == focus) else {
+            return Some(focus);
+        };
+        let target = return_target(&row.id);
+        self.rows
+            .iter()
+            .find(|row| row.id == target)
+            .map(|row| row.focus.clone())
+    }
+
     pub(in crate::drawer) fn remember_draft(
         &mut self,
         intent: &AgentIntent,
@@ -44,13 +63,7 @@ impl Navigation {
         } else if self.keeps_focus(filter, window) {
             Some(SidebarFocus::Row("filter".to_owned()))
         } else if let Some(row) = self.rows.iter().find(|row| self.keeps_focus(&row.focus, window)) {
-            Some(match row.id.strip_prefix("stop-thread:") {
-                Some(owner) => SidebarFocus::Stop(
-                    owner.to_owned(),
-                    ListedWork::current(agent.state().threads(), Some(owner)),
-                ),
-                None => SidebarFocus::Row(row.id.clone()),
-            })
+            Some(SidebarFocus::Row(return_target(&row.id).to_owned()))
         } else {
             requests::Kind::ALL
                 .into_iter()
@@ -69,17 +82,12 @@ impl Navigation {
         true
     }
 
-    pub(super) fn returning_row(&mut self, state: &agent::AgentState) -> Option<String> {
-        let row = self
+    pub(super) fn returning_row(&mut self) -> Option<String> {
+        match self
             .sidebar_return
-            .take_if(|focus| !matches!(focus, SidebarFocus::Activity(_)))?;
-        match row {
-            SidebarFocus::Row(id) => Some(id),
-            SidebarFocus::Stop(owner, work)
-                if state.connected() && ListedWork::current(state.threads(), Some(&owner)) == work =>
-            {
-                Some(format!("stop-thread:{owner}"))
-            }
+            .take_if(|focus| matches!(focus, SidebarFocus::Row(_)))
+        {
+            Some(SidebarFocus::Row(id)) => Some(id),
             _ => None,
         }
     }
@@ -111,13 +119,13 @@ impl Navigation {
             details: place.details,
             pages: place.pages,
             restore_offset: Some(place.offset),
-            restore_focus: place.focus,
+            restore_focus: place.focus.as_deref().map(return_target).map(str::to_owned),
             ..Self::default()
         }
     }
 
     pub(in crate::drawer) fn restore_position(&mut self, place: &agent::controller::ListPlace) {
-        self.restore_focus.clone_from(&place.focus);
+        self.restore_focus = place.focus.as_deref().map(return_target).map(str::to_owned);
         self.page_end = None;
         self.restore_offset = Some(place.offset);
     }

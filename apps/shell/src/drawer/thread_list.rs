@@ -1585,7 +1585,7 @@ impl AgentSurface {
         let in_thread_area = sidebar_width.is_none();
         let nav = self.navigation_mut();
         nav.in_thread_area = in_thread_area;
-        let returning = nav.returning_row(state);
+        let returning = nav.returning_row();
         let targets = if nav.query == query && !nav.focus_first && nav.restore_focus.is_none() && returning.is_none() {
             nav.targets(window)
         } else {

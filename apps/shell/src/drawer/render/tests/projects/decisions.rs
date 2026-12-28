@@ -854,56 +854,136 @@ fn opening_the_origin_directly_forgets_sidebar_focus_on_the_next_list_visit(cx: 
     }
 }
 
-#[gpui::test]
-fn a_decision_returns_to_stop_only_when_it_would_stop_the_same_work(cx: &mut TestAppContext) {
-    bind(cx);
-    for (turn, child, queued) in [(1, false, false), (2, false, false), (1, true, false), (1, false, true)] {
-        let model = new_thread_before_inventory(cx);
-        let (tx, commands) = CommandSender::capture_commands();
-        model.update(cx, |m, _| {
-            m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
-            m.agent_tx = Some(tx);
-        });
-        let (view, win) =
-            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1024., false, cx));
-        win.simulate_resize(size(px(1024.), px(760.)));
-        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-        let threads = |turn, child: bool, queued| {
-            let mut rows = vec![
-                holder(),
-                json!({"thread":"manual","title":"Outline","working":true,"turns":turn,"queued":queued}),
-            ];
-            if child {
-                rows.push(json!({"thread":"second", "working":true, "turns":1,
-                    "parent":{"thread":"manual","turn":1,"group":"new","task":"part","access":"files-only"}}));
-            }
-            json!({"event":"threads","threads":rows})
+#[derive(Debug, Clone, Copy)]
+enum StopOrigin {
+    Sidebar,
+    List,
+    Chooser,
+    Cancel,
+}
+
+fn after_stop_visit(
+    cx: &mut TestAppContext,
+    origin: StopOrigin,
+    turn: u64,
+    child: bool,
+    queued: bool,
+    was_queued: bool,
+) -> (Option<String>, bool) {
+    use crate::agent::{AgentController, controller::DraftArchive};
+    let list = matches!(origin, StopOrigin::List);
+    let chooser = matches!(origin, StopOrigin::Chooser | StopOrigin::Cancel);
+    let model = if list {
+        let model = drawer_test_model(cx);
+        let mut saved = DraftArchive {
+            listed: true,
+            ..Default::default()
         };
-        deliver(&view, win, threads(1, false, false));
-        win.simulate_keystrokes("ctrl-l");
-        for _ in 0..24 {
-            if focused(win) == "Stop Outline" {
-                break;
-            }
-            win.simulate_keystrokes("down");
+        saved.history.list.focus = Some("thread:manual".into());
+        model.update(cx, |m, _| {
+            m.agent = AgentController::restore(saved, 18);
+            m.agent.handle_event(connected_before_first_model());
+            m.agent.handle_intent(AgentIntent::DrawerOpened);
+        });
+        model
+    } else {
+        new_thread_before_inventory(cx)
+    };
+    let (tx, commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+        m.agent_tx = Some(tx);
+    });
+    let width = if list { 360. } else { 1024. };
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+    win.simulate_resize(size(px(width), px(760.)));
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        let focus = if list {
+            v.focus.clone()
+        } else {
+            v.input.focus_handle(cx)
+        };
+        w.focus(&focus, cx)
+    });
+    let threads = |turn, child: bool, queued| {
+        let mut rows = vec![
+            holder(),
+            json!({"thread":"manual","title":"Outline","working":true,"turns":turn,"queued":queued}),
+        ];
+        if chooser {
+            rows.push(question());
         }
-        assert_eq!(focused(win), "Stop Outline");
-        win.simulate_keystrokes("ctrl-shift-l");
+        if child {
+            rows.push(json!({"thread":"second", "working":true, "turns":1,
+                "parent":{"thread":"manual","turn":1,"group":"new","task":"part","access":"files-only"}}));
+        }
+        json!({"event":"threads","threads":rows})
+    };
+    deliver(&view, win, threads(1, false, was_queued));
+    assert_eq!(model.read_with(win, |m, _| m.agent.state().list_view()), list);
+    if !list {
+        win.simulate_keystrokes("ctrl-l");
+    }
+    for _ in 0..24 {
+        if focused(win) == "Stop Outline" {
+            break;
+        }
+        win.simulate_keystrokes("down");
+    }
+    assert_eq!(focused(win), "Stop Outline");
+    win.simulate_keystrokes("ctrl-shift-l");
+    if chooser {
+        deliver(&view, win, threads(turn, child, queued));
+        if matches!(origin, StopOrigin::Cancel) {
+            win.simulate_keystrokes("escape");
+        } else {
+            win.simulate_keystrokes("down enter");
+        }
+    }
+    if !matches!(origin, StopOrigin::Cancel) {
         deliver(&view, win, visit());
         assert!(has(win, Role::Button, "Resume · Check the list"));
-        deliver(&view, win, threads(turn, child, queued));
+        if !chooser {
+            deliver(&view, win, threads(turn, child, queued));
+        }
         win.simulate_keystrokes("alt-left");
-        win.run_until_parked();
-        let unchanged = turn == 1 && !child && !queued;
-        let returned = focused(win);
-        win.simulate_keystrokes("enter");
-        assert_eq!(
-            commands.try_iter().any(|cmd| matches!(cmd, AgentCommand::Stop { .. })),
-            unchanged,
-            "{turn} {child} {queued} {returned}"
-        );
-        assert_eq!(returned == "Stop Outline", unchanged);
     }
+    win.run_until_parked();
+    assert_eq!(model.read_with(win, |m, _| m.agent.state().list_view()), list);
+    let row = win.update(|w, cx| {
+        let v = view.read(cx);
+        v.navigation().place(Some(w), &v.filter_input, cx).focus
+    });
+    win.simulate_keystrokes("enter");
+    (
+        row,
+        commands.try_iter().any(|cmd| matches!(cmd, AgentCommand::Stop { .. })),
+    )
+}
+
+#[gpui::test]
+fn returning_from_a_decision_lands_on_the_thread_without_arming_stop(cx: &mut TestAppContext) {
+    bind(cx);
+    use StopOrigin::{Cancel, Chooser, List, Sidebar};
+    let mut failures = Vec::new();
+    for (origin, turn, child, queued, was_queued) in [
+        (List, 2, false, false, false),
+        (Chooser, 2, false, false, false),
+        (Cancel, 2, false, false, false),
+        (Sidebar, 1, false, true, true),
+        (Sidebar, 1, false, false, false),
+        (Sidebar, 2, false, false, false),
+        (Sidebar, 1, true, false, false),
+        (Sidebar, 1, false, true, false),
+    ] {
+        let (row, stopped) = after_stop_visit(cx, origin, turn, child, queued, was_queued);
+        if stopped || row.as_deref() != Some("thread:manual") {
+            failures.push((origin, turn, child, queued, was_queued, row, stopped));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 #[gpui::test]
