@@ -303,6 +303,11 @@ fn revocation_needs_confirmation_and_removes_only_the_chosen_device(cx: &mut Tes
         });
     }
     keypress(cx, "f5");
+    let tree = assert_window_tree(cx);
+    assert_ne!(
+        tree.assert_visible(Role::Label, "Tablet").id,
+        tree.assert_visible(Role::Label, "Phone").id
+    );
     click_control(cx, Role::Button, "Revoke Phone");
     activate(cx, Role::Button, "Cancel");
     assert_eq!(remote.devices().unwrap().devices.len(), 2);
@@ -419,4 +424,27 @@ fn a_device_using_another_grant_does_not_hide_this_code(cx: &mut TestAppContext)
     poll(cx);
     assert!(assert_window_tree(cx).find(Role::Image, "Pairing QR code").is_none());
     focused(cx, Role::Switch, "Remote access");
+}
+
+#[gpui::test]
+fn a_failed_action_does_not_leave_an_outage_error_after_recovery(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let remote = Arc::new(Remote::default());
+    remote.enable(HTTPS_PORT).unwrap();
+    backends.remote = remote.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+    resize(cx, 980., 720.);
+    *remote.offline.lock().unwrap() = true;
+    activate(cx, Role::Button, "Pair device");
+    visible(cx, Role::Status, "Remote access unavailable.");
+    *remote.offline.lock().unwrap() = false;
+    poll(cx);
+    visible(cx, Role::Button, "Pair device");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Remote access unavailable.")
+            .is_none()
+    );
 }

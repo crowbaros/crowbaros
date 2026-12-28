@@ -186,8 +186,8 @@ impl RemoteAccessPage {
                     Ok(Some(grant)) if page.revision == revision => page.show(grant, cx),
                     Ok(_) if rename => page.state.status = "Machine name saved.".into(),
                     Ok(_) if revoke => page.state.status = "Device access revoked.".into(),
-                    Ok(_) => {}
-                    Err(error) => page.state.error = Some(error),
+                    Err(error) if page.state.unavailable().is_none() => page.state.error = Some(error),
+                    _ => {}
                 }
                 cx.notify();
             });
@@ -314,7 +314,9 @@ impl RemoteAccessPage {
                     if page.revision == revision {
                         let error = page.state.error.take();
                         page.receive(snapshot, false, cx);
-                        page.state.error = error;
+                        if page.state.unavailable().is_none() {
+                            page.state.error = error;
+                        }
                         cx.notify();
                     }
                 });
@@ -438,5 +440,26 @@ mod tests {
             page.receive(Snapshot::read(page.backend.as_ref()), false, cx);
             assert!(page.pairing.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn completing_pairing_while_the_scope_has_focus_keeps_keyboard_navigation(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        backends.remote.enable(HTTPS_PORT).unwrap();
+        let grant = backends.remote.pair(Scopes::READ_ONLY).unwrap();
+        let (view, cx) =
+            cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |settings, cx| {
+                let page = &mut settings.pages.remote_access;
+                window.focus(&page.scope, cx);
+                page.show(grant, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(view.read(cx).pages.remote_access.copy_link.is_focused(window)));
     }
 }

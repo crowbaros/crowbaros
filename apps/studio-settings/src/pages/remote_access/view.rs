@@ -281,8 +281,14 @@ impl View<'_, '_> {
         let identifier = format!("Device ID {}", printable(&id));
         let details = format!("{scopes}. {last_seen}. {identifier}");
         let mut info = column()
+            .id(format!("remote-device-{id}"))
             .gap_1()
-            .child(common::device_name(name.clone(), self.p).font_weight(self.p.interface.emphasis()))
+            .child(
+                common::device_name(name.clone(), self.p)
+                    .role(Role::Label)
+                    .aria_label(name.clone())
+                    .font_weight(self.p.interface.emphasis()),
+            )
             .child(self.note(scopes))
             .child(self.note(last_seen))
             .child(
@@ -378,11 +384,12 @@ impl RemoteAccessPage {
                 .collect();
         }
         let on = snapshot.status.enabled;
-        if self.pairing.is_some() && self.pair.is_focused(window) {
+        let offer_focused = self.pair.is_focused(window) || self.scope.is_focused(window);
+        if self.pairing.is_some() && offer_focused {
             window.focus(&self.copy_link, cx);
         } else if self.pairing.is_none() && self.copy_focused(window) {
             window.focus(if on { &self.pair } else { &self.power }, cx);
-        } else if (!on && (self.pair.is_focused(window) || self.scope.is_focused(window)))
+        } else if (!on && offer_focused)
             || (on && self.port.focus_handle(cx).is_focused(window))
             || ((on || snapshot.status.origin.is_none()) && self.cleanup.is_focused(window))
         {
