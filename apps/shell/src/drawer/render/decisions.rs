@@ -18,7 +18,13 @@ pub(super) fn request_context(controller: &AgentRenderSnapshot, p: Palette) -> O
     if !decision.link.matches_request(&ask.link) {
         return None;
     }
-    let label = format!("{} · {}", rows::decision_title(decision), context(decision, controller));
+    let project = rows::decision_context(decision, &controller.project);
+    let source = format!("{} · {}", decision.reason.label(), rows::decision_origin(decision));
+    let consequence = decision.consequence();
+    let label = format!(
+        "{} · {project} · {source} · {consequence}",
+        decision.link.target.status()
+    );
     Some(
         div()
             .flex_none()
@@ -33,8 +39,12 @@ pub(super) fn request_context(controller: &AgentRenderSnapshot, p: Palette) -> O
                     .role(Role::Label)
                     .aria_label(label.clone())
                     .w_full()
-                    .line_clamp(2)
-                    .child(label.clone())
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().w_full().truncate().text_color(rgb(p.text)).child(project))
+                    .child(div().w_full().truncate().child(source))
+                    .child(div().w_full().whitespace_normal().child(consequence))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()),
             ),
     )
