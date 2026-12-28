@@ -7229,6 +7229,13 @@ changes the saved result, or when a result expires. That includes a
 missing point Lever finds after a restart. Read the result again to
 see what passed. A notice alone says nothing about the outcome.
 
+When a successful `review` settles interrupted work, its reply and
+the resulting `goals-changed` and `files-edited` notices share a fresh
+`review_id`. The client can match these notices to that one review in
+any arrival order. A different review of the same point has no claim
+on the ID. An unrelated edit or a notice without a matching ID still
+requires a fresh review.
+
 To start work for a goal, the person includes `goal` on a
 [`send`](#send) to its existing project conversation. Name the current
 open revision, the exact thread, the displayed folder or copy, the
@@ -8289,7 +8296,8 @@ even when the harness reported no edits and the turn had no goal.
 Lever also sends it after applying or recovering files, including when
 a write may have stopped partway. A review or recovery preview can also
 finish an interrupted file swap. Lever sends the notice if that changes
-files or folders.
+files or folders. A successful copy review that finishes a swap includes
+its `review_id` on the notice.
 
 A saved command can change files even if it fails or stops. When the
 command ends, Lever sends `files-edited` with the command's `run_id`.

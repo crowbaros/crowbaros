@@ -9,6 +9,30 @@ pub const INTEGRATION_LIMITS: &str = "Only the selected files change. Copies, co
 pub const INTEGRATION_STALE: &str =
     "The files, copy or destination changed. Compare them again before applying anything.";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntegrationNotice {
+    Run(String),
+    Review(String),
+}
+
+impl IntegrationNotice {
+    pub fn from_ids(run: Option<String>, review: Option<String>) -> Option<Self> {
+        match (run, review) {
+            (Some(id), None) if !id.is_empty() => Some(Self::Run(id)),
+            (None, Some(id)) if !id.is_empty() => Some(Self::Review(id)),
+            _ => None,
+        }
+    }
+
+    pub fn ids(notice: Option<Self>) -> (Option<String>, Option<String>) {
+        match notice {
+            Some(Self::Run(id)) => (Some(id), None),
+            Some(Self::Review(id)) => (None, Some(id)),
+            None => (None, None),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntegrateCopies {
@@ -248,6 +272,8 @@ pub enum IntegrationResult {
     },
     Review {
         receipt: IntegrationReceipt,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_id: Option<Box<str>>,
         recovery: IntegrationPreview,
         current: bool,
         #[serde(default)]

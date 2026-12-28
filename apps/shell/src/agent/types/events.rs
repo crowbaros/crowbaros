@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pub(crate) use crate::launcher_client::git::{CloneJob, ClonePlan};
 use crowbar_protocol::lever::{
-    DirectoryIdentity, ProjectSummary, RequestLink, RetryOffer, SendRetry, Switches, TaskParent, TaskSummary,
-    TurnFailure, TurnOrigin,
+    DirectoryIdentity, IntegrationNotice, ProjectSummary, RequestLink, RetryOffer, SendRetry, Switches, TaskParent,
+    TaskSummary, TurnFailure, TurnOrigin,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -162,7 +162,7 @@ pub(crate) enum AgentEvent {
         request: crowbar_protocol::lever::CheckWorkFolder,
         found: Result<Box<crowbar_protocol::lever::WorkFolder>, String>,
     },
-    FilesEdited(Option<String>),
+    FilesEdited(Option<IntegrationNotice>),
     PromptSuggestion {
         thread: String,
         turn: u64,
@@ -981,7 +981,7 @@ pub(crate) enum GoalsEvent {
     Changed {
         project: String,
         thread: String,
-        check_run: Option<String>,
+        notice: Option<IntegrationNotice>,
     },
     Failed {
         request: String,

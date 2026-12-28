@@ -57,6 +57,15 @@ fn after_restart(mut work: Selection, state: &str, written: Value) {
     assert!(updates.is_empty(), "{updates:?}");
     let (again, updates) = observe(&mut work, TERMINAL, point, "review");
     assert_eq!(again["receipt"], review["receipt"], "{again}");
+    assert!(again.get("review_id").is_none(), "{again}");
+    assert!(
+        review["review_id"].as_str().is_some_and(|id| !id.is_empty()),
+        "{review}"
+    );
+    assert!(
+        notices.iter().all(|event| event["review_id"] == review["review_id"]),
+        "{notices:?}"
+    );
     assert!(
         updates.is_empty(),
         "A settled review triggered another refresh: {updates:?}"
@@ -210,6 +219,12 @@ fn goal_integration_the_drawer_can_match_both_settlement_notices_to_the_review_t
         "The review was indistinguishable from another client’s review of this point: {notices:?}"
     );
     assert!(notices.iter().all(|event| event["review_id"] == *id), "{notices:?}");
+    assert!(
+        notices
+            .iter()
+            .all(|event| event.get("run_id").is_none() && event.get("check_run").is_none()),
+        "{notices:?}"
+    );
     assert_ne!(
         other["review_id"], *id,
         "A second client cannot inherit the first review’s exemption"

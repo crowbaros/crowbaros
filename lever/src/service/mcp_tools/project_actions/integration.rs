@@ -11,8 +11,8 @@ use crate::service::requests::task_scope;
 use crate::service::thread_access::acts_freely;
 use crate::service::unix_now;
 use crowbar_protocol::lever::{
-    INTEGRATION_STALE, IntegrateCopies, IntegrationAction, IntegrationResult, IntegrationState, ReviewCopies,
-    RunProjectScript,
+    INTEGRATION_STALE, IntegrateCopies, IntegrationAction, IntegrationNotice, IntegrationResult, IntegrationState,
+    ReviewCopies, RunProjectScript,
 };
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -536,9 +536,19 @@ impl Service {
                 Ok(Update::Finished(result)) => job.answer(self, *result),
                 Err(mpsc::TryRecvError::Disconnected) => respond(refused(BUSY), job.pending.caller.thread().is_some()),
             };
+            let notice = if let Some(WireReply::CopyIntegration(view)) =
+                outcome.reply.as_ref().and_then(|reply| reply.as_reply())
+                && let IntegrationResult::Review {
+                    review_id: Some(id), ..
+                } = view.as_ref()
+            {
+                Some(IntegrationNotice::Review(id.to_string()))
+            } else {
+                None
+            };
             if job.may_have_written || job.settlement.files_edited() {
                 let thread = job.pending.caller.thread().map(|(thread, _)| thread.to_owned());
-                self.defer_broadcast(crate::service::wire::files_edited(thread, None));
+                self.defer_broadcast(crate::service::wire::files_edited(thread, notice.clone()));
             }
             if let (Operation::Integrate(request, _), Plan::Integrate(plan)) =
                 (&job.pending.operation, &job.pending.plan)
@@ -546,9 +556,10 @@ impl Service {
                 && let Some(goal) = &plan.goal
                 && self.recorded().is_goal_conversation(&goal.thread)
             {
-                self.defer_broadcast(crate::service::wire::goals_changed(
+                self.defer_broadcast(crate::service::wire::goal_activity(
                     plan.project.id.clone(),
                     goal.thread.clone(),
+                    notice,
                 ));
             }
             if let Some(peer) = job.peer {

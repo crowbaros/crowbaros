@@ -197,7 +197,8 @@ pub(super) fn goals_changed(project: String, thread: String) -> Broadcast {
     goal_activity(project, thread, None)
 }
 
-pub(super) fn goal_activity(project: String, thread: String, check_run: Option<String>) -> Broadcast {
+pub(super) fn goal_activity(project: String, thread: String, notice: Option<wire::IntegrationNotice>) -> Broadcast {
+    let (check_run, review_id) = wire::IntegrationNotice::ids(notice);
     Broadcast {
         thread_id: PROJECTS_SUBSCRIPTION.to_owned(),
         message: wire::Event::GoalsChanged {
@@ -205,6 +206,7 @@ pub(super) fn goal_activity(project: String, thread: String, check_run: Option<S
             project,
             thread,
             check_run,
+            review_id,
         }
         .into(),
     }
@@ -217,10 +219,16 @@ pub(super) fn notes_changed(project: String) -> Broadcast {
     }
 }
 
-pub(super) fn files_edited(thread: Option<String>, run_id: Option<String>) -> Broadcast {
+pub(super) fn files_edited(thread: Option<String>, notice: Option<wire::IntegrationNotice>) -> Broadcast {
+    let (run_id, review_id) = wire::IntegrationNotice::ids(notice);
     Broadcast {
         thread_id: PROJECTS_SUBSCRIPTION.to_string(),
-        message: wire::Event::FilesEdited { thread, run_id }.into(),
+        message: wire::Event::FilesEdited {
+            thread,
+            run_id,
+            review_id,
+        }
+        .into(),
     }
 }
 

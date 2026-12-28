@@ -1237,6 +1237,8 @@ pub enum Event {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_run: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_id: Option<String>,
     },
     /// A note of `project` was kept, corrected or forgotten.
     NotesChanged {
@@ -1247,6 +1249,8 @@ pub enum Event {
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_id: Option<String>,
     },
     Projects {
         projects: Vec<ProjectSummary>,

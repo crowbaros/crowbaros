@@ -530,6 +530,8 @@ impl Job {
             receipt.goal.clone_from(&self.plan.goal);
             return Ok(IntegrationResult::Review {
                 verified: receipt.verified(current, check_current),
+                review_id: (self.settlement.files_edited() || self.settlement.receipt_changed())
+                    .then(|| crate::sys::random_hex(12).into_boxed_str()),
                 check_current,
                 receipt,
                 recovery,

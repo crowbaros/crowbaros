@@ -9,8 +9,8 @@ use crate::service::wire::{
     Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, files_edited, goal_activity, ok_reply,
 };
 use crowbar_protocol::lever::{
-    CopyFolder, Event, GoalAttention, GoalPage, GoalState, GoalWork, IntegrationGoal, ProjectCopy, ProjectScript,
-    ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
+    CopyFolder, Event, GoalAttention, GoalPage, GoalState, GoalWork, IntegrationGoal, IntegrationNotice, ProjectCopy,
+    ProjectScript, ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
 };
 
 const MODE: &str =
@@ -300,7 +300,7 @@ impl RunPlan {
             broadcasts.push(goal_activity(
                 script.run.project.clone(),
                 goal.thread.clone(),
-                Some(script.run.run_id.clone()),
+                Some(IntegrationNotice::Run(script.run.run_id.clone())),
             ));
         }
         let check_scope = self.goal.map(|goal| ActiveCheck {
@@ -532,9 +532,10 @@ impl Service {
         for (peer_id, run, printed) in self.pending_actions.script_updates() {
             effects.broadcasts.push(progress(&run));
             if run.status.finished() {
-                effects
-                    .broadcasts
-                    .push(files_edited(run.thread_id.clone(), Some(run.run_id.clone())));
+                effects.broadcasts.push(files_edited(
+                    run.thread_id.clone(),
+                    Some(IntegrationNotice::Run(run.run_id.clone())),
+                ));
             }
             let Some(active) = self.mcp.project_runs.get(&peer_id) else {
                 if run.setup {
@@ -557,9 +558,11 @@ impl Service {
             if let Some(check) = self.mcp.project_runs.remove(&peer_id).and_then(|active| active.check)
                 && self.recorded().is_goal_conversation(&check.thread)
             {
-                effects
-                    .broadcasts
-                    .push(goal_activity(run.project.clone(), check.thread, Some(check.run)));
+                effects.broadcasts.push(goal_activity(
+                    run.project.clone(),
+                    check.thread,
+                    Some(IntegrationNotice::Run(check.run)),
+                ));
             }
             if disconnected {
                 continue;

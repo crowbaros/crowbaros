@@ -916,9 +916,9 @@ impl AgentController {
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;
             }
-            AgentEvent::FilesEdited(run_id) => {
+            AgentEvent::FilesEdited(notice) => {
                 self.composer.files_edited();
-                self.composer.invalidate_reviews(None, run_id.as_deref(), &mut effects);
+                self.composer.invalidate_reviews(None, notice.as_ref(), &mut effects);
                 self.project.goal_files_edited(&mut effects);
                 return effects;
             }
@@ -930,11 +930,11 @@ impl AgentController {
                 if let GoalsEvent::Changed {
                     project,
                     thread,
-                    check_run,
+                    notice,
                 } = &event
                 {
                     self.composer
-                        .invalidate_reviews(Some((project, thread)), check_run.as_deref(), &mut effects);
+                        .invalidate_reviews(Some((project, thread)), notice.as_ref(), &mut effects);
                 }
                 self.project.hear_goals(event, &self.state, &mut effects);
                 return effects;

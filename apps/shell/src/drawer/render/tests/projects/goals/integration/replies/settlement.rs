@@ -68,3 +68,45 @@ fn goal_integration_an_untagged_change_cannot_be_cleared_by_a_settlement_reply_o
         stale(&mut agent);
     }
 }
+
+#[test]
+fn goal_integration_a_settlement_never_exempts_a_later_edit_or_a_second_review() {
+    let mut agent = deliver_review([0, 1, 2], "r-own", "r-own");
+    agent.handle_event(AgentEvent::FilesEdited(None));
+    agent.handle_event(goal_notice("r-own"));
+    stale(&mut agent);
+    let (key, _) = choose(&mut agent, Choice::Review("i-map".into())).unwrap();
+    agent.handle_event(file_notice("r-own"));
+    agent.handle_event(reply(key, review(), None));
+    stale(&mut agent);
+}
+
+#[test]
+fn goal_integration_review_ids_cannot_stand_in_for_run_ids_or_ambiguous_notices() {
+    for unrelated in [
+        json!({"event":"files-edited","run_id":"r-own"}),
+        json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1","check_run":"r-own"}),
+        json!({"event":"files-edited","review_id":"r-own","run_id":"a-other"}),
+        json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1",
+            "review_id":"r-own","check_run":"a-other"}),
+        json!({"event":"files-edited","review_id":""}),
+    ] {
+        for before in [true, false] {
+            let (mut agent, key) = open_review();
+            let notice = parse_agent_event(&unrelated).unwrap();
+            let mut events = [notice, settled(key)];
+            if !before {
+                events.reverse();
+            }
+            for event in events {
+                agent.handle_event(event);
+            }
+            stale(&mut agent);
+        }
+    }
+    let mut agent = reviewed();
+    let (key, _) = choose(&mut agent, check()).unwrap();
+    agent.handle_event(file_notice("a-map"));
+    agent.handle_event(reply(key, review(), Some(passed())));
+    stale(&mut agent);
+}

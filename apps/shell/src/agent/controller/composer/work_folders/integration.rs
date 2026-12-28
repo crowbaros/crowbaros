@@ -2,7 +2,7 @@ use super::{AgentCommand, AgentEffect, Composer, FocusTarget, FolderPicker, Owne
 use crate::agent::controller::{IntegrationChoice as Choice, StagedGoal};
 use crowbar_protocol::lever::{
     CopyComparison, GoalState, GoalWork, IntegrateCopies, IntegrationAction as Action, IntegrationGoal,
-    IntegrationReceipt, IntegrationResult as View, ProjectScriptRun, ProjectScriptStatus,
+    IntegrationNotice, IntegrationReceipt, IntegrationResult as View, ProjectScriptRun, ProjectScriptStatus,
 };
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ pub(crate) struct Selection {
     pub(crate) check: Option<Arc<ProjectScriptRun>>,
     pub(crate) needs_review: bool,
     refresh_goal: bool,
-    pending_run: Option<String>,
+    pending_notice: Option<IntegrationNotice>,
     previous: Option<Arc<View>>,
 }
 
@@ -59,13 +59,34 @@ impl Selection {
         self.refresh_goal = true;
     }
 
+    fn matches_notice(&self, notice: &IntegrationNotice) -> bool {
+        match notice {
+            IntegrationNotice::Run(id) => self.check.as_ref().is_some_and(|run| run.run_id == *id),
+            IntegrationNotice::Review(id) => {
+                self.check.is_none()
+                    && matches!(self.view.as_deref(), Some(View::Review { review_id: Some(saved), .. }) if saved.as_ref() == id)
+            }
+        }
+    }
+
+    fn own_notice(&mut self, pending: Option<&Action>, notice: &IntegrationNotice) -> bool {
+        match (pending, notice) {
+            (Some(Action::Check { .. }), IntegrationNotice::Run(_))
+            | (Some(Action::Review { .. }), IntegrationNotice::Review(_)) => {
+                self.pending_notice.get_or_insert_with(|| notice.clone()) == notice
+            }
+            (None, _) => self.matches_notice(notice),
+            _ => false,
+        }
+    }
+
     pub(super) fn failed(&mut self, request: &IntegrateCopies, run: Option<&ProjectScriptRun>) {
         if !matches!(request.action, Action::Review { .. } | Action::Check { .. }) {
             *self = Self::default();
             return;
         }
         self.changed();
-        self.pending_run = None;
+        self.pending_notice = None;
         let Action::Check {
             point,
             script,
@@ -170,14 +191,12 @@ impl Selection {
         }
         self.view = Some(Arc::new(view.clone()));
         self.check = check.cloned().map(Arc::new);
-        self.needs_review = matches!(view, View::Review { .. })
-            && (self.needs_review
-                || self
-                    .pending_run
-                    .as_ref()
-                    .is_some_and(|id| check.is_none_or(|run| run.run_id != *id)));
-        self.refresh_goal &= self.needs_review;
-        self.pending_run = None;
+        let unrelated = self
+            .pending_notice
+            .take()
+            .is_some_and(|notice| !self.matches_notice(&notice));
+        self.needs_review = matches!(view, View::Review { .. }) && (self.needs_review || unrelated);
+        self.refresh_goal = self.needs_review && (self.refresh_goal || unrelated);
         true
     }
 }
@@ -322,7 +341,7 @@ impl Composer {
     pub(in crate::agent::controller) fn invalidate_reviews(
         &mut self,
         owner: Option<(&str, &str)>,
-        check_run: Option<&str>,
+        notice: Option<&IntegrationNotice>,
         effects: &mut Vec<AgentEffect>,
     ) {
         for picker in &mut self.folders.pickers {
@@ -348,16 +367,8 @@ impl Composer {
                     continue;
                 }
             }
-            if let Some(id) = check_run {
-                if matches!(pending, Some(Action::Check { .. }))
-                    && picker.integration.pending_run.as_deref().is_none_or(|run| run == id)
-                {
-                    picker.integration.pending_run = Some(id.to_owned());
-                    continue;
-                }
-                if pending.is_none() && picker.integration.check.as_ref().is_some_and(|run| run.run_id == id) {
-                    continue;
-                }
+            if notice.is_some_and(|notice| picker.integration.own_notice(pending, notice)) {
+                continue;
             }
             picker.integration.needs_review = true;
             picker.integration.refresh_goal |= owner.is_some();
@@ -450,7 +461,7 @@ impl Composer {
                 };
                 if matches!(request.action, Action::Review { .. } | Action::Check { .. }) {
                     picker.integration.needs_review = false;
-                    picker.integration.pending_run = None;
+                    picker.integration.pending_notice = None;
                 }
                 picker.request(
                     AgentCommand::Integrate {
