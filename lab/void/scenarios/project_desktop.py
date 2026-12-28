@@ -848,6 +848,11 @@ def project_goals(stub, projects, thread, turn, source):
     requested = last[0] + 1
     returned = requested + 1
     send(final, 'map-proof', WAIT_FOR_PROOF)
+    allow = session.wait('Ask first names the wait on the proof',
+                         lambda: proof_permission(session.agent_view(), thread, requested), timeout=60)
+    shown(allow)
+    capture(session, '41a-proof-request')
+    click(stub, allow)
     session.wait('the linked turn ends and leaves its draft alone',
                  lambda: (v := session.agent_view()) and completed(v, thread, requested)
                  and v['draft'] == draft and 'Waiting for the map proof.' in v['state']['turns'][-1]['answer'], timeout=60)
@@ -867,7 +872,10 @@ def project_goals(stub, projects, thread, turn, source):
     selected(resumed)
     session.key('end')
     selected(final)
-    shown(f'goal-return:{key_id}:4:{wait}:{requested}')
+    source_link = f'goal-return:{key_id}:4:{wait}:{requested}'
+    if not stub.control(session.agent_view(), source_link):
+        session.key('pgdn')
+    shown(source_link)
     capture(session, '42-waiting')
     session.python(f"""
 from pathlib import Path
@@ -902,6 +910,22 @@ path.replace(Path({ATLAS!r}) / path.name)
                   [r['decision'] for r in requests] == ['tool_call', 'text', 'text']
                   and 'proof.txt' in requests[-1]['prompt'] and 'file_changed' in requests[-1]['prompt']
                   and all(not r['forbidden_found'] for r in requests))
+
+
+def proof_permission(view, thread, requested):
+    state = view['state']
+    if state['thread'] != thread or not state['turns']:
+        return None
+    last = state['turns'][-1]
+    pending = [ask for ask in last.get('requests', []) if ask['state'] == 'waiting']
+    if last['turn'] != requested or last['message'] != WAIT_FOR_PROOF or len(pending) != 1:
+        return None
+    ask = pending[0]
+    if (ask['title'] == 'crowbar_set_wait'
+            and json.loads(ask['detail']) == dict(on='file_changed', path='proof.txt', note=PROOF_NOTE)
+            and any(answer['answer'] == 'once' for answer in ask['answers'])):
+        return f"answer:{ask['request']}:once"
+    return None
 
 
 def proof_return(goal, thread, wait, requested, status):

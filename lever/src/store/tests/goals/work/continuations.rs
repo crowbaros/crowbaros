@@ -547,7 +547,7 @@ fn goal_continuation_a_persons_next_instruction_precedes_an_ordered_start_for_th
         tree.end("check", &TurnState::Done);
         let review = &tasks[1];
         if next == Some(1) {
-            assert_eq!(tree.start(), [review.clone()]);
+            assert_eq!(tree.start(), std::slice::from_ref(review));
         } else {
             assert!(tree.store.due_task(review).unwrap().is_none());
             assert!(
@@ -562,7 +562,7 @@ fn goal_continuation_a_persons_next_instruction_precedes_an_ordered_start_for_th
         if next != Some(1) {
             assert!(tree.store.due_task(review).unwrap().is_none());
             tree.end("book", &TurnState::Done);
-            assert_eq!(tree.start(), [review.clone()]);
+            assert_eq!(tree.start(), std::slice::from_ref(review));
         }
         tree.close();
     }
