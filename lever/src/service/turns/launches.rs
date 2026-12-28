@@ -135,6 +135,9 @@ impl SessionLaunches {
                 self.runs.insert(run, source);
                 return Some((run, source));
             }
+            LaunchEvent::Unresolved { run } => {
+                self.candidates.remove(&run);
+            }
             LaunchEvent::Finished { call, unresolved } => {
                 self.calls.remove(&call);
                 for run in unresolved {

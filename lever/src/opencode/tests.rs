@@ -3457,6 +3457,94 @@ fn goal_shutdown_an_unidentified_call_cannot_take_over_the_run_that_started_besi
 }
 
 #[test]
+fn goal_shutdown_a_session_message_can_be_the_first_sign_of_a_follow_up() {
+    for (sender, recipient, role, text) in [
+        ("kid", "root", "answer", "Verified"),
+        ("root", "kid", "prompt", "Check"),
+    ] {
+        let mut launches = Launches::new();
+        let mut events = Vec::new();
+        let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+        if sender == "kid" {
+            launches.told(launch("first", "Plan", None, "completed"));
+        } else {
+            launches
+                .harness
+                .handle_child_update_notification(Some(&status("running")), &mut events);
+        }
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("completed")), &mut events);
+        let mut call = launch("again", "Check", Some("kid"), "completed");
+        let confirmed = call.pop().unwrap();
+        launches.told(call);
+        events.clear();
+        let update = |update: Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}});
+        let message = json!({"sessionUpdate":"session_message","messageId":"second","senderSessionId":sender,
+            "recipientSessionId":recipient,"content":[{"type":"text","text":text}]});
+        handle_message(&mut launches.harness, update(message), &mut events);
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("running")), &mut events);
+        handle_message(&mut launches.harness, update(confirmed), &mut events);
+        let starts: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| {
+                matches!(event,HarnessEvent::SubagentUpdated{state:Some(state),launch:Some(_),..} if state=="working")
+                    .then_some(i)
+            })
+            .collect();
+        let message = events
+            .iter()
+            .position(|e| matches!(e,HarnessEvent::SubagentMessage{role:r,text:t,..} if r==role && t==text));
+        assert!(
+            matches!((&starts[..],message),([first],Some(at)) if *first<at),
+            "{events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e,HarnessEvent::SubagentMessage{role,..} if role=="prompt"))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        launches.end();
+    }
+}
+
+#[test]
+fn goal_shutdown_a_nested_child_can_report_before_its_resumed_parent() {
+    use crate::harness::{LaunchEvent, LaunchSender};
+    for state in ["created", "running"] {
+        let mut launches = Launches::new();
+        launches.told(launch("first", "Plan", None, "completed"));
+        let mut events = Vec::new();
+        let status = |child: &str, parent: &str, state: &str| json!({"childSessionId":child,"rootSessionId":"root","parentSessionId":parent,"type":"status","status":state});
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("kid", "root", "completed")), &mut events);
+        let mut call = launch("again", "Check", Some("kid"), "completed");
+        let confirmed = call.pop().unwrap();
+        launches.told(call);
+        events.clear();
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("nested", "kid", state)), &mut events);
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("kid", "root", "running")), &mut events);
+        let resumed = observed_run(&events, "kid");
+        let nested = observed_run(&events, "nested");
+        assert!(resumed < nested, "{events:?}");
+        assert!(events.iter().any(|event| matches!(event,HarnessEvent::Launch{event:LaunchEvent::Sent{sender:LaunchSender::Helper(run),..},..} if *run==resumed)),"{events:?}");
+        assert_eq!(launches.told([confirmed]), [("Check".to_owned(), true)]);
+        launches.end();
+    }
+}
+
+#[test]
 fn goal_shutdown_a_pending_follow_up_can_start_after_the_previous_run_ends() {
     for next in [None, Some("running"), Some("created")] {
         let mut launches = Launches::new();

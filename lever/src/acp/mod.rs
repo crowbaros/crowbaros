@@ -279,6 +279,8 @@ type LauncherKey = (String, String);
 struct ObservedRun {
     id: u64,
     calls: Vec<LauncherKey>,
+    continuing: bool,
+    stop_asked: bool,
     end: Option<RunEnd>,
     replaced: bool,
     link: RunLink,
@@ -286,16 +288,22 @@ struct ObservedRun {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RunEnd {
-    Failed,
-    Finished,
+    Unsuccessful,
+    Done,
+}
+
+impl ObservedRun {
+    fn unconfirmed_end(&self) -> bool {
+        self.continuing && !self.stop_asked && self.end == Some(RunEnd::Unsuccessful) && self.link == RunLink::Waiting
+    }
 }
 
 impl RunEnd {
     fn of(state: Option<&str>) -> Option<Self> {
         match state {
             None | Some("working") => None,
-            Some("failed") => Some(Self::Failed),
-            Some(_) => Some(Self::Finished),
+            Some("done") => Some(Self::Done),
+            Some(_) => Some(Self::Unsuccessful),
         }
     }
 }
@@ -320,6 +328,7 @@ pub(super) struct PendingSubagentCall {
     id: u64,
     sender_run: Option<u64>,
     assigned_run: Option<u64>,
+    awaiting_start: bool,
     observed: bool,
     pub(super) title: Option<String>,
     pub(super) prompt: Option<String>,
@@ -1380,6 +1389,15 @@ impl Harness for AcpHarness {
         {
             calls.stopping = true;
             calls.cancel_reason = None;
+        }
+        if let Some(run) = self
+            .child_launchers
+            .get_mut(session_id)
+            .and_then(|launch| launch.runs.last_mut())
+            && !run.replaced
+            && run.end.is_none()
+        {
+            run.stop_asked = true;
         }
         self.notify_cancel(session_id);
     }
