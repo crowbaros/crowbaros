@@ -1703,6 +1703,7 @@ impl AgentSurface {
             intent,
             AgentIntent::Action(ThreadAction::BackFromVisit | ThreadAction::BackFromList)
         );
+        let visiting = agent.visiting_activity();
         let list_hidden = !self.navigation().list_shown;
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         let had_effects = !effects.is_empty();
@@ -1714,6 +1715,8 @@ impl AgentSurface {
                 self.input
                     .update(cx, |input, cx| input.restore_selection(selection, cx));
             }
+        } else if visiting && !self.model.read(cx).agent.visiting_activity() {
+            self.navigation_mut().forget_visit();
         }
         if list_hidden && self.model.read(cx).agent.state().list_view() {
             let effects = self

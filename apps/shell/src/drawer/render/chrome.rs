@@ -720,7 +720,7 @@ impl AgentSurface {
         let shortcut = matches!(back, ThreadAction::BackFromVisit | ThreadAction::BackFromList);
         let enabled = action != "search-back" || self.model.read(cx).agent.can_open_from_launcher();
         div()
-            .id("agent-thread-list")
+            .id(SharedString::from(format!("agent-thread-list:{action}")))
             .role(Role::Button)
             .aria_label(description)
             .aria_disabled(!enabled)

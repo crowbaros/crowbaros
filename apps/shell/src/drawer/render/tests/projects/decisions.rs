@@ -672,7 +672,13 @@ fn two_held_groups_from_one_thread_have_two_choices_and_one_owner(cx: &mut TestA
 #[gpui::test]
 fn decisions_opened_beside_a_draft_return_to_the_same_keyboard_row(cx: &mut TestAppContext) {
     bind(cx);
-    for (chooser, filter) in [(false, false), (true, false), (true, true)] {
+    for (width, chooser, filter) in [
+        (1024., false, false),
+        (1024., true, false),
+        (1024., true, true),
+        (940., false, false),
+        (940., true, true),
+    ] {
         let model = new_thread_before_inventory(cx);
         let (tx, _commands) = CommandSender::capture_commands();
         model.update(cx, |m, _| {
@@ -682,15 +688,16 @@ fn decisions_opened_beside_a_draft_return_to_the_same_keyboard_row(cx: &mut Test
             m.agent_tx = Some(tx);
         });
         let (view, win) =
-            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1024., false, cx));
-        win.simulate_resize(size(px(1024.), px(760.)));
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(760.)));
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
         win.simulate_input("Keep this paragraph");
-        let threads = if chooser {
+        let mut threads = if chooser {
             vec![holder(), question()]
         } else {
             vec![holder()]
         };
+        threads.push(json!({"thread":"planner","title":"Plan","state":"done","turns":2}));
         deliver(&view, win, json!({"event":"threads","threads":threads}));
         if filter {
             win.update(|w, cx| w.focus(&view.read(cx).filter_input.focus_handle(cx), cx));
@@ -713,13 +720,131 @@ fn decisions_opened_beside_a_draft_return_to_the_same_keyboard_row(cx: &mut Test
             win.simulate_keystrokes("down enter");
         }
         deliver(&view, win, visit());
+        deliver(
+            &view,
+            win,
+            json!({"reply":"task-parent","thread":"reader","parent":{
+                "thread":"planner","turns":[{"turn":2,"message":"Plan the work","state":"done","answer":"Ready"}]
+            }}),
+        );
+        win.run_until_parked();
         assert!(has(win, Role::Button, "Resume · Check the list"));
+        assert!(has(win, Role::Button, "Back to where you left off"));
+        if width < 1024. {
+            assert!(has(win, Role::Button, "Threads"));
+        }
+        view.read_with(win, |v, _| {
+            assert!(v.frame.borrow().parent_area.is_some());
+            assert_eq!(v.navigation().list_shown, width >= 1024.);
+        });
         win.simulate_keystrokes("alt-left");
         win.run_until_parked();
         assert_eq!(
             model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
             "Keep this paragraph"
         );
-        assert_eq!(row(win).as_deref(), Some(origin.as_str()));
+        assert_eq!(row(win).as_deref(), Some(origin.as_str()), "{width} {filter}");
     }
+}
+
+#[gpui::test]
+fn decision_back_restores_the_activity_button_only_while_it_is_available(cx: &mut TestAppContext) {
+    bind(cx);
+    for (available, narrow) in [(true, false), (false, false), (true, true)] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, _commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::NewInProject("notes".into())));
+            m.agent_tx = Some(tx);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1024., false, cx));
+        win.simulate_resize(size(px(1024.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this paragraph");
+        deliver(&view, win, json!({"event":"threads","threads":[holder()]}));
+        win.update(|w, cx| w.focus(&view.read(cx).filter_input.focus_handle(cx), cx));
+        let button = "Open thread with a result on hold";
+        for _ in 0..25 {
+            win.simulate_keystrokes("tab");
+            if focused(win) == button {
+                break;
+            }
+        }
+        assert_eq!(focused(win), button);
+        win.simulate_keystrokes("enter");
+        deliver(&view, win, visit());
+        assert!(has(win, Role::Button, "Resume · Check the list"));
+        if !available {
+            deliver(
+                &view,
+                win,
+                json!({"event":"threads","threads":[{"thread":"reader","title":"Review","state":"done","turns":1}]}),
+            );
+        }
+        if narrow {
+            win.simulate_resize(size(px(420.), px(760.)));
+            win.run_until_parked();
+            view.read_with(win, |v, _| assert!(!v.navigation().list_shown));
+        }
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        if available && !narrow {
+            assert_eq!(focused(win), button);
+        } else {
+            win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+            if narrow {
+                win.simulate_resize(size(px(1024.), px(760.)));
+                win.run_until_parked();
+                win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+            }
+        }
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "Keep this paragraph"
+        );
+    }
+}
+
+#[gpui::test]
+fn opening_the_origin_directly_forgets_sidebar_focus_on_the_next_list_visit(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (tx, _commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+        m.agent_tx = Some(tx);
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("notes".into())));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1024., false, cx));
+    win.simulate_resize(size(px(1024.), px(760.)));
+    let origin = json!({"reply":"resumed","thread":"notes","turns":[{"turn":1,"message":"First","state":"done","answer":"Ready"}]});
+    deliver(&view, win, origin.clone());
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"notes","title":"Notes","turns":1,"state":"done"},holder()]}),
+    );
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("ctrl-l down");
+    win.update(|w, cx| assert!(view.read(cx).navigation().sidebar_focused(w, cx)));
+    win.simulate_keystrokes("ctrl-shift-l");
+    deliver(&view, win, visit());
+    assert!(has(win, Role::Button, "Resume · Check the list"));
+    click_drawer_control(&view, win, "thread:notes");
+    deliver(&view, win, origin);
+    assert!(!model.read_with(win, |m, _| m.agent.visiting_activity()));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("/threads");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert!(!model.read_with(win, |m, _| m.agent.state().list_view()));
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
 }

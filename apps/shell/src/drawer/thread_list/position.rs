@@ -2,11 +2,16 @@
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 
+pub(super) enum SidebarFocus {
+    Row(String),
+    Activity(requests::Kind),
+}
+
 pub(super) struct DraftSelection {
     key: String,
     text: u64,
     selection: (usize, usize),
-    sidebar: Option<String>,
+    sidebar: Option<SidebarFocus>,
 }
 
 impl Navigation {
@@ -35,12 +40,17 @@ impl Navigation {
         let sidebar = if !self.list_shown || self.in_thread_area {
             None
         } else if self.keeps_focus(filter, window) {
-            Some("filter".to_owned())
+            Some(SidebarFocus::Row("filter".to_owned()))
+        } else if let Some(row) = self.rows.iter().find(|row| self.keeps_focus(&row.focus, window)) {
+            Some(SidebarFocus::Row(row.id.clone()))
         } else {
-            self.rows
-                .iter()
-                .find(|row| self.keeps_focus(&row.focus, window))
-                .map(|row| row.id.clone())
+            requests::Kind::ALL
+                .into_iter()
+                .zip(&self.activity_focus)
+                .find_map(|(kind, focus)| {
+                    self.keeps_focus(focus.as_ref()?, window)
+                        .then_some(SidebarFocus::Activity(kind))
+                })
         };
         self.before_visit = Some(DraftSelection {
             key: agent.current_draft_key(),
@@ -48,6 +58,11 @@ impl Navigation {
             selection: input.selection(),
             sidebar,
         });
+    }
+
+    pub(in crate::drawer) fn forget_visit(&mut self) {
+        self.before_visit = None;
+        self.sidebar_return = None;
     }
 
     pub(in crate::drawer) fn returning_selection(
@@ -62,9 +77,7 @@ impl Navigation {
         if agent.pending_question().is_some() || saved.key != agent.current_draft_key() {
             return None;
         }
-        if self.list_shown && !self.in_thread_area && saved.sidebar.is_some() {
-            self.restore_focus = saved.sidebar;
-        }
+        self.sidebar_return = saved.sidebar;
         (saved.text == gpui::hash(&input.text())).then_some(saved.selection)
     }
 

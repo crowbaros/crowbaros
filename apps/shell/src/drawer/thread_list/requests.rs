@@ -204,7 +204,11 @@ impl Navigation {
     pub(in crate::drawer) fn show_list(&mut self, shown: bool) {
         self.list_shown = shown;
         if !shown {
+            self.sidebar_return = None;
             self.clear_activity();
+        } else if let Some(position::SidebarFocus::Row(id)) = &self.sidebar_return {
+            self.restore_focus = Some(id.clone());
+            self.sidebar_return = None;
         }
     }
 
@@ -809,6 +813,7 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Option<Div>, Option<Div>) {
+        let returning = self.navigation_mut().sidebar_return.take();
         if !controller.state.connected() || controller.state.no_harness() {
             self.navigation_mut().clear_activity();
             return (None, None);
@@ -869,6 +874,9 @@ impl AgentSurface {
             let focus = self.navigation_mut().activity_focus[i]
                 .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
                 .clone();
+            if !targets.is_empty() && matches!(returning, Some(position::SidebarFocus::Activity(id)) if id == kind) {
+                window.focus(&focus, cx);
+            }
             if !targets.is_empty() || self.navigation().keeps_focus(&focus, window) {
                 buttons.push(
                     self.activity_button(kind, targets, Scope::All, p, window, cx)
