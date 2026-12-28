@@ -3681,6 +3681,114 @@ fn goal_shutdown_parallel_launches_that_name_children_late_only_deliver_their_ow
 }
 
 #[test]
+fn goal_shutdown_a_reply_naming_a_session_cannot_choose_between_two_runs_of_it() {
+    use crate::harness::LaunchEvent;
+    for reverse in [false, true] {
+        let mut launches = Launches::new();
+        launches.told(launch("read", "Index", None, "completed"));
+        let mut events = Vec::new();
+        let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("completed")), &mut events);
+        let mut replies = Vec::new();
+        for id in ["Dates", "Names"] {
+            let mut call = launch(id, id, Some("kid"), "completed");
+            replies.push(call.pop().unwrap());
+            launches.told(call);
+        }
+        let mut runs = Vec::new();
+        for state in ["running", "completed", "running"] {
+            events.clear();
+            launches
+                .harness
+                .handle_child_update_notification(Some(&status(state)), &mut events);
+            if state == "running" {
+                runs.push(observed_run(&events, "kid"));
+                assert!(
+                    events.iter().any(
+                        |e| matches!(e,HarnessEvent::Launch{event:LaunchEvent::Started{calls,..},..} if calls.len()==2)
+                    ),
+                    "{events:?}"
+                );
+            }
+        }
+        assert_ne!(runs[0], runs[1]);
+        if reverse {
+            replies.reverse();
+        }
+        events.clear();
+        for update in replies {
+            handle_message(
+                &mut launches.harness,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                &mut events,
+            );
+        }
+        assert!(
+            events.iter().all(|e| matches!(
+                e,
+                HarnessEvent::Launch {
+                    event: LaunchEvent::Finished { .. },
+                    ..
+                }
+            )),
+            "{events:?}"
+        );
+        assert_eq!(events.len(), 2);
+        launches.end();
+    }
+}
+
+#[test]
+fn goal_shutdown_one_remaining_call_cannot_own_two_anonymous_children() {
+    use crate::harness::LaunchEvent;
+    let mut launches = Launches::new();
+    for id in ["dates", "names"] {
+        let mut call = launch(id, id, None, "completed");
+        call.pop();
+        launches.told(call);
+    }
+    let mut events = Vec::new();
+    for child in ["reader", "writer"] {
+        launches.harness.handle_child_update_notification(
+            Some(&json!({"childSessionId":child,"rootSessionId":"root","parentSessionId":"root","type":"status","status":"created"})),&mut events);
+    }
+    assert_ne!(observed_run(&events, "reader"), observed_run(&events, "writer"));
+    events.clear();
+    for (id, result) in [
+        ("names", json!({"status":"failed"})),
+        (
+            "dates",
+            json!({"status":"completed","rawOutput":{"metadata":{"sessionID":"reader","status":"running"}}}),
+        ),
+    ] {
+        let mut update = result;
+        update["toolCallId"] = json!(id);
+        update["sessionUpdate"] = json!("tool_call_update");
+        handle_message(
+            &mut launches.harness,
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+            &mut events,
+        );
+        let matched = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    HarnessEvent::Launch {
+                        event: LaunchEvent::Matched { .. },
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(matched, usize::from(id == "dates"), "{events:?}");
+    }
+    launches.end();
+}
+
+#[test]
 fn goal_shutdown_a_late_launcher_never_restarts_an_ended_child() {
     for resumed in [false, true] {
         for end in ["failed", "completed"] {

@@ -118,10 +118,8 @@ impl SessionLaunches {
             }
             LaunchEvent::Finished { call } => {
                 self.calls.remove(&call);
-                self.candidates.retain(|_, calls| {
-                    calls.retain(|candidate| *candidate != call);
-                    !calls.is_empty()
-                });
+                self.candidates
+                    .retain(|_, calls| calls.iter().any(|candidate| self.calls.contains_key(candidate)));
             }
         }
         None

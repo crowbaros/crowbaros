@@ -869,22 +869,28 @@ impl AcpHarness {
     }
 
     fn release_launcher(&mut self, key: &super::LauncherKey, events: &mut Vec<HarnessEvent>) {
-        let mut ready = Vec::new();
+        let mut remaining = HashMap::new();
         for (child, launcher) in &mut self.child_launchers {
             for run in &mut launcher.runs {
                 run.calls.retain(|candidate| candidate != key);
-                if run.waiting
-                    && let [last] = &run.calls[..]
-                    && let Some(call) = self.pending_subagent_calls.get_mut(last)
-                {
-                    call.assigned = true;
-                    ready.push((child.clone(), last.clone()));
+                for candidate in &run.calls {
+                    let unique = run.waiting && run.calls.len() == 1;
+                    remaining
+                        .entry(candidate.clone())
+                        .and_modify(|target| *target = None)
+                        .or_insert_with(|| unique.then(|| child.clone()));
                 }
             }
             launcher.runs.retain(|run| !run.calls.is_empty());
         }
-        for (child, call) in ready {
-            self.report_launch(&child, &call, events);
+        for (key, target) in remaining {
+            if let Some(child) = target
+                && let Some(call) = self.pending_subagent_calls.get_mut(&key)
+                && !call.assigned
+            {
+                call.assigned = true;
+                self.report_launch(&child, &key, events);
+            }
         }
     }
 
@@ -900,6 +906,7 @@ impl AcpHarness {
             return;
         };
         if std::mem::take(&mut run.waiting) {
+            run.calls.retain(|candidate| candidate == key);
             let thread = call.thread_id.clone();
             let current = !run.replaced;
             events.push(HarnessEvent::Launch {
@@ -971,8 +978,16 @@ impl AcpHarness {
                 .thread_subagent_ids
                 .get(thread_id)
                 .is_some_and(|ids| ids.contains(&cid));
-        let prior = self.child_launchers.get(&cid);
-        let run = prior.and_then(|launch| launch.runs.iter().find(|run| run.calls.contains(&key)));
+        let mut matches = self
+            .child_launchers
+            .get(&cid)
+            .into_iter()
+            .flat_map(|launch| &launch.runs)
+            .filter(|run| run.calls.contains(&key));
+        let run = matches.next();
+        if matches.next().is_some() {
+            return end.is_none();
+        }
         let ended_run = run.filter(|run| run.ended).map(|run| run.id);
         let owns_run = run.is_some_and(|run| run.calls.len() == 1 || !call.prompt_waits);
         if had_child && !resolved {
