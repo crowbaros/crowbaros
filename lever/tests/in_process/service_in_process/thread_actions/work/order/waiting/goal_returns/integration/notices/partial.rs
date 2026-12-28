@@ -1,17 +1,5 @@
 use super::*;
 
-const IMAGE: &[u8] = b"P6\n1 1\n255\n\0\0\xff";
-
-fn draw_map(work: &mut Working, child: &str, folder: &str) {
-    let path = Path::new(folder).join("map.ppm");
-    fs::write(&path, IMAGE).unwrap();
-    work.pair.harness.push_event(HarnessEvent::FilesEdited {
-        thread_id: child.into(),
-        paths: vec![path],
-    });
-    work.pair.service.on_harness_readable(&mut work.pair.log);
-}
-
 fn follow_up(work: &mut Working, thread: &str, child: &str, turn: u64, image: bool) -> Value {
     let (copy, folder) = work.copy_of(child);
     let brief = if image {
@@ -40,7 +28,7 @@ fn follow_up(work: &mut Working, thread: &str, child: &str, turn: u64, image: bo
     task["task"].clone()
 }
 
-fn preview(pair: &mut Pair, project: &Value, goal: &Value, copy: &str, paths: &[&str]) -> (Value, Value) {
+pub(super) fn preview(pair: &mut Pair, project: &Value, goal: &Value, copy: &str, paths: &[&str]) -> (Value, Value) {
     preview_copies(pair, project, goal, &[copy], paths)
 }
 

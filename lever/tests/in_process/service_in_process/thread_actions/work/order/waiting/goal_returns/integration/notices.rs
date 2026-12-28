@@ -8,6 +8,18 @@ use super::*;
 use crowbar_lever::service::Broadcast;
 use crowbar_protocol::lever::{GoalStatus, IntegrationReceipt};
 
+const IMAGE: &[u8] = b"P6\n1 1\n255\n\0\0\xff";
+
+fn draw_map(work: &mut Working, child: &str, folder: &str) {
+    let path = Path::new(folder).join("map.ppm");
+    fs::write(&path, IMAGE).unwrap();
+    work.pair.harness.push_event(HarnessEvent::FilesEdited {
+        thread_id: child.into(),
+        paths: vec![path],
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+}
+
 fn inspect(pair: &mut Pair, saved: &Value) -> Value {
     let read = json!({"op":"integrate-copies","project":saved["project"],
         "action":{"type":"inspect","point":saved["point"]}});

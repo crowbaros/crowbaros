@@ -1,3 +1,5 @@
+mod review;
+
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
@@ -9,6 +11,42 @@ enum Comparison {
     EmptyFolder,
     FolderMode,
     LostCoverage,
+}
+
+fn open_sibling(work: &mut Working, owner: &str, saved: &Value) -> String {
+    let request = json!({"op":"send","text":"Check the dependency","project":saved["project"],
+        "cwd":work.pair.project,"mode":FULL,"instance":"fake"});
+    let sent = by_person(&mut work.pair, &request);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let sibling = sent["thread"].as_str().unwrap();
+    assert_ne!(sibling, owner);
+    work.opens(sibling, 1, MODEL);
+    assert_eq!(
+        work.text("SELECT count(*)||'' FROM goal_turns WHERE thread=?1", sibling),
+        "0"
+    );
+    sibling.into()
+}
+
+fn finish_sibling(pair: &mut Pair, sibling: &str) -> (Value, Vec<Broadcast>) {
+    pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: sibling.into(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let deadline = Instant::now() + LIMIT;
+    let mut events = pair.service.on_harness_readable(&mut pair.log).broadcasts;
+    let summary = loop {
+        if let Some(event) = events.iter().find(|event| {
+            event.thread_id == sibling && event.message["event"] == "turn-changes" && event.message["turn"] == 1
+        }) {
+            break event.message["changes"].clone();
+        }
+        assert!(Instant::now() < deadline, "The sibling’s comparison never finished");
+        events.extend(pair.service.on_wake(&mut pair.log).broadcasts);
+        std::thread::yield_now();
+    };
+    (summary, events)
 }
 
 fn compare_sibling_turn(comparison: Comparison) {
@@ -35,17 +73,7 @@ fn compare_sibling_turn(comparison: Comparison) {
         "action":{"type":"review","point":saved["point"]}});
     let visible = person(&mut work.pair, &review);
     assert_eq!(visible["verified"], true, "{visible}");
-    let request = json!({"op":"send","text":"Check the dependency","project":saved["project"],
-        "cwd":work.pair.project,"mode":FULL,"instance":"fake"});
-    let sent = by_person(&mut work.pair, &request);
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    let sibling = sent["thread"].as_str().unwrap();
-    assert_ne!(sibling, owner);
-    work.opens(sibling, 1, MODEL);
-    assert_eq!(
-        work.text("SELECT count(*)||'' FROM goal_turns WHERE thread=?1", sibling),
-        "0"
-    );
+    let sibling = open_sibling(&mut work, &owner, &saved);
     let pair = &mut work.pair;
     match comparison {
         Comparison::Empty => {}
@@ -61,23 +89,7 @@ fn compare_sibling_turn(comparison: Comparison) {
         let opened = by_person(pair, &json!({"op":"open-project","path":nested}));
         assert_eq!(opened["reply"], "project-saved", "{opened}");
     }
-    pair.harness.push_event(HarnessEvent::PromptFinished {
-        thread_id: sibling.into(),
-        turn: 1,
-        outcome: TurnOutcome::Done,
-    });
-    let deadline = Instant::now() + LIMIT;
-    let mut events = pair.service.on_harness_readable(&mut pair.log).broadcasts;
-    let summary = loop {
-        if let Some(event) = events.iter().find(|event| {
-            event.thread_id == sibling && event.message["event"] == "turn-changes" && event.message["turn"] == 1
-        }) {
-            break event.message["changes"].clone();
-        }
-        assert!(Instant::now() < deadline, "The sibling’s comparison never finished");
-        events.extend(pair.service.on_wake(&mut pair.log).broadcasts);
-        std::thread::yield_now();
-    };
+    let (summary, events) = finish_sibling(pair, &sibling);
     if matches!(
         comparison,
         Comparison::Empty | Comparison::Changed | Comparison::Incomplete

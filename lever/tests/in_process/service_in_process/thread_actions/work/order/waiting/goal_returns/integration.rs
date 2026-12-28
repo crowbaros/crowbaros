@@ -200,21 +200,25 @@ fn ready_with_chapter(
     let saved = integrate(json!({"task":task,"selected":selected,"preview":preview["digest"]}));
     assert_eq!(saved["state"], "applied", "{saved}");
     assert_eq!(saved["goal"]["goal"], goal, "{saved}");
+    let call = check_request(pair, &thread, &session, &saved, scripts);
+    (work, thread, saved, call)
+}
+
+fn check_request(pair: &mut Pair, thread: &str, session: &str, saved: &Value, scripts: Value) -> Value {
     let project = &saved["project"];
-    prepare_script_group(pair, &thread);
+    prepare_script_group(pair, thread);
     let update = by_person(
         pair,
         &json!({"op":"update-project","project":project,"scripts":scripts}),
     );
     assert_eq!(update["reply"], "project-updated", "{update}");
-    let call = tool(
+    tool(
         pair,
-        &session,
+        session,
         "run_project_script",
         json!({"project":project,
         "script_id":"proof","integration":saved["point"],"expected_revision":update["revision"]}),
-    );
-    (work, thread, saved, call)
+    )
 }
 
 fn start_check(pair: &mut Pair, call: &Value) -> Value {
