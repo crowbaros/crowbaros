@@ -112,6 +112,36 @@ fn the_default_wakes_both_ways_and_consumes_the_whole_wake_key(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn waking_discards_a_pending_dead_key_but_typing_keeps_composition(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let dead_key = || KeyDownEvent {
+        keystroke: Keystroke {
+            key: "dead_acute".into(),
+            ..Default::default()
+        },
+        is_held: false,
+        prefer_character_input: false,
+    };
+    for reveal in CardReveal::ALL {
+        desk.choose_card(LockScreenLayout::Centered, CardTimeout::Seconds10, reveal, false);
+        desk.lock(true);
+        desk.on(FIRST).simulate_event(dead_key());
+        if reveal == CardReveal::Mouse {
+            desk.card(FIRST, false);
+            desk.move_mouse(FIRST);
+        }
+        desk.card(FIRST, true);
+        assert_eq!(desk.on(FIRST).key_composition_resets(), 1);
+        desk.keys("e");
+        desk.on(FIRST).simulate_event(dead_key());
+        assert_eq!(desk.on(FIRST).key_composition_resets(), 1);
+        desk.keys("é");
+        assert_eq!(desk.state().0, "eé");
+        desk.lock(false);
+    }
+}
+
+#[gpui::test]
 fn a_new_modifier_press_can_wake_but_held_keys_and_releases_do_not(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     let event = |modifiers, on| gpui::ModifiersChangedEvent {

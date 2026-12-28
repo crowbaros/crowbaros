@@ -371,6 +371,14 @@ on every display, so the pointer can stay hidden during keyboard-only
 reveal and come back with the card even when the mouse stays still.
 `Window::cursor_hidden` reports that choice on Wayland and in tests.
 
+### key-composition
+
+`Window::reset_key_composition` clears the focused Wayland window's pending
+XKB sequence and pre-edit text, just as leaving the window does. The shell
+calls it as the sign-in card appears, so a dead key used to wake the card
+cannot accent the first letter of the password. Dead keys typed while the
+card is visible still compose normally.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node

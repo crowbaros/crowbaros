@@ -190,7 +190,11 @@ fn open_screen(
         window.set_cursor_hidden(session.read(cx).hidden());
         window
             .subscribe(&session, cx, |session, _: &CardVisibilityChanged, window, cx| {
-                window.set_cursor_hidden(session.read(cx).hidden());
+                let hidden = session.read(cx).hidden();
+                if !hidden {
+                    window.reset_key_composition();
+                }
+                window.set_cursor_hidden(hidden);
             })
             .detach();
         cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, window, cx))

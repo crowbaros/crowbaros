@@ -597,3 +597,15 @@ fn the_wayland_event_loop_ends_with_a_protocol_error() {
     assert!(client.contains("super::dispatch::dispatch_pending(&conn, queue, &mut client)"));
     assert!(!client.contains("queue.dispatch_pending("));
 }
+
+#[test]
+fn the_focused_wayland_window_can_discard_pending_key_composition() {
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    let reset = between(&window, "fn reset_key_composition(", "\n    }");
+    assert!(reset.contains("reset_key_composition(&self.0);"));
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let reset = between(&client, "fn reset_key_composition(", "fn sync_cursor_visibility(");
+    assert!(reset.contains("self.keyboard_focused_window.as_ref().is_some_and(|w| w.ptr_eq(window))"));
+    assert!(reset.contains("self.clear_key_composition();"));
+    assert!(reset.contains("super::composition::reset(self.compose_state.as_mut(), &mut self.pre_edit_text)"));
+}
