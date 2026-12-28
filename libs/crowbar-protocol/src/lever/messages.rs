@@ -1218,6 +1218,8 @@ pub enum Event {
         version: u8,
         project: String,
         thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_run: Option<String>,
     },
     /// A note of `project` was kept, corrected or forgotten.
     NotesChanged {

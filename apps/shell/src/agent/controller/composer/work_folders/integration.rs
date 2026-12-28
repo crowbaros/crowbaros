@@ -2,7 +2,7 @@ use super::{AgentCommand, AgentEffect, Composer, FocusTarget, FolderPicker, Owne
 use crate::agent::controller::{IntegrationChoice as Choice, StagedGoal};
 use crowbar_protocol::lever::{
     CopyComparison, GoalState, GoalWork, IntegrateCopies, IntegrationAction as Action, IntegrationGoal,
-    IntegrationResult as View, ProjectScriptRun,
+    IntegrationReceipt, IntegrationResult as View, ProjectScriptRun, ProjectScriptStatus,
 };
 use std::sync::Arc;
 
@@ -13,6 +13,8 @@ pub(crate) struct Selection {
     pub(crate) view: Option<Arc<View>>,
     pub(crate) check: Option<Arc<ProjectScriptRun>>,
     pub(crate) needs_review: bool,
+    refresh_goal: bool,
+    pending_run: Option<String>,
     previous: Option<Arc<View>>,
 }
 
@@ -28,6 +30,35 @@ fn toggle(items: &mut Vec<String>, id: String, max: usize) -> bool {
 }
 
 impl Selection {
+    fn saved(&self, point: &str) -> Option<&IntegrationReceipt> {
+        match self.view.as_deref()? {
+            View::History { receipts, .. } => receipts.iter().find(|receipt| receipt.point == point),
+            View::Receipt(receipt) | View::Review { receipt, .. } if receipt.point == point => Some(receipt),
+            _ => None,
+        }
+    }
+
+    fn same_application(&self, receipt: &IntegrationReceipt) -> bool {
+        self.saved(&receipt.point).is_none_or(|old| {
+            old.destination == receipt.destination
+                && match (&old.goal, &receipt.goal) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => {
+                        a.thread == b.thread
+                            && a.goal == b.goal
+                            && a.revision == b.revision
+                            && a.current_revision <= b.current_revision
+                    }
+                    _ => false,
+                }
+        })
+    }
+
+    pub(super) fn changed(&mut self) {
+        self.needs_review = true;
+        self.refresh_goal = true;
+    }
+
     pub(super) fn accept(&mut self, request: &IntegrateCopies, view: &View, check: Option<&ProjectScriptRun>) -> bool {
         let matches_goal = |goal: Option<&IntegrationGoal>| {
             request
@@ -48,14 +79,26 @@ impl Selection {
             }
             (Action::Apply { selected, .. }, View::Receipt(receipt)) => {
                 receipt.project == request.project
-                    && matches_goal(receipt.goal.as_deref())
+                    && request.goal.as_ref().is_none_or(|work| {
+                        receipt
+                            .goal
+                            .as_ref()
+                            .is_some_and(|link| link.goal == work.goal && link.revision == work.expected_revision)
+                    })
                     && matches!(self.view.as_deref(), Some(View::Preview(preview))
                         if preview.destination == receipt.destination && preview.sources == receipt.sources)
                     && receipt.selected.len() == selected.len()
                     && receipt.selected.iter().all(|edit| selected.contains(&edit.id))
             }
             (Action::Recover { point, .. }, View::Receipt(receipt)) => {
-                receipt.project == request.project && receipt.point == *point && matches_goal(receipt.goal.as_deref())
+                receipt.project == request.project
+                    && receipt.point == *point
+                    && self.same_application(receipt)
+                    && request.goal.as_ref().is_none_or(|work| {
+                        receipt.goal.as_ref().is_some_and(|link| {
+                            link.goal == work.goal && link.current_revision >= work.expected_revision
+                        })
+                    })
             }
             (
                 Action::Review { point } | Action::Check { point, .. },
@@ -69,6 +112,7 @@ impl Selection {
             ) => {
                 receipt.project == request.project
                     && receipt.point == *point
+                    && self.same_application(receipt)
                     && matches_goal(receipt.goal.as_deref())
                     && *verified == receipt.verified(*current, *check_current)
                     && match (&request.action, check) {
@@ -76,9 +120,12 @@ impl Selection {
                         (Action::Check { script, revision, .. }, Some(run)) => {
                             run.script_id == *script
                                 && (receipt.checked_run(run, revision)
-                                    || receipt.goal.is_none()
+                                    || !*verified
+                                        && run.project == request.project
                                         && run.cwd == receipt.destination.path
-                                        && run.status != crowbar_protocol::lever::ProjectScriptStatus::Succeeded)
+                                        && !run.setup
+                                        && run.status.finished()
+                                        && run.status != ProjectScriptStatus::Succeeded)
                         }
                         _ => false,
                     }
@@ -97,14 +144,25 @@ impl Selection {
         }
         self.view = Some(Arc::new(view.clone()));
         self.check = check.cloned().map(Arc::new);
-        self.needs_review = false;
+        self.needs_review = matches!(view, View::Review { .. })
+            && (self.needs_review
+                || self
+                    .pending_run
+                    .as_ref()
+                    .is_some_and(|id| check.is_none_or(|run| run.run_id != *id)));
+        self.refresh_goal &= self.needs_review;
+        self.pending_run = None;
         true
     }
 }
 
 impl FolderPicker {
     fn goal_for(&self, action: &Action) -> Option<GoalWork> {
-        if matches!(action, Action::History { .. }) {
+        if matches!(action, Action::History { .. })
+            || matches!(action, Action::Review { .. })
+                && (self.integration.refresh_goal
+                    || !matches!(self.integration.view.as_deref(), Some(View::Review { .. })))
+        {
             return None;
         }
         self.goal.as_ref().map(|scope| scope.work.clone()).or_else(|| {
@@ -198,12 +256,12 @@ impl FolderPicker {
                 Action::History { before }
             }
             Choice::Review(point) => {
-                let known = match view? {
-                    View::History { receipts, .. } => receipts.iter().any(|receipt| receipt.point == point),
-                    View::Receipt(receipt) | View::Review { receipt, .. } => receipt.point == point,
-                    _ => false,
-                };
-                if !known {
+                let saved = self.integration.saved(&point)?;
+                if self
+                    .goal
+                    .as_ref()
+                    .is_some_and(|scope| saved.goal.as_ref().is_none_or(|link| link.goal != scope.work.goal))
+                {
                     return None;
                 }
                 Action::Review { point }
@@ -238,18 +296,46 @@ impl Composer {
     pub(in crate::agent::controller) fn invalidate_reviews(
         &mut self,
         owner: Option<(&str, &str)>,
+        check_run: Option<&str>,
         effects: &mut Vec<AgentEffect>,
     ) {
         for picker in &mut self.folders.pickers {
-            if !picker.busy()
-                && !picker.integration.needs_review
-                && let Some(View::Review { receipt, .. }) = picker.integration.view.as_deref()
-                && let Some(goal) = &receipt.goal
-                && owner.is_none_or(|(project, thread)| project == picker.project && thread == goal.thread)
-            {
-                picker.integration.needs_review = true;
-                effects.push(AgentEffect::NotifyDrawer);
+            let pending = match &picker.pending {
+                Some(AgentCommand::Integrate { request, .. }) => Some(&request.action),
+                _ => None,
+            };
+            let saved = match picker.integration.view.as_deref() {
+                Some(View::Review { receipt, .. }) => Some(receipt),
+                _ => match pending {
+                    Some(Action::Review { point }) => picker.integration.saved(point),
+                    _ => continue,
+                },
+            };
+            if let Some((project, thread)) = owner {
+                let conversation = saved
+                    .and_then(|receipt| receipt.goal.as_ref().map(|goal| &goal.thread))
+                    .or_else(|| match &picker.owner {
+                        Owner::Thread(id) if picker.goal.is_some() => Some(id),
+                        _ => None,
+                    });
+                if project != picker.project || conversation.is_some_and(|id| id != thread) {
+                    continue;
+                }
             }
+            if let Some(id) = check_run {
+                if matches!(pending, Some(Action::Check { .. }))
+                    && picker.integration.pending_run.as_deref().is_none_or(|run| run == id)
+                {
+                    picker.integration.pending_run = Some(id.to_owned());
+                    continue;
+                }
+                if pending.is_none() && picker.integration.check.as_ref().is_some_and(|run| run.run_id == id) {
+                    continue;
+                }
+            }
+            picker.integration.needs_review = true;
+            picker.integration.refresh_goal |= owner.is_some();
+            effects.push(AgentEffect::NotifyDrawer);
         }
     }
 
@@ -336,6 +422,10 @@ impl Composer {
                     goal: picker.goal_for(&action),
                     action,
                 };
+                if matches!(request.action, Action::Review { .. } | Action::Check { .. }) {
+                    picker.integration.needs_review = false;
+                    picker.integration.pending_run = None;
+                }
                 picker.request(
                     AgentCommand::Integrate {
                         key: self.folders.next_review.to_string(),

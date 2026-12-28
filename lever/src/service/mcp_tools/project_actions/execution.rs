@@ -5,7 +5,7 @@ use super::{
 use super::{label, selected_project, stale};
 use crate::actions::project::{Printed, Script};
 use crate::service::thread_access::acts_freely;
-use crate::service::wire::{Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, goals_changed, ok_reply};
+use crate::service::wire::{Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, goal_activity, ok_reply};
 use crowbar_protocol::lever::{
     CopyFolder, Event, GoalAttention, GoalPage, GoalState, GoalWork, IntegrationGoal, ProjectCopy, ProjectScript,
     ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
@@ -277,7 +277,11 @@ impl RunPlan {
         )?;
         let mut broadcasts = vec![progress(&script.run)];
         if let Some(goal) = &self.goal {
-            broadcasts.push(goals_changed(script.run.project.clone(), goal.thread.clone()));
+            broadcasts.push(goal_activity(
+                script.run.project.clone(),
+                goal.thread.clone(),
+                Some(script.run.run_id.clone()),
+            ));
         }
         let check_scope = self.goal.map(|goal| ActiveCheck {
             run: script.run.run_id.clone(),
@@ -518,7 +522,7 @@ impl Service {
             {
                 effects
                     .broadcasts
-                    .push(goals_changed(run.project.clone(), check.thread));
+                    .push(goal_activity(run.project.clone(), check.thread, Some(check.run)));
             }
             let message = if stale {
                 self.pending_actions.cancel_script(&run.run_id);

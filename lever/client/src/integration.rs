@@ -2,9 +2,9 @@ use crate::connection::{Connection, plain};
 use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
-    ClientRequest, CopyChange, GOAL_INTEGRATION_LIMITS, GoalApplication, GoalRevision, GoalWork, INTEGRATION_LIMITS,
-    IntegrateCopies, IntegrationAction as Action, IntegrationGoal, IntegrationPreview, IntegrationReceipt,
-    IntegrationResult, IntegrationSource, IntegrationState, ProjectScriptStatus, Reply,
+    ClientRequest, CopyChange, GOAL_INTEGRATION_LIMITS, GoalRevision, GoalStatus, GoalTask, GoalWork,
+    INTEGRATION_LIMITS, IntegrateCopies, IntegrationAction as Action, IntegrationGoal, IntegrationPreview,
+    IntegrationReceipt, IntegrationResult, IntegrationSource, IntegrationState, ProjectScriptStatus, Reply,
 };
 use std::io::Result;
 
@@ -333,6 +333,7 @@ fn inspect(
     project: &str,
     point: &str,
     goal: &GoalWork,
+    tasks: &[GoalTask],
     matches: impl FnOnce(&IntegrationReceipt, &IntegrationGoal) -> bool,
 ) -> Result<()> {
     let reply = lever.request(&ClientRequest::IntegrateCopies(IntegrateCopies {
@@ -364,6 +365,9 @@ fn inspect(
         for source in &receipt.sources {
             println!("  From copy  {}", plain(&source.copy));
         }
+        for copy in receipt.proposed_copies(tasks) {
+            println!("  Proposed in copy  {}", plain(copy));
+        }
         if let Some(check) = &receipt.check {
             println!(
                 "  Project check  {}  {}  {}  {}",
@@ -392,8 +396,11 @@ pub(crate) fn status(
     project: &str,
     thread: &str,
     goal: &GoalRevision,
-    saved: &GoalApplication,
+    status: &GoalStatus,
 ) -> Result<()> {
+    let Some(saved) = &status.integration else {
+        return Ok(());
+    };
     println!(
         "Recovery point  {}  ·  Selected for revision {}",
         plain(&saved.point),
@@ -403,7 +410,7 @@ pub(crate) fn status(
         goal: goal.goal.clone(),
         expected_revision: goal.revision,
     };
-    inspect(lever, project, &saved.point, &work, |_, link| {
+    inspect(lever, project, &saved.point, &work, &status.tasks, |_, link| {
         link.thread == thread && link.revision == saved.revision && link.state == goal.state
     })
 }
@@ -423,7 +430,7 @@ pub(crate) fn run(lever: &mut Connection, request: &IntegrateCopies) -> Result<E
                 eprintln!("{}", plain(reason));
             }
             if let (Some(goal), Action::Check { point, revision, .. }) = (&request.goal, &request.action) {
-                inspect(lever, &run.project, point, goal, |receipt, _| {
+                inspect(lever, &run.project, point, goal, &[], |receipt, _| {
                     receipt.checked_run(&run, revision)
                 })?;
             }

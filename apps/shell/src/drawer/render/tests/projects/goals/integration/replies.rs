@@ -142,6 +142,39 @@ fn goal_integration_an_edit_during_a_check_supersedes_its_late_pass() {
 }
 
 #[test]
+fn goal_integration_only_the_checks_own_updates_can_accompany_its_pass() {
+    let activity = |id: &str| {
+        parse_agent_event(&json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1","check_run":id}))
+            .unwrap()
+    };
+    let mut agent = reviewed();
+    let (key, _) = choose(&mut agent, check()).unwrap();
+    agent.handle_event(activity("a-map"));
+    agent.handle_event(reply(key, review(), Some(passed())));
+    agent.handle_event(activity("a-map"));
+    assert!(!picker(&agent).integration.needs_review);
+    let (key, _) = choose(&mut agent, check()).unwrap();
+    agent.handle_event(activity("a-other"));
+    agent.handle_event(reply(key, review(), Some(passed())));
+    stale(&mut agent);
+}
+
+#[test]
+fn goal_integration_a_goal_edit_during_a_check_cannot_be_cleared_by_the_checks_own_updates() {
+    let mut agent = reviewed();
+    let (key, _) = choose(&mut agent, check()).unwrap();
+    agent.handle_event(changed());
+    agent.handle_event(
+        parse_agent_event(
+            &json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1","check_run":"a-map"}),
+        )
+        .unwrap(),
+    );
+    agent.handle_event(reply(key, review(), Some(passed())));
+    stale(&mut agent);
+}
+
+#[test]
 fn goal_integration_a_goal_change_during_a_review_supersedes_its_late_pass() {
     let mut agent = reviewed();
     let (key, _) = choose(&mut agent, Choice::Review("i-map".into())).unwrap();

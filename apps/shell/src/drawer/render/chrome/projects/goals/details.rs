@@ -131,6 +131,9 @@ impl Details<'_> {
                         .role(Role::Status)
                         .aria_label(destination.clone()),
                 );
+                body = body.child(muted(
+                    "Review the result again after editing files outside Lever.".into(),
+                ));
             }
             body = body.child(muted(crowbar_protocol::lever::GOAL_INTEGRATION_LIMITS.into()));
         } else if status.tasks.iter().any(|task| task.copy.is_some()) {

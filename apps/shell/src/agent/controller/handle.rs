@@ -850,6 +850,7 @@ impl AgentController {
                 return effects;
             }
             AgentEvent::Projects(hidden, mut projects, home) => {
+                self.composer.invalidate_reviews(None, None, &mut effects);
                 self.project.hidden = hidden.into();
                 if home.is_some() {
                     self.project.browse_home = home;
@@ -902,7 +903,7 @@ impl AgentController {
             }
             AgentEvent::FilesEdited => {
                 self.composer.files_edited();
-                self.composer.invalidate_reviews(None, &mut effects);
+                self.composer.invalidate_reviews(None, None, &mut effects);
                 self.project.goal_files_edited(&mut effects);
                 return effects;
             }
@@ -911,8 +912,14 @@ impl AgentController {
                 return effects;
             }
             AgentEvent::Goals(event) => {
-                if let GoalsEvent::Changed { project, thread } = &event {
-                    self.composer.invalidate_reviews(Some((project, thread)), &mut effects);
+                if let GoalsEvent::Changed {
+                    project,
+                    thread,
+                    check_run,
+                } = &event
+                {
+                    self.composer
+                        .invalidate_reviews(Some((project, thread)), check_run.as_deref(), &mut effects);
                 }
                 self.project.hear_goals(event, &self.state, &mut effects);
                 return effects;
@@ -1559,7 +1566,13 @@ impl AgentController {
         {
             return Vec::new();
         }
+        let inspection = self.project.goals().and_then(|panel| panel.inspection.clone());
         let mut effects = self.update_intent(intent);
+        if let Some(key) = inspection
+            && self.project.goals().is_none()
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::CancelIntegration(key)));
+        }
         if !matches!((&self.in_hand.history.selected, self.state.thread()),
             (Some(selection), Some(current)) if selection.thread() == Some(current) &&
                 selection.conversation() == self.in_hand.conversation.as_ref().map(|(_, project)| project.as_str()))
@@ -1644,6 +1657,7 @@ impl AgentController {
             }
             AgentIntent::ThreadCovered(covered) => self.in_hand.covered = covered,
             AgentIntent::DrawerOpened => {
+                self.composer.invalidate_reviews(None, None, &mut effects);
                 self.drawer_up = true;
                 if self.in_hand.history.settle(&mut self.project.saved) {
                     effects.push(AgentEffect::SyncAgentView);

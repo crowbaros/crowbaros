@@ -385,8 +385,8 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
             order_goals(&mut goals, &status);
             for goal in &goals {
                 show(&page.thread, goal, true, status.get(&goal.goal));
-                if let Some(saved) = status.get(&goal.goal).and_then(|row| row.integration.as_ref()) {
-                    crate::integration::status(lever, &page.project, &page.thread, goal, saved)?;
+                if let Some(row) = status.get(&goal.goal) {
+                    crate::integration::status(lever, &page.project, &page.thread, goal, row)?;
                 }
             }
             return Ok(Ended::Done);

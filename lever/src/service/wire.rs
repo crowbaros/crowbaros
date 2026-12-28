@@ -194,12 +194,17 @@ pub(super) fn store_failed(log: &mut Log, err: &str) {
 }
 
 pub(super) fn goals_changed(project: String, thread: String) -> Broadcast {
+    goal_activity(project, thread, None)
+}
+
+pub(super) fn goal_activity(project: String, thread: String, check_run: Option<String>) -> Broadcast {
     Broadcast {
         thread_id: PROJECTS_SUBSCRIPTION.to_owned(),
         message: wire::Event::GoalsChanged {
             version: wire::GOAL_VERSION,
             project,
             thread,
+            check_run,
         }
         .into(),
     }

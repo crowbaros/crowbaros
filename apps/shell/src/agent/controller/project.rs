@@ -254,7 +254,7 @@ impl ProjectFormState {
             return;
         };
         if !state.connected() {
-            panel.disconnect();
+            panel.disconnect(effects);
             effects.push(AgentEffect::Focus(FocusTarget::Surface));
         } else if owner != Some((&panel.project, &panel.thread)) {
             self.close();

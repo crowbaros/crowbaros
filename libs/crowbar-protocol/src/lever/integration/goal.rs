@@ -1,6 +1,7 @@
 use super::{IntegrationReceipt, IntegrationState, ProjectScriptStatus};
-use crate::lever::{GoalState, GoalWork, ProjectScriptRun};
+use crate::lever::{GoalState, GoalTask, GoalWork, ProjectScriptRun};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 pub const GOAL_INTEGRATION_LIMITS: &str = "A check covers only the named command. It doesn’t finish the goal or authorize a push, pull request, merge, publication or deletion.";
@@ -43,6 +44,14 @@ impl IntegrationGoal {
 }
 
 impl IntegrationReceipt {
+    pub fn proposed_copies<'a>(&self, tasks: &'a [GoalTask]) -> BTreeSet<&'a str> {
+        tasks
+            .iter()
+            .filter_map(|task| task.copy.as_deref())
+            .filter(|copy| !self.sources.iter().any(|source| source.copy == *copy))
+            .collect()
+    }
+
     pub fn checked_run(&self, run: &ProjectScriptRun, revision: &str) -> bool {
         self.project == run.project
             && self.destination.path == run.cwd

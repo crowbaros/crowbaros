@@ -1,6 +1,6 @@
 use crate::agent::types::CopyResponse;
 use crowbar_protocol::lever::{
-    GoalApplication, GoalRevision, GoalWork, IntegrateCopies, IntegrationAction, IntegrationResult,
+    GoalApplication, GoalRevision, GoalTask, GoalWork, IntegrateCopies, IntegrationAction, IntegrationResult,
 };
 use std::fmt::Write;
 
@@ -9,6 +9,7 @@ pub(super) struct Application<'a> {
     pub(super) thread: &'a str,
     pub(super) goal: &'a GoalRevision,
     pub(super) saved: &'a GoalApplication,
+    pub(super) tasks: &'a [GoalTask],
 }
 
 impl Application<'_> {
@@ -61,6 +62,20 @@ impl Application<'_> {
             }
             lines.push(label);
         }
+        if !self.tasks.is_empty() {
+            lines.extend(
+                receipt
+                    .sources
+                    .iter()
+                    .map(|source| format!("From copy {}", source.copy)),
+            );
+        }
+        lines.extend(
+            receipt
+                .proposed_copies(self.tasks)
+                .into_iter()
+                .map(|copy| format!("Proposed in copy {copy}")),
+        );
         Some(lines.join("\n"))
     }
 }

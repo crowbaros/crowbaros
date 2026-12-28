@@ -972,6 +972,7 @@ pub(crate) enum GoalsEvent {
     Changed {
         project: String,
         thread: String,
+        check_run: Option<String>,
     },
     Failed {
         request: String,

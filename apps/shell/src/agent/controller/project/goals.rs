@@ -156,7 +156,7 @@ pub(crate) struct GoalsPanel {
     pub(crate) rows: Arc<[GoalRevision]>,
     pub(crate) status: Arc<BTreeMap<String, GoalStatus>>,
     pub(crate) destination: Option<String>,
-    inspection: Option<String>,
+    pub(in crate::agent::controller) inspection: Option<String>,
     pub(crate) restored: Option<(u64, Box<GoalPlace>)>,
     opening: Option<(u64, Box<GoalPlace>)>,
     pub(crate) latest: Option<GoalSource>,
@@ -279,8 +279,8 @@ impl GoalsPanel {
         self.pending.as_ref().is_some_and(|p| p.key == request)
     }
 
-    pub(super) fn disconnect(&mut self) {
-        self.clear_rows();
+    pub(super) fn disconnect(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.clear_rows(effects);
         self.retry = self.pending.is_some();
         self.error = Some("Lever disconnected. Check your goals after it reconnects.".into());
     }
@@ -405,11 +405,13 @@ impl GoalsPanel {
 
     fn application(&self) -> Option<inspection::Application<'_>> {
         let goal = self.current()?;
+        let status = self.status.get(&goal.goal)?;
         Some(inspection::Application {
             project: &self.project,
             thread: &self.thread,
             goal,
-            saved: self.status.get(&goal.goal)?.integration.as_ref()?,
+            saved: status.integration.as_ref()?,
+            tasks: &status.tasks,
         })
     }
 
@@ -436,15 +438,14 @@ impl GoalsPanel {
         }));
     }
 
-    fn clear_rows(&mut self) {
+    fn clear_rows(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.cancel_inspection(effects);
         self.ready = false;
         self.session_jobs = false;
         self.unmatched_helpers = 0;
         self.latest = None;
         self.rows = Arc::default();
         self.status = Arc::default();
-        self.destination = None;
-        self.inspection = None;
         self.opening = None;
         self.reading = None;
         self.incoming = Arc::default();
@@ -487,7 +488,7 @@ impl GoalsPanel {
             || query.goal != page.goal
             || page.next.is_some_and(|next| next <= query.after.unwrap_or_default())
         {
-            self.clear_rows();
+            self.clear_rows(effects);
             self.error = Some("Could not confirm the conversation. Reopen the project.".into());
             return;
         }
@@ -564,7 +565,7 @@ impl GoalsPanel {
         self.edit = None;
         self.history = None;
         self.error = None;
-        self.clear_rows();
+        self.clear_rows(effects);
         self.read(None, effects);
         show(effects);
     }
@@ -572,7 +573,7 @@ impl GoalsPanel {
     fn begin(&mut self, edit: GoalEdit, drafts: &mut GoalDrafts, effects: &mut Vec<AgentEffect>) {
         drafts.begin(self, edit);
         if self.pending.is_some() {
-            self.clear_rows();
+            self.clear_rows(effects);
             self.read(None, effects);
         }
         show(effects);
@@ -680,7 +681,7 @@ impl GoalsPanel {
             }
             _ if self.edit.is_some() => return false,
             GoalAction::Resume if drafts.resume(self) => {
-                self.clear_rows();
+                self.clear_rows(effects);
                 self.read(None, effects);
                 show(effects);
             }
@@ -707,7 +708,7 @@ impl GoalsPanel {
                 self.history = Some(target.id);
                 self.error = None;
                 self.selected = None;
-                self.clear_rows();
+                self.clear_rows(effects);
                 self.read(None, effects);
                 show(effects);
             }
@@ -763,7 +764,7 @@ impl GoalsPanel {
     pub(super) fn hear(&mut self, event: GoalsEvent, effects: &mut Vec<AgentEffect>) {
         match event {
             GoalsEvent::Page(page) => self.page(page, effects),
-            GoalsEvent::Changed { project, thread } if self.project == project && self.thread == thread => {
+            GoalsEvent::Changed { project, thread, .. } if self.project == project && self.thread == thread => {
                 self.refresh(effects);
             }
             GoalsEvent::Saved(saved)
@@ -786,7 +787,7 @@ impl GoalsPanel {
                     self.pending = None;
                 }
                 self.retry = unconfirmed;
-                self.clear_rows();
+                self.clear_rows(effects);
                 self.error = Some(message);
                 self.read(None, effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
@@ -794,7 +795,7 @@ impl GoalsPanel {
             GoalsEvent::Failed { request, message, .. }
                 if self.reading.as_ref().and_then(|q| q.request.as_ref()) == Some(&request) =>
             {
-                self.clear_rows();
+                self.clear_rows(effects);
                 self.error = Some(message);
             }
             _ => return,

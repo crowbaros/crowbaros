@@ -411,8 +411,12 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             version,
             project,
             thread,
-        } => (version == crowbar_protocol::lever::GOAL_VERSION)
-            .then_some(AgentEvent::Goals(GoalsEvent::Changed { project, thread })),
+            check_run,
+        } => (version == crowbar_protocol::lever::GOAL_VERSION).then_some(AgentEvent::Goals(GoalsEvent::Changed {
+            project,
+            thread,
+            check_run,
+        })),
         WireEvent::NotesChanged { project } => Some(AgentEvent::Notes(NotesEvent::Stale(project))),
         WireEvent::FilesEdited { .. } => Some(AgentEvent::FilesEdited),
         WireEvent::ThreadChanges {

@@ -376,6 +376,15 @@ impl AgentSurface {
                 if !saved.state.resolved() {
                     list = list.child(section("Recovery preview", p).child(preview(recovery, p)));
                 }
+                if saved.verified(*current, *check_current) {
+                    list = list
+                        .child("Verification covers the files as they were at the last review.")
+                        .child(
+                            div()
+                                .flex()
+                                .child(button("Review again", Choice::Review(saved.point.clone()), true)),
+                        );
+                }
                 list = list.child(limits(saved.other_acts));
             }
         }

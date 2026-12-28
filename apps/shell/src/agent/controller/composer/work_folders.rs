@@ -228,6 +228,9 @@ impl FolderPicker {
 
     fn hear(&mut self, event: &AgentEvent) -> bool {
         match (event, &self.pending) {
+            (AgentEvent::Disconnected, None) if self.integration.view.is_some() => {
+                self.integration.changed();
+            }
             (AgentEvent::Disconnected, Some(AgentCommand::Integrate { .. })) => {
                 self.review = None;
                 self.integration = Default::default();
@@ -239,6 +242,14 @@ impl FolderPicker {
                 if let Ok(CopyResponse::Integration { view, check }) = result {
                     self.review = None;
                     if self.project == request.project && self.integration.accept(request, view, check.as_deref()) {
+                        if let Some(scope) = &mut self.goal
+                            && let crowbar_protocol::lever::IntegrationResult::Review { receipt, .. }
+                            | crowbar_protocol::lever::IntegrationResult::Receipt(receipt) = view.as_ref()
+                            && let Some(link) = &receipt.goal
+                        {
+                            scope.work = link.work();
+                            scope.title.clone_from(&link.text);
+                        }
                         self.pending = None;
                     } else {
                         self.integration = Default::default();
@@ -248,6 +259,11 @@ impl FolderPicker {
                     if request.action.changes_files() || matches!(request.action, IntegrationAction::Preview { .. }) {
                         self.review = None;
                         self.integration = Default::default();
+                    } else if matches!(
+                        request.action,
+                        IntegrationAction::Review { .. } | IntegrationAction::Check { .. }
+                    ) {
+                        self.integration.changed();
                     }
                     self.failed(
                         result
