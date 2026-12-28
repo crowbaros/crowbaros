@@ -740,6 +740,50 @@ fn parked_question() -> TempDir {
 }
 
 #[test]
+fn project_capacity_an_unrelated_parked_question_keeps_its_retry_after_a_read_error() {
+    let dir = parked_question();
+    let later = dir.0.join("later.sock");
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    let stopped_thread: String = db
+        .query_row("SELECT thread_id FROM root_asks", [], |r| r.get(0))
+        .unwrap();
+    let kept_thread = {
+        let (mut svc, handle, mut log) = service(&dir.0, &later);
+        svc.on_wake(&mut log);
+        let (_send, hold) = mpsc::channel();
+        let mut hold = Some(hold);
+        let root = FakeRootHelper::spawn(&dir.0.join("second.sock"), move |_| Answer::Hold(hold.take().unwrap()));
+        svc.set_root_helper_socket(root.path.clone());
+        let turn = working_turn(&mut svc, &handle, &mut log);
+        assert_ne!(turn.thread, stopped_thread);
+        assert!(call(&mut svc, &mut log, &turn, "run_as_root", json!({ "argv": ["true"] })).is_none());
+        root.wait_for_requests(1);
+        drop(svc);
+        root.wait_for_withdrawn(1);
+        turn.thread
+    };
+    assert_eq!(kept_root_asks(&dir.0), 2);
+    let (mut svc, _, mut log) = service(&dir.0, &later);
+    svc.on_wake(&mut log);
+    db.execute_batch("ALTER TABLE root_asks RENAME TO parked").unwrap();
+    let result = svc.handle_request(1, true, false, &json!({"op":"stop","thread":stopped_thread}), &mut log);
+    assert_eq!(result.reply.unwrap()["code"], "storage-error");
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(&mut log);
+    db.execute_batch("ALTER TABLE parked RENAME TO root_asks").unwrap();
+    let root = FakeRootHelper::spawn(&later, |_| Answer::No);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while root.requests().is_empty() {
+        svc.on_wake(&mut log);
+        assert!(Instant::now() < deadline, "the other thread lost its automatic retry");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let requests = root.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["thread_id"], kept_thread);
+}
+
+#[test]
 fn project_capacity_a_thread_stop_recovers_an_unreadable_parked_question() {
     unreadable_parked_question(false);
 }

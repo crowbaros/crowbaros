@@ -197,6 +197,15 @@ fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unav
 
 #[test]
 fn project_capacity_finishing_is_available_when_an_attached_side_saves_its_stop() {
+    recover_side_question(false);
+}
+
+#[test]
+fn project_capacity_attached_side_recovery_after_an_unreadable_question_refreshes_finish() {
+    recover_side_question(true);
+}
+
+fn recover_side_question(unreadable: bool) {
     use crate::common::fake_root_helper::{Answer, FakeRootHelper};
     use std::sync::mpsc;
     let mut book = Book::open();
@@ -214,20 +223,29 @@ fn project_capacity_finishing_is_available_when_an_attached_side_saves_its_stop(
     let asked = book.svc.handle_request(81, false, true, &ask, &mut book.log);
     assert!(asked.reply.is_none(), "{:?}", asked.reply);
     root.wait_for_requests(1);
-    book.db
-        .execute_batch(
-            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+    let (interrupt, restore) = if unreadable {
+        (
+            "ALTER TABLE root_asks RENAME TO parked",
+            "ALTER TABLE parked RENAME TO root_asks",
         )
-        .unwrap();
+    } else {
+        (
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+            "DROP TRIGGER deny_retirement",
+        )
+    };
+    book.db.execute_batch(interrupt).unwrap();
     let stopped = book.call_as(TERMINAL, &json!({"op":"stop","thread":side}));
     assert_eq!(stopped["code"], "storage-error", "{stopped}");
     root.wait_for_withdrawn(1);
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &side, 1);
     let query = book.goals(&parent);
-    let before = book.call(query.clone());
-    assert_eq!(before["idle"], false, "{before}");
+    if !unreadable {
+        let before = book.call(query.clone());
+        assert_eq!(before["idle"], false, "{before}");
+    }
     let change = json!({"event":"goals-changed","version":1,"project":book.project,"thread":parent});
-    book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    book.db.execute_batch(restore).unwrap();
     let saved = book.svc.on_wake(&mut book.log);
     let after = book.call(query);
     assert_eq!(after["idle"], true, "{after}");
