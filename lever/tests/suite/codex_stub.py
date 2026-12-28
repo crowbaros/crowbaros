@@ -178,6 +178,7 @@ def call_tools(bridge, calls):
         listed = [tool["name"] for tool in rpc("tools/list", {})["tools"]]
         replies = []
         task = None
+        group = None
         window = None
         for call in calls:
             caller = call.pop("caller", "main")
@@ -186,6 +187,8 @@ def call_tools(bridge, calls):
                 call["_meta"]["threadId"] = sid if caller == "main" else caller
             if call.get("arguments", {}).get("task") == "receipt":
                 call["arguments"]["task"] = task
+            if group and call.get("arguments", {}).get("group") == "receipt":
+                call["arguments"]["group"] = group
             if windows and call.get("arguments", {}).get("id") == "opened-window":
                 assert window
                 call["arguments"]["id"] = window
@@ -202,6 +205,7 @@ def call_tools(bridge, calls):
                     result = {"text": text}
                 if result.get("reply") == "delegated":
                     task = result["tasks"][0]["task"]
+                    group = result.get("group")
                 if windows and isinstance(result, dict) and result.get("event") == "window_opened":
                     window = result["window"]["id"]
                 replies.append(result)
@@ -340,6 +344,9 @@ def follow(plan):
     if plan.get("helper"):
         emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
         emit("turn/started", threadId="worker", turn={"id": "work"})
+    if "before_wait" in plan:
+        result = call_tools(bridge, plan["before_wait"])
+        (home / f"said-{owner}").write_text(json.dumps(result))
     while "after" in plan and not (home / plan["after"]).exists():
         time.sleep(.01)
     said = json.dumps(call_tools(bridge, plan["calls"]))
@@ -905,8 +912,9 @@ for line in sys.stdin:
         elif text.startswith("Run ["):
             run_commands(json.loads(text.removeprefix("Run ")))
             done("ran")
-        elif text.startswith("Follow plan "):
-            follow(json.loads((home / f"plan-{text.removeprefix('Follow plan ')}").read_text()))
+        elif brief.startswith("Follow plan "):
+            plan_name = brief.removeprefix("Follow plan ").splitlines()[0]
+            follow(json.loads((home / f"plan-{plan_name}").read_text()))
         elif text == "Consult the project note":
             result = call_tools(bridge, [{"name": "find_notes", "arguments": {"search": "atlas"}}])
             done(str(result["replies"][0]["matches"]))

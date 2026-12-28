@@ -1,7 +1,26 @@
 use super::*;
 
 mod continued;
+mod discussion;
+mod labels;
 mod linked;
+
+fn plan(dir: &Path, name: &str, data: Value) {
+    fs::write(dir.join(format!("plan-{name}")), data.to_string()).unwrap();
+}
+
+fn finished_answer(project: &Project, child: &str, turn: usize) -> String {
+    let mut peer = handshake(&project.lever.person);
+    wait_until("the assignment to finish", || {
+        let history = resume(&mut peer, child);
+        let row = &history["turns"][turn - 1];
+        row["state"].is_string() && row["state"] != "working"
+    });
+    let history = resume(&mut peer, child);
+    let row = &history["turns"][turn - 1];
+    assert_eq!(row["state"], "done", "{history}");
+    row["answer"].as_str().unwrap().to_owned()
+}
 
 fn parent_access(key: &str, briefs: &[&str]) -> Value {
     let mut request = give(key, briefs);

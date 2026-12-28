@@ -7,7 +7,7 @@ enum When {
     AfterReturn,
 }
 
-fn notify(project: &Project) {
+pub(super) fn notify(project: &Project) {
     let mut surface = handshake(&project.lever.surface);
     let reply = call(&mut surface, json!({"op":"notified","app":"Editor"}));
     assert_eq!(reply["reply"], "ok", "{reply}");
