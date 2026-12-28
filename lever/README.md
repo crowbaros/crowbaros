@@ -9426,8 +9426,9 @@ unavailable.
 
 Lever reads `.gitignore` in and below each registered folder. When that
 folder is the root of a Git working tree, it also reads `info/exclude`.
-Ignore rules above the registered folder have no effect. Local rules
-apply to tracked files too because capture never reads the index.
+Ignore rules above the registered folder have no effect. A tracked file
+still counts when its path is in that folder’s Git index, even when a local
+rule ignores it. Other files below an ignored folder stay out of the scan.
 
 Up to six turns can hold snapshots or compare files at once. Lever
 reports changes as unavailable for a turn that starts while all six

@@ -229,6 +229,7 @@ struct Scan<'a> {
     base: &'a Path,
     snapshot: Snapshot,
     tracked: BTreeSet<PathBuf>,
+    tracked_root: PathBuf,
     ignores: Ignores,
     entries: usize,
     paths: usize,
@@ -315,6 +316,7 @@ fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_project:
             ..Snapshot::default()
         },
         tracked: BTreeSet::new(),
+        tracked_root: PathBuf::new(),
         ignores: Ignores::default(),
         entries: 0,
         paths: 0,
@@ -377,11 +379,20 @@ impl Scan<'_> {
         path.strip_prefix(self.base).unwrap_or(path).to_owned()
     }
 
+    fn tracked_path(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(&self.tracked_root).unwrap_or(path).to_owned()
+    }
+
+    fn tracked(&self, path: &Path) -> bool {
+        self.tracked.contains(&self.tracked_path(path))
+    }
+
     fn tracked_or_below(&self, path: &Path) -> bool {
+        let path = self.tracked_path(path);
         self.tracked
-            .range::<Path, _>((Included(path), Unbounded))
+            .range::<Path, _>((Included(path.as_path()), Unbounded))
             .next()
-            .is_some_and(|tracked| tracked == path || tracked.starts_with(path))
+            .is_some_and(|tracked| tracked == &path || tracked.starts_with(&path))
     }
 
     fn folder(&mut self, root: &Path, folder: &Folder) -> Result<(), ProjectError> {
@@ -406,14 +417,13 @@ impl Scan<'_> {
             return Err(unavailable());
         }
         let head = self.snapshot.git_heads.as_ref().and_then(|_| copies::head(root).ok());
-        if self.tracked.is_empty() {
-            self.tracked = copies::tracked(root).unwrap_or_default();
-        }
+        self.tracked_root = root.to_owned();
+        self.tracked = copies::tracked(root)?;
         let excludes = copies::info_exclude(root)?;
         if let Some(rules) = &excludes {
             self.ignores.add(root, rules)?;
         }
-        self.visit(&dir, root, 0)?;
+        self.visit(&dir, root, 0, false)?;
         copies::verify(&source)?;
         if copies::info_exclude(root)? != excludes {
             return Err(unavailable());
@@ -427,7 +437,7 @@ impl Scan<'_> {
         Ok(())
     }
 
-    fn visit(&mut self, dir: &File, path: &Path, depth: usize) -> Result<(), ProjectError> {
+    fn visit(&mut self, dir: &File, path: &Path, depth: usize, ignored: bool) -> Result<(), ProjectError> {
         let before = dir.metadata()?;
         self.ignores.read(dir, path)?;
         self.snapshot.record_entry(&self.relative(path), &before);
@@ -454,7 +464,7 @@ impl Scan<'_> {
                 continue;
             }
             let levels = self.ignores.stack.len();
-            let result = self.entry(dir, before.dev(), &full, depth);
+            let result = self.entry(dir, before.dev(), &full, depth, ignored);
             self.ignores.stack.truncate(levels);
             match result {
                 Ok(true) => {}
@@ -473,7 +483,14 @@ impl Scan<'_> {
         unchanged(dir, &before)
     }
 
-    fn entry(&mut self, dir: &File, device: u64, full: &Path, depth: usize) -> Result<bool, ProjectError> {
+    fn entry(
+        &mut self,
+        dir: &File,
+        device: u64,
+        full: &Path,
+        depth: usize,
+        parent_ignored: bool,
+    ) -> Result<bool, ProjectError> {
         let name = full.file_name().ok_or_else(unavailable)?;
         if full.as_os_str().len() > 4096 || name.to_str().is_none_or(|s| s.contains(char::is_control)) {
             return Err(unavailable());
@@ -484,7 +501,13 @@ impl Scan<'_> {
             return Ok(false);
         }
         let relative = self.relative(full);
-        if self.ignores.matched(full, kind == FileType::Directory) && !self.tracked_or_below(&relative) {
+        let ignored = parent_ignored || self.ignores.matched(full, kind == FileType::Directory);
+        let admitted = match kind {
+            FileType::Directory => self.tracked_or_below(full),
+            FileType::RegularFile => self.tracked(full),
+            _ => false,
+        };
+        if ignored && !admitted {
             self.snapshot.ignored.insert(relative);
             return Ok(false);
         }
@@ -505,7 +528,7 @@ impl Scan<'_> {
                 {
                     return Ok(false);
                 }
-                self.visit(&child, full, depth + 1)?;
+                self.visit(&child, full, depth + 1, ignored)?;
             }
             FileType::RegularFile if stat.st_nlink == 1 => {
                 let (file, meta) = open_entry(dir, name, READ_FILE, &stat)?;

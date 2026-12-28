@@ -1,6 +1,7 @@
 use super::*;
 use crate::project::recovery::keep::Change;
 use similar::TextDiff;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const AUTHOR: &str = "Lever can’t attribute this edit to the assignment alone. Only you can choose it.";
@@ -38,6 +39,15 @@ pub(super) struct Selection {
     heads: Vec<String>,
     destination_head: String,
     pub(super) destination_revision: String,
+}
+
+fn source_incomplete(current: &history::Snapshot, missing: &BTreeSet<PathBuf>, partial: bool) -> bool {
+    current.is_partial()
+        || current.skipped.iter().any(|path| !current.ignored.contains(path))
+        || missing
+            .iter()
+            .any(|path| !path.ancestors().any(|part| current.ignored.contains(part)))
+        || partial
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -291,9 +301,8 @@ impl Comparison {
             basis: basis.clone(),
             revision: revision.clone(),
         });
-        let source_incomplete =
-            current.is_partial() || current.skipped.iter().any(|path| !current.ignored.contains(path)) || saved.partial;
-        if source_incomplete {
+        let incomplete = source_incomplete(&current, &saved.missing, saved.partial);
+        if incomplete {
             self.incomplete.insert(copy.id.clone());
             self.shown.incomplete = true;
         }
@@ -610,6 +619,24 @@ impl Comparison {
             destination_head: self.destination_head,
             destination_revision,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_incomplete;
+    use crate::project::history::Snapshot;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_unverified_starting_path_keeps_a_source_incomplete_until_it_is_known_ignored() {
+        let current = Snapshot::default();
+        let missing = BTreeSet::from([PathBuf::from("deleted")]);
+        assert!(source_incomplete(&current, &missing, false));
+        let mut ignored = Snapshot::default();
+        ignored.ignored.insert(PathBuf::from("deleted"));
+        assert!(!source_incomplete(&ignored, &missing, false));
     }
 }
 

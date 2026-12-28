@@ -215,6 +215,7 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
             base: &p.root,
             snapshot: Snapshot::default(),
             tracked: BTreeSet::new(),
+            tracked_root: PathBuf::new(),
             ignores: Ignores::default(),
             entries: 0,
             paths: 0,
@@ -236,27 +237,64 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
 #[test]
 fn a_tracked_file_matching_ignore_rules_is_still_read() {
     let p = Project::new();
+    let repo = Repository::init(&p.root).unwrap();
+    repo.set_head("refs/heads/main").unwrap();
     p.write(".gitignore", "notes.log\n");
     p.write("notes.log", "draft");
-    let mut scan = Scan {
-        scope: &p.scope,
-        registered: &[],
-        others: HashSet::new(),
-        base: &p.root,
-        snapshot: Snapshot::default(),
-        tracked: BTreeSet::from([PathBuf::from("notes.log")]),
-        ignores: Ignores::default(),
-        entries: 0,
-        paths: 0,
-        read: 0,
-        hashed: 0,
-        hash_left: UNHURRIED.hash,
-        text: 0,
-        deadline: Instant::now() + UNHURRIED.capture,
-    };
-    scan.folder(&p.root, &p.scope.folders[0]).unwrap();
-    assert!(scan.snapshot.files.contains_key(Path::new("notes.log")));
-    assert!(!scan.snapshot.ignored.contains(Path::new("notes.log")));
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("notes.log")).unwrap();
+    index.write().unwrap();
+    let snapshot = p.capture();
+    assert!(snapshot.files.contains_key(Path::new("notes.log")));
+    assert!(!snapshot.ignored.contains(Path::new("notes.log")));
+}
+
+#[test]
+fn an_ignored_folder_only_admits_its_tracked_files() {
+    let p = Project::new();
+    let repo = Repository::init(&p.root).unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    p.write(".gitignore", "private/\n");
+    p.write("private/tracked", "kept");
+    p.write("private/untracked", "hidden");
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("private/tracked")).unwrap();
+    index.write().unwrap();
+    let snapshot = p.capture();
+    assert!(snapshot.files.contains_key(Path::new("private/tracked")));
+    assert!(!snapshot.files.contains_key(Path::new("private/untracked")));
+    assert!(snapshot.ignored.contains(Path::new("private/untracked")));
+}
+
+#[test]
+fn tracked_ignored_files_are_loaded_relative_to_each_project_folder() {
+    let mut p = Project::new();
+    let first = p.root.join("first");
+    let second = p.root.join("second");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let first_repo = Repository::init(&first).unwrap();
+    let second_repo = Repository::init(&second).unwrap();
+    first_repo.set_head("refs/heads/main").unwrap();
+    second_repo.set_head("refs/heads/main").unwrap();
+    for root in [&first, &second] {
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("notes.log"), b"tracked").unwrap();
+        fs::write(root.join("private.log"), b"untracked").unwrap();
+    }
+    let mut first_index = first_repo.index().unwrap();
+    first_index.add_path(Path::new("notes.log")).unwrap();
+    first_index.write().unwrap();
+    let mut second_index = second_repo.index().unwrap();
+    second_index.add_path(Path::new("notes.log")).unwrap();
+    second_index.write().unwrap();
+    p.scope.cwd = first.to_str().unwrap().to_owned();
+    p.scope.folders = vec![folder(&first), folder(&second)];
+    let snapshot = p.capture();
+    assert!(snapshot.files.contains_key(Path::new("first/notes.log")));
+    assert!(snapshot.files.contains_key(Path::new("second/notes.log")));
+    assert!(!snapshot.files.contains_key(Path::new("first/private.log")));
+    assert!(!snapshot.files.contains_key(Path::new("second/private.log")));
 }
 
 #[test]

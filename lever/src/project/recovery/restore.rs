@@ -96,7 +96,7 @@ impl Now {
 /// The project folders as they are now, which bound what recovery can touch.
 pub(super) struct Places<'a> {
     base: &'a Path,
-    roots: Vec<(PathBuf, CopyFolder, File)>,
+    roots: Vec<(PathBuf, CopyFolder, File, BTreeSet<PathBuf>)>,
     scope: &'a Scope,
     others: BTreeSet<&'a str>,
     integration: bool,
@@ -254,7 +254,12 @@ impl<'a> Places<'a> {
                 identity: folder.identity.clone(),
             };
             let dir = verified(&source)?;
-            roots.push((PathBuf::from(&folder.path), source, dir));
+            roots.push((
+                PathBuf::from(&folder.path),
+                source,
+                dir,
+                copies::tracked(Path::new(&folder.path))?,
+            ));
         }
         roots.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
         let own = |identity: &str| scope.folders.iter().any(|folder| folder.identity == identity);
@@ -275,7 +280,7 @@ impl<'a> Places<'a> {
         })
     }
 
-    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File)> {
+    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File, BTreeSet<PathBuf>)> {
         self.roots.iter().find(|(root, ..)| full.starts_with(root))
     }
 
@@ -297,7 +302,7 @@ impl<'a> Places<'a> {
     /// Whether the path still leads to the folder found for it before.
     fn still_holds(&self, folder: &File, path: &str) -> bool {
         let same = || {
-            let (_, source, _) = self.root(&self.base.join(path))?;
+            let (_, source, _, _) = self.root(&self.base.join(path))?;
             verified(source).ok()?;
             let now = self.place(path, None).ok()??.folder.metadata().ok()?;
             let then = folder.metadata().ok()?;
@@ -323,7 +328,7 @@ impl<'a> Places<'a> {
         if self.scope.excluded.iter().any(|other| full.starts_with(other)) {
             return Err(unsafe_place());
         }
-        let (root, _, folder) = self.root(&full).ok_or_else(unsafe_place)?;
+        let (root, _, folder, _) = self.root(&full).ok_or_else(unsafe_place)?;
         let device = folder.metadata()?.dev();
         let mut folder = folder.try_clone()?;
         let relative = full.strip_prefix(root).map_err(|_| unsafe_place())?;
@@ -396,7 +401,7 @@ impl<'a> Places<'a> {
     /// Whether the project's rules leave the file out now.
     fn ignored(&self, path: &str, planned: &[Wanted]) -> Result<bool, ProjectError> {
         let full = self.base.join(path);
-        let Some((root, _, folder)) = self.root(&full) else {
+        let Some((root, _, folder, tracked)) = self.root(&full) else {
             return Ok(true);
         };
         let mut ignores = Ignores::default();
@@ -425,9 +430,16 @@ impl<'a> Places<'a> {
             }
             at.push(part);
             if parts.peek().is_none() {
-                return Ok(ignores.matched(&at, false));
+                let relative = at.strip_prefix(root).unwrap_or(&at);
+                return Ok(ignores.matched(&at, false) && !tracked.contains(relative));
             }
-            if ignores.matched(&at, true) {
+            let relative = at.strip_prefix(root).unwrap_or(&at);
+            if ignores.matched(&at, true)
+                && !tracked
+                    .range::<Path, _>((std::ops::Bound::Included(relative), std::ops::Bound::Unbounded))
+                    .next()
+                    .is_some_and(|path| path == relative || path.starts_with(relative))
+            {
                 return Ok(true);
             }
             folder = match folder.map(|folder| openat(&folder, part.as_os_str(), FOLDER, Mode::empty())) {
