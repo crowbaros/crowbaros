@@ -766,6 +766,61 @@ fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_vi
 }
 
 #[test]
+fn project_capacity_a_failed_archive_keeps_unanswered_desktop_questions() {
+    let (tree, query, [first, _]) = setup("goal-archive-rollback");
+    tree.store
+        .conn
+        .execute_batch("INSERT INTO project_folders(project,path,identity,main) VALUES('p-book','/tmp','folder',1)")
+        .unwrap();
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let ask = RootAskRecord {
+        id: "ra-archive".into(),
+        thread_id: "book".into(),
+        turn,
+        request: "Private content".into(),
+        title: "Private title".into(),
+    };
+    store.insert_root_ask(&ask, 11).unwrap();
+    tree.end("book", &TurnState::Done);
+    let scope = store.archive_scope(&query.project).unwrap();
+    let finish = request(
+        &query,
+        3,
+        GoalChange::Finish {
+            goal: first.clone(),
+            expected_revision: 1,
+        },
+    );
+    for raise in ["RAISE(ABORT,'full')", "RAISE(ROLLBACK,'full')", "RAISE(IGNORE)"] {
+        store
+            .conn
+            .execute_batch(&format!(
+                "CREATE TRIGGER deny_archive BEFORE DELETE ON root_asks BEGIN SELECT {raise}; END;"
+            ))
+            .unwrap();
+        assert!(store.archive_project(&scope, 12).is_err(), "{raise}");
+        store.conn.execute_batch("DROP TRIGGER deny_archive").unwrap();
+        assert!(store.archive_scope(&query.project).unwrap() == scope);
+        assert_eq!(
+            store.root_asks().unwrap().as_slice(),
+            std::slice::from_ref(&ask),
+            "{raise}"
+        );
+        let page = store.project_goals(&query, true).unwrap();
+        assert!(!page.idle);
+        let row = &page.status[&first];
+        assert_eq!(row.kind, GoalAttention::Decision);
+        assert_eq!(row.desktop_asks[0].id, ask.id);
+        assert!(store.change_goal(&finish, true, GoalActor::Drawer, 13).is_err());
+    }
+    store.archive_project(&scope, 14).unwrap();
+    assert!(store.root_asks().unwrap().is_empty());
+    assert!(store.stored_root_ask_threads().unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
 fn project_capacity_finishing_a_thread_requires_durable_retirement() {
     let (tree, _, [first, _]) = setup("goal-thread-retired");
     let turn = start(&tree, &message(&first, 1, "one")).unwrap();
