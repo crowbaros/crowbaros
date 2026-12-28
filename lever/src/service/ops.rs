@@ -2426,6 +2426,30 @@ impl Service {
         }
     }
 
+    pub(crate) fn add_pending_requests(&self, threads: &mut [ThreadSummary]) -> Result<(), String> {
+        let record = self.recorded();
+        record.add_pending_requests(threads);
+        let decisions = record.decisions(
+            threads,
+            self.goal_confirmations(),
+            |peer| self.bridge_decision_reason(peer),
+            false,
+        )?;
+        if decisions.is_empty() {
+            return Ok(());
+        }
+        let mut by_thread = threads
+            .iter_mut()
+            .map(|row| (row.thread.as_str(), &mut row.decisions))
+            .collect::<std::collections::HashMap<_, _>>();
+        for decision in decisions {
+            if let Some(rows) = by_thread.get_mut(decision.link.thread.as_str()) {
+                rows.push(decision);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn handle_list(&self, watch: bool, archived: bool, drawer: bool) -> RequestOutcome {
         let subscription = if drawer {
             DRAWER_LIST_SUBSCRIPTION
@@ -2434,8 +2458,8 @@ impl Service {
         };
         match self.thread_summaries(watch || archived, None) {
             Ok(mut threads) => {
-                if drawer {
-                    self.recorded().add_pending_requests(&mut threads);
+                if drawer && let Err(err) = self.add_pending_requests(&mut threads) {
+                    return error_outcome(ErrorCode::StorageError, &err);
                 }
                 RequestOutcome {
                     reply: Some(WireReply::List { threads }.into()),
@@ -2588,11 +2612,12 @@ impl Service {
     }
 
     pub(super) fn handle_open_request(&self, link: RequestLink, log: &mut Log) -> RequestOutcome {
-        let live = self
-            .recorded()
-            .pending_requests(&link.thread)
-            .iter()
-            .any(|r| r.link == link);
+        let record = self.recorded();
+        let live = !record.being_deleted(&link.thread)
+            && !record.holds_old_session(&link.thread)
+            && self.closings().told(&link.thread).is_none()
+            && record.pending_requests(&link.thread).iter().any(|r| r.link == link)
+            && record.archived(&link.thread) == Ok(false);
         let source = if live {
             self.resume_snapshot(&link.thread).unwrap_or_else(|err| {
                 store_failed(log, &err);
@@ -2644,7 +2669,7 @@ impl Service {
         self.resume_snapshot(&parent)
     }
 
-    fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
+    pub(super) fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
         let recorded = self.recorded();
         let (recent, first, newest) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
         let Some(mut record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {

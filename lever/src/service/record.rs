@@ -1987,7 +1987,11 @@ impl<'a> Recorded<'a> {
                 w.turn,
                 &w.record.id,
                 false,
-                w.record.title.as_str(),
+                if w.record.secret.is_some() {
+                    "Private input"
+                } else {
+                    w.record.title.as_str()
+                },
                 w.record.subagent.as_deref(),
             )
         });
@@ -1997,7 +2001,7 @@ impl<'a> Recorded<'a> {
                 w.turn,
                 &w.id,
                 true,
-                w.record.label.as_deref().unwrap_or(&w.kind),
+                "Share request",
                 w.subagent_id.as_deref(),
             )
         });

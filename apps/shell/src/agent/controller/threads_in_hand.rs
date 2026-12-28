@@ -6,7 +6,7 @@ use crate::agent::state::AgentState;
 use crate::agent::types::{
     AgentCommand, AgentEvent, Attachments, DISCONNECTED, ErrorCode, FinishedTurn, Mark, ThreadSummary,
 };
-use crowbar_protocol::lever::RequestLink;
+use crowbar_protocol::lever::{DecisionLink, RequestLink};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ActiveTurn {
@@ -67,11 +67,30 @@ fn active_turns(state: &AgentState, asks: &super::Asks) -> HashMap<String, Activ
     active
 }
 
-type Origin = (ThreadAction, Option<ReadingPlace>);
+#[derive(Clone, Debug)]
+pub(super) struct Origin {
+    pub(super) destination: ThreadAction,
+    pub(super) place: Option<ReadingPlace>,
+    pub(super) input: Option<Box<UnsentThreadDraft>>,
+}
+
+impl Origin {
+    pub(super) fn target(destination: ThreadAction) -> Self {
+        Self {
+            destination,
+            place: None,
+            input: None,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(super) enum Visit {
     Activity(Origin),
+    Decision {
+        origin: Origin,
+        link: DecisionLink,
+    },
     Goals {
         origin: Origin,
         previous: Option<Box<Visit>>,
@@ -84,15 +103,47 @@ pub(super) enum Visit {
         origin: Origin,
         previous: Option<Box<Visit>>,
         request: Option<super::asks::RequestPlace>,
-        unsaved_input: Option<Box<UnsentThreadDraft>>,
         returning: Option<u64>,
     },
 }
 
 impl Visit {
+    pub(super) fn draft_mut(&mut self) -> Option<&mut UnsentThreadDraft> {
+        let mut visit = self;
+        loop {
+            let (origin, previous) = match visit {
+                Self::Search { origin, previous, .. } | Self::Goals { origin, previous, .. } => (origin, previous),
+                Self::Decision { origin, .. } | Self::Activity(origin) => return origin.input.as_deref_mut(),
+            };
+            if origin.input.is_some() {
+                return origin.input.as_deref_mut();
+            }
+            visit = previous.as_deref_mut()?;
+        }
+    }
+
+    pub(super) fn first_origin(&self) -> &Origin {
+        let mut visit = self;
+        while let Self::Search {
+            previous: Some(previous),
+            ..
+        }
+        | Self::Goals {
+            previous: Some(previous),
+            ..
+        } = visit
+        {
+            visit = previous;
+        }
+        visit.origin()
+    }
+
     pub(super) fn origin(&self) -> &Origin {
         match self {
-            Self::Activity(origin) | Self::Goals { origin, .. } | Self::Search { origin, .. } => origin,
+            Self::Activity(origin)
+            | Self::Decision { origin, .. }
+            | Self::Goals { origin, .. }
+            | Self::Search { origin, .. } => origin,
         }
     }
 }
@@ -105,9 +156,9 @@ pub(super) struct ThreadsInHand {
     pub(super) forks: super::forks::Forks,
     pub(super) launch: super::launch::Launch,
     pub(super) history: super::types::DrawerHistory,
-    pub(super) opening_request: Option<RequestLink>,
+    pub(super) opening_request: Option<DecisionLink>,
     pub(super) before_visit: Option<Visit>,
-    pub(super) before_list: Option<ThreadAction>,
+    pub(super) before_list: Option<Origin>,
     pub(super) covered: bool,
     delete_target: Option<String>,
     /// The threads the person asked to copy, whose Markdown has yet to come.
@@ -126,6 +177,7 @@ pub(super) struct ThreadsInHand {
     finished_away: HashMap<String, FinishedTurn>,
     pub(super) result_revision: u64,
     active: HashMap<String, ActiveTurn>,
+    task_decisions: HashSet<DecisionLink>,
     pub(super) live_revision: u64,
     pub(super) stopping: HashSet<String>,
     awaiting_summary: bool,
@@ -153,6 +205,7 @@ impl ThreadsInHand {
             finished_away: HashMap::new(),
             result_revision: 0,
             active: HashMap::new(),
+            task_decisions: HashSet::new(),
             live_revision: 0,
             stopping: HashSet::new(),
             awaiting_summary: false,
@@ -337,9 +390,18 @@ impl ThreadsInHand {
 
     pub(super) fn update_activity(&mut self, state: &AgentState, asks: &super::Asks) {
         let active = active_turns(state, asks);
-        if active == self.active {
+        let decisions = state
+            .threads()
+            .iter()
+            .filter(|t| !t.archived && (t.waiting || t.result_on_hold))
+            .flat_map(|t| &t.decisions)
+            .filter(|d| d.link.target.group().is_some())
+            .map(|d| d.link.clone())
+            .collect::<HashSet<_>>();
+        if active == self.active && decisions == self.task_decisions {
             return;
         }
+        self.task_decisions = decisions;
         let awaiting = active.values().any(|t| t.listed.is_some());
         if self.awaiting_summary != awaiting {
             self.awaiting_summary = awaiting;

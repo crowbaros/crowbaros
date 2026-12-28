@@ -54,7 +54,7 @@ pub(super) fn source(key: &RequestLink) -> AgentEvent {
     })).unwrap()
 }
 
-fn no_navigation(effects: &[AgentEffect]) {
+pub(super) fn no_navigation(effects: &[AgentEffect]) {
     assert!(
         !effects.iter().any(|effect| matches!(
             effect,

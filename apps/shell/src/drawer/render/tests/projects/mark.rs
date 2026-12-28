@@ -1095,3 +1095,50 @@ fn visiting_work_from_the_desktop_gives_the_draft_back_with_one_key(cx: &mut Tes
         });
     }
 }
+
+#[gpui::test]
+fn one_finished_child_with_a_held_result_is_reachable_from_the_mark_without_a_stop(cx: &mut TestAppContext) {
+    for overlay in [false, true] {
+        let (model, mut bar) = desktop(cx, overlay, 0);
+        desktop_update(&model, cx, json!({"event":"activity","working":[],"waiting":[]}));
+        desktop_update(&model, cx, json!({"event":"threads","threads":[decisions::holder()]}));
+        bar.run_until_parked();
+        let summary = model.read_with(cx, |m, _| crate::drawer::mark::activity_summary(m));
+        assert_eq!(summary.as_deref(), Some("1 waiting"));
+        click_result(&mut bar, "Open waiting requests");
+        let handle = model.read_with(cx, |m, _| {
+            assert!(m.agent.opening_request());
+            assert!(!m.agent.state().hands_stopped());
+            m.agent_window.unwrap()
+        });
+        let view = handle
+            .downcast::<AgentSurface>()
+            .unwrap()
+            .update(cx, |_, _, cx| cx.entity())
+            .unwrap();
+        let mut drawer = VisualTestContext::from_window(handle, cx);
+        drawer.simulate_resize(size(px(428.), px(800.)));
+        deliver(&view, &mut drawer, decisions::visit());
+        assert_eq!(
+            model
+                .read_with(cx, |m, _| m.agent.state().thread().map(str::to_owned))
+                .as_deref(),
+            Some("reader")
+        );
+        deliver(
+            &view,
+            &mut drawer,
+            json!({"event":"thread-changes","threads":[{"thread":"reader","state":"done"}],"removed":[]}),
+        );
+        assert!(
+            model
+                .read_with(cx, |m, _| crate::drawer::mark::activity_summary(m))
+                .is_none()
+        );
+        drawer.simulate_keystrokes("alt-left");
+        assert_eq!(
+            model.read_with(cx, |m, _| m.agent.current_draft().to_owned()),
+            "Keep my notes"
+        );
+    }
+}

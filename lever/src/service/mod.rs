@@ -9,6 +9,7 @@ mod catalog;
 mod closing;
 mod compaction;
 mod coords;
+mod decisions;
 mod decode;
 mod delegate_access;
 mod delegation;

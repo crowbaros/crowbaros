@@ -4,7 +4,9 @@
 //! The row's name in the tree is made here too, so the Agent and a screen
 //! reader are told what the row shows.
 
+mod decisions;
 mod groups;
+pub(crate) use decisions::{decision_context, decision_origin, decision_title};
 pub(crate) use groups::{Activity, ActivityTarget, Group, TitleHint, groups, thread_hints};
 
 pub(super) use crate::agent::types::Attachments;
@@ -993,6 +995,7 @@ mod tests {
         ThreadSummary {
             conversation: false,
             result_on_hold: false,
+            decisions: Vec::new(),
             finished: false,
             copy: None,
             side: None,

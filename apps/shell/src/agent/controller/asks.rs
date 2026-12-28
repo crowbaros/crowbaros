@@ -326,6 +326,15 @@ impl Asks {
             .then_some(link)
     }
 
+    pub(super) fn fold_for_task(&mut self, state: &AgentState) {
+        self.collapsed = self.queue(state).first().map(|ask| ask.link(state));
+        if let Some(link) = &self.collapsed
+            && let Some(saved) = self.saved_question_progress.get_mut(link)
+        {
+            saved.resume_answer = false;
+        }
+    }
+
     pub(super) fn toggle_collapsed(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
         if let Some(pq) = &mut self.pending_question {
             pq.collapsed = !pq.collapsed;

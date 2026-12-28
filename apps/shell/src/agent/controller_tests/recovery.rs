@@ -9,7 +9,7 @@ fn assignment(id: &str, position: u64, status: &str) -> Value {
         "recovery":{"revision":4,"state":status}})
 }
 
-fn parent() -> Value {
+pub(super) fn parent() -> Value {
     json!({"thread":"parent","title":"Parent","turns":[{"turn":1,"state":"done","message":"Check",
         "tasks":[assignment("one",0,"unsent"),assignment("two",1,"uncertain"),assignment("three",2,"unsent")]}]})
 }

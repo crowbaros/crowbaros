@@ -62,6 +62,23 @@ fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once(
         .map(|thread| &thread["thread"])
         .collect();
     assert_eq!(owners, [&json!(parent)], "{list}");
+    let rows = call(&mut peer, json!({"op":"decisions","version":1}));
+    let [item] = rows["decisions"].as_array().unwrap().as_slice() else {
+        panic!("one group")
+    };
+    assert_eq!(item["link"]["target"]["kind"], "recovery");
+    assert_eq!(item["link"]["target"]["group"], held[0]["group"]);
+    let visit = json!({"op":"open-decision","version":1,"link":item["link"]});
+    let opened = call(&mut watcher, visit.clone());
+    assert_eq!(opened["source"]["turns"][1]["tasks"], held);
+    let shown = terminal(&dir.0, &lever, &["decisions"], "", true);
+    assert!(
+        shown.contains("1 decision") && shown.contains("Recovery needed"),
+        "{shown}"
+    );
+    assert!(shown.contains(&format!("crowbar-agent tasks {parent}")), "{shown}");
+    assert!(!shown.contains("part 1"));
+    assert!(!dir.0.join("reviews").exists());
     let listed = terminal(&dir.0, &lever, &["--list"], "", true);
     let marked: Vec<_> = listed
         .lines()
@@ -83,6 +100,7 @@ fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once(
     wait_until("the second prompt", || dir.0.join("ready-2").exists());
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 2\n");
     assert!(terminal(&dir.0, &lever, &["--list"], "", true).contains("(result on hold)"));
+    assert!(call(&mut watcher, visit)["source"].is_null());
     let stale = call(&mut peer, one);
     assert_eq!(stale["code"], "refused");
     assert_eq!(stale["request"], held[1]["group"]);
@@ -108,6 +126,7 @@ fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once(
                 .any(|t| t["thread"] == parent && t.get("result_on_hold").is_none())
     });
     assert!(!terminal(&dir.0, &lever, &["--list"], "", true).contains("(result on hold)"));
+    assert!(terminal(&dir.0, &lever, &["decisions"], "", true).contains("No decisions waiting."));
     wait_until("the remaining prompts", || {
         dir.0.join("ready-1").exists() && dir.0.join("ready-3").exists()
     });

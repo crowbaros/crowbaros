@@ -991,6 +991,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "make-project",
                 "models",
                 "move-to-project",
+                "decisions",
+                "open-decision",
                 "open-goal-source",
                 "open-history",
                 "promote",
@@ -1047,6 +1049,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "default-mode",
                 "archived",
                 "deleted",
+                "decisions",
+                "decision-source",
                 "draft-resolved",
                 "effort-set",
                 "efforts",
@@ -1921,6 +1925,16 @@ fn lever_speaks_every_message_documented_in_readme() {
     status["project"] = opened["project"].clone();
     let goals = ask_lever(&mut person, status);
     assert_eq!(goals["goals"], json!([saved["goal"]]), "{goals}");
+    let outstanding = ask_lever(&mut person, example("decisions"));
+    assert_eq!(outstanding["reply"], "decisions", "{outstanding}");
+    assert_eq!(outstanding["version"], 1);
+    let review = example("open-decision");
+    let stale = ask_lever(&mut drawer, review.clone());
+    assert_eq!(stale["reply"], "decision-source", "{stale}");
+    assert_eq!(stale["link"], review["link"]);
+    assert!(stale.get("source").is_none());
+    record(outstanding, &mut seen_replies, &mut seen_events);
+    record(stale, &mut seen_replies, &mut seen_events);
     let mut visit = example("open-goal-source");
     visit["project"] = opened["project"].clone();
     visit["thread"] = json!(source);

@@ -213,6 +213,18 @@ pub(super) struct PendingProjectAction {
     approved: bool,
 }
 
+impl PendingProjectAction {
+    pub(super) fn decision_reason(&self) -> crowbar_protocol::lever::DecisionReason {
+        use crowbar_protocol::lever::DecisionReason;
+        match self.plan {
+            Plan::Run(_) => DecisionReason::Script,
+            Plan::Integrate(_) => DecisionReason::Integrate,
+            Plan::Edit { .. } => DecisionReason::Project,
+            Plan::Page { .. } => DecisionReason::Request,
+        }
+    }
+}
+
 impl Caller {
     fn on_socket(is_person: bool) -> Self {
         if is_person { Self::Person } else { Self::Shell }

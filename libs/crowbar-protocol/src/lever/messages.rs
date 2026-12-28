@@ -7,6 +7,7 @@ use super::capabilities::{
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
+use super::decisions::{Decision, DecisionLink, RequestLink};
 use super::delegate::{DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, SendDelegate, TurnDelegate};
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
@@ -23,9 +24,9 @@ use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
     ActWire, ChangeSummary, ChangedFile, CompactionWire, DelegateEvidence, DirListing, DocumentAttachmentWire,
     ForkOrigin, ForkThread, HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire, MessageSender,
-    NoteWire, PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, SendDocument,
-    SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary,
-    TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
+    NoteWire, PendingMoveWire, ProjectSummary, QueuedWire, RequestWire, ResumedWire, SendDocument, SendImage,
+    SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
+    TurnsWire, WaitWire, WorkingFolderIdentity,
 };
 use super::words::{ClosedWhy, ErrorCode, QueuedState, TaskReport, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -262,6 +263,13 @@ pub enum ClientRequest {
     OpenHistory {
         request: u64,
         link: HistoryLink,
+    },
+    Decisions {
+        version: u8,
+    },
+    OpenDecision {
+        version: u8,
+        link: DecisionLink,
     },
     OpenRequest {
         link: RequestLink,
@@ -827,6 +835,15 @@ pub enum Reply {
         source: Option<Box<ResumedWire>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         passage: Option<HistoryPassage>,
+    },
+    Decisions {
+        version: u8,
+        decisions: Vec<Decision>,
+    },
+    DecisionSource {
+        link: DecisionLink,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Box<ResumedWire>>,
     },
     RequestSource {
         link: RequestLink,

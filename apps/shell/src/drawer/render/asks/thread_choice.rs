@@ -149,7 +149,13 @@ impl AgentSurface {
         let short = chrome::short_display(window, p);
         let tight = is_tight(ask, available, p);
         let pad = px(if short { 6. } else { 12. });
-        let gap = px(if short { 4. } else { 8. });
+        let gap = px(if available < p.grow(240.) {
+            2.
+        } else if short {
+            4.
+        } else {
+            8.
+        });
         let (Some(form), None) = (&focus.threads, sending) else {
             let message = if self.reachable {
                 "Waiting for Lever to confirm your answer."
@@ -241,7 +247,7 @@ impl AgentSurface {
             .justify_end()
             .gap(px(6.))
             .px(pad)
-            .py(px(if short { 4. } else { 8. }));
+            .py(gap);
         for (label, allow, enabled) in [
             ("Don’t allow", false, self.reachable),
             ("Allow", true, self.reachable && chosen.is_some()),

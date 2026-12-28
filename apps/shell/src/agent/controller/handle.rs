@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
+mod decisions;
 mod goals;
 
 use super::{
-    AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectPanel, QuoteTarget, RootOp, ThreadAction, Undo,
-    Visit, draft_key,
+    AgentController, AgentEffect, AgentIntent, FocusTarget, Origin, ProjectPanel, QuoteTarget, RootOp, ThreadAction,
+    Undo, Visit, draft_key,
 };
 use crate::agent::types::{
     AgentCommand, AgentEvent, ErrorCode, GoalsEvent, HistoryDelivery, NoteReply, NotesEvent, RequestState, ThreadSource,
@@ -618,7 +619,7 @@ impl AgentController {
                 self.show_thread(ThreadSource::for_thread(thread, conversation), false, &mut effects);
                 self.reconcile_ui(&mut effects);
             } else if active {
-                self.open_source(ThreadSource::for_thread(thread, conversation), None, &mut effects);
+                self.open_source(ThreadSource::for_thread(thread, conversation), &mut effects);
             } else if self.composer_visible()
                 && self.state.thread() == Some(&thread)
                 && self.asks.pending_question.is_none()
@@ -691,7 +692,7 @@ impl AgentController {
             .zip(self.search_origin())
             .filter(|(s, origin)| origin.thread() == s.thread);
         let Some(Visit::Search {
-            origin: (_, place),
+            origin: Origin { place, .. },
             previous,
             request,
             ..
@@ -790,23 +791,21 @@ impl AgentController {
         }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
+        let opening_task = matches!(event, AgentEvent::DecisionSource { .. });
         let event = match event {
             AgentEvent::RequestSource { link, source } => {
-                if self.in_hand.opening_request.as_ref() != Some(&link) {
-                    return effects;
-                }
-                self.in_hand.opening_request = None;
-                let Some(source) = source.filter(|s| super::asks::waiting_in_record(&link, s)) else {
+                let Some(source) = self.receive_decision(link.into(), source, &mut effects) else {
                     return effects;
                 };
-                if !self.drawer_up
-                    || !self.state.connected()
-                    || !self.state.may_leave()
-                    || !self.state.request_waits(&link)
-                {
+                AgentEvent::Resumed(*source)
+            }
+            AgentEvent::DecisionSource { link, source } => {
+                if link.target.group().is_none() {
                     return effects;
                 }
-                self.open_thread(source.thread.clone(), Some(link), &mut effects);
+                let Some(source) = self.receive_decision(link, source, &mut effects) else {
+                    return effects;
+                };
                 AgentEvent::Resumed(*source)
             }
             other => other,
@@ -872,10 +871,12 @@ impl AgentController {
                 if let Some(notes) = self.project.notes_mut() {
                     notes.ask(&mut effects);
                 }
-                let visiting = match &mut self.in_hand.before_visit {
-                    Some(Visit::Search { unsaved_input, .. }) => unsaved_input.as_deref_mut(),
-                    _ => None,
-                };
+                let visiting = self
+                    .in_hand
+                    .before_visit
+                    .as_mut()
+                    .and_then(Visit::draft_mut)
+                    .or_else(|| self.in_hand.before_list.as_mut()?.input.as_deref_mut());
                 self.composer.refresh_projects(&self.project, &self.state, visiting);
                 self.refresh_project_start(&mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
@@ -1138,30 +1139,7 @@ impl AgentController {
                 | AgentEvent::EarlierTurns { .. }
         );
         let opening = connected && self.drawer_up && self.state.thread().is_none();
-        if let Some(link) = &self.in_hand.opening_request {
-            let cancelled = match &event {
-                AgentEvent::Disconnected | AgentEvent::Connected { .. } => true,
-                AgentEvent::Lifecycle { thread, .. } => *thread == link.thread,
-                AgentEvent::Request { thread, turn, request } => {
-                    !link.share
-                        && *thread == link.thread
-                        && *turn == link.turn
-                        && request.id == link.request
-                        && request.state != RequestState::Waiting
-                }
-                AgentEvent::ShareRequest { thread, turn, request } => {
-                    link.share
-                        && *thread == link.thread
-                        && *turn == link.turn
-                        && request.id == link.request
-                        && request.state != RequestState::Waiting
-                }
-                _ => false,
-            };
-            if cancelled {
-                self.in_hand.opening_request = None;
-            }
-        }
+        self.check_opening_decision(&event);
         let earlier = matches!(event, AgentEvent::EarlierTurns { .. });
         let listing = matches!(event, AgentEvent::Threads { .. } | AgentEvent::ThreadChanges { .. });
         let activity = matches!(event, AgentEvent::Activity { .. } | AgentEvent::Lifecycle { .. });
@@ -1188,6 +1166,9 @@ impl AgentController {
                 if (task.state.is_active() && !task.independent)
                     != self.state.active_tasks().any(|old| old.id == task.id && !old.independent));
         let changed = self.state.apply(event, self.drawer_up);
+        if opening_task {
+            self.asks.fold_for_task(&self.state);
+        }
         if changed && place_changed && self.state.connected() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets {
                 key: self.state.delegate_targets_key(),
@@ -1225,7 +1206,7 @@ impl AgentController {
             .in_hand
             .opening_request
             .as_ref()
-            .is_some_and(|link| !self.state.request_waits(link))
+            .is_some_and(|link| !self.state.decision_waits(link))
         {
             self.in_hand.opening_request = None;
         }
@@ -1985,7 +1966,7 @@ impl AgentController {
             AgentIntent::Action(ThreadAction::New) if !self.drawer_up && self.state.needs_first_run_card() => {
                 self.state.select_thread(None);
             }
-            AgentIntent::Action(ThreadAction::OpenRequest(_)) if !self.drawer_up => {}
+            AgentIntent::Action(ThreadAction::OpenRequest(_) | ThreadAction::OpenDecision(_)) if !self.drawer_up => {}
             AgentIntent::Action(ThreadAction::DismissLaunch(key)) => {
                 if !self.state.is_busy() {
                     self.unfolded.header_menu = false;

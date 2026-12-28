@@ -1649,6 +1649,47 @@ fn changing_project_defaults_cancels_a_check_but_keeps_the_draft_and_any_explici
 }
 
 #[test]
+fn decision_back_restores_the_project_defaults_in_effect_at_return() {
+    use crate::agent::slash::Run;
+    for picked in [false, true] {
+        let mut ctrl = project_with_settings();
+        ctrl.handle_event(requests::threads(&[requests::link("second")]));
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+        if picked {
+            ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+                instance: "opencode".into(),
+                model: "acme/small".into(),
+            }));
+            ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("medium".into())));
+        }
+        let key = ctrl.current_draft_key();
+        let link = requests::link("second");
+        act(&mut ctrl, ThreadAction::OpenRequest(link.clone()));
+        ctrl.handle_event(requests::source(&link));
+        assert_eq!(ctrl.state().thread(), Some("second"));
+        let mut changed = with_start();
+        changed.name = "Editions".into();
+        changed.start.instance = Some("other".into());
+        changed.start.model = Some("beta/pro".into());
+        ctrl.handle_event(AgentEvent::Projects(vec![], vec![changed], None));
+        let back = act(&mut ctrl, ThreadAction::BackFromVisit);
+        assert_eq!(ctrl.state().draft_project().unwrap().name, "Editions");
+        if picked {
+            assert_eq!(ctrl.state().active_instance(), Some("opencode"));
+            assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/small"));
+            assert_eq!(ctrl.state().shown_effort().as_deref(), Some("medium"));
+        } else {
+            assert_eq!(ctrl.state().active_instance(), Some("other"));
+            assert_eq!(ctrl.state().shown_model().as_deref(), Some("beta/pro"));
+        }
+        assert_eq!(ctrl.current_draft_key(), key);
+        assert!(ctrl.current_draft().is_empty());
+        assert!(!has_command(&back, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    }
+}
+
+#[test]
 fn project_choices_are_resolved_again_on_retarget_and_when_a_draft_reopens() {
     let mut ctrl = project_with_settings();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));

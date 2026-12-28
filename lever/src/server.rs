@@ -229,6 +229,7 @@ fn changes_thread_list(message: &EventFrame) -> bool {
         EventFrame::Event(event) => matches!(
             event.as_ref(),
             WireEvent::Projects { .. }
+                | WireEvent::GoalsChanged { .. }
                 | WireEvent::Instances(_)
                 | WireEvent::Request { .. }
                 | WireEvent::Queued { .. }
@@ -285,28 +286,31 @@ impl ListUpdates {
         &mut self,
         missed: Option<MissedList>,
         drawer: bool,
-        add_pending: impl FnOnce(&mut [crowbar_protocol::lever::ThreadSummary]),
-    ) -> Result<Option<&mut EventFrame>, &str> {
+        add_pending: impl FnOnce(&mut [crowbar_protocol::lever::ThreadSummary]) -> Result<(), String>,
+    ) -> Result<Option<&mut EventFrame>, String> {
         let (plain, enriched) = if missed.is_some() {
             (&mut self.snapshot, &mut self.drawer_snapshot)
         } else {
             (&mut self.changes, &mut self.drawer_changes)
         };
-        let Some(event) = plain.as_mut().map_err(|e| e.as_str())? else {
-            return Ok(None);
+        let event = match plain {
+            Ok(Some(event)) => event,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(error.clone()),
         };
         if !drawer {
             return Ok(Some(event));
         }
-        Ok(Some(enriched.get_or_insert_with(|| {
+        if enriched.is_none() {
             let mut copy = event.clone();
             if let EventFrame::Event(event) = &mut copy
                 && let WireEvent::Threads { threads, .. } | WireEvent::ThreadChanges { threads, .. } = event.as_mut()
             {
-                add_pending(threads);
+                add_pending(threads)?;
             }
-            copy
-        })))
+            *enriched = Some(copy);
+        }
+        Ok(enriched.as_mut())
     }
 }
 
@@ -384,7 +388,7 @@ fn deliver_broadcasts(
             let finished = finished || peer.missed_list.is_some_and(|missed| missed.finished);
             let drawer = peer.is_subscribed(service::DRAWER_LIST_SUBSCRIPTION);
             match lists.for_watcher(peer.missed_list, drawer, |threads| {
-                service.add_pending_requests(threads);
+                service.add_pending_requests(threads)
             }) {
                 Ok(Some(event)) => {
                     if let EventFrame::Event(frame) = &mut *event
@@ -1296,6 +1300,7 @@ mod tests {
                             }))
                             .unwrap(),
                         );
+                        Ok(())
                     })
                     .unwrap()
                     .unwrap();
@@ -1355,6 +1360,11 @@ mod tests {
                 false,
             ),
             (event(json!({"event":"projects","projects":[]})), true, false),
+            (
+                event(json!({"event":"goals-changed","version":1,"project":"p-1","thread":"t-1"})),
+                true,
+                false,
+            ),
             (
                 event(json!({ "event": "request", "thread": "t-1", "turn": 1, "request": "r-1" })),
                 true,

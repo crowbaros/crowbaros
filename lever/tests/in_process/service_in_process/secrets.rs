@@ -200,6 +200,16 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
     let request = &event["request"];
     assert_eq!(event["secret"]["fields"][1]["secret"], true);
     assert_eq!(event["secret"]["fields"][0]["secret"], false);
+    let decisions = s.send(json!({"op":"decisions","version":1}));
+    let row = &drawer_list(&mut s.service, &mut s.log)["threads"][0];
+    assert_eq!(row["decisions"], decisions["decisions"]);
+    assert_eq!(row["decisions"][0]["reason"], "private-input");
+    assert_eq!(row["decisions"][0]["link"]["target"]["id"], *request);
+    assert_eq!(row["pending"][0]["title"], "Private input");
+    for text in ["Passphrase", "Example sign-in", "example.org", "Authenticate"] {
+        assert!(!decisions.to_string().contains(text));
+        assert!(!row["pending"].to_string().contains(text));
+    }
     assert_eq!(s.resume()["turns"][0]["requests"][0]["secret"], event["secret"]);
     let pending = s.send(json!({"op":"remote-status"}));
     assert_eq!(pending["prompts"][&s.thread][0]["secret"], event["secret"]);
@@ -228,6 +238,7 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
     let reply = s.answer(&event, json!({"login":LOGIN,"pass":SAMPLE,"code":""}), "provided");
     assert_eq!(s.send(decline)["code"], "no-request");
     assert_eq!(s.send(json!({"op":"remote-status"}))["prompts"], json!({}));
+    assert_eq!(s.send(json!({"op":"decisions","version":1}))["decisions"], json!([]));
     let result: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     let files = &result["files"];
     assert_eq!(files.as_object().unwrap().len(), 2);

@@ -7,6 +7,7 @@
 mod changes;
 mod closing;
 mod copies;
+mod decisions;
 mod delegate;
 mod forks;
 mod guidance;
@@ -572,6 +573,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             ThreadSummary {
                 conversation: false,
                 result_on_hold: false,
+                decisions: Vec::new(),
                 finished: false,
                 copy: None,
                 side: None,
@@ -606,6 +608,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             ThreadSummary {
                 conversation: false,
                 result_on_hold: false,
+                decisions: Vec::new(),
                 finished: false,
                 copy: None,
                 side: None,
@@ -6483,6 +6486,7 @@ fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
     ThreadSummary {
         conversation: false,
         result_on_hold: false,
+        decisions: Vec::new(),
         finished: false,
         copy: None,
         side: None,
