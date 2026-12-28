@@ -151,7 +151,9 @@ fn screen(password: bool, cx: &mut TestAppContext) -> Screen {
     });
     cx.update(|cx| set_lock_screen(&model, true, cx));
     let window = cx.update(|cx| sign_in_screen(&model, cx)).unwrap();
-    let view = VisualTestContext::from_window(window.into(), cx);
+    let mut view = VisualTestContext::from_window(window.into(), cx);
+    view.run_until_parked();
+    view.simulate_keystrokes("enter");
     view.run_until_parked();
     let session = model.read_with(&view, |m, _| m.lock.clone()).unwrap();
     Screen { model, session, view }

@@ -68,7 +68,7 @@ Base's image boots a real machine from a USB disk, and the desktop runs there as
   - `lab/void/compositor_check.py` builds Base's image, boots a copy under UEFI, and checks what the compositor serves.
   - `lab/void/desktop_check.py` builds Base's image and runs Base's boot checks and the whole desktop on a copy of it, booted under UEFI.
   - Evidence (logs, screenshots, `results.json`) lands under `.lab/`. Attach the log to the pull request.
-- **The desktop's lock:** it starts locked. Type the person's password, and press Enter. The checks build the lab account, `crowbar`, whose password is `crowbar`.
+- **The desktop starts locked.** Press Enter if the sign-in card is hidden. Type the person's password and press Enter. The checks build the lab account, `crowbar`, whose password is `crowbar`.
 
 ## Getting a change into Base
 

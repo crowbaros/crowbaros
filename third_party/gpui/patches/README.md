@@ -358,6 +358,35 @@ commits, and an unmapped layer has it once it maps again.
 keeps it, so the shell's tests can assert which lock surface asks for the
 keyboard.
 
+### window-cursor
+
+`Window::set_cursor_hidden` keeps the pointer hidden over a Wayland window
+until that window asks for it back. Only the window under the pointer can
+change the cursor. Entering a hidden window clears the previous cursor shape.
+Mapping a window or refreshing focus at the same coordinates leaves the
+pointer still. Crossing between two live hidden windows counts as motion
+even when the compositor sends only Leave and Enter. Button presses and
+motion still reach the window. The lock screen uses this
+on every display, so the pointer can stay hidden during keyboard-only
+reveal and come back with the card even when the mouse stays still.
+`Window::cursor_hidden` reports that choice on Wayland and in tests.
+
+### key-composition
+
+`Window::reset_key_composition` clears the focused Wayland window's pending
+XKB sequence and pre-edit text, just as leaving the window does. The shell
+calls it as the sign-in card appears, so a dead key used to wake the card
+cannot accent the first letter of the password. Dead keys typed while the
+card is visible still compose normally.
+
+### modifier-press
+
+`Window::on_modifier_press` lets the lock screen hear a Wayland modifier
+press without treating a focus report or a key release as a press. Num Lock
+can leave GPUI's modifier state unchanged, and Caps Lock can turn off on
+release. Only the press wakes the card. The usual modifier reports still
+drive the Caps Lock indicator.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node

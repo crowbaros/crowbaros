@@ -349,10 +349,19 @@ Screen Layout** to open it directly.
 | **Split** | The clock at the top left and the controls at the bottom right |
 | **Minimal** | A small clock at the top and small controls at the bottom |
 
-**Hide sign-in card** starts at **Never**. Choose 10 seconds, 30 seconds or
-1 minute to leave just the clock and wallpaper after that much idle time.
-**Show card with** lets you choose a keypress, moving or clicking the mouse,
-or both. If you choose **Mouse**, Enter still brings the card back.
+By default, locking shows the wallpaper and clock. The sign-in card and
+pointer stay hidden until you press a key, move the mouse or click. After
+30 seconds of inactivity they disappear again. **Hide sign-in card** lets
+you change the delay to 10 seconds or 1 minute. Choose **Never** to keep
+the card visible from the moment you lock.
+
+**Show card with** starts at **Both**. Choose **Keyboard** or **Mouse**
+to use just one. Enter always brings the card back. The key that shows
+the card does not enter a character, so wait for it to appear before
+typing your password.
+
+Turn on **Hide clock with card** to leave just the wallpaper while the card
+is hidden. The preview always shows the full layout.
 
 Set **Dim clock** from 0% to 50%. The clock keeps enough contrast to stay
 readable. It works with any wallpaper, even when the sign-in card stays

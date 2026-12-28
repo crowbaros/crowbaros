@@ -36,7 +36,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 const SAMPLE_GAP: f32 = 24.;
 const COLUMN_GAP: f32 = 32.;
 const FIELD_LABEL: f32 = 42.;
-pub(super) const LAYOUT_LABEL: f32 = 52.;
+pub(super) const LAYOUT_LABEL: f32 = 80.;
 const FIT_FRAME: f32 = 2.;
 const FIT_INSET: f32 = 12.;
 const DIM_RAIL: f32 = 152.;
@@ -103,6 +103,7 @@ enum Switch {
     Tint,
     Keep,
     Follow,
+    HideClock,
 }
 
 impl Controls {
@@ -480,25 +481,39 @@ pub(super) fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
     let target = page.target();
     let (fit, dim, tint) = adjustment_rows(page, tools);
     let column = || div().flex().flex_col().gap(px(8.));
+    let fields = column().child(fit).child(dim);
     let switches = column().w(px(switches_width(target, tools)));
+    let (fields, switches) = match target {
+        WallpaperTarget::Desktop => {
+            let keep = page.appearance.state.setup().keep;
+            (
+                fields,
+                switches
+                    .child(tint)
+                    .child(switch_row(page, Switch::Keep, keep, true, tools)),
+            )
+        }
+        WallpaperTarget::Lock => {
+            let state = &page.appearance.state;
+            let clock = dim_slider(page, Dimmer::Clock, tools);
+            let hide = state.preferences().lock_hide_clock;
+            (
+                fields.child(field("Dim clock", clock, LAYOUT_LABEL, state.editable(), tools)),
+                switches
+                    .child(switch_row(page, Switch::Follow, page.follows_desktop(), true, tools))
+                    .child(tint)
+                    .child(switch_row(page, Switch::HideClock, hide, true, tools)),
+            )
+        }
+    };
     div()
         .flex()
         .flex_wrap()
         .gap_x(px(COLUMN_GAP))
         .gap_y(px(8.))
         .child(track_drag(tools.cx))
-        .child(column().child(fit).child(dim))
-        .child(match target {
-            WallpaperTarget::Desktop => {
-                let keep = page.appearance.state.setup().keep;
-                switches
-                    .child(tint)
-                    .child(switch_row(page, Switch::Keep, keep, true, tools))
-            }
-            WallpaperTarget::Lock => switches
-                .child(switch_row(page, Switch::Follow, page.follows_desktop(), true, tools))
-                .child(tint),
-        })
+        .child(fields)
+        .child(switches)
 }
 
 pub(super) struct Control<T, const N: usize> {
@@ -616,6 +631,12 @@ fn switch_row(page: &WallpapersPage, switch: Switch, on: bool, enabled: bool, to
             "Show the desktop's wallpaper on the lock screen, now and after it changes",
             &page.lock_screen.follows,
         ),
+        Switch::HideClock => (
+            "hide-clock-with-card",
+            "Hide clock with card",
+            "Hide the time and date whenever the sign-in card is hidden",
+            &page.lock_screen.hide_clock,
+        ),
     };
     let focused = focus.is_focused(window);
     let row = div()
@@ -660,12 +681,13 @@ fn switch_row(page: &WallpapersPage, switch: Switch, on: bool, enabled: bool, to
                     cx,
                 ),
                 Switch::Follow => page.follow_desktop(!on, cx),
+                Switch::HideClock => page.edit_lock(cx, |preferences| preferences.lock_hide_clock = !on),
             }
         });
     })
 }
 
-pub(super) fn dim_slider(page: &WallpapersPage, dimmer: Dimmer, tools: &Tools<'_, '_>) -> Div {
+fn dim_slider(page: &WallpapersPage, dimmer: Dimmer, tools: &Tools<'_, '_>) -> Div {
     let Tools { palette: p, window, cx } = *tools;
     let enabled = dimmer.enabled(page);
     let state = &page.appearance.state;

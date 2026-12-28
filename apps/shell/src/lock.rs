@@ -9,7 +9,10 @@ pub(crate) use look::{follow_window, prepare};
 
 use crate::{
     compositor,
-    model::{Model, close_active_popover, lock::Session},
+    model::{
+        Model, close_active_popover,
+        lock::{CardVisibilityChanged, Session},
+    },
     notification_cards, quick_settings,
     ui::{LOCK_LAYER, layer},
     unlock::Answer,
@@ -56,7 +59,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     log::info!("SHELL lock open=true");
     let followed = model.clone();
     let displays = cx.observe_displays(move |_, cx| follow_displays(&followed, cx));
-    let session = cx.new(|_| Session::new(model.clone(), displays));
+    let session = cx.new(|cx| Session::new(model.clone(), displays, cx));
     model.update(cx, |m, _| m.lock = Some(session));
     follow_displays(model, cx);
 }
@@ -184,6 +187,20 @@ fn open_screen(
             let caps_lock = window.capslock().on;
             session.update(cx, |session, cx| session.caps_lock_is(caps_lock, cx));
         }
+        let target = session.downgrade();
+        window.on_modifier_press(cx, move |cx| {
+            let _ = target.update(cx, Session::modifier_pressed);
+        });
+        window.set_cursor_hidden(session.read(cx).hidden());
+        window
+            .subscribe(&session, cx, |session, _: &CardVisibilityChanged, window, cx| {
+                let hidden = session.read(cx).hidden();
+                if !hidden {
+                    window.reset_key_composition();
+                }
+                window.set_cursor_hidden(hidden);
+            })
+            .detach();
         cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, cx))
     })?;
     Ok(())

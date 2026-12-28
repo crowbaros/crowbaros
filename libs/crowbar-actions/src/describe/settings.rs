@@ -92,14 +92,14 @@ fn lock_layout() -> Value {
 fn card_timeout() -> Value {
     json!({
         "type": "string", "enum": CardTimeout::ALL,
-        "description": "Hide the sign-in card after this much inactivity. Never keeps it visible."
+        "description": "Start with the sign-in card hidden and hide it again after this much inactivity. The default is 30s. Choose never to keep the card visible."
     })
 }
 
 fn card_reveal() -> Value {
     json!({
         "type": "string", "enum": CardReveal::ALL,
-        "description": "Show the hidden card on a keypress, mouse movement or click, or both. Enter always brings it back."
+        "description": "Show the hidden card on a keypress, mouse movement or click, or both. Enter always brings it back. A key that reveals the card does not enter a password character or submit it."
     })
 }
 
@@ -110,16 +110,24 @@ fn clock_dim() -> Value {
     })
 }
 
+fn hide_clock() -> Value {
+    json!({
+        "type": "boolean",
+        "description": "Hide the clock and date whenever the sign-in card is hidden. Off by default."
+    })
+}
+
 fn lock_screen() -> Value {
     json!({
         "type": "object", "additionalProperties": false,
-        "required": ["layout", "card_timeout", "card_reveal", "clock_dim", "follows_desktop", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_choice", "wallpaper_adjustments"],
+        "required": ["layout", "card_timeout", "card_reveal", "clock_dim", "hide_clock", "follows_desktop", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_choice", "wallpaper_adjustments"],
         "description": "The lock screen and the wallpaper on show there.",
         "properties": {
             "layout": lock_layout(),
             "card_timeout": card_timeout(),
             "card_reveal": card_reveal(),
             "clock_dim": clock_dim(),
+            "hide_clock": hide_clock(),
             "follows_desktop": { "type": "boolean", "description": "It shows the desktop's wallpaper and adjustments, so these are the desktop's. False when it has its own." },
             "wallpaper": { "type": "string", "enum": Wallpaper::ALL },
             "wallpaper_origin": wallpaper_origin(),
@@ -389,6 +397,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "lock_card_timeout": card_timeout(),
                     "lock_card_reveal": card_reveal(),
                     "lock_clock_dim": clock_dim(),
+                    "lock_hide_clock": hide_clock(),
                     "lock_wallpaper": super::wallpaper::lock_choice(),
                     "lock_adjustments": super::wallpaper::lock_adjustments(),
                     "expected_revision": expected_revision("Zero means no saved choice. Include a setting to change.")

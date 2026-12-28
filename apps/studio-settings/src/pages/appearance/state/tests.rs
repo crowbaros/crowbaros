@@ -159,9 +159,10 @@ fn an_edit_names_exactly_the_settings_that_differ() {
         },
         reduced_motion: false,
         lock_layout: LockScreenLayout::Split,
-        lock_card_timeout: CardTimeout::Seconds30,
+        lock_card_timeout: CardTimeout::Never,
         lock_card_reveal: CardReveal::Keyboard,
         lock_clock_dim: ClockDim::new(25).unwrap(),
+        lock_hide_clock: true,
     };
     let all = serde_json::to_value(PreferenceEdits::between(&saved, &wanted)).unwrap();
     let mut single = Vec::new();
@@ -175,7 +176,7 @@ fn an_edit_names_exactly_the_settings_that_differ() {
             None => single.push(serde_json::json!({ group: value })),
         }
     }
-    assert_eq!(single.len(), 18);
+    assert_eq!(single.len(), 19);
     for from in [saved, wanted] {
         assert!(PreferenceEdits::between(&from, &from).is_empty());
     }
@@ -259,6 +260,7 @@ fn apps_to_reopen_are_named_until_the_desktop_looks_as_it_did_when_they_started(
     }
     account.set(PreferenceEdits {
         lock_layout: Some(LockScreenLayout::Split),
+        lock_hide_clock: Some(true),
         ..Default::default()
     });
     account.read(&mut state);

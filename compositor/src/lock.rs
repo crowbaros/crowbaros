@@ -1,10 +1,6 @@
 //! Lock: a state of the compositor, in which it shows the shell's
 //! lock screen and nothing else.
 //!
-//! The shell's request, the idle timer, and the shell request and idle timer lock the session.
-//! While it is locked, the lock screen hears the person's keys at once, so
-//! that they type their password with nothing first.
-//!
 //! While it is locked, the shell's lock screen is the only thing drawn: its
 //! layer surfaces whose namespace is [`LOCK_NAMESPACE`]. It may have one on
 //! each display. A display without one is blank, as one just plugged in is. Input

@@ -48,6 +48,7 @@ pub struct LockScreen {
     pub card_timeout: CardTimeout,
     pub card_reveal: CardReveal,
     pub clock_dim: ClockDim,
+    pub hide_clock: bool,
     /// None while the lock screen follows the desktop's wallpaper and its adjustments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wallpaper: Option<LockWallpaper>,

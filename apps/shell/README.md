@@ -2710,7 +2710,7 @@ exercise the choices and verify which prompts reach the harness.
   What the person put between backticks in a message shows as code.
 - The desktop starts locked. While the compositor has it locked, the shell
   shows its lock screen, and the bar's lock button locks it. The
-  lock screen takes the person's password at once and sends it to Base's
+  sign-in card takes the person's password and sends it to Base's
   unlock helper (`CROWBAR_UNLOCK_SOCKET`), which checks it and tells the
   compositor to unlock; a wrong one shows "Wrong password" after a pause.
   Without a helper, as in the nested experiment, its Unlock button or Enter
@@ -2720,15 +2720,17 @@ exercise the choices and verify which prompts reach the harness.
   clears the field. While Caps Lock is on, the field has a sign for it and
   the line below says so. Progress and errors use that same line, and
   nothing moves.
-- The sign-in card starts visible. In Studio Settings under Wallpapers
-  → Lock Screen, choose to keep it visible or hide it after 10 seconds,
-  30 seconds or a minute of inactivity. A partial password or a pending
-  check keeps it visible. The clock and date stay in place and have their
-  own dimming slider, independent of the wallpaper.
-  Choose keyboard, mouse movement or clicks, or both to bring the card back.
-  Typing to reveal the card starts the password with that first character.
-  Enter always reveals a hidden card, even with Mouse selected. Press it
-  again to submit.
+- By default the sign-in card and pointer start hidden. Press a key,
+  move the mouse or click to show them. The wake key and its repeats
+  leave the field empty. Enter always shows a hidden card, even with
+  **Mouse** selected. Press it again to submit.
+- In Studio Settings under Wallpapers → Lock Screen, choose **Keyboard**,
+  **Mouse** or **Both** to show the card. It hides again after 30 seconds
+  of inactivity. Choose 10 seconds or a minute for a different delay, or
+  **Never** to keep it visible from the start. A partial password or a
+  pending check keeps it visible. **Hide clock with card** hides the time
+  and date too, leaving just the wallpaper. **Dim clock** works independently
+  of the wallpaper and the card.
 - While locked, [every display](src/lock.rs) shows the lock screen's
   wallpaper, also one plugged in later. The clock and the sign-in controls
   start on the primary display, the one with the bar. A click anywhere on

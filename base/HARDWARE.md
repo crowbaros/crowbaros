@@ -62,8 +62,9 @@ The image is 8.1 GiB, most of it empty.
 On the first boot, the root grows to fill the disk; the console says by how
 much. Every boot checks again and finds nothing to do.
 
-The machine comes up on the desktop's lock screen. Unlock it with your
-account's password.
+The machine comes up on the desktop's lock screen. If the sign-in card
+is hidden, press Enter to show it. Type your account's password and press
+Enter to unlock.
 
 Wired Ethernet needs nothing: `dhcpcd` gets an address on every interface at
 boot.

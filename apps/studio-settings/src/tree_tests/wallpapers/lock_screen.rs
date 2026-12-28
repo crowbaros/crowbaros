@@ -17,6 +17,7 @@ use crowbar_theme::{
 use gpui::{Bounds, Pixels};
 
 const FOLLOW: &str = "Follow desktop wallpaper";
+const HIDE_CLOCK: &str = "Hide clock with card";
 const UNDO: &str = "Undo the last change";
 const LAYOUTS: [&str; 4] = ["Centered", "Left", "Split", "Minimal"];
 
@@ -153,16 +154,16 @@ fn each_layout_is_saved_at_once_shown_in_the_preview_and_undone(cx: &mut TestApp
 fn hiding_and_showing_the_card_are_independent_of_the_layout_and_wallpaper(cx: &mut TestAppContext) {
     let (account, _, cx) = open(cx);
     let before = account.locks_with();
-    assert!(on(cx, Role::RadioButton, "Never"));
+    assert!(on(cx, Role::RadioButton, "30 sec"));
     assert!(on(cx, Role::RadioButton, "Both"));
-    click_control(cx, Role::RadioButton, "10 sec");
+    click_control(cx, Role::RadioButton, "30 sec");
     keypress(cx, "right");
-    focused(cx, Role::RadioButton, "30 sec");
+    focused(cx, Role::RadioButton, "1 min");
     click_control(cx, Role::RadioButton, "Keyboard");
     keypress(cx, "right");
     focused(cx, Role::RadioButton, "Mouse");
     let hidden = LockScreenAppearance {
-        card_timeout: CardTimeout::Seconds30,
+        card_timeout: CardTimeout::Minute,
         card_reveal: CardReveal::Mouse,
         ..before.clone()
     };
@@ -175,7 +176,39 @@ fn hiding_and_showing_the_card_are_independent_of_the_layout_and_wallpaper(cx: &
     assert!(assert_window_tree(cx).find(Role::RadioButton, "Mouse").is_none());
     click_control(cx, Role::Tab, "Lock Screen");
     assert!(on(cx, Role::RadioButton, "Mouse"));
-    assert!(on(cx, Role::RadioButton, "30 sec"));
+    assert!(on(cx, Role::RadioButton, "1 min"));
+}
+
+#[gpui::test]
+fn hiding_the_clock_stays_a_separate_choice_and_the_preview_keeps_the_whole_layout(cx: &mut TestAppContext) {
+    let (account, _, cx) = open(cx);
+    assert!(!on(cx, Role::Switch, HIDE_CLOCK));
+    for follows in [true, false] {
+        if !follows {
+            click_control(cx, Role::Switch, FOLLOW);
+        }
+        let before = account.locks_with();
+        assert_eq!(before.follows_desktop, follows);
+        click_control(cx, Role::Switch, HIDE_CLOCK);
+        focused(cx, Role::Switch, HIDE_CLOCK);
+        assert!(on(cx, Role::Switch, HIDE_CLOCK));
+        let hidden = LockScreenAppearance {
+            hide_clock: true,
+            ..before.clone()
+        };
+        assert_eq!(account.locks_with(), hidden);
+        assert!(part(cx, "Lock time").is_some());
+        assert!(part(cx, "Sign-in card").is_some());
+        keypress(cx, "ctrl-z");
+        assert_eq!(account.locks_with(), before);
+        assert!(!on(cx, Role::Switch, HIDE_CLOCK));
+        keypress(cx, "space");
+        assert_eq!(account.locks_with(), hidden);
+        keypress(cx, "space");
+        assert_eq!(account.locks_with(), before);
+    }
+    click_control(cx, Role::Tab, "Desktop");
+    assert!(assert_window_tree(cx).find(Role::Switch, HIDE_CLOCK).is_none());
 }
 
 #[gpui::test]
@@ -194,7 +227,11 @@ fn changing_what_shows_the_card_keeps_the_gallery_in_place(cx: &mut TestAppConte
         click_control(cx, Role::RadioButton, name);
         assert!(on(cx, Role::RadioButton, name));
         assert_eq!(first_row(cx), top, "{name}");
-        visible(cx, Role::Status, "Enter always brings the card back.");
+        visible(
+            cx,
+            Role::Status,
+            "Enter always brings the card back. Type after it appears.",
+        );
     }
 }
 
@@ -787,6 +824,41 @@ fn the_folded_controls_stand_right_below_the_name_on_both_tabs(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_clock_switch_stays_in_the_wallpaper_switch_column_until_the_controls_fold(cx: &mut TestAppContext) {
+    let (account, view, cx) = open(cx);
+    for text in [11, 13, 16, 20] {
+        set(
+            &account.paths,
+            PreferenceEdits {
+                text_size: TextSize::new(text),
+                ..Default::default()
+            },
+        );
+        crate::tree_tests::tests::notify(cx, &view);
+        let mut folded = [false; 2];
+        for width in (860..1800).step_by(16).chain([2600]) {
+            resize(cx, width as f32, 1000.);
+            let tree = assert_window_tree(cx);
+            let folds = tree.find(Role::Button, "Adjust").is_some();
+            folded[usize::from(folds)] = true;
+            if folds {
+                continue;
+            }
+            let bounds = |role, name: &str| tree.find(role, name).unwrap().bounds.unwrap();
+            let follow = bounds(Role::Switch, FOLLOW);
+            let hide = bounds(Role::Switch, HIDE_CLOCK);
+            let dim = bounds(Role::Slider, "Dim clock");
+            assert_eq!((follow.x0, follow.x1), (hide.x0, hide.x1), "width {width}, text {text}");
+            assert!(
+                (hide.y0.midpoint(hide.y1) - dim.y0.midpoint(dim.y1)).abs() < 4.,
+                "width {width}, text {text}"
+            );
+        }
+        assert_eq!(folded, [true, true], "text {text}");
+    }
+}
+
+#[gpui::test]
 fn the_lock_screen_controls_stay_in_reach_in_small_windows_large_text_and_every_palette(cx: &mut TestAppContext) {
     let (account, view, cx) = open(cx);
     for (theme, text) in [
@@ -817,6 +889,7 @@ fn the_lock_screen_controls_stay_in_reach_in_small_windows_large_text_and_every_
                 (Role::RadioButton, "Both"),
                 (Role::Switch, "Tint to theme"),
                 (Role::Switch, FOLLOW),
+                (Role::Switch, HIDE_CLOCK),
                 (Role::Button, "Lock Now"),
                 (Role::Button, UNDO),
                 (Role::Tab, "Desktop"),
@@ -867,10 +940,11 @@ fn tab_reaches_every_lock_screen_control_once_and_keeps_it_in_view(cx: &mut Test
             "Centered",
             "Fill",
             "Dim",
+            "Dim clock",
             FOLLOW,
             "Tint to theme",
-            "Dim clock",
-            "Never",
+            HIDE_CLOCK,
+            "30 sec",
             "Both",
         ]
         .map(place);

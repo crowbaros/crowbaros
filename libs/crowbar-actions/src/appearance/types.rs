@@ -83,6 +83,8 @@ pub struct LockScreenAppearance {
     pub card_timeout: CardTimeout,
     pub card_reveal: CardReveal,
     pub clock_dim: ClockDim,
+    #[serde(default)]
+    pub hide_clock: bool,
     pub follows_desktop: bool,
     pub wallpaper: Wallpaper,
     pub wallpaper_origin: WallpaperKind,
@@ -99,6 +101,7 @@ impl LockScreenAppearance {
             card_timeout: preferences.lock_card_timeout,
             card_reveal: preferences.lock_card_reveal,
             clock_dim: preferences.lock_clock_dim,
+            hide_clock: preferences.lock_hide_clock,
             follows_desktop: false,
             wallpaper: own.builtin,
             wallpaper_origin: WallpaperKind::of(&own.setup, pixels),
@@ -166,6 +169,7 @@ impl Appearance {
                 card_timeout: preferences.lock_card_timeout,
                 card_reveal: preferences.lock_card_reveal,
                 clock_dim: preferences.lock_clock_dim,
+                hide_clock: preferences.lock_hide_clock,
                 follows_desktop: true,
                 wallpaper: saved.builtin_wallpaper(),
                 wallpaper_origin,
@@ -502,6 +506,12 @@ pub struct AppearanceSetArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub lock_clock_dim: Option<ClockDim>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_hide_clock: Option<bool>,
     /// What `wallpaper set` takes, or `@desktop` to follow the desktop.
     #[serde(
         default,

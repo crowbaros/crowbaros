@@ -358,7 +358,7 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
             "custom_wallpaper": true,
             "wallpaper_choice": null, "wallpaper_adjustments": {"fit":"fill","dim":0,"tint":false},
             "lock_screen": {
-                "layout": "centered", "card_timeout": "never", "card_reveal": "both", "clock_dim": 0,
+                "layout": "centered", "card_timeout": "30s", "card_reveal": "both", "clock_dim": 0, "hide_clock": false,
                 "follows_desktop": true, "wallpaper": "signal-feather",
                 "wallpaper_origin": "personal", "wallpaper_revision": before.wallpaper_info().unwrap().revision,
                 "wallpaper_choice": null, "wallpaper_adjustments": {"fit":"fill","dim":0,"tint":false}

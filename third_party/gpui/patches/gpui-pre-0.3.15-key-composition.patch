@@ -1,0 +1,142 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1516,6 +1516,7 @@
+     fn layer_keyboard_interactivity(&self) -> Option<layer_shell::KeyboardInteractivity> {
+         None
+     }
++    fn reset_key_composition(&self) {}
+     fn set_cursor_hidden(&self, _hidden: bool) {}
+     fn cursor_hidden(&self) -> bool {
+         false
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2930,6 +2930,11 @@
+         self.platform_window.layer_keyboard_interactivity()
+     }
+
++    /// Discard pending dead keys and compose sequences in the focused Wayland window.
++    pub fn reset_key_composition(&self) {
++        self.platform_window.reset_key_composition();
++    }
++
+     /// Hide the cursor over this Wayland window until explicitly restored.
+     pub fn set_cursor_hidden(&self, hidden: bool) {
+         self.platform_window.set_cursor_hidden(hidden);
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -75,6 +75,7 @@
+     layer_margin: Option<(Pixels, Pixels, Pixels, Pixels)>,
+     layer_keyboard: Option<KeyboardInteractivity>,
+     cursor_hidden: bool,
++    pub(crate) key_composition_resets: usize,
+ }
+
+ #[derive(Clone)]
+@@ -170,6 +171,7 @@
+             layer_margin: None,
+             layer_keyboard,
+             cursor_hidden: false,
++            key_composition_resets: 0,
+         })))
+     }
+     pub fn simulate_close(&self) {
+@@ -831,6 +833,10 @@
+         self.0.lock().layer_keyboard
+     }
+
++    fn reset_key_composition(&self) {
++        self.0.lock().key_composition_resets += 1;
++    }
++
+     fn set_cursor_hidden(&self, hidden: bool) {
+         self.0.lock().cursor_hidden = hidden;
+     }
+diff --git a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
+@@ -932,6 +932,11 @@
+         A: Action,
+     {
+         self.cx.dispatch_action(self.window, action)
++    }
++
++    /// How many times the view asked to discard pending key composition.
++    pub fn key_composition_resets(&self) -> usize {
++        self.cx.test_window(self.window).0.lock().key_composition_resets
+     }
+
+     /// Read the title off the window (set by `Window#set_window_title`)
+diff --git a/gpui_linux/src/linux/wayland.rs b/gpui_linux/src/linux/wayland.rs
+--- a/gpui_linux/src/linux/wayland.rs
++++ b/gpui_linux/src/linux/wayland.rs
+@@ -2,6 +2,7 @@
+ mod axis;
+ mod client;
+ mod clipboard;
++mod composition;
+ mod cursor;
+ mod dispatch;
+ mod display;
+diff --git a/gpui_linux/src/linux/wayland/composition.rs b/gpui_linux/src/linux/wayland/composition.rs
+new file mode 100644
+--- /dev/null
++++ b/gpui_linux/src/linux/wayland/composition.rs
+@@ -0,0 +1,8 @@
++use xkbcommon::xkb::compose;
++
++pub(super) fn reset(state: Option<&mut compose::State>, pre_edit: &mut Option<String>) {
++    if let Some(compose) = state {
++        compose.reset();
++    }
++    *pre_edit = None;
++}
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -2438,6 +2438,11 @@
+         }
+     }
+
++    fn reset_key_composition(&self) {
++        let client = self.borrow().client.get_client();
++        client.borrow_mut().reset_key_composition(&self.0);
++    }
++
+     fn set_cursor_hidden(&self, hidden: bool) {
+         let mut state = self.borrow_mut();
+         if state.cursor_hidden == hidden {
+diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -845,6 +845,16 @@
+ }
+
+ impl WaylandClientState {
++    pub(super) fn reset_key_composition(&mut self, window: &WaylandWindowStatePtr) {
++        if self.keyboard_focused_window.as_ref().is_some_and(|w| w.ptr_eq(window)) {
++            self.clear_key_composition();
++        }
++    }
++
++    fn clear_key_composition(&mut self) {
++        super::composition::reset(self.compose_state.as_mut(), &mut self.pre_edit_text);
++    }
++
+     pub(super) fn sync_cursor_visibility(&mut self, window: &WaylandWindowStatePtr) {
+         if !self.mouse_focused_window.as_ref().is_some_and(|w| w.ptr_eq(window)) {
+             return;
+@@ -2188,10 +2198,7 @@
+                 state.restore_cursor_after_hide();
+
+                 if let Some(window) = keyboard_focused_window {
+-                    if let Some(ref mut compose) = state.compose_state {
+-                        compose.reset();
+-                    }
+-                    state.pre_edit_text.take();
++                    state.clear_key_composition();
+                     drop(state);
+                     window.handle_ime(ImeInput::DeleteText);
+                     window.set_focused(false);

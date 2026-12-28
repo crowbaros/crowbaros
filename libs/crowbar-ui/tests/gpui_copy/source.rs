@@ -415,6 +415,74 @@ fn a_layer_asks_for_the_keyboard_once_its_interactivity_is_set() {
     assert!(place("wayland_keyboard_interactivity(keyboard)") < place("state.surface.commit();"));
 }
 
+#[test]
+fn a_hidden_wayland_cursor_waits_for_its_own_window_to_restore_it() {
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    let set = between(&window, "fn set_cursor_hidden(", "fn cursor_hidden(");
+    assert!(set.contains("state.cursor_hidden = hidden;"));
+    assert!(set.contains("sync_cursor_visibility(&self.0)"));
+
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let sync = between(
+        &client,
+        "fn sync_cursor_visibility(",
+        "fn hide_cursor_until_mouse_moves(",
+    );
+    assert!(sync.contains("w.ptr_eq(window)"));
+    assert!(sync.contains("self.hide_cursor_until_mouse_moves();"));
+    assert!(sync.contains("self.restore_cursor_after_hide();"));
+    let restore = between(
+        &client,
+        "fn restore_cursor_after_hide(",
+        "self.cursor_hidden_window.take()",
+    );
+    assert!(restore.contains("WaylandWindowStatePtr::cursor_hidden"));
+    let enter = between(&client, "wl_pointer::Event::Enter {", "wl_pointer::Event::Leave {");
+    let hidden = between(
+        enter,
+        "if window.cursor_hidden() {",
+        "state.restore_cursor_after_hide();",
+    );
+    assert!(hidden.contains("state.hide_cursor_until_mouse_moves();"));
+    assert!(hidden.contains("return;"));
+    let motion = between(&client, "wl_pointer::Event::Motion {", "wl_pointer::Event::Button {");
+    assert!(motion.contains("state.mouse_location == Some(position)"));
+    assert!(motion.contains("WaylandWindowStatePtr::cursor_hidden"));
+    assert!(motion.contains("window.handle_input(input);"));
+}
+
+#[test]
+fn entering_a_hidden_window_discards_the_previous_cursor_shape() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let enter = between(&client, "wl_pointer::Event::Enter {", "wl_pointer::Event::Leave {");
+    let hidden = between(
+        enter,
+        "if window.cursor_hidden() {",
+        "state.hide_cursor_until_mouse_moves();",
+    );
+    assert!(hidden.contains("state.cursor_style = Some(CursorStyle::Arrow);"));
+}
+
+#[path = "../../../../third_party/gpui/gpui-source/gpui_linux/src/linux/wayland/hidden_cursor.rs"]
+#[rustfmt::skip]
+mod hidden_cursor;
+
+#[test]
+fn entering_a_hidden_window_can_be_the_only_motion_between_outputs() {
+    let entered = |left, live| hidden_cursor::crossed(left, 2, (0, 100), |id| live && *id == 1);
+    assert!(entered(Some((1, (1919, 100))), true));
+    assert!(!entered(None, true));
+    assert!(!entered(Some((1, (1919, 100))), false));
+    assert!(!entered(Some((1, (0, 100))), true));
+    assert!(!hidden_cursor::crossed(Some((2, (40, 50))), 2, (0, 100), |_| true));
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let enter = between(&client, "wl_pointer::Event::Enter {", "wl_pointer::Event::Leave {");
+    assert!(enter.contains("state.last_hidden_leave.take()"));
+    assert!(enter.contains("hidden_cursor::crossed("));
+    let leave = between(&client, "wl_pointer::Event::Leave {", "wl_pointer::Event::Motion {");
+    assert!(leave.contains("state.last_hidden_leave ="));
+}
+
 /// `patches/gpui-pre-0.3.15-presentations.patch`: a scene counts once the
 /// renderer gave it to the compositor, and one it could not present does not.
 #[test]
@@ -528,4 +596,33 @@ fn the_wayland_event_loop_ends_with_a_protocol_error() {
     let client = source("gpui_linux/src/linux/wayland/client.rs");
     assert!(client.contains("super::dispatch::dispatch_pending(&conn, queue, &mut client)"));
     assert!(!client.contains("queue.dispatch_pending("));
+}
+
+#[test]
+fn the_focused_wayland_window_can_discard_pending_key_composition() {
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    let reset = between(&window, "fn reset_key_composition(", "\n    }");
+    assert!(reset.contains("reset_key_composition(&self.0);"));
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let reset = between(&client, "fn reset_key_composition(", "fn sync_cursor_visibility(");
+    assert!(reset.contains("self.keyboard_focused_window.as_ref().is_some_and(|w| w.ptr_eq(window))"));
+    assert!(reset.contains("self.clear_key_composition();"));
+    assert!(reset.contains("super::composition::reset(self.compose_state.as_mut(), &mut self.pre_edit_text)"));
+}
+
+#[test]
+fn wayland_reports_only_modifier_presses_even_when_the_effective_state_does_not_change() {
+    use xkbcommon::xkb::{Keysym, keysyms};
+
+    for key in [keysyms::KEY_Shift_L, keysyms::KEY_Caps_Lock, keysyms::KEY_Num_Lock] {
+        assert!(Keysym::new(key).is_modifier_key());
+    }
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let press = between(
+        &client,
+        "wl_keyboard::KeyState::Pressed if keysym.is_modifier_key() => {",
+        "wl_keyboard::KeyState::Pressed => {",
+    );
+    assert!(press.contains("focused_window.handle_modifier_press();"));
+    assert_eq!(client.matches("handle_modifier_press()").count(), 1);
 }

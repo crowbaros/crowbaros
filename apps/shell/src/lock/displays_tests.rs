@@ -119,13 +119,7 @@ impl<'a> Desk<'a> {
             .into_iter()
             .filter(|(_, screen)| {
                 let mut view = self.view(*screen);
-                let parts = [
-                    "Lock time",
-                    "Sign-in card",
-                    "Password field",
-                    "Unlock",
-                    "Sign-in status",
-                ];
+                let parts = ["Sign-in card", "Password field", "Unlock", "Sign-in status"];
                 let shown = parts.map(|part| view.debug_bounds(part).is_some());
                 assert!(shown.iter().all(|part| *part == shown[0]), "{shown:?}");
                 shown[0]
@@ -192,6 +186,7 @@ fn every_display_is_covered_and_only_the_primary_one_signs_in(cx: &mut TestAppCo
     desk.plug(7);
     desk.plug(9);
     desk.lock(true);
+    desk.keys("enter");
     let covered: Vec<_> = desk.screens().iter().map(|(display, _)| *display).collect();
     assert_eq!(covered, [1, 7, 9]);
     assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![1], vec![1]));
@@ -213,6 +208,7 @@ fn sign_in_starts_on_the_display_with_the_bar(cx: &mut TestAppContext) {
         .unwrap();
     desk.model.update(desk.cx, |m, _| m.bar = Some(bar.into()));
     desk.lock(true);
+    desk.keys("enter");
     assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![7], vec![7]));
     desk.click(1, MouseButton::Left);
     desk.unplug(1);
@@ -224,6 +220,7 @@ fn a_click_moves_sign_in_with_all_that_was_typed_and_said(cx: &mut TestAppContex
     let mut desk = Desk::new(cx);
     desk.plug(7);
     desk.lock(true);
+    desk.keys("enter");
     desk.keys("a b");
     for (from, to, button) in [
         (1, 7, MouseButton::Left),
@@ -265,6 +262,7 @@ fn caps_lock_goes_along_to_the_next_display(cx: &mut TestAppContext) {
 fn sign_in_shows_on_a_display_that_opens_as_caps_lock_changes(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.lock(true);
+    desk.keys("enter");
     let model = desk.model.clone();
     desk.cx.update(|cx| {
         for (_, screen) in screens(cx) {
@@ -286,6 +284,7 @@ fn a_press_that_moves_sign_in_presses_nothing_that_comes_up_under_it(cx: &mut Te
     let mut desk = Desk::new(cx);
     desk.plug(7);
     desk.lock(true);
+    desk.keys("enter");
     desk.keys("a");
     let button = desk.on(1).debug_bounds("Unlock").unwrap().center();
     let mut view = desk.on(7);
@@ -304,6 +303,7 @@ fn another_display_takes_over_when_the_one_that_signs_in_goes(cx: &mut TestAppCo
     let mut desk = Desk::new(cx);
     desk.plug(7);
     desk.lock(true);
+    desk.keys("enter");
     let kept = desk.screens()[1].1;
     desk.keys("a b enter");
     desk.unplug(1);
@@ -326,12 +326,12 @@ fn another_display_takes_over_when_the_one_that_signs_in_goes(cx: &mut TestAppCo
 fn a_late_answer_says_nothing_to_the_next_lock_screen(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.lock(true);
-    desk.keys("a enter");
+    desk.keys("enter a enter");
     let late = desk.session();
     desk.lock(false);
     desk.answer(late, wrong());
     desk.lock(true);
-    desk.keys("b enter");
+    desk.keys("enter b enter");
     for result in [wrong(), Ok(())] {
         desk.answer(late, result);
         assert_eq!(desk.state(), (String::new(), true, None));
@@ -343,6 +343,7 @@ fn a_shell_that_has_to_go_loses_nothing_and_shows_the_lock_screen_while_it_can(c
     let mut desk = Desk::new(cx);
     desk.plug(7);
     desk.lock(true);
+    desk.keys("enter");
     let left = desk.leave();
     desk.unplug(1);
     assert_eq!((left.get(), desk.with_controls()), (0, vec![7]));
@@ -476,6 +477,7 @@ fn sign_in_leaves_a_display_whose_lock_screen_opened_again(cx: &mut TestAppConte
     let mut desk = Desk::new(cx);
     desk.plug(7);
     desk.lock(true);
+    desk.keys("enter");
     let (_, first) = desk.screens()[0];
     first.update(desk.cx, |_, window, _| window.remove_window()).unwrap();
     let model = desk.model.clone();
@@ -492,6 +494,7 @@ fn a_display_with_only_the_wallpaper_draws_nothing_new_for_a_key(cx: &mut TestAp
     desk.plug(7);
     desk.plug(9);
     desk.lock(true);
+    desk.keys("enter");
     let screens = desk.screens();
     for (_, screen) in &screens {
         desk.view(*screen);
@@ -821,6 +824,7 @@ fn a_display_plugged_in_after_a_save_brings_nothing_replaced_back(cx: &mut TestA
 struct Expected {
     displays: BTreeSet<u64>,
     signs_in: Option<u64>,
+    visible: bool,
     password: String,
     busy: bool,
     error: Option<String>,
@@ -854,10 +858,11 @@ fn walk(steps: Vec<Step>) {
                 };
                 desk.click(id, MouseButton::Left);
                 expected.signs_in = Some(id);
+                expected.visible = true;
             }
             Step::Type(letter) if has_keys => {
                 desk.keys(&letter.to_string());
-                if !expected.busy {
+                if expected.visible && !expected.busy {
                     expected.password.push(letter);
                     expected.error = None;
                 }
@@ -911,6 +916,9 @@ fn walk(steps: Vec<Step>) {
             Step::Preview(on) => gallery.preview(on, &mut desk),
             Step::Type(_) | Step::Backspace | Step::Submit | Step::Answer(_) => continue,
         }
+        if matches!(step, Step::Type(_) | Step::Backspace | Step::Submit) {
+            expected.visible = true;
+        }
         gallery.assert_nothing_replaced_shows(&mut desk, &step);
         desk.cx.run_until_parked();
         gallery.assert_nothing_replaced_shows(&mut desk, &step);
@@ -936,7 +944,13 @@ fn walk(steps: Vec<Step>) {
         let on: Vec<_> = expected.signs_in.into_iter().collect();
         assert_eq!(covered, Vec::from_iter(expected.displays.clone()), "{step:?}");
         assert_eq!(desk.with_keyboard(), on, "{step:?}");
-        assert_eq!(desk.with_controls(), on, "{step:?}");
+        let controls = if expected.visible { &on[..] } else { &[] };
+        assert_eq!(desk.with_controls(), controls, "{step:?}");
+        for id in covered {
+            let mut view = desk.on(id);
+            assert_eq!(view.debug_bounds("Lock time").is_some(), Some(id) == expected.signs_in);
+            assert_eq!(view.update(|window, _| window.cursor_hidden()), !expected.visible);
+        }
         let shown = desk.cx.update(|cx| sign_in_screen(&desk.model, cx)).is_some();
         assert_eq!(shown, expected.signs_in.is_some(), "{step:?}");
         let state = (expected.password.clone(), expected.busy, expected.error.clone());

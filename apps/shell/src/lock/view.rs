@@ -162,10 +162,12 @@ impl Render for LockScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let face = self.face(window, cx);
         let (width, height) = face.geometry.display;
-        let screen = if self.signs_in {
-            self.sign_in(&face, cx)
-        } else {
+        let wallpaper_only =
+            !self.signs_in || (self.model.read(cx).preferences.lock_hide_clock && self.session.read(cx).hidden());
+        let screen = if wallpaper_only {
             face.wallpaper.clone().layer((width, height), 0.)
+        } else {
+            self.sign_in(&face, cx)
         };
         div()
             .relative()
@@ -180,7 +182,8 @@ impl Render for LockScreen {
                 cx.stop_propagation();
             }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                this.session.update(cx, |session, cx| session.modifiers(event, cx));
+                this.session
+                    .update(cx, |session, cx| session.caps_lock_is(event.capslock.on, cx));
             }))
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.session.update(cx, Session::mouse);

@@ -114,6 +114,7 @@ impl Desktop {
                 card_timeout: preferences.lock_card_timeout,
                 card_reveal: preferences.lock_card_reveal,
                 clock_dim: preferences.lock_clock_dim,
+                hide_clock: preferences.lock_hide_clock,
                 wallpaper: self.lock_wallpaper(),
             },
             generation: revision,

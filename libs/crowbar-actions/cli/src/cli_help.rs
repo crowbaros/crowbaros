@@ -64,6 +64,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--lock-card-timeout <never|10s|30s|1m>] \\\n\
              \x20                            [--lock-card-reveal <keyboard|mouse|both>] \\\n\
              \x20                            [--lock-clock-dim <0-50>] \\\n\
+             \x20                            [--lock-hide-clock <true|false>] \\\n\
              \x20                            [--lock-wallpaper <background|id|@solid|@gradient|@desktop>] \\\n\
              \x20                            [--lock-fit <fill|fit|center>] \\\n\
              \x20                            [--lock-dim <0-80>] \\\n\

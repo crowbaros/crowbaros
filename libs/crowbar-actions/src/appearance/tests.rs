@@ -165,7 +165,7 @@ fn every_reader_returns_the_defaults_without_creating_files() {
         "wallpaper_choice": "nullkeel-dark/signal-feather.png",
         "wallpaper_adjustments": {"fit": "fill", "dim": 0, "tint": false},
         "lock_screen": {
-            "layout": "centered", "card_timeout": "never", "card_reveal": "both", "clock_dim": 0,
+            "layout": "centered", "card_timeout": "30s", "card_reveal": "both", "clock_dim": 0, "hide_clock": false,
             "follows_desktop": true, "wallpaper": "signal-feather",
             "wallpaper_origin": "built-in", "wallpaper_revision": null, "wallpaper_choice": "nullkeel-dark/signal-feather.png",
             "wallpaper_adjustments": {"fit": "fill", "dim": 0, "tint": false}

@@ -758,10 +758,11 @@ Four accounts run the desktop. Nothing in the desktop runs as root to start an a
   SIGINT the kernel would. runit runs `/etc/runit/ctrlaltdel` and reboots, as
   from a console, even while the desktop is locked.
 - `crowbar-unlock` is a root service. The compositor
-  starts locked and listens for it at a socket only root may use. The lock
-  screen takes the person's password at once and sends it to the helper,
-  which checks it against the account with UID 1003 in `/etc/shadow` and only
-  then tells the compositor to unlock. zzz's suspend hook locks the desktop through the same helper.
+  starts locked and listens for it at a socket only root may use. If the
+  sign-in card is hidden, press Enter to show it before typing the password.
+  The shell sends the password to the helper, which checks it against the
+  account with UID 1003 in `/etc/shadow` and only then tells the compositor
+  to unlock. zzz's suspend hook locks the desktop through the same helper.
   It also checks the password for an [identity check](#identity-checks), and
   tells the compositor which apps [only the person
   uses](../compositor/README.md#apps-only-the-person-uses).

@@ -110,6 +110,7 @@ pub struct AppearancePreferences {
     pub lock_card_timeout: CardTimeout,
     pub lock_card_reveal: CardReveal,
     pub lock_clock_dim: ClockDim,
+    pub lock_hide_clock: bool,
 }
 
 impl Default for AppearancePreferences {
@@ -125,6 +126,7 @@ impl Default for AppearancePreferences {
             lock_card_timeout: CardTimeout::default(),
             lock_card_reveal: CardReveal::default(),
             lock_clock_dim: ClockDim::default(),
+            lock_hide_clock: false,
         }
     }
 }
@@ -153,6 +155,8 @@ pub struct PreferenceEdits {
     pub lock_card_reveal: Option<CardReveal>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub lock_clock_dim: Option<ClockDim>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub lock_hide_clock: Option<bool>,
 }
 
 impl PreferenceEdits {
@@ -193,6 +197,7 @@ impl PreferenceEdits {
             lock_card_timeout: change(saved.lock_card_timeout, wanted.lock_card_timeout),
             lock_card_reveal: change(saved.lock_card_reveal, wanted.lock_card_reveal),
             lock_clock_dim: change(saved.lock_clock_dim, wanted.lock_clock_dim),
+            lock_hide_clock: change(saved.lock_hide_clock, wanted.lock_hide_clock),
         }
     }
 
@@ -211,6 +216,7 @@ impl PreferenceEdits {
         to.lock_card_timeout = self.lock_card_timeout.unwrap_or(to.lock_card_timeout);
         to.lock_card_reveal = self.lock_card_reveal.unwrap_or(to.lock_card_reveal);
         to.lock_clock_dim = self.lock_clock_dim.unwrap_or(to.lock_clock_dim);
+        to.lock_hide_clock = self.lock_hide_clock.unwrap_or(to.lock_hide_clock);
     }
 }
 
