@@ -3719,12 +3719,14 @@ fn goal_shutdown_a_late_launcher_never_restarts_an_ended_child() {
 }
 
 #[test]
-fn goal_shutdown_a_helper_that_finishes_during_a_harness_turn_stays_done() {
+fn goal_shutdown_a_helper_that_finishes_before_its_launcher_replies_stays_done() {
     let mut launches = Launches::new();
     let mut call = launch("dates", "Check dates", None, "completed");
     let reply = call.pop().unwrap();
     launches.told(call);
-    launches.harness.own_turn_recorded("t1", 2);
+    assert!(launches.harness.needs_launch_turn("t1"));
+    launches.harness.record_launch_turn("t1", 2);
+    assert!(!launches.harness.needs_launch_turn("t1"));
     let mut events = Vec::new();
     for state in ["created", "completed"] {
         let status = json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
@@ -3733,7 +3735,6 @@ fn goal_shutdown_a_helper_that_finishes_during_a_harness_turn_stays_done() {
             .handle_child_update_notification(Some(&status), &mut events);
     }
     let run = observed_run(&events, "kid");
-    launches.harness.turn_ended("t1", 2);
     events.clear();
     handle_message(
         &mut launches.harness,
@@ -3753,8 +3754,7 @@ fn goal_shutdown_only_unowned_root_calls_take_their_harness_turn() {
         let mut reply = call.pop().unwrap();
         reply["rawOutput"]["metadata"]["sessionID"] = json!(id);
         launches.told(call);
-        launches.harness.own_turn_recorded("t1", turn);
-        launches.harness.turn_ended("t1", turn);
+        launches.harness.record_launch_turn("t1", turn);
         replies.push((reply, id, turn));
     }
     for (reply, id, turn) in replies.into_iter().rev() {

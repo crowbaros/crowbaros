@@ -384,6 +384,11 @@ impl Service {
         if let Some(run) = launch.and_then(|launch| launch.run) {
             self.record()
                 .remember_launch(thread_id, harness_subagent_id, &record.id, run);
+            if launch.is_some_and(|launch| launch.turn.is_none())
+                && let Some(harness) = self.thread_harness_mut(thread_id)
+            {
+                harness.record_helper_turn(harness_subagent_id, run, recorded_turn);
+            }
         }
         let unchanged = before.is_some_and(|prior| {
             prior.id == record.id

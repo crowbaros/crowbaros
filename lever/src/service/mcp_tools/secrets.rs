@@ -47,16 +47,30 @@ impl Service {
         &'a self,
         thread: &str,
         call: &McpCall<'a>,
-    ) -> Option<(&'a str, u64, Option<String>)> {
-        let harness = self.thread_harness(thread)?;
+    ) -> Result<(&'a str, u64, Option<String>), &'static str> {
+        let harness = self.thread_harness(thread).ok_or(RESTRICTED)?;
         if call.meta_session.is_none() && (call.session.is_empty() || harness.bridge_requires_confirmation().is_some())
         {
-            return None;
+            return Err(RESTRICTED);
         }
-        let session = harness.request_call_session(thread, call.meta_session, call.arguments)?;
+        let session = harness
+            .request_call_session(thread, call.meta_session, call.arguments)
+            .ok_or(RESTRICTED)?;
         let is_subagent = harness.is_subagent_session(session);
-        let (turn, subagent) = self.history_caller(thread, call.auth, call.session, session, is_subagent)?;
-        Some((session, turn, subagent))
+        self.current_bridge_session(thread, call.auth, call.session, session, is_subagent)
+            .ok_or(RESTRICTED)?;
+        let record = self.recorded();
+        if let Some((turn, subagent)) = record.history_turn(thread, session, is_subagent) {
+            return Ok((session, turn, subagent));
+        }
+        if is_subagent
+            && let Some(sub) = record.working_subagent_of_session(thread, session)
+            && sub.stop_asked.is_none()
+            && let Some(reason) = record.waiting_for_launcher(thread, &sub.subagent_id)
+        {
+            return Err(reason);
+        }
+        Err(RESTRICTED)
     }
 
     pub(super) fn request_secret(
@@ -66,15 +80,9 @@ impl Service {
         call: &McpCall<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let Some((session, turn, subagent)) = self.request_caller(&thread, call) else {
-            let record = self.recorded();
-            let retry = self
-                .thread_harness(&thread)
-                .and_then(|h| h.request_call_session(&thread, call.meta_session, call.arguments))
-                .and_then(|id| record.working_subagent_of_session(&thread, id))
-                .filter(|sub| sub.stop_asked.is_none())
-                .and_then(|sub| record.waiting_for_launcher(&thread, &sub.subagent_id));
-            return immediate(Err(retry.unwrap_or(RESTRICTED)));
+        let (session, turn, subagent) = match self.request_caller(&thread, call) {
+            Ok(caller) => caller,
+            Err(reason) => return immediate(Err(reason)),
         };
         if thread_access::writable_turn(self, &thread, turn).is_none() {
             return immediate(Err(RESTRICTED));

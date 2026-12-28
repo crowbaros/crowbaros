@@ -916,18 +916,18 @@ impl<'a> Recorded<'a> {
             }
     }
 
-    /// The turn a tool call is made in, with Lever's ID for the subagent
-    /// that makes it when one does. A subagent's call needs the subagent to
-    /// work with no Stop asked of it, and the thread's own needs its turn to
-    /// work, begun or with its prompt out, with no Stop asked of it. The
-    /// error is what the tool is told, `stopped` when the person stopped
-    /// the turn.
     pub(super) fn waiting_for_launcher(&self, thread: &str, id: &str) -> Option<&'static str> {
         self.launch_pending(thread, id).then_some(
             "Lever is waiting for the harness to identify the turn that sent this subagent. Try again when it does.",
         )
     }
 
+    /// The turn a tool call is made in, with Lever's ID for the subagent
+    /// that makes it when one does. A subagent's call needs the subagent to
+    /// work with no Stop asked of it, and the thread's own needs its turn to
+    /// work, begun or with its prompt out, with no Stop asked of it. The
+    /// error is what the tool is told, `stopped` when the person stopped
+    /// the turn.
     pub(super) fn tool_caller(
         &self,
         thread_id: &str,

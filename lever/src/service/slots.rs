@@ -766,6 +766,18 @@ impl Service {
         session: &str,
         is_subagent: bool,
     ) -> Option<(u64, Option<String>)> {
+        self.current_bridge_session(thread, auth, token, session, is_subagent)?;
+        self.recorded().history_turn(thread, session, is_subagent)
+    }
+
+    pub(super) fn current_bridge_session(
+        &self,
+        thread: &str,
+        auth: &str,
+        token: &str,
+        session: &str,
+        is_subagent: bool,
+    ) -> Option<()> {
         let key = HarnessKey::Thread(thread.into());
         let slot = self.harnesses.slots.get(&key)?;
         let harness = &slot.harness;
@@ -781,7 +793,7 @@ impl Service {
         {
             return None;
         }
-        self.recorded().history_turn(thread, session, is_subagent)
+        Some(())
     }
 
     pub(super) fn session_wait(&self, thread: &str) -> Option<Arc<WaitWire>> {
