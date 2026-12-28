@@ -25,9 +25,12 @@ impl LockScreen {
         display: DisplayId,
         signs_in: bool,
         focus: FocusHandle,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&session, |screen, _, cx| {
+        window.set_cursor_hidden(session.read(cx).hidden());
+        cx.observe_in(&session, window, |screen, session, window, cx| {
+            window.set_cursor_hidden(session.read(cx).hidden());
             if screen.signs_in {
                 cx.notify();
             }
@@ -162,7 +165,8 @@ impl Render for LockScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let face = self.face(window, cx);
         let (width, height) = face.geometry.display;
-        let screen = if self.signs_in {
+        let hide_clock = self.session.read(cx).hidden() && self.model.read(cx).preferences.lock_hide_clock;
+        let screen = if self.signs_in && !hide_clock {
             self.sign_in(&face, cx)
         } else {
             face.wallpaper.clone().layer((width, height), 0.)

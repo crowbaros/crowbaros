@@ -56,7 +56,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     log::info!("SHELL lock open=true");
     let followed = model.clone();
     let displays = cx.observe_displays(move |_, cx| follow_displays(&followed, cx));
-    let session = cx.new(|_| Session::new(model.clone(), displays));
+    let session = cx.new(|cx| Session::new(model.clone(), displays, cx));
     model.update(cx, |m, _| m.lock = Some(session));
     follow_displays(model, cx);
 }
@@ -184,7 +184,7 @@ fn open_screen(
             let caps_lock = window.capslock().on;
             session.update(cx, |session, cx| session.caps_lock_is(caps_lock, cx));
         }
-        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, cx))
+        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, window, cx))
     })?;
     Ok(())
 }

@@ -12,17 +12,19 @@ use gpui::{KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, Plat
 use std::{io::Read, os::unix::net::UnixStream, sync::Arc, time::Duration};
 
 impl Desk<'_> {
-    fn choose_card(&mut self, layout: LockScreenLayout, timeout: CardTimeout, reveal: CardReveal) {
+    fn choose_card(&mut self, layout: LockScreenLayout, timeout: CardTimeout, reveal: CardReveal, hide_clock: bool) {
         let mut update = fallback(true, None);
         update.saved.revision = self.model.read_with(self.cx, |m, _| m.appearance_revision) + 1;
         let preferences = &mut update.saved.preferences;
         preferences.lock_layout = layout;
         preferences.lock_card_timeout = timeout;
         preferences.lock_card_reveal = reveal;
+        preferences.lock_hide_clock = hide_clock;
         let lock = &mut update.saved.catalog.active.lock_screen;
         lock.layout = layout;
         lock.card_timeout = timeout;
         lock.card_reveal = reveal;
+        lock.hide_clock = hide_clock;
         self.cx.update(|cx| apply_appearance(&self.model, update, cx));
         self.cx.run_until_parked();
     }
@@ -34,10 +36,20 @@ impl Desk<'_> {
 
     fn card(&mut self, active: u64, shown: bool) {
         assert_eq!(self.with_keyboard(), [active]);
+        let clock = shown || !self.model.read_with(self.cx, |m, _| m.preferences.lock_hide_clock);
         for (id, screen) in self.screens() {
             let mut view = self.view(screen);
+            assert_eq!(
+                view.update(|window, _| window.cursor_hidden()),
+                !shown,
+                "cursor on {id}"
+            );
             for part in ["Lock time", "Lock date"] {
-                assert_eq!(view.debug_bounds(part).is_some(), id == active, "{part} on {id}");
+                assert_eq!(
+                    view.debug_bounds(part).is_some(),
+                    clock && id == active,
+                    "{part} on {id}"
+                );
             }
             for part in [
                 "Sign-in card",
@@ -70,12 +82,64 @@ impl Desk<'_> {
 }
 
 #[gpui::test]
+fn the_default_wakes_both_ways_and_consumes_the_whole_wake_key(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.lock(true);
+    desk.card(FIRST, false);
+    desk.plug(7);
+    desk.card(FIRST, false);
+    desk.keys("a");
+    desk.card(FIRST, true);
+    desk.on(FIRST).simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            key_char: Some("a".into()),
+            ..Keystroke::parse("a").unwrap()
+        },
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert!(desk.state().0.is_empty());
+    desk.wait(29);
+    desk.card(FIRST, true);
+    desk.wait(1);
+    desk.card(FIRST, false);
+    desk.move_mouse(7);
+    desk.card(FIRST, true);
+    desk.keys("a a");
+    assert_eq!(desk.state().0, "aa");
+    desk.lock(false);
+    desk.lock(true);
+    desk.card(FIRST, false);
+}
+
+#[gpui::test]
+fn hiding_the_clock_leaves_only_wallpaper_until_the_card_returns(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    for layout in LockScreenLayout::ALL {
+        desk.choose_card(layout, CardTimeout::Seconds10, CardReveal::Both, true);
+        desk.lock(true);
+        desk.card(FIRST, false);
+        desk.click(7, MouseButton::Left);
+        desk.card(7, true);
+        desk.wait(10);
+        desk.card(7, false);
+        desk.keys("x x");
+        desk.card(7, true);
+        assert_eq!(desk.state().0, "x");
+        desk.lock(false);
+    }
+}
+
+#[gpui::test]
 fn only_the_card_hides_and_the_clock_stays_on_the_active_display_in_every_layout(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.plug(7);
     for layout in LockScreenLayout::ALL {
-        desk.choose_card(layout, CardTimeout::Seconds10, CardReveal::Both);
+        desk.choose_card(layout, CardTimeout::Seconds10, CardReveal::Both, false);
         desk.lock(true);
+        desk.card(FIRST, false);
+        desk.keys("enter");
         desk.card(FIRST, true);
         let clock = desk.on(FIRST).debug_bounds("Lock time").unwrap();
         desk.wait(10);
@@ -87,7 +151,7 @@ fn only_the_card_hides_and_the_clock_stays_on_the_active_display_in_every_layout
         desk.card(7, false);
         desk.keys("a b");
         desk.card(7, true);
-        assert_eq!(desk.state().0, "ab");
+        assert_eq!(desk.state().0, "b");
         desk.lock(false);
     }
 }
@@ -96,7 +160,7 @@ fn only_the_card_hides_and_the_clock_stays_on_the_active_display_in_every_layout
 fn input_reveals_only_as_chosen_and_never_buffers_a_key_while_hidden(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     for reveal in CardReveal::ALL {
-        desk.choose_card(LockScreenLayout::Centered, CardTimeout::Seconds10, reveal);
+        desk.choose_card(LockScreenLayout::Centered, CardTimeout::Seconds10, reveal, false);
         desk.lock(true);
         desk.wait(10);
         desk.move_mouse(FIRST);
@@ -108,10 +172,7 @@ fn input_reveals_only_as_chosen_and_never_buffers_a_key_while_hidden(cx: &mut Te
         desk.keys("a");
         let keyboard = reveal != CardReveal::Mouse;
         desk.card(FIRST, keyboard);
-        assert_eq!(desk.state().0, if keyboard { "a" } else { "" });
-        if keyboard {
-            desk.keys("backspace");
-        }
+        assert!(desk.state().0.is_empty());
         desk.wait(10);
         desk.card(FIRST, false);
         desk.keys("enter");
@@ -128,10 +189,11 @@ fn input_reveals_only_as_chosen_and_never_buffers_a_key_while_hidden(cx: &mut Te
 #[gpui::test]
 fn activity_postpones_hiding_and_passwords_and_checks_suspend_it(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
+    desk.choose_card(LockScreenLayout::Left, CardTimeout::Never, CardReveal::Both, true);
     desk.lock(true);
     desk.wait(120);
     desk.card(FIRST, true);
-    desk.choose_card(LockScreenLayout::Left, CardTimeout::Seconds30, CardReveal::Both);
+    desk.choose_card(LockScreenLayout::Left, CardTimeout::Seconds30, CardReveal::Both, false);
     desk.wait(29);
     desk.move_mouse(FIRST);
     desk.wait(29);
@@ -148,7 +210,7 @@ fn activity_postpones_hiding_and_passwords_and_checks_suspend_it(cx: &mut TestAp
     desk.card(FIRST, true);
     desk.wait(1);
     desk.card(FIRST, false);
-    desk.choose_card(LockScreenLayout::Left, CardTimeout::Never, CardReveal::Both);
+    desk.choose_card(LockScreenLayout::Left, CardTimeout::Never, CardReveal::Both, false);
     desk.wait(120);
     desk.card(FIRST, true);
 }
@@ -156,7 +218,12 @@ fn activity_postpones_hiding_and_passwords_and_checks_suspend_it(cx: &mut TestAp
 #[gpui::test]
 fn a_revealing_click_or_held_enter_cannot_unlock_an_account_without_a_password(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
-    desk.choose_card(LockScreenLayout::Centered, CardTimeout::Seconds10, CardReveal::Mouse);
+    desk.choose_card(
+        LockScreenLayout::Centered,
+        CardTimeout::Seconds10,
+        CardReveal::Mouse,
+        false,
+    );
     let (ours, mut peer) = UnixStream::pair().unwrap();
     let adapter = patient(ours, None);
     assert_eq!(read_frame(&mut peer), VERSION);
@@ -165,9 +232,8 @@ fn a_revealing_click_or_held_enter_cannot_unlock_an_account_without_a_password(c
         m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
     });
     desk.lock(true);
-    let button = desk.on(FIRST).debug_bounds("Unlock").unwrap().center();
-    desk.wait(10);
     desk.keys("enter");
+    let button = desk.on(FIRST).debug_bounds("Unlock").unwrap().center();
     desk.on(FIRST).simulate_event(KeyDownEvent {
         keystroke: Keystroke::parse("enter").unwrap(),
         is_held: true,

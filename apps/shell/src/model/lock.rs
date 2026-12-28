@@ -2,7 +2,7 @@
 
 use super::Model;
 use crowbar_theme::lock_screen::CardReveal;
-use gpui::{Context, DisplayId, Entity, KeyDownEvent, ModifiersChangedEvent, Subscription, Task};
+use gpui::{App, Context, DisplayId, Entity, KeyDownEvent, ModifiersChangedEvent, Subscription, Task};
 use std::time::Instant;
 
 const MAX_PASSWORD: usize = 1024;
@@ -11,6 +11,7 @@ pub(crate) struct Session {
     model: Entity<Model>,
     display: Option<DisplayId>,
     hidden: bool,
+    wake_key_held: bool,
     idle: Option<(Instant, Task<()>)>,
     password: String,
     caps_lock: bool,
@@ -22,11 +23,13 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn new(model: Entity<Model>, displays: Subscription) -> Self {
+    pub(crate) fn new(model: Entity<Model>, displays: Subscription, cx: &App) -> Self {
+        let hidden = model.read(cx).preferences.lock_card_timeout.duration().is_some();
         Self {
             model,
             display: None,
-            hidden: false,
+            hidden,
+            wake_key_held: false,
             idle: None,
             password: String::new(),
             caps_lock: false,
@@ -56,7 +59,11 @@ impl Session {
 
     pub(crate) fn timeout_changed(&mut self, cx: &mut Context<Self>) {
         self.idle = None;
-        self.reveal(cx);
+        if self.model.read(cx).preferences.lock_card_timeout.duration().is_none() {
+            self.reveal(cx);
+        } else {
+            self.restart(cx);
+        }
     }
 
     fn reveal(&mut self, cx: &mut Context<Self>) {
@@ -192,15 +199,18 @@ impl Session {
     pub(crate) fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let enter = k.key == "enter" && !k.modifiers.modified();
-        let hidden = self.hidden;
+        self.wake_key_held = self.hidden || (event.is_held && self.wake_key_held);
         self.keyboard(enter, cx);
+        if self.wake_key_held {
+            return;
+        }
         if enter {
-            if !hidden && !event.is_held {
+            if !event.is_held {
                 self.submit(cx);
             }
             return;
         }
-        if self.hidden || self.busy || !self.model.read(cx).unlock_client.unlocks_with_password() {
+        if self.busy || !self.model.read(cx).unlock_client.unlocks_with_password() {
             return;
         }
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || k.modifiers.function {
