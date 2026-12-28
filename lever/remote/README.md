@@ -1,28 +1,70 @@
 # Remote access to Lever
 
 `crowbar-remote` serves the [v1 wire contract](../../libs/crowbar-protocol/fixtures/remote/v1/README.md)
-on IPv4 loopback. Base installs [the runit service](../../base/desktop/remote-run)
-under `/etc/sv/crowbar-remote` and leaves it disabled. It runs as the person
-in the launcher's app environment, independently of the drawer and screen lock.
+on IPv4 loopback. Remote access is off by default. Base starts
+[the runit service](../../base/desktop/remote-run) as the person so the
+local commands work before setup, independently of the drawer and screen
+lock. While off, it has no TCP listener or connection to Lever.
 
-## Host settings
+## Use remote access
 
-The service requires `~/.config/crowbaros/remote.json`. For example, a Serve
-route from `https://desktop.example.org` to `http://127.0.0.1:8371` takes
-these settings.
+Install Tailscale in Software and sign in. The phone must be on the same
+tailnet. Enable MagicDNS and HTTPS certificates in the tailnet's DNS
+settings. The person's account must be the Tailscale operator. The
+Tailscale recipe in Software sets this up.
 
-```json
-{"origin":"https://desktop.example.org","port":8371,"name":"Desktop"}
+```sh
+crowbar remote status
+crowbar remote name "Writing desk"
+crowbar remote enable
+crowbar remote pair
+crowbar remote devices
+crowbar remote revoke <id>
+crowbar remote disable
 ```
 
-Set `origin` to the actual external HTTPS origin, including any non-default
-HTTPS port. The required `port` is the local TCP port. The bind address is
-fixed. The name defaults to the hostname. The service keeps credentials
-and machine identity in `~/.local/state/crowbaros/remote`.
-[Stage 3](../../docs/development/remote-access-issues.md#3-cli-and-tailscale)
-covers configuring Tailscale Serve and issuing grants through the local
-person-only command. The network API has no way to enable the service or
-mint a pairing grant.
+`status` shows the machine ID, display name, enabled state, active session
+count, HTTPS address when configured and any setup steps. The ID survives
+a rename and a restart. The name defaults to the hostname.
+
+`enable` reserves the local port, then asks Tailscale Serve to proxy HTTPS
+on port 8443 to `http://127.0.0.1:8371`. Choose another free HTTPS port
+with `crowbar remote enable --port 9443`. Disable first to change ports.
+An existing Serve listener on the requested port blocks setup. Leave other
+Serve changes until the command finishes.
+
+Scan the terminal QR code or copy the pairing link. For manual entry, copy
+the host (the full HTTPS origin) and the code separately. The QR contains
+the same `crowbar://pair?host=<encoded-origin>&code=<code>` link. Keep
+all three forms private. Each code works once and expires in five minutes.
+
+- `crowbar remote pair` offers `lever:read`, `lever:operate` and `lever:secrets`.
+- `crowbar remote pair --read-only` offers only `lever:read`.
+- `crowbar remote pair --scope lever:read --scope lever:operate` omits
+  secret entry. Add `--scope remote:manage` only to let a device list and
+  revoke devices. A client may request fewer scopes at exchange.
+
+Use the ID from `devices` to revoke a device and disconnect its streams.
+Disabling disconnects everyone and cancels unused grants and tickets.
+Paired devices stay listed and can be revoked while access is off. If
+Tailscale is unavailable during removal, run `crowbar remote disable`
+again once it is back. The service records the route before asking Serve
+to install it and retries an interrupted cleanup on restart. Only the
+matching root proxy is removed.
+
+## Local control and state
+
+The local socket at `/run/user/<uid>/crowbar-remote/control` accepts
+[one command](../../libs/crowbar-protocol/src/remote/control.rs) from
+the person's account outside Lever and the buses. The network API cannot
+enable remote access, change the name or mint a grant.
+
+The private store in `~/.local/state/crowbaros/remote` holds the machine ID,
+display name, paired devices and the route managed by this service. An
+existing `~/.config/crowbaros/remote.json` with an HTTPS `origin`, local
+`port` and optional `name` supplies the local port and default name.
+A manual configuration alone never turns on remote access or gives the
+service ownership of an existing Serve route.
 
 ## Connections
 
@@ -74,7 +116,7 @@ display name. The machine ID survives renames and restarts. Pass the
 host's Unix time in seconds to each call.
 
 Only the local person-only path may call `pair`, `devices` or `revoke`
-directly. Pair with `Scopes::PAIRING` or `Scopes::READ_ONLY`. A grant
+directly. Use a nonempty set of v1 scopes. A grant
 expires after five minutes. Exchange issues the nonempty intersection of
 offered and requested v1 scopes. A clock correction back past issue
 invalidates an outstanding grant or ticket.

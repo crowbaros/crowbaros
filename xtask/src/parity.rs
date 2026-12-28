@@ -189,6 +189,30 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Remote access",
+        actions: &[
+            "RemoteEnable",
+            "RemoteDisable",
+            "RemoteStatus",
+            "RemotePair",
+            "RemoteDevices",
+            "RemoteRevoke",
+            "RemoteName",
+        ],
+        required_calls: &[],
+        forbidden_writes: &[(
+            Scan::EveryDesktopSurface,
+            &[
+                "remote.json",
+                "crowbar-remote/control",
+                "Command::new(\"tailscale\")",
+                "/usr/bin/tailscale",
+            ],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Screen recording",
         actions: &[
             "RecordStart",

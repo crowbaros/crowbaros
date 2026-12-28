@@ -108,6 +108,13 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::DisplaysList => args_type::<DisplaysListArgs>(),
         ActionId::DisplaysConfigure => args_type::<DisplaysConfigureArgs>(),
         ActionId::DisplaysKeep | ActionId::DisplaysRevert => args_type::<DisplayTrialArgs>(),
+        ActionId::RemoteEnable => args_type::<crate::remote::RemoteEnableArgs>(),
+        ActionId::RemoteDisable => args_type::<crate::remote::RemoteArgs>(),
+        ActionId::RemoteStatus => args_type::<crate::remote::RemoteArgs>(),
+        ActionId::RemotePair => args_type::<crate::remote::RemotePairArgs>(),
+        ActionId::RemoteDevices => args_type::<crate::remote::RemoteArgs>(),
+        ActionId::RemoteRevoke => args_type::<crate::remote::RemoteRevokeArgs>(),
+        ActionId::RemoteName => args_type::<crate::remote::RemoteNameArgs>(),
         ActionId::RecordStart => args_type::<crate::record::RecordStartArgs>(),
         ActionId::RecordStop => args_type::<crate::record::RecordStopArgs>(),
         ActionId::RecordStatus => args_type::<crate::record::RecordStatusArgs>(),
@@ -806,7 +813,7 @@ fn the_string_written_for_a_pattern_is_its_shortest_match() {
 }
 
 #[test]
-fn the_catalog_keeps_recording_and_locking_for_the_person() {
+fn the_catalog_keeps_recording_locking_and_remote_access_for_the_person() {
     assert_eq!(
         super::describe().person_only,
         [
@@ -816,7 +823,14 @@ fn the_catalog_keeps_recording_and_locking_for_the_person() {
             "record pause",
             "record resume",
             "record discard",
-            "power lock"
+            "power lock",
+            "remote enable",
+            "remote disable",
+            "remote status",
+            "remote pair",
+            "remote devices",
+            "remote revoke",
+            "remote name",
         ]
     );
 }

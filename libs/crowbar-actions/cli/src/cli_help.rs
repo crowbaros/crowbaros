@@ -261,6 +261,22 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                       [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::RemoteEnable => format!(
+            "Usage: crowbar remote enable [--port <https-port>] [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::RemotePair => format!(
+            "Usage: crowbar remote pair [--read-only | --scope <scope>...] [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::RemoteName => format!(
+            "Usage: crowbar remote name <display-name> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::RemoteRevoke => format!("Usage: crowbar remote revoke <id> [--json]\n\n{}\n", desc.description),
+        ActionId::RemoteDisable | ActionId::RemoteStatus | ActionId::RemoteDevices => {
+            format!("Usage: crowbar remote {} [--json]\n\n{}\n", id.act(), desc.description)
+        }
         ActionId::RecordStart => format!(
             "Usage: crowbar record start [--display <name> | --window <id> | --region <display>:<x>,<y>,<width>x<height>] \\\n\
              \x20                           [--no-pointer] [--no-sound] [--microphone] [--json] [--input <json|->]\n\n{}\n",

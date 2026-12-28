@@ -25,13 +25,13 @@ fn turn() -> Value {
     })
 }
 
-pub(super) struct Person {
+pub(crate) struct Person {
     writer: Arc<Mutex<UnixStream>>,
     actions: mpsc::Receiver<Value>,
 }
 
 impl Person {
-    pub(super) fn accept(listener: &UnixListener, title: &'static str) -> Self {
+    pub(crate) fn accept(listener: &UnixListener, title: &'static str) -> Self {
         let mut reader = connect(listener);
         let writer = Arc::new(Mutex::new(reader.try_clone().unwrap()));
         let (tx, actions) = mpsc::channel();
