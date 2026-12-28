@@ -4,10 +4,10 @@
 use anyhow::Result;
 use crowbar_ipc::frames::{self, FrameError};
 use crowbar_protocol::lever::{
-    ActState as WireActState, ActWire, CompactionWire, Event as WireEvent, NoteWire, QueuedWire, Reply as WireReply,
-    RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage, ShareRequestState, ShareRequestWire,
-    SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, ThoughtWire, TurnOrigin,
-    TurnState as WireTurnState, TurnText, TurnWire,
+    ActState as WireActState, ActWire, CompactionWire, Event as WireEvent, IntegrationNotice, NoteWire, QueuedWire,
+    Reply as WireReply, RequestState as WireRequestState, RequestWire, ResumedWire, ServerMessage, ShareRequestState,
+    ShareRequestWire, SteerWire, SubagentEventWire, SubagentState as WireSubagentState, SubagentWire, ThoughtWire,
+    TurnOrigin, TurnState as WireTurnState, TurnText, TurnWire,
 };
 use std::os::unix::net::UnixStream;
 
@@ -416,10 +416,17 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             version,
             project,
             thread,
-        } => (version == crowbar_protocol::lever::GOAL_VERSION)
-            .then_some(AgentEvent::Goals(GoalsEvent::Changed { project, thread })),
+            check_run,
+            review_id,
+        } => (version == crowbar_protocol::lever::GOAL_VERSION).then_some(AgentEvent::Goals(GoalsEvent::Changed {
+            project,
+            thread,
+            notice: IntegrationNotice::from_ids(check_run, review_id),
+        })),
         WireEvent::NotesChanged { project } => Some(AgentEvent::Notes(NotesEvent::Stale(project))),
-        WireEvent::FilesEdited { .. } => Some(AgentEvent::FilesEdited),
+        WireEvent::FilesEdited { run_id, review_id, .. } => {
+            Some(AgentEvent::FilesEdited(IntegrationNotice::from_ids(run_id, review_id)))
+        }
         WireEvent::ThreadChanges {
             threads,
             removed,

@@ -11,7 +11,7 @@ mod restore;
 mod tests;
 
 pub(crate) use keep::{Ending, Start};
-pub(crate) use keeper::Keeper;
+pub(crate) use keeper::{Keeper, KeeperNotice};
 
 use super::ProjectError;
 use super::history::{self, Scope, TimeLimits};
@@ -24,6 +24,7 @@ use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const MAX_FILES: usize = 1000;
@@ -50,9 +51,34 @@ pub(crate) enum Act {
     Restore { digest: String, include: BTreeSet<String> },
 }
 
+#[derive(Default)]
+pub(crate) struct Settlement {
+    files: AtomicBool,
+    receipt: AtomicBool,
+}
+
+impl Settlement {
+    pub(crate) fn files_edited(&self) -> bool {
+        self.files.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn receipt_changed(&self) -> bool {
+        self.receipt.load(Ordering::Relaxed)
+    }
+
+    fn record_edit(&self) {
+        self.files.store(true, Ordering::Relaxed);
+    }
+
+    fn record_receipt_change(&self) {
+        self.receipt.store(true, Ordering::Relaxed);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RecoveryJob {
     pub(crate) keeper: Keeper,
+    pub(crate) settlement: Arc<Settlement>,
     pub(crate) thread: String,
     pub(crate) turn: u64,
     pub(crate) project: String,
@@ -406,7 +432,14 @@ impl RecoveryJob {
         let restoring = self.keeper.restoring.clone();
         let _restoring = restoring.lock();
         let mut book = self.keeper.open()?;
-        restore::settle(&mut book, &self.point, &self.scope, &self.registered, None)?;
+        restore::settle(
+            &mut book,
+            &self.point,
+            &self.scope,
+            &self.registered,
+            None,
+            &self.settlement,
+        )?;
         let missing = || lost("The files from before this turn were not kept, or are no longer kept.");
         let wanted_point = self.restore.as_deref().unwrap_or(&self.point);
         let point = book.point(wanted_point)?.ok_or_else(missing)?;

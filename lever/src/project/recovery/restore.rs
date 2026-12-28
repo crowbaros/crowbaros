@@ -13,6 +13,7 @@ use super::super::entries::{
     IGNORE_BYTES, Ignores, READ_FILE, excluded_name, git_metadata, git_metadata_after, open_entry, unchanged,
 };
 use super::super::history::Scope;
+use super::Settlement;
 use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
 use progress::Progress;
@@ -27,6 +28,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 const MAX_FILE: u64 = 16 << 20;
 const UNCONFIRMED: &str = "Lever couldn’t confirm the files. Review the saved result before retrying.";
@@ -94,10 +96,11 @@ impl Now {
 /// The project folders as they are now, which bound what recovery can touch.
 pub(super) struct Places<'a> {
     base: &'a Path,
-    roots: Vec<(PathBuf, CopyFolder, File)>,
+    roots: Vec<(PathBuf, CopyFolder, File, Option<BTreeSet<PathBuf>>)>,
     scope: &'a Scope,
     others: BTreeSet<&'a str>,
     integration: bool,
+    settlement: Option<Arc<Settlement>>,
     reviewed: Option<BTreeMap<String, Target>>,
 }
 
@@ -105,6 +108,7 @@ pub(super) struct Place {
     folder: File,
     name: OsString,
     integration: bool,
+    settlement: Option<Arc<Settlement>>,
     progress: Progress,
 }
 
@@ -142,6 +146,9 @@ impl Place {
             return Ok(false);
         }
         unlinkat(&self.folder, name, AtFlags::empty())?;
+        if let Some(settlement) = &self.settlement {
+            settlement.record_edit();
+        }
         self.folder.sync_all()?;
         Ok(true)
     }
@@ -247,7 +254,12 @@ impl<'a> Places<'a> {
                 identity: folder.identity.clone(),
             };
             let dir = verified(&source)?;
-            roots.push((PathBuf::from(&folder.path), source, dir));
+            roots.push((
+                PathBuf::from(&folder.path),
+                source,
+                dir,
+                copies::tracked(Path::new(&folder.path)).ok(),
+            ));
         }
         roots.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
         let own = |identity: &str| scope.folders.iter().any(|folder| folder.identity == identity);
@@ -256,6 +268,7 @@ impl<'a> Places<'a> {
             roots,
             scope,
             integration: false,
+            settlement: None,
             reviewed: None,
             others: scope
                 .excluded_identities
@@ -267,7 +280,7 @@ impl<'a> Places<'a> {
         })
     }
 
-    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File)> {
+    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File, Option<BTreeSet<PathBuf>>)> {
         self.roots.iter().find(|(root, ..)| full.starts_with(root))
     }
 
@@ -289,7 +302,7 @@ impl<'a> Places<'a> {
     /// Whether the path still leads to the folder found for it before.
     fn still_holds(&self, folder: &File, path: &str) -> bool {
         let same = || {
-            let (_, source, _) = self.root(&self.base.join(path))?;
+            let (_, source, _, _) = self.root(&self.base.join(path))?;
             verified(source).ok()?;
             let now = self.place(path, None).ok()??.folder.metadata().ok()?;
             let then = folder.metadata().ok()?;
@@ -315,7 +328,7 @@ impl<'a> Places<'a> {
         if self.scope.excluded.iter().any(|other| full.starts_with(other)) {
             return Err(unsafe_place());
         }
-        let (root, _, folder) = self.root(&full).ok_or_else(unsafe_place)?;
+        let (root, _, folder, _) = self.root(&full).ok_or_else(unsafe_place)?;
         let device = folder.metadata()?.dev();
         let mut folder = folder.try_clone()?;
         let relative = full.strip_prefix(root).map_err(|_| unsafe_place())?;
@@ -380,14 +393,15 @@ impl<'a> Places<'a> {
             folder,
             name,
             integration: self.integration,
+            settlement: self.settlement.clone(),
             progress: Progress::default(),
         }))
     }
 
     /// Whether the project's rules leave the file out now.
-    fn ignored(&self, path: &str, planned: &[Wanted]) -> Result<bool, ProjectError> {
+    pub(super) fn ignored(&self, path: &str, planned: &[Wanted]) -> Result<bool, ProjectError> {
         let full = self.base.join(path);
-        let Some((root, _, folder)) = self.root(&full) else {
+        let Some((root, _, folder, tracked)) = self.root(&full) else {
             return Ok(true);
         };
         let mut ignores = Ignores::default();
@@ -395,6 +409,7 @@ impl<'a> Places<'a> {
             ignores.add(root, &rules)?;
         }
         let (mut folder, mut at) = (Some(folder.try_clone()?), root.clone());
+        let mut ignored = false;
         let mut parts = full.strip_prefix(root).unwrap_or(&full).components().peekable();
         while let Some(part) = parts.next() {
             let replacement = planned.iter().find(|file| {
@@ -415,10 +430,20 @@ impl<'a> Places<'a> {
                 ignores.read(folder, &at)?;
             }
             at.push(part);
+            ignored |= ignores.matched(&at, parts.peek().is_some());
             if parts.peek().is_none() {
-                return Ok(ignores.matched(&at, false));
+                let relative = at.strip_prefix(root).unwrap_or(&at);
+                return Ok(ignored && !tracked.as_ref().is_some_and(|tracked| tracked.contains(relative)));
             }
-            if ignores.matched(&at, true) {
+            let relative = at.strip_prefix(root).unwrap_or(&at);
+            if ignored
+                && !tracked.as_ref().is_some_and(|tracked| {
+                    tracked
+                        .range::<Path, _>((std::ops::Bound::Excluded(relative), std::ops::Bound::Unbounded))
+                        .next()
+                        .is_some_and(|path| path.starts_with(relative))
+                })
+            {
                 return Ok(true);
             }
             folder = match folder.map(|folder| openat(&folder, part.as_os_str(), FOLDER, Mode::empty())) {
@@ -569,7 +594,11 @@ impl Done {
 }
 
 fn move_file(place: &Place, from: &OsStr, to: &OsStr, flags: RenameFlags) -> rustix::io::Result<()> {
-    renameat_with(&place.folder, from, &place.folder, to, flags)
+    renameat_with(&place.folder, from, &place.folder, to, flags)?;
+    if let Some(settlement) = &place.settlement {
+        settlement.record_edit();
+    }
+    Ok(())
 }
 
 /// How a file's swap ended.
@@ -829,6 +858,9 @@ fn remove_empty(places: &Places<'_>, made: &[Made]) {
             && folder.in_place()
             && unlinkat(&folder.parent, &folder.name, AtFlags::REMOVEDIR).is_ok()
         {
+            if let Some(settlement) = &places.settlement {
+                settlement.record_edit();
+            }
             let _ = folder.parent.sync_all();
         }
     }

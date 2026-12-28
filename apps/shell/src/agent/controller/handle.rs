@@ -189,6 +189,7 @@ impl AgentController {
                 | AgentEvent::Projects(..)
         ) && self.in_hand.organization.label(&self.state, &self.project).is_some();
         self.in_hand.organization.observe(&event);
+        let inspection = self.project.goals().and_then(|panel| panel.inspection.clone());
         let mut effects = match event {
             AgentEvent::ProjectArchivePreview(reply) => {
                 let ProjectPanel::ReviewArchive {
@@ -363,11 +364,24 @@ impl AgentController {
             self.in_hand.organization.dismiss();
         }
         self.mark_visible_thread_seen(&mut effects);
+        self.cancel_closed_inspection(inspection, &mut effects);
         self.tend_folders(&mut effects);
         self.composer
             .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
         effects.append(&mut guidance);
         effects
+    }
+
+    fn cancel_closed_inspection(&self, inspection: Option<String>, effects: &mut Vec<AgentEffect>) {
+        if let Some(key) = inspection
+            && self.project.goals().is_none()
+            && !effects.iter().any(|effect| {
+                matches!(effect,
+                AgentEffect::SendLeverCommand(AgentCommand::CancelIntegration(id)) if id == &key)
+            })
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::CancelIntegration(key)));
+        }
     }
 
     fn tend_folders(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -849,6 +863,7 @@ impl AgentController {
                 return effects;
             }
             AgentEvent::Projects(hidden, mut projects, home) => {
+                self.composer.invalidate_reviews(None, None, &mut effects);
                 self.project.hidden = hidden.into();
                 if home.is_some() {
                     self.project.browse_home = home;
@@ -901,11 +916,26 @@ impl AgentController {
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;
             }
-            AgentEvent::FilesEdited => {
+            AgentEvent::FilesEdited(notice) => {
                 self.composer.files_edited();
+                self.composer.invalidate_reviews(None, notice.as_ref(), &mut effects);
+                self.project.goal_files_edited(&mut effects);
+                return effects;
+            }
+            AgentEvent::CopiesChecked { key, result } if key.starts_with("goal-result-") => {
+                self.project.goal_inspected(&key, result, &mut effects);
                 return effects;
             }
             AgentEvent::Goals(event) => {
+                if let GoalsEvent::Changed {
+                    project,
+                    thread,
+                    notice,
+                } = &event
+                {
+                    self.composer
+                        .invalidate_reviews(Some((project, thread)), notice.as_ref(), &mut effects);
+                }
                 self.project.hear_goals(event, &self.state, &mut effects);
                 return effects;
             }
@@ -1532,7 +1562,9 @@ impl AgentController {
         {
             return Vec::new();
         }
+        let inspection = self.project.goals().and_then(|panel| panel.inspection.clone());
         let mut effects = self.update_intent(intent);
+        self.cancel_closed_inspection(inspection, &mut effects);
         if !matches!((&self.in_hand.history.selected, self.state.thread()),
             (Some(selection), Some(current)) if selection.thread() == Some(current) &&
                 selection.conversation() == self.in_hand.conversation.as_ref().map(|(_, project)| project.as_str()))
@@ -1617,6 +1649,7 @@ impl AgentController {
             }
             AgentIntent::ThreadCovered(covered) => self.in_hand.covered = covered,
             AgentIntent::DrawerOpened => {
+                self.composer.invalidate_reviews(None, None, &mut effects);
                 self.drawer_up = true;
                 if self.in_hand.history.settle(&mut self.project.saved) {
                     effects.push(AgentEffect::SyncAgentView);

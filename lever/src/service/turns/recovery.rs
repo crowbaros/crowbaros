@@ -1,6 +1,6 @@
 use super::{Service, store_failed};
 use crate::log::{Event, Log};
-use crate::project::recovery::{Act, Keeper, RecoveryJob};
+use crate::project::recovery::{Act, Keeper, KeeperNotice, RecoveryJob};
 use crate::project::{FolderJob, ProjectError};
 use crate::service::wire::{RequestOutcome, error_outcome, unix_now};
 use crate::store::ChangeTarget;
@@ -16,7 +16,12 @@ fn not_kept() -> ProjectError {
 impl Service {
     pub(in crate::service) fn recovery_keeper(&mut self) -> Option<Keeper> {
         let state = self.recorded().state_dir()?.to_owned();
-        self.turns.changes.keeper(&state).cloned()
+        let opening = !self.turns.changes.keeps() && Keeper::file(&state).exists();
+        let keeper = self.turns.changes.keeper(&state)?.clone();
+        if opening && let Ok(points) = self.recorded().goal_application_points(None) {
+            self.turns.changes.check_links(points);
+        }
+        Some(keeper)
     }
 
     pub(super) fn begin_recovery_point(&mut self, target: &ChangeTarget, log: &mut Log) -> Option<(String, i64)> {
@@ -42,8 +47,16 @@ impl Service {
             self.recovery_keeper();
             self.prune_recovery_points(log);
         }
-        for failure in self.turns.changes.keeping_failures() {
-            let _ = log.write(Event::Error, &format!("recovery points: {failure}"));
+        for notice in self.turns.changes.keeping_notices() {
+            match notice {
+                KeeperNotice::Failed(failure) => {
+                    let _ = log.write(Event::Error, &format!("recovery points: {failure}"));
+                }
+                KeeperNotice::Expired(points) => {
+                    let events = self.record().expire_goal_applications(&points, log);
+                    self.defer_broadcasts(events);
+                }
+            }
         }
     }
 
@@ -69,6 +82,7 @@ impl Service {
         let registered = record.registered_identities()?.ok_or_else(not_kept)?;
         Ok(RecoveryJob {
             keeper,
+            settlement: Default::default(),
             thread,
             turn,
             point,

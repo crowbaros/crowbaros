@@ -139,6 +139,11 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
     match key {
         "enter" if current.state == GoalState::Open => Some(GoalAction::Edit(target)),
         "m" if current.state == GoalState::Open => Some(GoalAction::Message(target)),
+        "p" if current.state == GoalState::Open => Some(GoalAction::Copies(target, None)),
+        "v" => Some(GoalAction::Copies(
+            target,
+            Some(panel.status.get(&current.goal)?.integration.as_ref()?.point.clone()),
+        )),
         "c" if current.state == GoalState::Open => Some(GoalAction::Correct(target)),
         "h" => Some(GoalAction::History(target)),
         "s" if current.state == GoalState::Open => Some(GoalAction::Stop(target)),

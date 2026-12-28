@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import desktop_check
-from scenarios import copy_integration, delegate_copies
+from scenarios import copy_integration, delegate_copies, goal_integration
 
 
 def view(turns, **changes):
@@ -91,6 +91,40 @@ class DelegateCopies(unittest.TestCase):
         for wrong in [dict(state='interrupted'), dict(destination=dict(path='/Copy')), dict(left=['file']),
                       dict(selected=[first, alternate]), dict(selected=[first, second, alternate]), dict(sources=[])]:
             self.assertFalse(saved(**wrong))
+
+    def test_the_handout_uses_the_latest_edit_from_each_chosen_copy(self):
+        chapter = dict(copy='words', path='chapter.txt', id='chapter')
+        other = dict(copy='words', path='map.ppm', id='other')
+        image = dict(copy='picture', path='map.ppm', id='chosen')
+        copies = ['words', 'picture']
+        self.assertEqual(goal_integration.handout_selection([image, other, chapter], copies), ['chapter', 'chosen'])
+        edited = dict(chapter, id='new')
+        self.assertEqual(goal_integration.handout_selection([other, edited, image], copies), ['new', 'chosen'])
+        for rows in ([chapter, other], [chapter, edited, image], [chapter, dict(image, blocked='hold')]):
+            with self.assertRaises(AssertionError):
+                goal_integration.handout_selection(rows, copies)
+
+    def test_verification_requires_the_matching_goal_destination_and_saved_command(self):
+        work = dict(goal='g', expected_revision=2)
+        link = dict(goal='g', state='open', current_revision=2)
+        check = dict(status='succeeded', exit_code=0, script='proof', revision='project', goal_revision=2,
+                     changed=False, files='combined')
+        receipt = dict(state='applied', destination=dict(path='/Guide'), point='p', goal=link, check=check)
+        view = dict(current=True, check_current=True, verified=True, revision='project', receipt=receipt)
+
+        def matches(**changes):
+            return goal_integration.verified(dict(view, **changes), work, 'p', '/Guide', 'proof')
+
+        self.assertTrue(matches())
+        for field in ('current', 'check_current', 'verified'):
+            self.assertFalse(matches(**{field: False}))
+        for wrong in [dict(goal=dict(link, state='stopped')), dict(goal=dict(link, current_revision=3)),
+                      dict(goal=dict(link, goal='other')), dict(point='other'), dict(state='interrupted'),
+                      dict(destination=dict(path='/Copy')), dict(check=None)]:
+            self.assertFalse(matches(receipt=dict(receipt, **wrong)))
+        for wrong in [dict(status='failed'), dict(exit_code=1), dict(changed=True), dict(script='other'),
+                      dict(revision='old'), dict(goal_revision=1), dict(files=None)]:
+            self.assertFalse(matches(receipt=dict(receipt, check=dict(check, **wrong))))
 
     def test_a_new_file_or_folder_shows_among_the_files(self):
         with tempfile.TemporaryDirectory() as folder:

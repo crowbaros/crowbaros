@@ -503,6 +503,10 @@ pub(super) struct TurnTracker {
 }
 
 impl TurnTracker {
+    pub(in crate::service) fn published_goal_result(&mut self, destination: &crowbar_protocol::lever::CopyFolder) {
+        self.changes.published_goal_result(destination);
+    }
+
     pub(super) fn take_notice(&mut self, steer: u64) -> Option<PendingNotice> {
         let at = self.pending_notices.iter().position(|notice| notice.steer == steer)?;
         Some(self.pending_notices.remove(at))
@@ -3403,7 +3407,11 @@ impl Service {
     }
 
     pub(super) fn change_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
-        self.turns.changes.waits().map(|(fd, _)| fd)
+        self.turns
+            .changes
+            .waits()
+            .map(|(fd, _)| fd)
+            .chain(self.turns.changes.checking_fd())
     }
 
     pub(super) fn next_change_wait(&self) -> Option<Duration> {
@@ -3421,16 +3429,17 @@ impl Service {
             turn,
             target,
             result,
+            result_published,
         } = finished;
+        if !target.compared {
+            return Vec::new();
+        }
         let Some(current) = self
             .change_target(&thread, turn, log)
             .filter(|current| current.project == target.project && current.id == target.id)
         else {
-            return Vec::new();
+            return vec![super::wire::files_edited(None, None)];
         };
-        if !target.compared {
-            return Vec::new();
-        }
         let result = result.filter(|_| current == target);
         let ancestors = result
             .as_ref()
@@ -3443,8 +3452,11 @@ impl Service {
                 false
             })
         {
-            return Vec::new();
+            return vec![super::wire::files_edited(None, None)];
         }
+        let unchanged = result
+            .as_ref()
+            .is_some_and(|(comparison, _)| comparison.project_unchanged());
         let summary = result
             .filter(|(r, _)| !r.incomplete || !r.files.is_empty())
             .and_then(|(comparison, at)| {
@@ -3457,14 +3469,13 @@ impl Service {
             store_failed(log, error.message());
             Vec::new()
         });
-        if summary
-            .as_ref()
-            .is_some_and(|change| change.files > 0 || change.incomplete)
-        {
+        let changed = !unchanged || summary.is_none();
+        if summary.is_some() && (changed || self.turns.attached_task_parent(&thread).is_some()) {
             self.turns.goal_work_changed(&thread, turn);
         }
         let overlaps = self.record().file_events(&thread, turn, summary.is_some(), log);
         std::iter::once(changes_event(&thread, turn, summary))
+            .chain((changed || result_published).then(|| super::wire::files_edited(Some(thread), None)))
             .chain(
                 beside
                     .into_iter()
@@ -4603,6 +4614,53 @@ mod tests {
         )
         .unwrap();
         (service, db)
+    }
+
+    #[test]
+    fn goal_integration_a_group_change_alone_notifies_project_watchers() {
+        for changed in ["dependency", "figures"] {
+            let dir = TempDir::new();
+            let project = TempDir::new();
+            let root = project.0.canonicalize().unwrap();
+            std::fs::write(root.join("dependency"), "original").unwrap();
+            std::fs::create_dir(root.join("figures")).unwrap();
+            let (mut service, db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            let folder = crate::project::Folder {
+                path: root.to_str().unwrap().to_owned(),
+                identity: crowbar_protocol::lever::DirectoryIdentity::at(&root).unwrap().0,
+            };
+            let id = service.record().open_project(&folder, None).unwrap();
+            db.execute(
+                "UPDATE threads SET cwd=?1,project_id=?2,project_state='chosen' WHERE id='thread'",
+                [&folder.path, &id],
+            )
+            .unwrap();
+            let target = service.change_target("thread", 2, &mut log).unwrap();
+            service.record().begin_changes(&target).unwrap();
+            let comparison =
+                crate::project::history::Comparison::group_change_for_test(&target.scope, &root.join(changed));
+            let finished = changes::Finished {
+                thread: "thread".into(),
+                turn: 2,
+                target,
+                result: Some((comparison, unix_now())),
+                result_published: false,
+            };
+            let notices = service.record_changes(finished, &mut log);
+            assert!(
+                notices.iter().any(|notice| {
+                    let crate::channel::EventFrame::Event(event) = &notice.message else {
+                        return false;
+                    };
+                    notice.thread_id == "@projects"
+                        && matches!(event.as_ref(), WireEvent::FilesEdited {
+                            thread: Some(thread), run_id: None, review_id: None
+                        } if thread == "thread")
+                }),
+                "The group change on {changed} went unreported"
+            );
+        }
     }
 
     fn worker(id: &str, turn: u64) -> WorkingSubagent {

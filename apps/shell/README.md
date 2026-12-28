@@ -2007,6 +2007,26 @@ exercise the choices and verify which prompts reach the harness.
   ready starts across the project. A refused task never joins the queue.
   Use Page Down to read **Other work in this project** and Page Up to
   return. You can still ask a question while every place is in use.
+- Press `P` for **Compare copies** on an open goal. Select copies,
+  choose edits and review the combined proposal. **Apply selection**
+  saves a recovery point and brings back just those changes. Press
+  `V` on the goal for **Review result** to return to that point,
+  including after a restart. Page Up and Page Down scroll the review
+  without changing the selection. Escape returns to the same goal.
+  **Run check** runs the named project command separately.
+  **Verified in project** applies to that command, the current files
+  and the current goal revision. A test in a copy describes that copy.
+  **Proposed in copy** includes edits you left out of a selection,
+  recovered edits and new work in the same copy. A final answer
+  without edits leaves earlier work by the child or its helpers
+  available for review. Compare the copy
+  again if Lever can't account for every edit. The drawer shows up to
+  eight recent tasks and points to earlier work in the conversation.
+  If the check ends but Lever cannot refresh the result, the drawer
+  keeps the command's outcome and the recovery point. Choose **Review
+  again** to check the current instructions and files before proceeding.
+  Check the conditions before continuing. A pass leaves the goal open
+  and grants no permission to publish or discard work.
 - Ask a quick question in the conversation or describe several
   results together. With a harness that can verify the main session,
   the Agent can record each goal and give out separate assignments.

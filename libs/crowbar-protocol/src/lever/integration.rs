@@ -1,14 +1,44 @@
-use super::{ChangeKind, CopyFolder, ProjectScript, ProjectScriptStatus};
+mod goal;
+pub use goal::*;
+
+use super::{ChangeKind, CopyFolder, GoalWork, ProjectScript, ProjectScriptStatus};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const INTEGRATION_LIMITS: &str = "Only the selected files change. Copies, commits and the Git index stay in place. Recovery can’t recall messages, published work or other effects of commands.";
 pub const INTEGRATION_STALE: &str =
     "The files, copy or destination changed. Compare them again before applying anything.";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntegrationNotice {
+    Run(String),
+    Review(String),
+}
+
+impl IntegrationNotice {
+    pub fn from_ids(run: Option<String>, review: Option<String>) -> Option<Self> {
+        match (run, review) {
+            (Some(id), None) if !id.is_empty() => Some(Self::Run(id)),
+            (None, Some(id)) if !id.is_empty() => Some(Self::Review(id)),
+            _ => None,
+        }
+    }
+
+    pub fn ids(notice: Option<Self>) -> (Option<String>, Option<String>) {
+        match notice {
+            Some(Self::Run(id)) => (Some(id), None),
+            Some(Self::Review(id)) => (None, Some(id)),
+            None => (None, None),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntegrateCopies {
     pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalWork>,
     pub action: IntegrationAction,
 }
 
@@ -30,6 +60,9 @@ pub enum IntegrationAction {
     History {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
+    },
+    Inspect {
+        point: String,
     },
     Review {
         point: String,
@@ -96,6 +129,8 @@ impl CopyChange {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyComparison {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Box<IntegrationGoal>>,
     pub destination: CopyFolder,
     pub sources: Vec<IntegrationSource>,
     pub changes: Vec<CopyChange>,
@@ -114,6 +149,8 @@ pub struct IntegrationFile {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrationPreview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Box<IntegrationGoal>>,
     pub destination: CopyFolder,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<IntegrationSource>,
@@ -140,6 +177,8 @@ impl IntegrationState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrationCheck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_revision: Option<u64>,
     pub run: String,
     pub name: String,
     pub script: String,
@@ -154,12 +193,22 @@ pub struct IntegrationCheck {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrationReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Box<IntegrationGoal>>,
     pub point: String,
     pub project: String,
     pub destination: CopyFolder,
     pub destination_revision: String,
     pub at: i64,
     pub sources: Vec<IntegrationSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_applications: BTreeMap<String, IntegrationState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_application_tasks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fully_selected_tasks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "super::serde_helpers::is_false")]
+    pub more_applications: bool,
     pub selected: Vec<CopyChange>,
     pub parent: Option<String>,
     pub state: IntegrationState,
@@ -215,12 +264,22 @@ pub enum IntegrationResult {
         receipts: Vec<IntegrationReceipt>,
         before: Option<String>,
     },
+    Inspection {
+        receipt: IntegrationReceipt,
+        current: bool,
+        check_current: bool,
+        verified: bool,
+    },
     Review {
         receipt: IntegrationReceipt,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_id: Option<Box<str>>,
         recovery: IntegrationPreview,
         current: bool,
         #[serde(default)]
         check_current: bool,
+        #[serde(default)]
+        verified: bool,
         revision: String,
         checks: Vec<ProjectScript>,
     },

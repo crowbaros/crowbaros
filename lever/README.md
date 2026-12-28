@@ -7142,10 +7142,27 @@ leave the saved state and revision history unchanged.
   outcome when the turn ends. A stopped
   turn shows that check as stopped. The command’s state makes no claim
   about coverage or integration.
+- `integration` gives the latest [recovery point](#integrate-copies)
+  and the goal revision selected for it. Read `point` with `inspect`
+  for the current destination and check. A point can exist before
+  any files change. A later failed, stopped or interrupted turn takes
+  priority in `next` while the point stays available for review.
+  After Stop, Finish or a correction, earlier points stay available
+  without asking for a review when a new round of work opens.
+  The open goal's Stop scope includes its running
+  project actions in `project_actions`.
 - `wait` gives an event and its source. `tasks` holds up to eight
   assignments, active ones first, with group and parent IDs, a child
   turn and copy when available, and a reason for a delayed start.
-  `more_tasks` points to further work in the conversation.
+  For a finished assignment in a copy, `changed_files` counts files
+  with content changes when one complete turn covers the assignment.
+  Zero requires a complete comparison of the same copy, including its
+  folders, permissions, groups and Git state. Lever omits the count
+  when another turn or a nested assignment could have contributed
+  or when only metadata changed. A missing count leaves the work open
+  for review. Active and queued tasks show their current state.
+  `more_tasks` means earlier assignments and their copies may have
+  changes outside this list.
 
 Only the surface can use `open-goal-source`. Supply the conversation,
 goal ID and revision, and the exact thread, turn and target to visit.
@@ -7258,6 +7275,21 @@ their keys. Project watchers receive one notice per accepted change.
 ```json
 {"event":"goals-changed","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6"}
 ```
+
+When a project check starts or ends for a goal, the notice includes
+`check_run` with the command's run ID. The final notice still arrives
+if the client that started the check disconnects. Watchers also get
+`goals-changed` when reviewing an interrupted application or recovery
+changes the saved result, or when a result expires. That includes a
+missing point Lever finds after a restart. Read the result again to
+see what passed. A notice alone says nothing about the outcome.
+
+When a successful `review` settles interrupted work, its reply and
+the resulting `goals-changed` and `files-edited` notices share a fresh
+`review_id`. The client can match these notices to that one review in
+any arrival order. A different review of the same point has no claim
+on the ID. An unrelated edit or a notice without a matching ID still
+requires a fresh review.
 
 To start work for a goal, the person includes `goal` on a
 [`send`](#send) to its existing project conversation. Name the current
@@ -8007,15 +8039,71 @@ and surface sockets take a `project` and an `action` object. The reply is
 `copy-integration` with a `type` and the fields below. A check uses the
 ordinary `project-script` reply.
 
+To select work for an open goal, include
+`"goal":{"goal":"g-01a2b3c4d5e6","expected_revision":2}` alongside
+`project` on each comparison, preview and application. Lever checks
+the current conversation and the assignments behind the copies.
+Copies from a single goal revision can supply that target themselves.
+Choose the current goal explicitly when combining its work with an
+independent copy or revisiting an earlier revision. A different goal,
+revision or selection needs a new preview. Normal access rules apply.
+When assignments for two revisions of one goal use the same copy,
+only the person can choose its changes. Name the current revision
+even when the latest assignment used it.
+
 | Action type and fields | Result |
 | --- | --- |
 | `compare` with `copies` | `compared` names the original `destination`, each source copy, folder, thread and task where known, starting and current versions and selectable changes. An `incomplete` list leaves some files out. |
 | `preview` with the same `copies` and up to 64 `selected` change IDs | `preview` names the selected sources and shows each combined file, including conflicts and files already in place. Only a conflict-free change has a `digest`. |
 | `apply` with the same lists and that digest as `preview` | `receipt` identifies the recovery `point`, sources, selected edits, original folder and resulting version, files written and files left. The state is `applied`, `interrupted` or `unchanged`. |
 | `history` with optional `before` | `history` lists eight receipts at a time, newest first. Send its `before` value to continue. |
+| `inspect` with `point` | `inspection` checks the saved goal result against the destination and returns `receipt`, `current`, `check_current` and `verified`. It omits edit details, runs no command and makes no recovery changes. |
 | `review` with `point` | `review` includes the full receipt, whether the selected result is still `current`, whether the latest check still covers it (`check_current`), a fresh `recovery` preview and eligible saved checks with the project definition’s `revision`. |
 | `check` with `point`, `script` and `revision` | Runs that saved command in the actual destination under normal project action rules. Reopen the receipt for the run ID, status, exit code and whether the result changed. |
 | `recover` with `point` and the recovery digest as `preview` | A receipt marked `recovered` or `interrupted` lists the files `restored`. This restores only the files this application wrote, merging separate later edits where possible. |
+
+**Reading the goal result.** A comparison or preview shows proposed
+changes in the copies. The saved receipt names what reached the project.
+Its `goal` gives the owning thread, ID, selection `revision` and current
+instructions, state and `current_revision`. Supply the current goal
+and expected revision to guard an inspection, review or check. A check
+after a revision change requires that explicit choice. Read the point
+again after the command. `check.goal_revision` identifies the instructions
+checked and `check.revision` identifies the project action definition.
+Both `inspect` and `review` return `verified` only for the current applied
+result when the latest check passed with full coverage for the current
+open revision. An earlier pass stays in history. A failed check can
+still be current. Review the command and decide whether it tests what
+the goal requires. Lever never finishes the goal or starts another act
+on the strength of a pass.
+
+A goal can have several selections. An inspection keeps `sources`
+specific to the requested point. It also reads the goal's 64 most recent
+selections. If `more_applications` is true, consult project history for
+older points. When other points in this list still have work in the
+project or need review, `other_applications` maps
+their copy IDs to `applied` or `interrupted`. An interruption takes
+precedence if a copy contributed to several selections. For an assigned
+copy, `other_application_tasks` gives the task ID from its most recent
+such selection when known.
+
+`fully_selected_tasks` identifies copies whose edits at comparison time
+are accounted for by applied selections. Each copy keeps its own task
+and the last turn included in its comparison. Two copies can propose
+the same edit. Lever counts it once when the starting file, destination,
+path and exact change match. An edit left out of a selection must
+already be in the destination. Every edit already there needs a matching
+application that wrote it, even when you select it again alongside a new
+edit. Recovering that application puts the edit back up for review in
+both copies. A later turn in a copy can leave new work there while the
+checked files in the project stay the same. Only a fresh destination
+check can establish verification.
+
+The clients match that evidence to the task in `sources` or
+`other_application_tasks`. A partial selection, a recovered edit, a
+new assignment with changes or missing evidence leaves the copy
+proposed for review. A later assignment with no edits keeps earlier
+proposals in place. Recovering one selection leaves the others in place.
 
 **What can change.** Lever saves a private starting snapshot before it
 publishes a copy, including the working files of a dirty Git project.
@@ -8145,7 +8233,8 @@ Skipped hard links, ignored files and excluded names such as `BUILD`,
 read those inputs to verify a check. A scan that runs out of time or
 reaches a size or entry limit also leaves coverage incomplete. Lever
 compares what it could verify at both ends of the check, including
-contents, permissions, groups and which files and folders were present.
+contents, file and folder identity, groups and all permission bits.
+These checks do not expand the permissions Lever can restore.
 An observed change invalidates a pass. A shorter scan alone leaves a
 successful command marked **check passed with incomplete file coverage**.
 After Lever has decided the outcome, Stop can no longer change it. Read
@@ -8264,7 +8353,29 @@ a file for the first time, connections that sent `projects` with `watch` get:
 {"event":"files-edited","thread":"t-01a2b3c4d5e6"}
 ```
 
-Ask again if the answer is still on screen.
+While Lever has goal results on record, another reported edit to the
+same file in the same turn also sends this notice. At the end of a turn,
+Lever sends it if the comparison finds changes or cannot rule them out,
+even when the harness reported no edits and the turn had no goal.
+This includes replacements with identical contents, changes to
+permissions or groups, folder changes, the Git branch, commit or index,
+and gaps in coverage. A complete comparison that finds the same project
+leaves visible checks alone unless Lever published a goal check,
+inspection or review of that folder during the turn. The turn could
+have restored an earlier version after that result. Browsing project
+history alone does not trigger the notice.
+Lever also sends it after applying or recovering files, including when
+a write may have stopped partway. A review or recovery preview can also
+finish an interrupted file swap. Lever sends the notice if that changes
+files or folders. A successful copy review that finishes a swap includes
+its `review_id` on the notice.
+
+A saved command can change files even if it fails or stops. When the
+command ends, Lever sends `files-edited` with the command's `run_id`.
+A client waiting for that exact check can use its result. Review other
+visible results again, since a folder can belong to several projects.
+The notice omits `thread` for work outside a thread. Edits outside
+Lever can go unreported.
 
 #### `launch-thread`
 
@@ -9261,8 +9372,10 @@ Lever reads the working files without changing them or the Git index.
 A `turn-changes` event carries `thread`, `turn` and a summary such as
 `"changes":{"files":2,"incomplete":false}`. The same summary travels with
 the turn in `resume` and `read-turns`. `with_others` counts the files that a
-[related thread](#overlapping-edits) may have changed instead. Zero files means no changes only
-when the comparison is complete. With `incomplete` set, zero means
+[related thread](#overlapping-edits) may have changed instead. A complete
+comparison with zero files found no content differences. A change in
+permissions or an empty folder can still invalidate a project check
+and send a `files-edited` notice. With `incomplete` set, zero means
 unavailable and a positive count means a partial comparison. Turns
 without a comparison, including imported turns and turns of a thread the person
 started in a managed copy, omit the summary.
@@ -9313,8 +9426,9 @@ unavailable.
 
 Lever reads `.gitignore` in and below each registered folder. When that
 folder is the root of a Git working tree, it also reads `info/exclude`.
-Ignore rules above the registered folder have no effect. Local rules
-apply to tracked files too because capture never reads the index.
+Ignore rules above the registered folder have no effect. A tracked file
+still counts when its path is in that folder’s Git index, even when a local
+rule ignores it. Other files below an ignored folder stay out of the scan.
 
 Up to six turns can hold snapshots or compare files at once. Lever
 reports changes as unavailable for a turn that starts while all six
@@ -9433,7 +9547,8 @@ still be recovered, even after deleting the thread or removing the copy.
 Those backups have no automatic expiry and can take more than 1 GiB.
 After recovery Lever releases the backups, keeping contents that other
 points still need. Each project keeps its 32 newest receipts for recovered
-applications and attempts that changed no files.
+applications and attempts that changed no files. When a receipt expires,
+Lever removes its link from goal status.
 
 #### `read-text`
 

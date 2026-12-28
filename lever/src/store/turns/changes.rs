@@ -239,7 +239,7 @@ impl Store {
             .map_err(|_| ProjectError::Storage("Could not encode file changes.".into()))?;
         let tx = self.conn.unchecked_transaction()?;
         if tx.execute(
-            "UPDATE turn_changes SET files=?1, file_count=?2, incomplete=?3, compared_at=?6
+            "UPDATE turn_changes SET files=?1, file_count=?2, incomplete=?3, compared_at=?6, project_unchanged=?7
                        WHERE turn_id=?4 AND project=?5 AND files IS NULL",
             params![
                 encoded,
@@ -247,7 +247,8 @@ impl Store {
                 summary.incomplete,
                 target.id,
                 target.project,
-                compared_at
+                compared_at,
+                result.project_unchanged()
             ],
         )? != 1
         {

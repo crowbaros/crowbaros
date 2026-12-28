@@ -868,8 +868,8 @@ Model. Open `drawer-copies-*.png` in order.
 | Point at **Own copy** in the header | 04 | The tooltip names the project, the copy's folder and branch, what it was made from and what it lacks. |
 | Escape. Let the plan end. Add the second version and edit the original. **Review copies → Compare changes**, Tab and Enter, **Preview** | 04a-0, 04a-1 | Keep nine from the repair and the gate from the other version. The project still has the later ticket instructions. |
 | Escape | 04a-2 | The parent and unsent draft return. The project still says noon. |
-| Repeat the selection. Shift+Tab, Enter | 04a-3, 04a-4 | **Apply selection** has focus. The result names the original folder, both copies and the recovery point. No project check has run. |
-| Enter on **Review result**. Tab and Enter on **Run check** | 04a-5, 04a-6 | Review the command and verify that the project check is reported separately. |
+| Ctrl+Shift+G, P. Select both copies and repeat the selection. Shift+Tab, Enter | 04a-3, 04a-4 | **Apply selection** has focus. The result names the goal revision, original folder, both copies and recovery point. No project check has run. |
+| Enter on **Review result**. Tab and Enter on **Run check**. Escape | 04a-5, 04a-6, 04a-6-goal | Review the command. Check **Verified in project** for that command and the stopping point on the open goal. |
 | Escape. Add a sentence. **Review copies → Saved results → Review result**. Shift+Tab, Enter | 04a-7, 04a-8 | **Recover files** puts back the earlier time and place, keeping both later edits. |
 | Escape. Click **Review copies** | 04a | Each copy names its thread, disk use, branch and unique work in `chapter.txt`. |
 | Click **Review unique work** | 04b | Check the warning and the separate **Discard and remove** and **Keep** buttons. |
@@ -877,12 +877,17 @@ Model. Open `drawer-copies-*.png` in order.
 | Ask for a check of the project folder and for a copy to compare with a commit that isn't there. Alt+1 | 05 | The first row says **Project folder**. The second is refused with its reason and names no place. |
 | Type a draft, then ask for a copy of the project with 120,000 more files. Alt+1 | 06 | The turn says in muted text above **Working** that Lever prepares a copy. **Stop** is there and the draft stays in the message box. |
 | Click **Stop** | 07 | The turn has stopped with no task and no longer names a copy. The draft is still there. |
+| Open the Handout conversation after applying the text and image in the terminal. Ctrl+Shift+G, V, Escape | 08–10 | Check the selected and checked revisions, the failed earlier check, both files and the return to the same goal. |
 
 `results.json` has the checks on the files. The repair passes its check in the
 first copy and changes nothing else there. The [selection check](scenarios/copy_integration.py)
 gives the second copy another time and meeting place. It verifies the
 same selections and saved check in the terminal, the intervening edits
-in the original, the unchanged Git index and both copies. After recovery
+in the original, the unchanged Git index and both copies. The
+[goal check](scenarios/goal_integration.py) also tries a document and a
+picture in an ordinary folder. It rejects competing images and a stale
+preview, keeps a failed command on record, and checks the same point
+again for revised instructions without reapplying the files. After recovery
 the same ferry check fails again in the project. Escape keeps both copies.
 Confirming the loss removes both and keeps the saved selection, check and
 task answers. A new message goes to a new thread. The refused and the

@@ -7,7 +7,7 @@ mod images;
 mod project_actions;
 pub(crate) use project_actions::ProjectActions;
 #[cfg(test)]
-pub(crate) use project_actions::tests::{project_service, serve_actions};
+pub(crate) use project_actions::tests::{check_then_lose_review, project_service, serve_actions};
 
 use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};

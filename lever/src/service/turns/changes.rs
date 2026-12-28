@@ -1,7 +1,9 @@
 use crate::project::history::{self, Comparison, Large, Snapshot, TIME_LIMITS};
-use crate::project::recovery::{Ending, Keeper, Start};
+use crate::project::recovery::{Ending, Keeper, KeeperNotice, Start};
 use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
+use crate::sys::WakePipe;
+use crowbar_protocol::lever::CopyFolder;
 use std::collections::{BTreeSet, HashMap};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -72,6 +74,7 @@ impl Phase {
 struct Capture {
     turn: u64,
     target: ChangeTarget,
+    result_published: bool,
     /// The recovery point to keep, and when the turn began.
     point: Option<(String, i64)>,
     phase: Phase,
@@ -92,7 +95,8 @@ impl Capture {
 
 struct Keeping {
     keeper: Keeper,
-    failures: Receiver<String>,
+    notices: Receiver<KeeperNotice>,
+    checking: Option<WakePipe>,
 }
 
 #[derive(Default)]
@@ -109,14 +113,35 @@ pub(super) struct Finished {
     pub(super) turn: u64,
     pub(super) target: ChangeTarget,
     pub(super) result: Option<(Comparison, i64)>,
+    pub(super) result_published: bool,
+}
+
+impl History {
+    pub(in crate::service) fn published_goal_result(&mut self, destination: &CopyFolder) {
+        for capture in self.active.values_mut() {
+            if capture
+                .target
+                .scope
+                .folders
+                .iter()
+                .any(|folder| folder.is(&destination.path, &destination.identity))
+            {
+                capture.result_published = true;
+            }
+        }
+    }
 }
 
 impl History {
     /// Starts keeping recovery points in Lever's state folder.
     pub(super) fn keeper(&mut self, state: &Path) -> Option<&Keeper> {
         if self.keeping.is_none() {
-            let (keeper, failures) = Keeper::start(state)?;
-            self.keeping = Some(Keeping { keeper, failures });
+            let (keeper, notices) = Keeper::start(state)?;
+            self.keeping = Some(Keeping {
+                keeper,
+                notices,
+                checking: None,
+            });
         }
         self.keeping.as_ref().map(|keeping| &keeping.keeper)
     }
@@ -125,10 +150,24 @@ impl History {
         self.keeping.is_some()
     }
 
-    pub(super) fn keeping_failures(&self) -> Vec<String> {
-        self.keeping
-            .as_ref()
-            .map_or_default(|keeping| keeping.failures.try_iter().collect())
+    pub(super) fn check_links(&mut self, points: Vec<String>) {
+        if let Some(keeping) = &mut self.keeping {
+            keeping.checking = keeping.keeper.check_links(points);
+        }
+    }
+
+    pub(super) fn checking_fd(&self) -> Option<RawFd> {
+        self.keeping.as_ref()?.checking.as_ref().map(WakePipe::fd)
+    }
+
+    pub(super) fn keeping_notices(&mut self) -> Vec<KeeperNotice> {
+        let Some(keeping) = &mut self.keeping else {
+            return Vec::new();
+        };
+        if keeping.checking.as_ref().is_some_and(WakePipe::drain) {
+            keeping.checking = None;
+        }
+        keeping.notices.try_iter().collect()
     }
 
     pub(super) fn prune(&self, live: BTreeSet<String>) {
@@ -174,7 +213,7 @@ impl History {
         {
             let scope = target.scope.clone();
             Worker::start(&self.workers, move || {
-                let mut snapshot = history::capture(&scope, &identities, TIME_LIMITS);
+                let mut snapshot = history::capture_project(&scope, &identities, TIME_LIMITS);
                 let large = snapshot.take_large();
                 (snapshot, large)
             })
@@ -188,6 +227,7 @@ impl History {
             Capture {
                 turn,
                 target,
+                result_published: false,
                 point,
                 phase,
             },
@@ -212,7 +252,7 @@ impl History {
         {
             let scope = capture.target.scope.clone();
             if let Some(worker) = Worker::start(&self.workers, move || {
-                let mut after = history::capture(&scope, &identities, TIME_LIMITS);
+                let mut after = history::capture_project(&scope, &identities, TIME_LIMITS);
                 let compared_at = unix_now();
                 let mut comparison = history::compare(&before, &after, TIME_LIMITS);
                 let ending = Ending::new(&before, &mut after);
@@ -241,6 +281,7 @@ impl History {
             turn,
             target: capture.target,
             result: None,
+            result_published: capture.result_published,
         })
     }
 
@@ -280,6 +321,7 @@ impl History {
                             turn: capture.turn,
                             target: capture.target.clone(),
                             result,
+                            result_published: capture.result_published,
                         });
                         return false;
                     }
@@ -308,6 +350,7 @@ impl History {
                     turn: capture.turn,
                     target: capture.target,
                     result,
+                    result_published: capture.result_published,
                 })
             })
             .collect();

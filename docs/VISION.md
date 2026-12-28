@@ -430,6 +430,13 @@ person sees what Lever observed in the folder or copy separately
 from the Agent's answer. If delivery is uncertain, the person can
 inspect the exact turn and decide what remains.
 
+For work proposed in copies, the person can choose which changes to
+bring back and see what reached the project. The drawer and terminal
+show the recovery point and which check passed in the destination for
+the current goal. Later edits or new instructions can leave that check
+out of date. The goal stays open at the agreed stopping point. Checking
+the result grants no permission to publish it or discard a copy.
+
 A person can send work for one goal. The whole turn, the tasks it
 gives out and their attached work belong to that goal. The drawer and
 terminal show what **Stop goal** will reach. Stopping the references

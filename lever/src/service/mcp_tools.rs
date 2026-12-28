@@ -163,7 +163,11 @@ impl McpTools {
         self.lookups.remove(&peer);
         self.launches.remove(&peer);
         self.project_actions.remove(&peer);
-        self.project_runs.remove(&peer);
+        if let Some(active) = self.project_runs.get_mut(&peer)
+            && !active.detach_check()
+        {
+            self.project_runs.remove(&peer);
+        }
         let mut removed = self.actions.remove(&peer);
         let allowances = removed.as_mut().and_then(actions::Action::take_allowances);
         if removed.is_some_and(|action| action.confirming()) || self.confirmations.remove(&peer).is_some() {

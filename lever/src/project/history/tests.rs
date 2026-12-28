@@ -32,6 +32,20 @@ fn compare(before: Snapshot, after: Snapshot) -> Comparison {
     super::compare(&before, &after, UNHURRIED)
 }
 
+impl Comparison {
+    pub(crate) fn group_change_for_test(scope: &Scope, path: &Path) -> Self {
+        let before = capture(scope, &[]);
+        assert!(super::compare(&before, &before, UNHURRIED).project_unchanged());
+        crate::project::entries::group_fixture::change(path);
+        let after = capture(scope, &[]);
+        assert!(before.covers_project() && after.covers_project());
+        assert_ne!(before.groups, after.groups);
+        assert_eq!(before.modes, after.modes);
+        assert_eq!(before.folders, after.folders);
+        compare(before, after)
+    }
+}
+
 impl Project {
     fn new() -> Self {
         let outer = std::env::temp_dir()
@@ -199,7 +213,10 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
             registered: &[],
             others: HashSet::new(),
             base: &p.root,
+            track_project: true,
             snapshot: Snapshot::default(),
+            tracked: BTreeSet::new(),
+            tracked_root: PathBuf::new(),
             ignores: Ignores::default(),
             entries: 0,
             paths: 0,
@@ -215,6 +232,97 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
         let result = compare(before, scan.snapshot);
         assert!(!result.incomplete && result.files.is_empty());
         before = p.capture();
+    }
+}
+
+#[test]
+fn a_tracked_file_matching_ignore_rules_is_still_read() {
+    let p = Project::new();
+    let repo = Repository::init(&p.root).unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    p.write(".gitignore", "notes.log\n");
+    p.write("notes.log", "draft");
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("notes.log")).unwrap();
+    index.write().unwrap();
+    let snapshot = p.capture();
+    assert!(snapshot.files.contains_key(Path::new("notes.log")));
+    assert!(!snapshot.ignored.contains(Path::new("notes.log")));
+}
+
+#[test]
+fn an_ignored_folder_only_admits_its_tracked_files() {
+    let p = Project::new();
+    let repo = Repository::init(&p.root).unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    p.write(".gitignore", "private/\n");
+    p.write("private/tracked", "kept");
+    p.write("private/untracked", "hidden");
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("private/tracked")).unwrap();
+    index.write().unwrap();
+    let snapshot = p.capture();
+    assert!(snapshot.files.contains_key(Path::new("private/tracked")));
+    assert!(!snapshot.files.contains_key(Path::new("private/untracked")));
+    assert!(snapshot.ignored.contains(Path::new("private/untracked")));
+}
+
+#[test]
+fn tracked_ignored_files_are_loaded_relative_to_each_project_folder() {
+    let mut p = Project::new();
+    let first = p.root.join("first");
+    let second = p.root.join("second");
+    fs::create_dir_all(&first).unwrap();
+    fs::create_dir_all(&second).unwrap();
+    let first_repo = Repository::init(&first).unwrap();
+    let second_repo = Repository::init(&second).unwrap();
+    first_repo.set_head("refs/heads/main").unwrap();
+    second_repo.set_head("refs/heads/main").unwrap();
+    for root in [&first, &second] {
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("notes.log"), b"tracked").unwrap();
+        fs::write(root.join("private.log"), b"untracked").unwrap();
+    }
+    let mut first_index = first_repo.index().unwrap();
+    first_index.add_path(Path::new("notes.log")).unwrap();
+    first_index.write().unwrap();
+    let mut second_index = second_repo.index().unwrap();
+    second_index.add_path(Path::new("notes.log")).unwrap();
+    second_index.write().unwrap();
+    p.scope.cwd = first.to_str().unwrap().to_owned();
+    p.scope.folders = vec![folder(&first), folder(&second)];
+    let snapshot = p.capture();
+    assert!(snapshot.files.contains_key(Path::new("first/notes.log")));
+    assert!(snapshot.files.contains_key(Path::new("second/notes.log")));
+    assert!(!snapshot.files.contains_key(Path::new("first/private.log")));
+    assert!(!snapshot.files.contains_key(Path::new("second/private.log")));
+}
+
+#[test]
+fn goal_integration_git_state_can_expire_a_check_without_a_content_diff() {
+    let p = Project::new();
+    let repo = Repository::init(&p.root).unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    p.write("chapter", "original\n");
+    let before = p.capture();
+    assert!(super::compare(&before, &p.capture(), UNHURRIED).project_unchanged());
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("chapter")).unwrap();
+    index.write().unwrap();
+    let staged = p.capture();
+    repo.set_head("refs/heads/proof").unwrap();
+    let switched = p.capture();
+    fs::write(repo.path().join("index.lock"), "").unwrap();
+    let locked = p.capture();
+    for (start, end) in [
+        (&before, &staged),
+        (&staged, &switched),
+        (&switched, &locked),
+        (&locked, &locked),
+    ] {
+        let result = super::compare(start, end, UNHURRIED);
+        assert!(!result.incomplete && result.files.is_empty());
+        assert!(!result.project_unchanged());
     }
 }
 
@@ -348,6 +456,60 @@ fn a_replaced_folder_and_unreadable_rules_never_turn_missing_data_into_a_deletio
     p.write("other", "new");
     let replaced = compare(before, p.capture());
     assert!(replaced.incomplete && replaced.files.is_empty());
+}
+
+#[test]
+fn an_ignored_tracked_file_replaced_by_a_folder_is_not_traversed() {
+    let p = Project::new();
+    let repository = Repository::init(&p.root).unwrap();
+    p.write(".gitignore", "ignored\n");
+    p.write("ignored", "tracked");
+    let mut index = repository.index().unwrap();
+    index.add_path(Path::new(".gitignore")).unwrap();
+    index.add_path(Path::new("ignored")).unwrap();
+    index.write().unwrap();
+    fs::remove_file(p.root.join("ignored")).unwrap();
+    p.write("ignored/untracked", "hidden");
+
+    let snapshot = p.capture();
+    assert!(snapshot.ignored.contains(Path::new("ignored")));
+    assert!(!snapshot.files.contains_key(Path::new("ignored/untracked")));
+}
+
+#[test]
+fn an_unreadable_git_index_keeps_visible_project_files_in_the_capture() {
+    let p = Project::new();
+    Repository::init(&p.root).unwrap();
+    p.write("visible", "kept");
+    fs::write(p.root.join(".git/index"), b"not an index").unwrap();
+
+    let snapshot = p.capture();
+    assert!(snapshot.files.contains_key(Path::new("visible")));
+    assert!(snapshot.git_heads.is_none());
+}
+
+#[test]
+fn an_unreadable_index_in_one_folder_does_not_hide_tracked_files_in_another() {
+    let p = Project::new();
+    Repository::init(&p.root).unwrap();
+    fs::write(p.root.join(".git/index"), b"not an index").unwrap();
+
+    let healthy = p.outer.join("healthy");
+    fs::create_dir_all(&healthy).unwrap();
+    let repository = Repository::init(&healthy).unwrap();
+    fs::write(healthy.join(".gitignore"), "private/\n").unwrap();
+    fs::create_dir_all(healthy.join("private")).unwrap();
+    fs::write(healthy.join("private/tracked"), "tracked").unwrap();
+    let mut index = repository.index().unwrap();
+    index.add_path(Path::new(".gitignore")).unwrap();
+    index.add_path(Path::new("private/tracked")).unwrap();
+    index.write().unwrap();
+
+    let mut scope = p.scope.clone();
+    scope.folders.push(folder(&healthy));
+    let snapshot = super::capture(&scope, &[], UNHURRIED);
+    assert!(snapshot.files.contains_key(Path::new("healthy/private/tracked")));
+    assert!(snapshot.git_heads.is_none());
 }
 
 #[test]

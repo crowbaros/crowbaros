@@ -218,6 +218,12 @@ impl AgentSurface {
         if let Some(view) = picker.integration.view.as_deref() {
             return self.integration_view(picker, view, connected, p, window, cx);
         }
+        if let Some(scope) = &picker.goal {
+            list = list.child(format!(
+                "Goal · Revision {} · {}",
+                scope.work.expected_revision, scope.title
+            ));
+        }
         let mut actions = div().flex().flex_wrap().gap(px(6.)).child(self.integration_button(
             "Saved results",
             agent::controller::IntegrationChoice::History(None),
@@ -339,9 +345,11 @@ impl AgentSurface {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .child(button.when(focus.reveal, |button| {
-                        button.child(reveal_picker_row(&[self.project_review_scroll()]))
-                    }));
+                    .when(picker.goal.is_none(), |buttons| {
+                        buttons.child(button.when(focus.reveal, |button| {
+                            button.child(reveal_picker_row(&[self.project_review_scroll()]))
+                        }))
+                    });
                 if page {
                     let chosen = picker.integration.copies.contains(id);
                     let label = if chosen { "Unselect" } else { "Select" };
@@ -354,6 +362,7 @@ impl AgentSurface {
                     buttons = buttons.child(button);
                 }
                 if page
+                    && picker.goal.is_none()
                     && let Some(group) = &row.group
                     && groups.insert(group)
                 {

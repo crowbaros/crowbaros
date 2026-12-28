@@ -6,13 +6,13 @@ mod tests;
 
 use super::keep::{Book, Entry, NewPoint, lost};
 use super::restore::{self, Found, Now, Places, Restore, Wanted};
-use super::{Keeper, LOOK_LIMITS, MAX_MERGED, ProjectError, Scope, Start, history, merge};
+use super::{Keeper, LOOK_LIMITS, MAX_MERGED, ProjectError, Scope, Settlement, Start, history, merge};
 use crate::project::actions::ActionProject;
 use crate::project::{Folder, copies};
 use crowbar_protocol::lever::{
     ChangeKind, CopyChange, CopyComparison, CopyFolder, INTEGRATION_STALE, IntegrationAction, IntegrationFile,
-    IntegrationPreview, IntegrationReceipt, IntegrationResult, IntegrationSource, IntegrationState, ProjectCopy,
-    ProjectScriptRun, UpdateProject,
+    IntegrationGoal, IntegrationPreview, IntegrationReceipt, IntegrationResult, IntegrationSource, IntegrationState,
+    ProjectCopy, ProjectScriptRun, UpdateProject,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,7 @@ const UNAVAILABLE: &str = "This file is missing, protected, linked or outside th
 const MAX_CHANGES: usize = 256;
 const MAX_SELECTED: usize = 64;
 const MAX_DETAILS: usize = 256 * 1024;
+pub(crate) const RECENT_APPLICATIONS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Assignment {
@@ -52,19 +53,35 @@ pub(crate) struct Source {
     pub(crate) first_turn: Option<String>,
     pub(crate) assignment: Option<Assignment>,
     pub(crate) other_acts: u32,
+    pub(crate) turn_watermark: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub(crate) project: ActionProject,
+    pub(crate) goal: Option<Box<IntegrationGoal>>,
+    pub(crate) goal_points: Vec<String>,
     pub(crate) registered: Vec<String>,
     pub(crate) sources: Vec<Source>,
     pub(crate) parent: Option<String>,
     pub(crate) protected: BTreeSet<&'static str>,
 }
 
+pub(crate) struct SelectedCopy {
+    pub(crate) copy: String,
+    pub(crate) task: String,
+    pub(crate) path: String,
+    pub(crate) through_turn: i64,
+}
+
+pub(crate) struct Completed {
+    pub(crate) result: IntegrationResult,
+    pub(crate) selected: Vec<SelectedCopy>,
+}
+
 pub(crate) struct Job {
     pub(crate) keeper: Keeper,
+    pub(crate) settlement: Arc<Settlement>,
     pub(crate) plan: Plan,
     pub(crate) action: IntegrationAction,
     pub(crate) reports: Vec<(usize, super::ReadReports)>,
@@ -253,6 +270,7 @@ fn preview(
     }
     let ready = files.iter().any(|file| !file.unchanged) && files.iter().all(|file| file.conflict.is_none());
     IntegrationPreview {
+        goal: None,
         destination: destination.clone(),
         sources: Vec::new(),
         other_acts: 0,
@@ -318,7 +336,7 @@ impl Job {
             })
     }
 
-    pub(crate) fn run(mut self, mut permit: impl FnMut() -> bool) -> Result<IntegrationResult> {
+    pub(crate) fn perform(mut self, mut permit: impl FnMut(Option<&str>) -> bool) -> Result<Completed> {
         self.read_reports()?;
         if !self.keeper.settled() {
             return Err(lost("Lever is still saving the files. Try again shortly."));
@@ -329,16 +347,19 @@ impl Job {
             .lock()
             .map_err(|_| lost("Restart Lever to review the saved files."))?;
         let mut book = self.keeper.open()?;
-        match &self.action {
+        let mut selected_copies = Vec::new();
+        let result = match &self.action {
             IntegrationAction::Compare { .. } => {
-                let comparison = compare::Comparison::read(&mut book, &self.plan)?;
+                let comparison = compare::Comparison::read(&mut book, &self)?;
                 Ok(IntegrationResult::Compared(comparison.shown))
             }
             IntegrationAction::Preview { selected, .. } | IntegrationAction::Apply { selected, .. } => {
-                let selection =
-                    compare::Comparison::read(&mut book, &self.plan)?.select(&book, &self.plan, selected)?;
+                let selection = compare::Comparison::read(&mut book, &self)?.select(&book, &self.plan, selected)?;
                 let IntegrationAction::Apply { preview, .. } = &self.action else {
-                    return Ok(IntegrationResult::Preview(selection.preview));
+                    return Ok(Completed {
+                        result: IntegrationResult::Preview(selection.preview),
+                        selected: Vec::new(),
+                    });
                 };
                 if selection.preview.digest.as_ref() != Some(preview) {
                     return Err(stale());
@@ -346,10 +367,16 @@ impl Job {
                 self.apply(&mut book, selection, preview, &mut permit)
             }
             IntegrationAction::History { before } => journal::history(&book, &self.plan.project.id, before.as_deref()),
+            IntegrationAction::Inspect { point } => self.inspect(&book, point, &mut selected_copies),
             IntegrationAction::Review { point } | IntegrationAction::Recover { point, .. } => {
-                self.review(&mut book, point, &mut permit)
+                self.review(&mut book, point, &mut || permit(None))
             }
             IntegrationAction::Check { .. } => Err(missing()),
-        }
+        };
+        self.keeper.expired(book.expired_integrations);
+        result.map(|result| Completed {
+            result,
+            selected: selected_copies,
+        })
     }
 }

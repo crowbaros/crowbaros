@@ -39,8 +39,9 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
-    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, GoalWork, LaunchThread, LaunchWorkspace,
-    ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies, SetProjectStart,
+    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, GoalWork, IntegrationGoal, LaunchThread,
+    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies,
+    SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -116,6 +117,14 @@ fn placed(act: ActRecord, turn: u64, subagent: Option<&str>) -> ActPlace {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn integration_later_work(
+        &self,
+        project: &str,
+        source: &crate::project::recovery::integration::SelectedCopy,
+    ) -> Result<bool, ProjectError> {
+        self.store.integration_later_work(project, source)
+    }
+
     pub(super) fn generated_image_file(
         &self,
         thread: &str,
@@ -243,6 +252,10 @@ impl<'a> Recorded<'a> {
         self.store.recovery_points()
     }
 
+    pub(super) fn goal_application_points(&self, goal: Option<&str>) -> Result<Vec<String>, ProjectError> {
+        self.store.goal_application_points(goal)
+    }
+
     pub(super) fn recovery_point(&self, target: &crate::store::ChangeTarget) -> Result<Option<String>, ProjectError> {
         self.store.recovery_point(target)
     }
@@ -302,6 +315,28 @@ impl<'a> Recorded<'a> {
         users: &[String],
     ) -> Result<crate::project::recovery::integration::Source, ProjectError> {
         self.store.integration_source(copy, users)
+    }
+
+    pub(super) fn copy_goals(&self, copy: &str) -> Result<Vec<Option<GoalWork>>, ProjectError> {
+        self.store.copy_goals(copy)
+    }
+
+    pub(super) fn integration_turn(&self, thread: &str, turn: u64) -> Result<Option<GoalWork>, ProjectError> {
+        self.store.integration_turn(thread, turn)
+    }
+
+    pub(super) fn integration_goal(&self, project: &str, work: &GoalWork) -> Result<IntegrationGoal, ProjectError> {
+        let goal = self.store.integration_goal(project, &work.goal)?;
+        self.check_goal_work(project, &goal.thread, work)?;
+        Ok(goal)
+    }
+
+    pub(super) fn applied_goal(&self, project: &str, point: &str) -> Result<Option<IntegrationGoal>, ProjectError> {
+        let goal = self.store.applied_goal(project, point)?;
+        if let Some(goal) = &goal {
+            self.check_goal_owner(project, &goal.thread)?;
+        }
+        Ok(goal)
     }
 
     pub(super) fn interrupted_removals(&self) -> Result<Recovery, ProjectError> {
@@ -2225,6 +2260,28 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn expire_goal_applications(&self, points: &[String], log: &mut Log) -> Vec<Broadcast> {
+        self.store
+            .expire_goal_applications(points)
+            .unwrap_or_else(|error| {
+                store_failed(log, error.message());
+                Vec::new()
+            })
+            .into_iter()
+            .map(|(project, thread)| super::wire::goals_changed(project, thread))
+            .collect()
+    }
+
+    pub(super) fn link_goal_application(
+        &self,
+        project: &str,
+        point: &str,
+        goal: &IntegrationGoal,
+    ) -> Result<(), ProjectError> {
+        Recorded::new(self.store, self.journal, self.turns).check_goal_owner(project, &goal.thread)?;
+        self.store.link_goal_application(project, point, goal)
+    }
+
     pub(super) fn failed_goal_wait(
         &self,
         id: &str,
@@ -2892,7 +2949,9 @@ impl<'a> Recorder<'a> {
         match self.store.files_edited(thread, turn, paths, unix_now()) {
             Ok(saved) => {
                 let mut broadcasts = self.file_events(thread, turn, saved.newer_edit, log);
-                broadcasts.extend(saved.new_file.then(|| super::wire::files_edited(thread.to_owned())));
+                if saved.new_file || !paths.is_empty() && self.store.has_goal_applications() {
+                    broadcasts.push(super::wire::files_edited(Some(thread.to_owned()), None));
+                }
                 broadcasts
             }
             Err(err) => {

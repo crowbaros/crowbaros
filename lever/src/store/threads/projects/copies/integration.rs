@@ -1,10 +1,24 @@
 use super::{ProjectCopy, ProjectError, Store, invalid};
-use crate::project::recovery::integration::{Assignment, Source};
+use crate::project::recovery::integration::{Assignment, SelectedCopy, Source};
 use crowbar_protocol::lever::{CopyStart, INTEGRATION_STALE};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
 impl Store {
+    pub(crate) fn integration_later_work(&self, project: &str, source: &SelectedCopy) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM project_copies WHERE id=?3 AND project=?2 AND working_path=?4 AND detached_work<=?1)
+                 OR EXISTS(
+                     SELECT 1 FROM copy_work later
+                     JOIN threads later_thread ON later_thread.id=later.thread
+                     WHERE later.copy=?3 AND later.turn_id>?1
+                       AND (later_thread.copy_id IS NOT ?3 OR later.assignment IS NULL OR later.assignment=?5)
+                 )",
+            params![source.through_turn, project, source.copy, source.path, source.task],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn integration_source(&self, copy: &ProjectCopy, users: &[String]) -> Result<Source, ProjectError> {
         if *self.managed_copy(&copy.project, &copy.id)? != *copy {
             return Err(invalid(INTEGRATION_STALE));
@@ -33,6 +47,12 @@ impl Store {
             "SELECT count(*) FROM acts WHERE thread_id IN (SELECT value FROM json_each(?1))
              AND kind NOT IN ('read','edit','search','think')",
             [super::encode(&users)?],
+            |row| row.get(0),
+        )?;
+        let turn_watermark = self.conn.query_row(
+            "SELECT max(detached_work,coalesce((SELECT max(turn_id) FROM copy_work WHERE copy=?1),0))
+             FROM project_copies WHERE id=?1",
+            [&copy.id],
             |row| row.get(0),
         )?;
         let mut assignment = self.conn.query_row(
@@ -92,6 +112,7 @@ impl Store {
             first_turn,
             assignment,
             other_acts,
+            turn_watermark,
         })
     }
 }

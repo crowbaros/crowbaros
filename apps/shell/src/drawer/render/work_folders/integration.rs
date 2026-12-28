@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::controller::IntegrationChoice as Choice;
 use crowbar_protocol::lever::{
-    INTEGRATION_LIMITS, IntegrationPreview, IntegrationReceipt, IntegrationResult as View, IntegrationSource,
-    IntegrationState,
+    GOAL_INTEGRATION_LIMITS, INTEGRATION_LIMITS, IntegrationGoal, IntegrationPreview, IntegrationReceipt,
+    IntegrationResult as View, IntegrationSource, IntegrationState,
 };
 
 fn column() -> Div {
@@ -71,18 +71,33 @@ fn limits(other: u32) -> Div {
     })
 }
 
-fn receipt(saved: &IntegrationReceipt, p: Palette) -> Div {
-    let label = saved.outcome();
+fn instructions(goal: &IntegrationGoal, p: Palette) -> Div {
+    column()
+        .child(heading(goal.label(), p))
+        .child(goal.text.clone())
+        .children(goal.done_when.as_ref().map(|done| format!("Done when · {done}")))
+        .children(goal.stop_when.as_ref().map(|stop| format!("Stop when · {stop}")))
+        .child(GOAL_INTEGRATION_LIMITS)
+}
+
+fn proposed(goal: &IntegrationGoal, p: Palette) -> Div {
+    column()
+        .child(heading("Proposed in copies · the project is unchanged.".into(), p))
+        .child(instructions(goal, p))
+}
+
+fn receipt(saved: &IntegrationReceipt, label: &str, p: Palette) -> Div {
     let mut body = column()
         .child(
             div()
                 .id(SharedString::from(format!("outcome:{}", saved.point)))
                 .role(Role::Status)
-                .aria_label(label)
+                .aria_label(label.to_owned())
                 .child(heading(label.to_owned(), p)),
         )
         .child(format!("Recovery point {}", saved.point))
         .child(format!("Destination {}", saved.destination.path))
+        .children(saved.goal.as_deref().map(|goal| instructions(goal, p)))
         .child(format!(
             "Selected version {}",
             saved
@@ -94,6 +109,9 @@ fn receipt(saved: &IntegrationReceipt, p: Palette) -> Div {
         .children(saved.parent.as_ref().map(|parent| format!("Parent thread {parent}")));
     if let Some(check) = &saved.check {
         body = body.child(format!("{} · {} · {}", check.name, check.run, check.status.label()));
+        if let Some(revision) = check.goal_revision {
+            body = body.child(format!("Checked for goal revision {revision}"));
+        }
     }
     for earlier in &saved.earlier_checks {
         body = body.child(format!(
@@ -185,6 +203,9 @@ impl AgentSurface {
             Some(View::Receipt(saved)) if !saved.state.resolved() => {
                 ("Review result".into(), Choice::Review(saved.point.clone()))
             }
+            Some(View::Review { receipt, .. }) if selection.needs_review => {
+                ("Review again".into(), Choice::Review(receipt.point.clone()))
+            }
             Some(View::Review { receipt, recovery, .. }) => (
                 "Recover files".into(),
                 Choice::Recover {
@@ -209,11 +230,19 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut list = column().gap(px(12.)).px(px(8.));
+        let check_result = |saved: &IntegrationReceipt, label: &str| {
+            receipt(saved, label, p).children(picker.integration.check.as_ref().map(|run| {
+                column()
+                    .child(heading(format!("{} · {}", run.name, run.status.label()), p))
+                    .children(run.diagnostic.clone())
+            }))
+        };
         let mut button =
             |label, action, enabled| self.integration_button(label, action, connected && enabled, p, window, cx);
         match view {
             View::Compared(comparison) => {
                 list = list
+                    .children(comparison.goal.as_deref().map(|goal| proposed(goal, p)))
                     .child(heading(format!("Bring changes to {}", comparison.destination.path), p))
                     .child("Select the edits to keep. Nothing changes until you review and apply them.");
                 if comparison.incomplete {
@@ -250,6 +279,7 @@ impl AgentSurface {
             }
             View::Preview(shown) => {
                 list = list
+                    .children(shown.goal.as_deref().map(|goal| proposed(goal, p)))
                     .child("Lever saves the files as they are just before applying this selection.")
                     .children(shown.sources.iter().map(|from| source(from, p)))
                     .child(limits(shown.other_acts))
@@ -257,13 +287,31 @@ impl AgentSurface {
                     .child(div().flex().child(button("Change selection", Choice::Reselect, true)));
             }
             View::History { receipts, before } => {
-                if receipts.is_empty() {
-                    list = list.child("This project has no saved results.");
+                let mut rows = receipts
+                    .iter()
+                    .filter(|row| {
+                        picker
+                            .goal
+                            .as_ref()
+                            .is_none_or(|scope| row.goal.as_ref().is_some_and(|goal| goal.goal == scope.work.goal))
+                    })
+                    .peekable();
+                if rows.peek().is_none() {
+                    list = list.child(if picker.goal.is_some() {
+                        "No results for this goal on this page."
+                    } else {
+                        "This project has no saved results."
+                    });
                 }
-                for row in receipts {
+                for row in rows {
                     let review = button("Review result", Choice::Review(row.point.clone()), true)
                         .aria_label(format!("Review result {}", row.point));
-                    list = list.child(receipt(row, p).child(div().flex().child(review)));
+                    let label = if row.goal.is_some() {
+                        format!("Recorded · {}", row.outcome())
+                    } else {
+                        row.outcome().to_owned()
+                    };
+                    list = list.child(receipt(row, &label, p).child(div().flex().child(review)));
                 }
                 if let Some(before) = before {
                     list = list.child(div().flex().child(button(
@@ -274,7 +322,23 @@ impl AgentSurface {
                 }
             }
             View::Receipt(saved) => {
-                list = list.child(receipt(saved, p)).child(limits(saved.other_acts));
+                list = list
+                    .child(receipt(saved, saved.outcome(), p))
+                    .child(limits(saved.other_acts));
+            }
+            View::Inspection {
+                receipt: saved,
+                current,
+                check_current,
+                ..
+            } => {
+                list = list.child(receipt(saved, saved.destination_outcome(*current, *check_current), p));
+            }
+            View::Review { receipt: saved, .. } if picker.integration.needs_review => {
+                list = list.child(check_result(
+                    saved,
+                    "Review again to check the current goal and project files.",
+                ));
             }
             View::Review {
                 receipt: saved,
@@ -283,13 +347,9 @@ impl AgentSurface {
                 recovery,
                 checks,
                 revision,
+                ..
             } => {
-                list = list.child(receipt(saved, p));
-                if let Some(run) = &picker.integration.check {
-                    list = list
-                        .child(heading(format!("{} · {}", run.name, run.status.label()), p))
-                        .children(run.diagnostic.clone());
-                }
+                list = list.child(check_result(saved, saved.destination_outcome(*current, *check_current)));
                 if !current && saved.state == IntegrationState::Applied {
                     list = list.child("The files changed. Earlier checks describe only the saved result.");
                 } else if *current && saved.check.is_some() && !check_current {
@@ -316,6 +376,15 @@ impl AgentSurface {
                 }
                 if !saved.state.resolved() {
                     list = list.child(section("Recovery preview", p).child(preview(recovery, p)));
+                }
+                if saved.verified(*current, *check_current) {
+                    list = list
+                        .child("Verification covers the files as they were at the last review.")
+                        .child(
+                            div()
+                                .flex()
+                                .child(button("Review again", Choice::Review(saved.point.clone()), true)),
+                        );
                 }
                 list = list.child(limits(saved.other_acts));
             }

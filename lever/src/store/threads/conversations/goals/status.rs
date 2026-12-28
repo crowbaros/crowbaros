@@ -4,15 +4,15 @@ mod decisions;
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
 use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
 use crowbar_protocol::lever::{
-    ActState, GoalAttention, GoalChanges, GoalCheck, GoalDesktopAsk, GoalResult, GoalStatus, GoalTask, GoalWait,
-    RequestLink, StartNeed, TaskChild, TaskState, TurnState, note_hides_text, task_start_status,
+    ActState, GoalApplication, GoalAttention, GoalChanges, GoalCheck, GoalDesktopAsk, GoalResult, GoalStatus, GoalTask,
+    GoalWait, RequestLink, StartNeed, TaskChild, TaskState, TurnState, note_hides_text, task_start_status,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
 const TASKS: usize = 8;
 const VISIBLE: &str = "WITH visible AS (
-    SELECT w.id,w.goal,w.revision,w.thread,w.turn,w.assignment,w.completed
+    SELECT w.id,w.goal,w.revision,w.thread,w.turn,w.assignment,w.completed,w.latest_application
     FROM goal_turns w JOIN threads h ON h.id=w.thread
     WHERE w.goal=?1 AND NOT h.archived AND h.project_choices IS NULL
       AND (h.project_id=?2 AND h.project_state IN ('chosen','matched') OR h.project_id IS NULL AND EXISTS (
@@ -145,12 +145,26 @@ impl<'a> Activity<'a> {
             result: None,
             changes: None,
             check: None,
+            integration: self
+                .db
+                .prepare_cached(
+                    "SELECT point,revision FROM goal_integrations WHERE goal=?1 ORDER BY sequence DESC LIMIT 1",
+                )?
+                .query_row([&goal.goal], |row| {
+                    Ok(GoalApplication {
+                        point: row.get(0)?,
+                        revision: row.get::<_, i64>(1)? as u64,
+                    })
+                })
+                .optional()?,
             wait: None,
             tasks: Vec::new(),
             more_tasks: false,
         };
         let mut closed = 0;
-        if goal.scope.as_ref().is_some_and(|scope| scope.groups > 0)
+        let mut later_failure = false;
+        if status.integration.is_some()
+            || goal.scope.as_ref().is_some_and(|scope| scope.groups > 0)
             || self
                 .db
                 .prepare_cached(
@@ -190,7 +204,15 @@ impl<'a> Activity<'a> {
                     status.wait = self.wait(&goal.goal, closed)?;
                 }
             }
-            status.result = self.result(&goal.goal, closed)?;
+            if let Some((result, after_application)) = self.result(&goal.goal, closed)? {
+                later_failure = after_application
+                    && result.revision > closed
+                    && matches!(
+                        result.state,
+                        TurnState::Failed | TurnState::Interrupted | TurnState::Stopped
+                    );
+                status.result = Some(result);
+            }
             status.changes = self.changes(&goal.goal)?;
             status.check = self.check(&goal.goal)?;
             status.tasks = self.tasks(&goal.goal, closed)?;
@@ -204,24 +226,25 @@ impl<'a> Activity<'a> {
                 }
             }
         }
-        (status.kind, status.next) = attention(goal, &status, closed);
+        (status.kind, status.next) = attention(goal, &status, closed, later_failure);
         Ok(status)
     }
 
-    fn result(&self, goal: &str, closed: u64) -> rusqlite::Result<Option<GoalResult>> {
+    fn result(&self, goal: &str, closed: u64) -> rusqlite::Result<Option<(GoalResult, bool)>> {
         self.db
             .prepare_cached(&format!(
                 "{VISIBLE}, latest AS (
-                SELECT w.thread,w.turn,w.revision,w.assignment,t.state,t.id FROM visible w
+                SELECT w.thread,w.turn,w.revision,w.assignment,w.latest_application,t.state,t.id FROM visible w
                 JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
                 WHERE t.state<>'working' AND NOT t.import_pending
                 ORDER BY w.revision>?4 DESC,(w.revision<=?4 AND t.state='stopped'),w.completed DESC,t.ended_at DESC,t.id DESC LIMIT 1)
              SELECT l.thread,l.turn,l.revision,l.assignment,l.state,
-                    CASE WHEN l.state='done' THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>''
+                    CASE WHEN l.state='done' THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>'',
+                    coalesce(l.latest_application >= (SELECT max(sequence) FROM goal_integrations WHERE goal=?1),0)
              FROM latest l JOIN turns t ON t.id=l.id"
             ))?
             .query_row(params![goal, self.project, self.unavailable, closed as i64], |row| {
-                Ok(GoalResult {
+                Ok((GoalResult {
                     thread: row.get(0)?,
                     turn: row.get::<_, i64>(1)? as u64,
                     revision: row.get::<_, i64>(2)? as u64,
@@ -229,7 +252,7 @@ impl<'a> Activity<'a> {
                     state: TurnState::from(row.get::<_, String>(4)?),
                     excerpt: preview(row.get(5)?),
                     answered: row.get(6)?,
-                })
+                }, row.get(7)?))
             })
             .optional()
     }
@@ -304,15 +327,35 @@ impl<'a> Activity<'a> {
         self.db
             .prepare_cached(&format!(
                 "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,substr(coalesce(t.purpose,g.purpose),1,512),
-                c.thread,c.turn,h.copy_id,n.need,
+                c.thread,c.turn,
+                CASE WHEN p.id IS NOT NULL AND json_extract(p.setup,'$') IS NOT 'removed' THEN h.copy_id END,
+                n.need,
                 EXISTS(SELECT 1 FROM meta WHERE key='task_queue:'||t.id),
                 EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks r ON r.id=d.prerequisite
                         WHERE d.task=t.id AND r.state<>'done'),
-                EXISTS (SELECT 1 FROM preparing_task_copies x WHERE x.task=t.id)
+                EXISTS (SELECT 1 FROM preparing_task_copies x WHERE x.task=t.id),
+                CASE WHEN h.copy_id=t.goal_copy_id AND t.state='done' AND child.state='done' AND NOT child.incomplete
+                     AND child.assignment_start='initial' AND edits.base=h.cwd
+                     AND edits.files IS NOT NULL AND edits.compared_at IS NOT NULL AND NOT edits.incomplete
+                     AND (edits.file_count>0 OR edits.project_unchanged)
+                     AND NOT EXISTS (SELECT 1 FROM goal_turns other WHERE other.assignment=t.id AND other.id<>c.id)
+                     AND NOT EXISTS (SELECT 1 FROM task_groups nested WHERE nested.within_task=t.id)
+                     AND NOT EXISTS (SELECT 1 FROM project_copies p WHERE p.id=h.copy_id AND p.detached_work>child.id)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM copy_work later
+                         JOIN threads later_thread ON later_thread.id=later.thread
+                         WHERE later.copy=h.copy_id AND later.turn_id>child.id
+                           AND (later_thread.copy_id IS NOT h.copy_id
+                                OR later.assignment IS NULL OR later.assignment=t.id)
+                     )
+                     THEN edits.file_count END
              FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id
              JOIN tasks t ON t.group_id=g.id
              LEFT JOIN visible c ON c.thread=t.child_thread AND c.turn=t.child_turn AND c.assignment=t.id
              LEFT JOIN threads h ON h.id=c.thread
+             LEFT JOIN project_copies p ON p.id=h.copy_id
+             LEFT JOIN turns child ON child.thread_id=c.thread AND child.turn_number=c.turn
+             LEFT JOIN turn_changes edits ON edits.turn_id=child.id AND edits.project=?2
              LEFT JOIN start_needs n ON n.task=t.id
              WHERE w.goal=?1 AND (EXISTS (SELECT 1 FROM visible v WHERE v.thread=g.parent_thread AND v.turn=g.parent_turn)
                    OR EXISTS (SELECT 1 FROM goal_routes r JOIN project_goals p ON p.id=r.goal
@@ -356,6 +399,7 @@ impl<'a> Activity<'a> {
                         purpose: preview(row.get(5)?),
                         child,
                         copy: row.get(8)?,
+                        changed_files: row.get(13)?,
                         waiting,
                     })
                 },
@@ -364,7 +408,7 @@ impl<'a> Activity<'a> {
     }
 }
 
-fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64) -> (GoalAttention, String) {
+fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64, later_failure: bool) -> (GoalAttention, String) {
     use GoalAttention::*;
     match goal.state {
         GoalState::Finished => return (Finished, "Reopen to continue.".into()),
@@ -408,6 +452,17 @@ fn attention(goal: &GoalRevision, status: &GoalStatus, closed: u64) -> (GoalAtte
             return (Review, "Check the results waiting to return.".into());
         }
         return (Waiting, "Waiting for task results.".into());
+    }
+    if let Some(application) = &status.integration
+        && application.revision > closed
+        && !later_failure
+    {
+        let next = if application.revision == goal.revision {
+            "Review the selected changes and the check in the project."
+        } else {
+            "Compare the saved changes with the current instructions."
+        };
+        return (Review, next.into());
     }
     if let Some(result) = &status.result
         && result.revision > closed

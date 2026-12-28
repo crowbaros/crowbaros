@@ -6,8 +6,8 @@ use crate::agent::controller::child::own_copy;
 use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState, UnsentThreadDraft};
 use crate::agent::types::{AgentCommand, AgentEvent, CopyResponse, ThreadSummary};
 use crowbar_protocol::lever::{
-    CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyReview, CopyStart, CreateProjectCopy, ProjectCopies,
-    ProjectCopy, ProjectCopyStatus, ReviewCopies, VersionReview, VersionsRequest, WorkFolder,
+    CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyReview, CopyStart, CreateProjectCopy, IntegrationAction,
+    ProjectCopies, ProjectCopy, ProjectCopyStatus, ReviewCopies, VersionReview, VersionsRequest, WorkFolder,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -98,6 +98,7 @@ pub(crate) struct FolderPicker {
     pub(crate) copies: Vec<ProjectCopyStatus>,
     pub(crate) managing: bool,
     pub(crate) integration: integration::Selection,
+    pub(crate) goal: Option<crate::agent::controller::StagedGoal>,
     pub(crate) review: Option<Box<CopyReview>>,
     pub(crate) versions: Option<VersionPicker>,
     pub(crate) removed: Option<String>,
@@ -158,6 +159,7 @@ impl FolderPicker {
             copies: Vec::new(),
             managing: false,
             integration: Default::default(),
+            goal: None,
             review: None,
             versions: None,
             removed: None,
@@ -225,16 +227,59 @@ impl FolderPicker {
     }
 
     fn hear(&mut self, event: &AgentEvent) -> bool {
-        if matches!(self.pending, Some(AgentCommand::Integrate { .. })) {
-            return match self.hear_integration(event) {
-                Ok(heard) => heard,
-                Err(reason) => {
-                    self.failed(reason);
-                    true
-                }
-            };
-        }
         match (event, &self.pending) {
+            (AgentEvent::Disconnected, None) if self.integration.view.is_some() => {
+                self.integration.changed();
+            }
+            (AgentEvent::Disconnected, Some(AgentCommand::Integrate { request, .. })) => {
+                self.review = None;
+                self.integration.failed(request, None);
+                self.failed("Connection lost. Check saved results when Lever reconnects.".into());
+            }
+            (AgentEvent::CopiesChecked { key, result }, Some(AgentCommand::Integrate { key: pending, request }))
+                if key == pending =>
+            {
+                if let Ok(CopyResponse::Integration { view, check }) = result {
+                    self.review = None;
+                    if self.project == request.project && self.integration.accept(request, view, check.as_deref()) {
+                        if let Some(scope) = &mut self.goal
+                            && let crowbar_protocol::lever::IntegrationResult::Review { receipt, .. }
+                            | crowbar_protocol::lever::IntegrationResult::Receipt(receipt) = view.as_ref()
+                            && let Some(link) = &receipt.goal
+                        {
+                            scope.work = link.work();
+                            scope.title.clone_from(&link.text);
+                        }
+                        self.pending = None;
+                    } else {
+                        if self.project == request.project {
+                            self.integration.failed(request, check.as_deref());
+                        } else {
+                            self.integration = Default::default();
+                        }
+                        self.failed("Lever’s result didn’t match this request. Review saved results.".into());
+                    }
+                } else {
+                    let (run, message) = match result {
+                        Ok(CopyResponse::CheckWithoutReview { run, message }) if self.project == request.project => {
+                            (Some(run.as_ref()), message.clone())
+                        }
+                        Err(message) => (None, message.clone()),
+                        _ => (None, "Check the copies again.".into()),
+                    };
+                    if request.action.changes_files()
+                        || matches!(
+                            request.action,
+                            IntegrationAction::Preview { .. } | IntegrationAction::Review { .. }
+                        )
+                    {
+                        self.review = None;
+                        self.integration.failed(request, run);
+                    }
+                    self.failed(message);
+                }
+            }
+            (_, Some(AgentCommand::Integrate { .. })) => return false,
             (AgentEvent::Disconnected, Some(AgentCommand::Versions { .. })) => {
                 self.failed("Connection lost. Compare the versions again to check your choice.".into());
             }
@@ -822,8 +867,16 @@ impl Composer {
                 },
                 None,
             ),
-            FolderAction::Review(target) => (target, None),
+            FolderAction::Review(target)
+                if picker.goal.is_none()
+                    || matches!(&target, ReviewCopies::Project { project, .. } if *project == picker.project) =>
+            {
+                (target, None)
+            }
             FolderAction::ConfirmRemoval { confirmation, discard } => {
+                if picker.goal.is_some() {
+                    return false;
+                }
                 let Some(review) = &picker.review else { return false };
                 if review.confirmation.as_ref() != Some(&confirmation)
                     || review.discard != discard

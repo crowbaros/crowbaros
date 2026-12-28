@@ -38,7 +38,7 @@ pub(super) fn show(status: &GoalStatus, queue: Option<&super::ProjectQueue>, goa
         if let Some(task) = &result.task {
             println!("From task  {}", plain(task));
         }
-    } else {
+    } else if status.integration.is_none() {
         println!("No result saved.");
     }
     if let Some(change) = &status.changes {
@@ -94,7 +94,12 @@ pub(super) fn show(status: &GoalStatus, queue: Option<&super::ProjectQueue>, goa
             println!("  {}", plain(reason));
         }
     }
+    if status.integration.is_none() {
+        for copy in status.proposed_copies() {
+            println!("  Proposed in copy  {}", plain(copy));
+        }
+    }
     if status.more_tasks {
-        println!("More tasks in the project conversation.");
+        println!("{}", GoalStatus::MORE_TASKS);
     }
 }

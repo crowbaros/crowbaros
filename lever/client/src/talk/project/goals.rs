@@ -290,6 +290,7 @@ fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalSt
     if current
         && goal.routes.is_empty()
         && goal.continuations.is_empty()
+        && status.is_none_or(|row| row.integration.is_none())
         && goal.scope.is_none()
         && goal.state == GoalState::Open
     {
@@ -425,6 +426,9 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
                         status.get(&goal.goal),
                         page.capacity.as_deref(),
                     );
+                    if let Some(row) = status.get(&goal.goal) {
+                        crate::integration::status(lever, &page.project, &page.thread, goal, row)?;
+                    }
                 }
             }
             capacity = page.capacity;

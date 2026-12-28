@@ -1,4 +1,5 @@
 mod continuations;
+mod integration;
 mod recovery;
 mod routing;
 

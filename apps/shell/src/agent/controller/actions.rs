@@ -70,12 +70,30 @@ impl AgentController {
     }
 
     pub(super) fn folder_action(&mut self, action: FolderAction, effects: &mut Vec<AgentEffect>) -> bool {
+        let return_to = self
+            .composer
+            .folder_picker(&self.state)
+            .filter(|_| matches!(action, FolderAction::Close))
+            .and_then(|picker| picker.goal.as_ref())
+            .map(|scope| scope.work.goal.clone());
         let mut desk = Desk {
             movable: self.can_change_destination(),
             state: &mut self.state,
             project: &self.project,
         };
-        self.composer.folder_act(action, &mut desk, effects)
+        let taken = self.composer.folder_act(action, &mut desk, effects);
+        if taken
+            && let Some(id) = return_to
+            && self.composer.folder_picker(&self.state).is_none()
+        {
+            self.project.goal_action(
+                GoalAction::View(id),
+                &self.state,
+                || self.composer.operation_key(),
+                effects,
+            );
+        }
+        taken
     }
 
     /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
@@ -277,6 +295,49 @@ impl AgentController {
                 }
                 self.state.clear_error();
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(*change)));
+            }
+            ThreadAction::Goal(GoalAction::Copies(target, point)) => {
+                let Some((project, thread)) = goal_conversation(&self.state, &self.project) else {
+                    return false;
+                };
+                let Some(panel) = self.project.goals().filter(|panel| {
+                    panel.project == project
+                        && panel.thread == thread
+                        && panel.can_change()
+                        && panel.edit.is_none()
+                        && panel.history.is_none()
+                }) else {
+                    return false;
+                };
+                let Some(row) = panel.current().filter(|row| target.matches(row)) else {
+                    return false;
+                };
+                if !self.state.connected() || self.composer.folder_picker(&self.state).is_some() {
+                    return false;
+                }
+                if let Some(point) = &point {
+                    if panel
+                        .status
+                        .get(&target.id)
+                        .and_then(|status| status.integration.as_ref())
+                        .is_none_or(|saved| saved.point != *point)
+                    {
+                        return false;
+                    }
+                } else if row.state != crowbar_protocol::lever::GoalState::Open {
+                    return false;
+                }
+                let scope = StagedGoal {
+                    project: project.to_owned(),
+                    work: crowbar_protocol::lever::GoalWork {
+                        goal: target.id,
+                        expected_revision: target.revision,
+                    },
+                    title: row.text.clone(),
+                };
+                self.composer.goal_copies(thread.to_owned(), scope, point, effects);
+                self.project.close();
+                self.state.clear_error();
             }
             ThreadAction::Goal(GoalAction::Message(target)) => {
                 let Some((project, thread)) = goal_conversation(&self.state, &self.project) else {

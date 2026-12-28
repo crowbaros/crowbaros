@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 72;
+pub(super) const SCHEMA_VERSION: u32 = 73;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -1112,11 +1112,14 @@ CREATE TABLE project_copies (
     source_identity TEXT NOT NULL,
     branch TEXT,
     details TEXT NOT NULL,
+    working_path TEXT GENERATED ALWAYS AS (CASE WHEN json_valid(details) THEN details->>'$.working.path' END),
+    detached_work INTEGER NOT NULL DEFAULT 0,
     setup TEXT,
     UNIQUE(project,request_key),
     UNIQUE(source_identity,branch)
 );
 CREATE INDEX copies_by_project ON project_copies(project,sequence);
+CREATE INDEX copies_by_working_path ON project_copies(project,working_path);
 CREATE TABLE project_notes (
     sequence INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -1173,6 +1176,14 @@ CREATE TABLE goal_requests (
     FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE
 );
 CREATE INDEX goal_requests_by_turn ON goal_requests(thread,turn);
+CREATE TABLE goal_integrations (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    point TEXT NOT NULL UNIQUE,
+    goal TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
+);
+CREATE INDEX integrations_by_goal ON goal_integrations(goal,sequence);
 CREATE TABLE goal_turns (
     id INTEGER PRIMARY KEY,
     thread TEXT NOT NULL,
@@ -1182,6 +1193,7 @@ CREATE TABLE goal_turns (
     assignment TEXT REFERENCES tasks(id) ON DELETE CASCADE,
     dispatch_attempted INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_attempted IN (0,1)),
     completed INTEGER UNIQUE,
+    latest_application INTEGER,
     instance TEXT,
     copy_id TEXT,
     cwd TEXT,
@@ -1208,7 +1220,8 @@ END;
 CREATE TRIGGER goal_completion AFTER UPDATE OF ended_at ON turns
 WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
 BEGIN
-    UPDATE goal_turns SET completed=(SELECT coalesce(max(completed),0)+1 FROM goal_turns)
+    UPDATE goal_turns SET completed=(SELECT coalesce(max(completed),0)+1 FROM goal_turns),
+        latest_application=(SELECT max(sequence) FROM goal_integrations WHERE goal=goal_turns.goal)
         WHERE thread=NEW.thread_id AND turn=NEW.turn_number;
 END;
 CREATE TRIGGER goal_assignment_dispatch AFTER UPDATE OF prompted,started_from ON turns
@@ -1310,10 +1323,31 @@ CREATE TABLE turn_changes (
     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     file_count INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 1,
+    project_unchanged INTEGER NOT NULL DEFAULT 0 CHECK(project_unchanged IN (0,1)),
     files TEXT,
     base TEXT,
     compared_at INTEGER
 );
+CREATE VIEW copy_work AS
+    SELECT c.id AS copy,t.id AS turn_id,h.id AS thread,w.assignment
+    FROM project_copies c JOIN threads h ON h.project_id=c.project AND (h.copy_id=c.id OR h.cwd=c.working_path)
+    JOIN turns t ON t.thread_id=h.id
+    LEFT JOIN turn_changes e ON e.turn_id=t.id AND e.project=c.project
+    LEFT JOIN goal_turns w ON w.thread=h.id AND w.turn=t.turn_number
+    WHERE e.files IS NULL OR e.incomplete OR NOT e.project_unchanged OR e.file_count>0;
+CREATE TRIGGER keep_deleted_copy_work BEFORE DELETE ON threads
+BEGIN
+    UPDATE project_copies SET detached_work=max(detached_work,coalesce((
+        SELECT max(turn_id) FROM copy_work WHERE copy=project_copies.id AND thread=OLD.id
+    ),0)) WHERE project=OLD.project_id AND (id=OLD.copy_id OR working_path=OLD.cwd);
+END;
+CREATE TRIGGER keep_moved_copy_work BEFORE UPDATE OF project_id,cwd,copy_id ON threads
+WHEN OLD.project_id IS NOT NEW.project_id OR OLD.cwd IS NOT NEW.cwd OR OLD.copy_id IS NOT NEW.copy_id
+BEGIN
+    UPDATE project_copies SET detached_work=max(detached_work,coalesce((
+        SELECT max(turn_id) FROM copy_work WHERE copy=project_copies.id AND thread=OLD.id
+    ),0)) WHERE project=OLD.project_id AND (id=OLD.copy_id OR working_path=OLD.cwd);
+END;
 CREATE TABLE recovery_points (
     turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

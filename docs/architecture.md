@@ -3270,6 +3270,30 @@ from what [Lever supports today](../lever/README.md#delegate).
   selection, actual destination and recovery point even after the copies
   are gone. A check in that destination uses the ordinary project action
   path and records its own outcome. Applying an edit authorizes no further act.
+- **Verify a goal at its destination.** Bind the preview to the goal
+  and revision. After the recovery store reserves the point, link it to
+  that revision in the conversation before allowing the first write.
+  The link commits with SQLite's `FULL` synchronization, making the
+  revision durable too. Each later revision of a linked goal commits
+  with `FULL` before a check can use it. A goal without a link uses
+  the ordinary conversation transaction. Check for links while holding
+  the writer lock.
+  The recovery worker reports expired receipts and checks the links
+  again on restart so the conversation can drop any it missed.
+  Keep the instructions in the conversation. An interruption can leave
+  a point with no writes. A status read inspects the saved result without
+  applying it or settling recovery. Only the latest completed check can
+  verify the result, and only while its saved command, project files,
+  destination and open goal revision match. Keep the selection revision
+  when a person checks the result again for new instructions. Stop reaches
+  that goal's application and command. A check in a copy, a file event
+  and an Agent's report carry no evidence of a pass in the project.
+  A turn can leave a displayed pass in place only when the comparison
+  covers the checked inputs and finds them unchanged. History counts
+  content changes separately. Keep work proposed when the comparison
+  covers only part of the assignment. Match each edit to the application
+  that wrote it, including separate edits in one file. Selecting an edit
+  already in place keeps its original recovery point responsible for it.
 - **Project places are shared by parents.** Count attached assignments under
   the originating thread's project, including work in copies. All goals and
   ordinary parents share this queue. A conversation turn needs no place.

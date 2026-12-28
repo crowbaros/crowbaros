@@ -43,9 +43,11 @@ crowbar-agent files-before THREAD TURN [--undo RESTORE] --restore PREVIEW [--inc
                                        # put them back as that preview showed
 crowbar-agent copies PROJECT [--folder DIR]
                                        # show copies, threads, disk use and unique work
-crowbar-agent integrate PROJECT COPY [COPY]... [--keep CHANGE]... [--apply PREVIEW]
+crowbar-agent integrate PROJECT COPY [COPY]... [--for-goal GOAL --expect N]
+              [--keep CHANGE]... [--apply PREVIEW]
 crowbar-agent integrations PROJECT [--before POINT]
-crowbar-agent integration PROJECT POINT [--recover PREVIEW | --check SCRIPT --revision REV]
+crowbar-agent integration PROJECT POINT [--for-goal GOAL --expect N]
+              [--recover PREVIEW | --check SCRIPT --revision REV]
 crowbar-agent remove-copy PROJECT COPY
 crowbar-agent remove-copy --group GROUP
 crowbar-agent launch PROJECT|--no-project [--folder DIR]
@@ -404,6 +406,39 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--recover`. Recovery can keep a separate later edit to a document,
   even after Editor replaces the file on save. If the file changes again
   after the preview, reopen the point. Overlapping edits block recovery.
+
+  For a goal, get its ID and revision from `project Book --status`.
+  Keep the goal on each selection step. For example, choose a chapter
+  from one copy and a cover from another.
+
+  ```sh
+  crowbar-agent integrate Book c-one c-two --for-goal GOAL --expect 2
+  crowbar-agent integrate Book c-one c-two --for-goal GOAL --expect 2 --keep CHAPTER --keep COVER
+  crowbar-agent integrate Book c-one c-two --for-goal GOAL --expect 2 --keep CHAPTER --keep COVER --apply PREVIEW
+  crowbar-agent integration Book POINT
+  crowbar-agent integration Book POINT --for-goal GOAL --expect 2 --check proof --revision REV
+  crowbar-agent project Book --status
+  ```
+
+  **Proposed in copies** leaves the original in place. **Applied**
+  identifies the files brought back. **Verified in project** means the
+  named command passed against the current destination for this open
+  revision. Read the command first and judge what it covers. A change
+  to the goal needs a fresh check for the new revision. Use the same
+  point if the selected files are still current. After interruption
+  inspect that point before deciding what remains. No check finishes
+  the goal or authorizes a push, pull request, merge, publication or
+  deletion.
+
+  When you apply selections separately, `project Book --status` names
+  copies used by other applied or interrupted selections. **Proposed in
+  copy** includes edits left out of a selection, recovered edits and
+  later work in that copy. A final answer without edits can still
+  follow changes by the same child or a helper. A complete comparison
+  showing no changes for the whole assignment adds no proposal.
+  If Lever can't account for every edit, compare the copy
+  again. Check earlier tasks in the conversation or older selections
+  in project history when the status lists only recent work.
 
   An edit also needs its original folder. Switching Git branches can
   remove and recreate it. If it moved, set any replacement aside safely,

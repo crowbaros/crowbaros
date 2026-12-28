@@ -408,7 +408,7 @@ fn a_folder_lever_could_not_check_is_checked_again_from_the_keyboard(cx: &mut Te
     assert!(has(win, Role::Status, "Works in /work/Books"));
 
     folder(&view, win, &json!({"copy_by_default":true}));
-    hear(&view, win, AgentEvent::FilesEdited);
+    hear(&view, win, AgentEvent::FilesEdited(None));
     hear(&view, win, missing());
     assert!(has(
         win,
@@ -416,7 +416,7 @@ fn a_folder_lever_could_not_check_is_checked_again_from_the_keyboard(cx: &mut Te
         "This project starts in a separate copy of /work/Books"
     ));
     assert!(has(win, Role::Button, "Make a copy"));
-    hear(&view, win, AgentEvent::FilesEdited);
+    hear(&view, win, AgentEvent::FilesEdited(None));
     folder(&view, win, &json!({}));
 
     hear(&view, win, AgentEvent::Disconnected);
@@ -462,7 +462,7 @@ fn a_focused_control_that_goes_by_itself_leaves_the_keyboard_working(cx: &mut Te
 
     hear(&view, win, missing());
     focus_button(win, "Check again");
-    hear(&view, win, AgentEvent::FilesEdited);
+    hear(&view, win, AgentEvent::FilesEdited(None));
     folder(&view, win, &json!({}));
     works(win, "Check again", "Choose where to work");
 

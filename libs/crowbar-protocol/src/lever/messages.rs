@@ -1235,15 +1235,22 @@ pub enum Event {
         version: u8,
         project: String,
         thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_run: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_id: Option<String>,
     },
     /// A note of `project` was kept, corrected or forgotten.
     NotesChanged {
         project: String,
     },
-    /// A thread changed a file it had not changed in its turn. Who works in a
-    /// folder may differ from what `check-work-folder` last said.
     FilesEdited {
-        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_id: Option<String>,
     },
     Projects {
         projects: Vec<ProjectSummary>,

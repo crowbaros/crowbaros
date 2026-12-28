@@ -2,7 +2,8 @@ use crate::connection::{Connection, plain};
 use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
-    ClientRequest, CopyChange, INTEGRATION_LIMITS, IntegrateCopies, IntegrationAction as Action, IntegrationPreview,
+    ClientRequest, CopyChange, GOAL_INTEGRATION_LIMITS, GoalRevision, GoalStatus, GoalTask, GoalWork,
+    INTEGRATION_LIMITS, IntegrateCopies, IntegrationAction as Action, IntegrationGoal, IntegrationPreview,
     IntegrationReceipt, IntegrationResult, IntegrationSource, IntegrationState, ProjectScriptStatus, Reply,
 };
 use std::io::Result;
@@ -11,12 +12,11 @@ fn named(text: &str) -> bool {
     !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control)
 }
 
-fn selection(args: &[String]) -> Option<Action> {
-    let copies: Vec<_> = args.iter().take_while(|arg| named(arg)).cloned().collect();
+fn selection(copies: &[String], mut rest: &[String]) -> Option<Action> {
     if !(1..=3).contains(&copies.len()) {
         return None;
     }
-    let mut rest = &args[copies.len()..];
+    let copies = copies.to_vec();
     let mut selected = Vec::new();
     while let [flag, id, tail @ ..] = rest {
         if flag != "--keep" || !named(id) {
@@ -42,21 +42,35 @@ pub(crate) fn parse(name: &str, args: &[String]) -> Option<IntegrateCopies> {
     if !named(project) {
         return None;
     }
-    let action = match (name, rest) {
-        ("integrate", args) => selection(args)?,
-        ("integrations", []) => Action::History { before: None },
-        ("integrations", [flag, point]) if flag == "--before" && named(point) => Action::History {
-            before: Some(point.clone()),
-        },
-        ("integration", [point]) if named(point) => Action::Review { point: point.clone() },
-        ("integration", [point, flag, preview]) if flag == "--recover" && named(point) && named(preview) => {
-            Action::Recover {
-                point: point.clone(),
-                preview: preview.clone(),
+    let (items, flags) = rest.split_at(rest.iter().take_while(|arg| named(arg)).count());
+    let (goal, flags) = match flags {
+        [flag, id, expect, revision, tail @ ..] if flag == "--for-goal" && named(id) && expect == "--expect" => {
+            let expected_revision = revision.parse().ok().filter(|n| (1..=i64::MAX as u64).contains(n))?;
+            (
+                Some(GoalWork {
+                    goal: id.clone(),
+                    expected_revision,
+                }),
+                tail,
+            )
+        }
+        _ => (None, flags),
+    };
+    let action = match (name, items, flags) {
+        ("integrate", copies, flags) => selection(copies, flags)?,
+        ("integrations", [], []) if goal.is_none() => Action::History { before: None },
+        ("integrations", [], [flag, point]) if goal.is_none() && flag == "--before" && named(point) => {
+            Action::History {
+                before: Some(point.clone()),
             }
         }
-        ("integration", [point, flag, script, option, revision])
-            if flag == "--check" && option == "--revision" && named(point) && named(script) && named(revision) =>
+        ("integration", [point], []) => Action::Review { point: point.clone() },
+        ("integration", [point], [flag, preview]) if flag == "--recover" && named(preview) => Action::Recover {
+            point: point.clone(),
+            preview: preview.clone(),
+        },
+        ("integration", [point], [flag, script, option, revision])
+            if flag == "--check" && option == "--revision" && named(script) && named(revision) =>
         {
             Action::Check {
                 point: point.clone(),
@@ -68,8 +82,27 @@ pub(crate) fn parse(name: &str, args: &[String]) -> Option<IntegrateCopies> {
     };
     Some(IntegrateCopies {
         project: project.clone(),
+        goal,
         action,
     })
+}
+
+fn instructions(goal: &IntegrationGoal) {
+    println!("{}  {}", plain(&goal.label()), plain(&goal.text));
+    if let Some(done) = &goal.done_when {
+        println!("Done when  {}", plain(done));
+    }
+    if let Some(stop) = &goal.stop_when {
+        println!("Stop when  {}", plain(stop));
+    }
+    println!("{GOAL_INTEGRATION_LIMITS}");
+}
+
+fn proposed(goal: Option<&IntegrationGoal>) {
+    if let Some(goal) = goal {
+        println!("Proposed in copies · the project is unchanged.");
+        instructions(goal);
+    }
 }
 
 fn source(row: &IntegrationSource) {
@@ -125,8 +158,24 @@ fn preview(view: &IntegrationPreview, flag: &str) -> bool {
     !blocked
 }
 
-fn receipt(row: &IntegrationReceipt, full: bool) {
-    println!("\n{}  {}", plain(&row.point), row.outcome());
+fn receipt(row: &IntegrationReceipt, full: bool, inspected: Option<(bool, bool)>) {
+    let outcome = inspected.map_or_else(
+        || row.outcome(),
+        |(current, check)| row.destination_outcome(current, check),
+    );
+    let recorded = if !full && inspected.is_none() && row.goal.is_some() {
+        "Recorded · "
+    } else {
+        ""
+    };
+    println!("\n{}  {recorded}{outcome}", plain(&row.point));
+    if let Some(goal) = &row.goal {
+        if full {
+            instructions(goal);
+        } else {
+            println!("{}", plain(&goal.label()));
+        }
+    }
     println!("Project {}  {}", plain(&row.project), plain(&row.destination.path));
     println!("Selected version  {}", plain(&row.destination_revision));
     for from in &row.sources {
@@ -143,6 +192,9 @@ fn receipt(row: &IntegrationReceipt, full: bool) {
             check.status.label(),
             plain(&check.revision)
         );
+        if let Some(revision) = check.goal_revision {
+            println!("Checked for goal revision {revision}");
+        }
     }
     if full {
         for earlier in &row.earlier_checks {
@@ -179,6 +231,7 @@ fn receipt(row: &IntegrationReceipt, full: bool) {
 fn show(result: &IntegrationResult) -> Ended {
     match result {
         IntegrationResult::Compared(view) => {
+            proposed(view.goal.as_deref());
             println!("Destination  {}", plain(&view.destination.path));
             for row in &view.sources {
                 source(row);
@@ -197,6 +250,7 @@ fn show(result: &IntegrationResult) -> Ended {
             }
         }
         IntegrationResult::Preview(view) => {
+            proposed(view.goal.as_deref());
             for from in &view.sources {
                 source(from);
             }
@@ -206,7 +260,7 @@ fn show(result: &IntegrationResult) -> Ended {
             }
         }
         IntegrationResult::Receipt(row) => {
-            receipt(row, true);
+            receipt(row, true, None);
             println!(
                 "Review with crowbar-agent integration {} {}",
                 plain(&row.project),
@@ -221,11 +275,19 @@ fn show(result: &IntegrationResult) -> Ended {
                 println!("No saved results for this project.");
             }
             for row in receipts {
-                receipt(row, false);
+                receipt(row, false, None);
             }
             if let Some(point) = before {
                 println!("For earlier results, repeat with --before {}", plain(point));
             }
+        }
+        IntegrationResult::Inspection {
+            receipt: row,
+            current,
+            check_current,
+            ..
+        } => {
+            receipt(row, false, Some((*current, *check_current)));
         }
         IntegrationResult::Review {
             receipt: row,
@@ -234,16 +296,20 @@ fn show(result: &IntegrationResult) -> Ended {
             check_current,
             revision,
             checks,
+            ..
         } => {
-            receipt(row, true);
+            receipt(row, true, Some((*current, *check_current)));
             if !current && row.state == IntegrationState::Applied {
                 println!("The destination changed. Earlier checks describe only the saved result.");
             } else if *current && row.check.is_some() && !check_current {
                 println!("The last check cannot confirm the current project files and action.");
             }
+            let scope = row.goal.as_ref().map_or_else(String::new, |goal| {
+                format!("--for-goal {} --expect {} ", plain(&goal.goal), goal.current_revision)
+            });
             for script in checks {
                 println!(
-                    "\n{}  {}\n  --check {} --revision {}",
+                    "\n{}  {}\n  {scope}--check {} --revision {}",
                     plain(&script.name),
                     plain(&script.command),
                     plain(&script.id),
@@ -262,16 +328,114 @@ fn show(result: &IntegrationResult) -> Ended {
     Ended::Done
 }
 
+fn inspect(
+    lever: &mut Connection,
+    project: &str,
+    point: &str,
+    goal: &GoalWork,
+    tasks: &[GoalTask],
+    matches: impl FnOnce(&IntegrationReceipt, &IntegrationGoal) -> bool,
+) -> Result<()> {
+    let reply = lever.request(&ClientRequest::IntegrateCopies(IntegrateCopies {
+        project: project.to_owned(),
+        goal: Some(goal.clone()),
+        action: Action::Inspect {
+            point: point.to_owned(),
+        },
+    }))?;
+    if let Reply::CopyIntegration(view) = reply
+        && let IntegrationResult::Inspection {
+            receipt,
+            current,
+            check_current,
+            verified,
+        } = *view
+        && receipt.project == project
+        && receipt.point == point
+        && let Some(link) = &receipt.goal
+        && link.work() == *goal
+        && matches(&receipt, link)
+        && verified == receipt.verified(current, check_current)
+    {
+        println!(
+            "Destination  {}  {}",
+            plain(&receipt.destination.path),
+            receipt.destination_outcome(current, check_current)
+        );
+        for source in &receipt.sources {
+            println!("  From copy  {}", plain(&source.copy));
+        }
+        for label in receipt.other_copy_labels(tasks) {
+            println!("  {}", plain(&label));
+        }
+        for copy in receipt.proposed_copies(tasks) {
+            println!("  Proposed in copy  {}", plain(copy));
+        }
+        if let Some(check) = &receipt.check {
+            println!(
+                "  Project check  {}  {}  {}  {}",
+                plain(&check.name),
+                plain(&check.script),
+                plain(&check.run),
+                check.status.label()
+            );
+            if let Some(revision) = check.goal_revision {
+                println!("  Checked for goal revision {revision}");
+            }
+        }
+        if !receipt.left.is_empty() {
+            println!("  Left for review  {}", receipt.left.len());
+        }
+    } else {
+        println!("Couldn’t verify this destination. Check the goal and saved result again.");
+    }
+    println!("Review  crowbar-agent integration {} {}", plain(project), plain(point));
+    println!("{GOAL_INTEGRATION_LIMITS}");
+    Ok(())
+}
+
+pub(crate) fn status(
+    lever: &mut Connection,
+    project: &str,
+    thread: &str,
+    goal: &GoalRevision,
+    status: &GoalStatus,
+) -> Result<()> {
+    let Some(saved) = &status.integration else {
+        return Ok(());
+    };
+    println!(
+        "Recovery point  {}  ·  Selected for revision {}",
+        plain(&saved.point),
+        saved.revision
+    );
+    let work = GoalWork {
+        goal: goal.goal.clone(),
+        expected_revision: goal.revision,
+    };
+    inspect(lever, project, &saved.point, &work, &status.tasks, |_, link| {
+        link.thread == thread && link.revision == saved.revision && link.state == goal.state
+    })
+}
+
 pub(crate) fn run(lever: &mut Connection, request: &IntegrateCopies) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::IntegrateCopies(request.clone()))?;
     match reply {
         Reply::CopyIntegration(result) => Ok(show(&result)),
-        Reply::ProjectScript(run) if matches!(request.action, Action::Check { .. }) => {
+        Reply::ProjectScript(run)
+            if matches!(&request.action, Action::Check { script, .. }
+            if *script == run.script_id && !run.setup && run.status.finished()) =>
+        {
             println!("{}  {}  {}", plain(&run.name), run.status.label(), plain(&run.cwd));
             print!("{}", plain(&run.stdout));
             eprint!("{}", plain(&run.stderr));
             if let Some(reason) = &run.diagnostic {
                 eprintln!("{}", plain(reason));
+            }
+            if let (Some(goal), Action::Check { point, revision, .. }) = (&request.goal, &request.action) {
+                inspect(lever, &run.project, point, goal, &[], |receipt, _| {
+                    receipt.checked_run(&run, revision)
+                })?;
             }
             Ok(if run.status == ProjectScriptStatus::Succeeded {
                 Ended::Done

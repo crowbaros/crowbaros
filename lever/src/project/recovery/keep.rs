@@ -244,6 +244,7 @@ impl From<rustix::io::Errno> for Trouble {
 /// The database of recovery points.
 pub(super) struct Book {
     pub(super) conn: Connection,
+    pub(super) expired_integrations: Vec<String>,
     pub(super) free: fn(&Path) -> Option<u64>,
     folder: PathBuf,
 }
@@ -301,6 +302,7 @@ impl Book {
         }
         Ok(Self {
             conn: connect(path).map_err(|error| storage(&error))?,
+            expired_integrations: Vec::new(),
             free: free_space,
             folder: path.parent().unwrap_or(Path::new(".")).to_owned(),
         })
@@ -393,6 +395,15 @@ impl Book {
             tx.commit()
         };
         save(&mut self.conn).map_err(|error| storage(&error))
+    }
+
+    pub(super) fn expired_links(&self, points: &[String]) -> Result<Vec<String>, ProjectError> {
+        let mut query = self.conn.prepare(
+            "SELECT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM integrations WHERE point=value)",
+        )?;
+        Ok(query
+            .query_map([serde_json::json!(points).to_string()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub(super) fn prune(&self, live: &BTreeSet<String>) -> Result<(), ProjectError> {

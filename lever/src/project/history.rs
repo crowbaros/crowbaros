@@ -7,8 +7,9 @@ use sha2::{Digest, Sha256};
 use similar::TextDiff;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::Read;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,13 @@ pub(crate) struct Comparison {
     pub(crate) ancestors: Vec<Folder>,
     pub(crate) incomplete: bool,
     pub(crate) files: Vec<(ChangedFile, Option<String>)>,
+    same_metadata: bool,
+}
+
+impl Comparison {
+    pub(crate) fn project_unchanged(&self) -> bool {
+        self.same_metadata && !self.incomplete && self.files.is_empty()
+    }
 }
 
 pub(crate) enum Contents {
@@ -105,14 +113,25 @@ impl Contents {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ObservedEntry {
+    inode: u64,
+    created: Option<u128>,
+    mode: u32,
+    group: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct Snapshot {
     ancestors: Vec<Folder>,
+    pub(super) git_heads: Option<Vec<Option<String>>>,
+    pub(super) entries: BTreeMap<PathBuf, ObservedEntry>,
     pub(crate) files: BTreeMap<PathBuf, Contents>,
     pub(crate) modes: BTreeMap<PathBuf, u32>,
     pub(crate) folders: BTreeMap<PathBuf, u32>,
     pub(super) groups: BTreeMap<PathBuf, u32>,
     pub(crate) skipped: BTreeSet<PathBuf>,
+    pub(crate) ignored: BTreeSet<PathBuf>,
     excluded_inputs: bool,
     incomplete: bool,
     stopped: bool,
@@ -124,6 +143,32 @@ pub(crate) struct Snapshot {
 pub(crate) type Large = HashMap<[u8; 32], Vec<u8>>;
 
 impl Snapshot {
+    fn record_entry(&mut self, path: &Path, metadata: &Metadata) {
+        let modes = if metadata.is_dir() {
+            &mut self.folders
+        } else {
+            &mut self.modes
+        };
+        modes.insert(path.to_owned(), metadata.mode() & 0o777);
+        let group = group_id(metadata);
+        self.groups.insert(path.to_owned(), group);
+        if self.git_heads.is_some() {
+            self.entries.insert(
+                path.to_owned(),
+                ObservedEntry {
+                    inode: metadata.ino(),
+                    created: metadata
+                        .created()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|time| time.as_nanos()),
+                    mode: metadata.mode(),
+                    group,
+                },
+            );
+        }
+    }
+
     pub(crate) fn take_large(&mut self) -> Large {
         std::mem::take(&mut self.large)
     }
@@ -182,7 +227,10 @@ struct Scan<'a> {
     registered: &'a [String],
     others: HashSet<&'a str>,
     base: &'a Path,
+    track_project: bool,
     snapshot: Snapshot,
+    tracked: BTreeSet<PathBuf>,
+    tracked_root: PathBuf,
     ignores: Ignores,
     entries: usize,
     paths: usize,
@@ -232,6 +280,14 @@ pub(crate) fn common_base(folders: &[Folder]) -> Option<&Path> {
 }
 
 pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+    scan(scope, registered, limits, true)
+}
+
+pub(crate) fn capture_project(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+    scan(scope, registered, limits, true)
+}
+
+fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_project: bool) -> Snapshot {
     #[cfg(test)]
     let limits = NEXT_LIMITS.take().unwrap_or(limits);
     let deadline = Instant::now() + limits.capture;
@@ -255,10 +311,14 @@ pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) 
             .map(String::as_str)
             .collect(),
         base,
+        track_project,
         snapshot: Snapshot {
             ancestors,
+            git_heads: track_project.then(Vec::new),
             ..Snapshot::default()
         },
+        tracked: BTreeSet::new(),
+        tracked_root: PathBuf::new(),
         ignores: Ignores::default(),
         entries: 0,
         paths: 0,
@@ -321,6 +381,22 @@ impl Scan<'_> {
         path.strip_prefix(self.base).unwrap_or(path).to_owned()
     }
 
+    fn tracked_path(&self, path: &Path) -> PathBuf {
+        path.strip_prefix(&self.tracked_root).unwrap_or(path).to_owned()
+    }
+
+    fn tracked(&self, path: &Path) -> bool {
+        self.tracked.contains(&self.tracked_path(path))
+    }
+
+    fn tracked_or_below(&self, path: &Path) -> bool {
+        let path = self.tracked_path(path);
+        self.tracked
+            .range::<Path, _>((Excluded(path.as_path()), Unbounded))
+            .next()
+            .is_some_and(|tracked| tracked.starts_with(&path))
+    }
+
     fn folder(&mut self, root: &Path, folder: &Folder) -> Result<(), ProjectError> {
         if root.parent().is_none()
             || std::env::home_dir().as_deref() == Some(root)
@@ -342,23 +418,41 @@ impl Scan<'_> {
         if git_metadata(&dir)? {
             return Err(unavailable());
         }
+        let head = self.track_project.then(|| copies::head(root).ok()).flatten();
+        root.clone_into(&mut self.tracked_root);
+        self.tracked = if self.track_project {
+            match copies::tracked(root) {
+                Ok(tracked) => tracked,
+                Err(_) => {
+                    self.snapshot.git_heads = None;
+                    BTreeSet::new()
+                }
+            }
+        } else {
+            BTreeSet::new()
+        };
         let excludes = copies::info_exclude(root)?;
         if let Some(rules) = &excludes {
             self.ignores.add(root, rules)?;
         }
-        self.visit(&dir, root, 0)?;
+        self.visit(&dir, root, 0, false)?;
         copies::verify(&source)?;
         if copies::info_exclude(root)? != excludes {
             return Err(unavailable());
         }
+        if let Some(heads) = &mut self.snapshot.git_heads {
+            match head {
+                Some(before) if copies::head(root).is_ok_and(|after| after == before) => heads.push(before),
+                _ => self.snapshot.git_heads = None,
+            }
+        }
         Ok(())
     }
 
-    fn visit(&mut self, dir: &File, path: &Path, depth: usize) -> Result<(), ProjectError> {
+    fn visit(&mut self, dir: &File, path: &Path, depth: usize, ignored: bool) -> Result<(), ProjectError> {
         let before = dir.metadata()?;
         self.ignores.read(dir, path)?;
-        self.snapshot.folders.insert(self.relative(path), before.mode() & 0o777);
-        self.snapshot.groups.insert(self.relative(path), group_id(&before));
+        self.snapshot.record_entry(&self.relative(path), &before);
         for entry in Dir::read_from(dir)? {
             let entry = entry?;
             let name = OsStr::from_bytes(entry.file_name().to_bytes());
@@ -382,7 +476,7 @@ impl Scan<'_> {
                 continue;
             }
             let levels = self.ignores.stack.len();
-            let result = self.entry(dir, before.dev(), &full, depth);
+            let result = self.entry(dir, before.dev(), &full, depth, ignored);
             self.ignores.stack.truncate(levels);
             match result {
                 Ok(true) => {}
@@ -401,14 +495,32 @@ impl Scan<'_> {
         unchanged(dir, &before)
     }
 
-    fn entry(&mut self, dir: &File, device: u64, full: &Path, depth: usize) -> Result<bool, ProjectError> {
+    fn entry(
+        &mut self,
+        dir: &File,
+        device: u64,
+        full: &Path,
+        depth: usize,
+        parent_ignored: bool,
+    ) -> Result<bool, ProjectError> {
         let name = full.file_name().ok_or_else(unavailable)?;
         if full.as_os_str().len() > 4096 || name.to_str().is_none_or(|s| s.contains(char::is_control)) {
             return Err(unavailable());
         }
         let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let kind = FileType::from_raw_mode(stat.st_mode);
-        if stat.st_dev != device || self.ignores.matched(full, kind == FileType::Directory) {
+        if stat.st_dev != device {
+            return Ok(false);
+        }
+        let relative = self.relative(full);
+        let ignored = parent_ignored || self.ignores.matched(full, kind == FileType::Directory);
+        let admitted = match kind {
+            FileType::Directory => self.tracked_or_below(full),
+            FileType::RegularFile => self.tracked(full),
+            _ => false,
+        };
+        if ignored && !admitted {
+            self.snapshot.ignored.insert(relative);
             return Ok(false);
         }
         match kind {
@@ -428,7 +540,7 @@ impl Scan<'_> {
                 {
                     return Ok(false);
                 }
-                self.visit(&child, full, depth + 1)?;
+                self.visit(&child, full, depth + 1, ignored)?;
             }
             FileType::RegularFile if stat.st_nlink == 1 => {
                 let (file, meta) = open_entry(dir, name, READ_FILE, &stat)?;
@@ -439,8 +551,7 @@ impl Scan<'_> {
                 let contents = self.read_file(&file, len, full, meta.uid())?;
                 unchanged(&file, &meta)?;
                 let relative = self.relative(full);
-                self.snapshot.modes.insert(relative.clone(), meta.mode() & 0o777);
-                self.snapshot.groups.insert(relative.clone(), group_id(&meta));
+                self.snapshot.record_entry(&relative, &meta);
                 self.snapshot.files.insert(relative, contents);
             }
             _ => return Ok(false),
@@ -526,6 +637,11 @@ pub(crate) fn compare(before: &Snapshot, after: &Snapshot, limits: TimeLimits) -
         ancestors: after.ancestors.clone(),
         incomplete: before.is_partial() || after.is_partial(),
         files: Vec::new(),
+        same_metadata: before.covers_project()
+            && after.covers_project()
+            && before.git_heads.is_some()
+            && before.git_heads == after.git_heads
+            && before.entries == after.entries,
     };
     let mut path_bytes = 0;
     let mut remaining = MAX_DIFFS;
@@ -537,6 +653,8 @@ pub(crate) fn compare(before: &Snapshot, after: &Snapshot, limits: TimeLimits) -
         }
         let old = before.files.get(path);
         let new = after.files.get(path);
+        result.same_metadata &=
+            matches!(old, Some(Contents::WatcherProbe(_))) == matches!(new, Some(Contents::WatcherProbe(_)));
         let Some(kind) = kind_of_change(before, after, path) else {
             continue;
         };

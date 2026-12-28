@@ -286,7 +286,10 @@ impl ProjectActions {
             let command = ClientRequest::IntegrateCopies(request.clone());
             match exchange(&mut stream, &command, deadline) {
                 Some(Reply::ProjectScript(run))
-                    if run.project == request.project && run.script_id == *script && run.status.finished() =>
+                    if run.project == request.project
+                        && run.script_id == *script
+                        && !run.setup
+                        && run.status.finished() =>
                 {
                     check = Some(run);
                 }
@@ -295,10 +298,15 @@ impl ProjectActions {
             }
             request.action = IntegrationAction::Review { point: point.clone() };
         }
-        match exchange(&mut stream, &ClientRequest::IntegrateCopies(request), deadline) {
-            Some(Reply::CopyIntegration(view)) => Ok(CopyResponse::Integration { view, check }),
-            Some(Reply::Error { message, .. }) => Err(message),
-            _ => Err(unknown.into()),
+        let message = match exchange(&mut stream, &ClientRequest::IntegrateCopies(request), deadline) {
+            Some(Reply::CopyIntegration(view)) => return Ok(CopyResponse::Integration { view, check }),
+            Some(Reply::Error { message, .. }) => message,
+            _ if check.is_some() => "Lever didn’t confirm the review. Review the saved result again.".into(),
+            _ => unknown.into(),
+        };
+        match check {
+            Some(run) => Ok(CopyResponse::CheckWithoutReview { run, message }),
+            None => Err(message),
         }
     }
 
@@ -521,6 +529,46 @@ pub(crate) mod tests {
         serde_json::from_value(crate::agent::wire::read_frame(peer).unwrap()).unwrap()
     }
 
+    pub(crate) fn check_then_lose_review(
+        check: crowbar_protocol::lever::IntegrateCopies,
+        run: ProjectScriptRun,
+        refusal: Option<&str>,
+    ) -> Result<CopyResponse, String> {
+        use crowbar_protocol::lever::IntegrationAction;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let projects = ProjectActions::new(&path);
+        let waiting = std::thread::spawn({
+            let check = check.clone();
+            move || projects.integrate(check, &IntegrationControl::default())
+        });
+        let mut peer = connect(&listener);
+        assert_eq!(request(&mut peer), ClientRequest::IntegrateCopies(check.clone()));
+        peer.write_all(&encode_frame(&Reply::ProjectScript(Box::new(run))))
+            .unwrap();
+        let IntegrationAction::Check { point, .. } = check.action else {
+            panic!()
+        };
+        let ClientRequest::IntegrateCopies(review) = request(&mut peer) else {
+            panic!()
+        };
+        assert_eq!(review.project, check.project);
+        assert_eq!(review.action, IntegrationAction::Review { point });
+        if let Some(message) = refusal {
+            peer.write_all(&encode_frame(&Reply::Error {
+                code: ErrorCode::Refused,
+                message: message.into(),
+                request: None,
+                thread: None,
+            }))
+            .unwrap();
+        }
+        drop(peer);
+        drop(listener);
+        waiting.join().unwrap()
+    }
+
     #[test]
     fn a_linked_message_with_no_answer_keeps_the_receipt_check_as_the_next_step() {
         use crowbar_protocol::lever::{
@@ -588,6 +636,7 @@ pub(crate) mod tests {
         let control = Arc::new(IntegrationControl::default());
         let apply = IntegrateCopies {
             project: "book".into(),
+            goal: None,
             action: IntegrationAction::Apply {
                 copies: vec!["c-first".into()],
                 selected: vec!["a".repeat(24)],

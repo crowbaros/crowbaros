@@ -921,24 +921,31 @@ impl PendingProject {
             })
     }
 
-    fn creating(&self) -> bool {
+    fn keeps_result(&self) -> bool {
         match &self.request {
-            Some((_, ProjectCheck::Folders(FolderJob::Create { .. }))) => true,
-            Some((_, ProjectCheck::Folders(FolderJob::Recovery(job)))) => job.restores(),
+            Some((_, ProjectCheck::Folders(FolderJob::Create { .. } | FolderJob::Recovery(_)))) => true,
             Some((_, ProjectCheck::Make(pending))) => pending.caller.is_none(),
             _ => false,
         }
     }
 
-    fn restoring(&self) -> bool {
-        matches!(&self.request, Some((_, ProjectCheck::Folders(FolderJob::Recovery(_)))))
+    fn timeout_message(&self) -> &'static str {
+        match &self.request {
+            Some((_, ProjectCheck::Folders(FolderJob::Recovery(job)))) if job.restores() => {
+                "Lever is still putting files back. Look at the preview again before retrying."
+            }
+            Some((_, ProjectCheck::Folders(FolderJob::Recovery(_)))) => {
+                "Lever is still checking the recovery point. Try the preview again shortly."
+            }
+            _ => "Lever is still preparing the folder. Check the project list before retrying.",
+        }
     }
 
     fn deadline(&self) -> Option<Instant> {
         let (peer, check) = self.request.as_ref()?;
         if matches!(check, ProjectCheck::Folders(FolderJob::Match(batch)) if batch.deferred().is_some())
             || matches!(check, ProjectCheck::Folders(FolderJob::Availability(..)))
-            || (peer.is_none() && self.creating())
+            || (peer.is_none() && self.keeps_result())
         {
             return None;
         }
@@ -947,7 +954,7 @@ impl PendingProject {
 
     pub(super) fn forget(&mut self, peer: u64) {
         if self.request.as_ref().is_some_and(|(id, _)| *id == Some(peer)) {
-            if self.creating() {
+            if self.keeps_result() {
                 if let Some((id, _)) = &mut self.request {
                     *id = None;
                 }
@@ -966,21 +973,14 @@ impl PendingProject {
         let result = self.result.try_recv();
         let pending = matches!(result, Err(TryRecvError::Empty));
         let timed_out = !self.matching() && self.deadline().is_some_and(|deadline| now >= deadline);
-        if pending && timed_out && self.creating() {
-            let restoring = self.restoring();
+        if pending && timed_out && self.keeps_result() {
+            let message = self.timeout_message();
             if let Some((peer, _)) = &mut self.request
                 && let Some(peer_id) = peer.take()
             {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_reply(
-                        ErrorCode::ProjectError,
-                        if restoring {
-                            "Lever is still putting files back. Look at the preview again before retrying."
-                        } else {
-                            "Lever is still preparing the folder. Check the project list before retrying."
-                        },
-                    ),
+                    message: error_reply(ErrorCode::ProjectError, message),
                     subscribe: None,
                 });
             }
@@ -989,7 +989,7 @@ impl PendingProject {
                 unanswered: true,
                 ..ProjectResult::default()
             };
-            let result = if timed_out && !self.creating() {
+            let result = if timed_out && !self.keeps_result() {
                 unanswered()
             } else {
                 result.unwrap_or_else(|_| unanswered())

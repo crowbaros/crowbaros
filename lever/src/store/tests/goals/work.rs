@@ -4,6 +4,7 @@ use super::*;
 use crowbar_protocol::lever::{DelegateAccess, GoalWork, QueuedState, RecoveryAction, TaskReport};
 
 mod continuations;
+mod integration;
 mod ordering;
 mod routing;
 mod scope;

@@ -1,5 +1,7 @@
 #[path = "project/capacity.rs"]
 mod capacity;
+#[path = "project/integration.rs"]
+mod integration;
 #[path = "project/ordering.rs"]
 mod ordering;
 #[path = "project/routing.rs"]

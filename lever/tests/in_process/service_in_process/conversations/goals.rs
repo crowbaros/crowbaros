@@ -1,3 +1,4 @@
+mod integration;
 mod native;
 mod routing;
 mod status;

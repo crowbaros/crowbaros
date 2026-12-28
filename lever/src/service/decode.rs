@@ -2865,6 +2865,7 @@ mod tests {
             }),
             ClientRequest::IntegrateCopies(crowbar_protocol::lever::IntegrateCopies {
                 project: "project".into(),
+                goal: None,
                 action: crowbar_protocol::lever::IntegrationAction::Compare {
                     copies: vec!["first".into()],
                 },
