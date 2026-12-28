@@ -578,8 +578,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   Studio Settings and `configure_output` operate on the source displays.
   On the unlocked desktop the same exclusions apply as for a screen
   recording, including asks, identity checks and notification cards.
-  The copy passes through an image of at most 1920 × 1080 pixels.
-  A higher-resolution mirror can look softer than the original.
+  Fulcrum draws the copy at the size the picture occupies on the mirror,
+  up to the source resolution. Mirrors that take the same frame share
+  one image, drawn for the largest fitted picture. Each card scales it
+  to its displays and fills the unused space with black.
 
   To map a point back to the source, use physical pixels, measured from
   the top left. For source size `W × H` and mirror size `M × N`, take

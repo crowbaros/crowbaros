@@ -15,7 +15,12 @@ use super::{
     drm::Gpu,
     scanout::{Mirrors, Snapshot},
 };
-use crate::{State, image::Image, log, model::redraw::Redraw};
+use crate::{
+    State,
+    image::Image,
+    log,
+    model::{redraw::Redraw, scene::fit},
+};
 
 enum Request {
     Scan(bool),
@@ -26,6 +31,7 @@ enum Request {
 
 struct Status {
     serial: u64,
+    modes: Vec<(i32, i32)>,
     ready: bool,
     locked: bool,
 }
@@ -77,6 +83,7 @@ impl Drop for WakeOnExit {
 #[derive(Default)]
 struct Demand {
     serial: u64,
+    modes: Vec<(i32, i32)>,
     ready: bool,
     dirty: bool,
     locked: bool,
@@ -95,6 +102,8 @@ impl Demand {
 
     fn update(&mut self, status: Status) {
         if status.serial == self.serial {
+            self.dirty |= self.modes != status.modes;
+            self.modes = status.modes;
             self.ready = status.ready;
             self.locked = status.locked;
         }
@@ -220,6 +229,7 @@ fn run(
         }
         report.send(Status {
             serial,
+            modes: displays.modes(),
             ready: displays.ready(),
             locked: !displays.connected() || locked_since.is_some_and(|start| displays.shown(start)),
         });
@@ -261,7 +271,18 @@ pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64
         return;
     };
     let source = scene.size;
-    let scene = scene.fitted((1920, 1080));
+    let Some(mode) = cards
+        .iter()
+        .filter(|card| card.demand.due())
+        .flat_map(|card| card.demand.modes.iter().copied())
+        .max_by_key(|&mode| {
+            let area = fit(source, mode);
+            (area.width, area.height)
+        })
+    else {
+        return;
+    };
+    let scene = scene.fitted(mode);
     let frame = match gpu {
         Some(gpu) => gpu.renderer.draw_to_image(state, &scene).unwrap_or_else(|error| {
             log::warning!("could not draw mirror, blanking it: {error}");
@@ -298,6 +319,67 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_copy_matches_the_largest_visible_picture_up_to_the_source_size() {
+        let mut state = State::new().unwrap();
+        let source = (6144, 2560);
+        let output = state.add_output("HEADLESS-1", source, 60_000);
+        for (modes, expected) in [
+            (vec![(7680, 4320)], source),
+            (vec![source], source),
+            (vec![(1280, 720)], (1280, 533)),
+            (vec![(3840, 2160)], (3840, 1600)),
+            (vec![(2160, 3840), (2560, 1080)], (2560, 1067)),
+        ] {
+            let (card, inbox, report) = mirror();
+            report.send(Status {
+                serial: 0,
+                modes,
+                ready: true,
+                locked: false,
+            });
+            present(&mut vec![card], &state, Some(output), None);
+            let (_, Request::Frame(snapshot, _)) = inbox.try_recv().unwrap() else {
+                panic!();
+            };
+            assert_eq!(snapshot.source, source);
+            assert_eq!((snapshot.image.width, snapshot.image.height), expected);
+        }
+    }
+
+    #[test]
+    fn a_mode_fallback_replaces_the_first_copy_even_on_an_idle_desktop() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("HEADLESS-1", (800, 600), 60_000);
+        let (small, small_frames, small_status) = mirror();
+        let (large, large_frames, large_status) = mirror();
+        let mut cards = vec![small, large];
+        let ready = |serial, mode| Status {
+            serial,
+            modes: vec![mode],
+            ready: true,
+            locked: false,
+        };
+        small_status.send(ready(0, (320, 240)));
+        large_status.send(ready(0, (640, 480)));
+        present(&mut cards, &state, Some(output), None);
+        let (_, Request::Frame(first, _)) = small_frames.try_recv().unwrap() else {
+            panic!();
+        };
+        let (serial, Request::Frame(second, _)) = large_frames.try_recv().unwrap() else {
+            panic!();
+        };
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.image.width, 640);
+        large_status.send(ready(serial, (400, 300)));
+        present(&mut cards, &state, Some(output), None);
+        let (_, Request::Frame(replacement, _)) = large_frames.try_recv().unwrap() else {
+            panic!();
+        };
+        assert_eq!(replacement.image.width, 400);
+        assert!(small_frames.try_recv().is_err());
+    }
+
+    #[test]
     fn a_pointer_returning_before_the_source_draw_corrects_the_mirror_without_a_flip() {
         let mut state = State::new().unwrap();
         let output = state.add_output("HEADLESS-1", (320, 200), 60_000);
@@ -310,6 +392,7 @@ mod tests {
         let ready = |serial| {
             report.send(Status {
                 serial,
+                modes: vec![(320, 200)],
                 ready: true,
                 locked: false,
             });
@@ -344,6 +427,7 @@ mod tests {
         let result = report_until_stopped(report, |status| {
             status.send(Status {
                 serial: 1,
+                modes: Vec::new(),
                 ready: false,
                 locked: false,
             });
@@ -369,6 +453,7 @@ mod tests {
         }
         demand.update(Status {
             serial: first,
+            modes: vec![(320, 200)],
             ready: true,
             locked: false,
         });
@@ -376,12 +461,14 @@ mod tests {
         let next = demand.submit(false);
         demand.update(Status {
             serial: first,
+            modes: vec![(320, 200)],
             ready: true,
             locked: true,
         });
         assert!(!demand.ready && !demand.locked);
         demand.update(Status {
             serial: next,
+            modes: vec![(320, 200)],
             ready: true,
             locked: true,
         });
@@ -391,6 +478,7 @@ mod tests {
         assert!(!demand.locked);
         demand.update(Status {
             serial: next,
+            modes: vec![(320, 200)],
             ready: true,
             locked: true,
         });

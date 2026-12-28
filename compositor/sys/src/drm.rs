@@ -931,21 +931,33 @@ impl DumbBuffer {
     /// Writes rows of pixels in the buffer's format into it, row by row,
     /// `width` pixels a row, clipped to the buffer.
     pub fn write(&mut self, pixels: &[u32], width: u32) {
-        let rows = (pixels.len() as u32 / width.max(1)).min(self.height);
-        let copied = width.min(self.width) as usize;
-        for row in 0..rows as usize {
-            let source = &pixels[row * width as usize..row * width as usize + copied];
-            let at = row * self.pitch as usize;
-            // SAFETY: the row starts inside the mapping, and `copied` pixels
-            // of four bytes fit in a pitch, which the kernel made at least a
-            // row of the buffer's width.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    source.as_ptr().cast::<u8>(),
-                    self.map.as_ptr().add(at),
-                    (copied * 4).min(self.size - at),
-                );
+        if width != 0 {
+            for (row, source) in pixels
+                .chunks_exact(width as usize)
+                .take(self.height as usize)
+                .enumerate()
+            {
+                self.write_row(row as u32, source);
             }
+        }
+    }
+
+    /// Writes one row in the buffer's format, clipped to its visible width.
+    pub fn write_row(&mut self, row: u32, source: &[u32]) {
+        let at = (row as usize).saturating_mul(self.pitch as usize);
+        if row >= self.height || at >= self.size {
+            return;
+        }
+        let copied = source.len().min(self.width as usize);
+        // SAFETY: the row starts inside the mapping, and `copied` pixels
+        // of four bytes fit in a pitch, which the kernel made at least a
+        // row of the buffer's width.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                source.as_ptr().cast::<u8>(),
+                self.map.as_ptr().add(at),
+                (copied * 4).min(self.size - at),
+            );
         }
     }
 }
