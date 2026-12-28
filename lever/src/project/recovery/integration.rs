@@ -320,7 +320,11 @@ impl Job {
             })
     }
 
-    pub(crate) fn perform(mut self, mut permit: impl FnMut(Option<&str>) -> bool) -> Result<IntegrationResult> {
+    pub(crate) fn perform(
+        mut self,
+        expired: &mut Vec<String>,
+        mut permit: impl FnMut(Option<&str>) -> bool,
+    ) -> Result<IntegrationResult> {
         self.read_reports()?;
         if !self.keeper.settled() {
             return Err(lost("Lever is still saving the files. Try again shortly."));
@@ -331,7 +335,7 @@ impl Job {
             .lock()
             .map_err(|_| lost("Restart Lever to review the saved files."))?;
         let mut book = self.keeper.open()?;
-        match &self.action {
+        let result = match &self.action {
             IntegrationAction::Compare { .. } => {
                 let comparison = compare::Comparison::read(&mut book, &self.plan)?;
                 Ok(IntegrationResult::Compared(comparison.shown))
@@ -353,6 +357,8 @@ impl Job {
                 self.review(&mut book, point, &mut || permit(None))
             }
             IntegrationAction::Check { .. } => Err(missing()),
-        }
+        };
+        expired.append(&mut book.expired_integrations);
+        result
     }
 }

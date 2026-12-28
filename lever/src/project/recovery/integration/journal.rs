@@ -103,8 +103,9 @@ fn begin(book: &mut Book, receipt: &IntegrationReceipt, preview: &str, scope: &S
     Ok(())
 }
 
-fn save(book: &Book, receipt: &IntegrationReceipt) -> Result<()> {
+fn save(book: &mut Book, receipt: &IntegrationReceipt) -> Result<()> {
     let tx = book.conn.unchecked_transaction()?;
+    let mut expired = Vec::new();
     if tx.execute(
         "UPDATE integrations SET receipt=?3 WHERE project=?1 AND point=?2",
         params![receipt.project, receipt.point, encoded(receipt)?],
@@ -114,21 +115,24 @@ fn save(book: &Book, receipt: &IntegrationReceipt) -> Result<()> {
     }
     if receipt.state.resolved() {
         tx.execute("DELETE FROM points WHERE parent=?1 AND ended", [&receipt.point])?;
-        tx.execute(
-            "DELETE FROM points WHERE id IN (
+        expired = tx
+            .prepare(
+                "DELETE FROM points WHERE id IN (
                SELECT point FROM integrations WHERE project=?1
                  AND receipt->>'$.state' IN ('recovered','unchanged')
                  AND NOT EXISTS(SELECT 1 FROM points child WHERE child.parent=integrations.point AND child.ended=0)
                ORDER BY number DESC LIMIT -1 OFFSET ?2
-             )",
-            params![receipt.project, MAX_RESOLVED],
-        )?;
+             ) RETURNING id",
+            )?
+            .query_map(params![receipt.project, MAX_RESOLVED], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         tx.execute(
             "DELETE FROM contents WHERE NOT EXISTS (SELECT 1 FROM files WHERE files.digest=contents.digest)",
             [],
         )?;
     }
     tx.commit()?;
+    book.expired_integrations.append(&mut expired);
     Ok(())
 }
 
@@ -570,7 +574,7 @@ pub(crate) struct Check {
 impl Check {
     pub(crate) fn record(&mut self, run: &ProjectScriptRun, destination: &CopyFolder) -> Result<()> {
         let _lock = self.keeper.restoring.lock().map_err(|_| missing())?;
-        let book = self.keeper.open()?;
+        let mut book = self.keeper.open()?;
         let mut receipt = get(&book, &run.project, &self.point)?;
         if receipt.state != IntegrationState::Applied
             || pending(&book, &self.point)?
@@ -636,7 +640,7 @@ impl Check {
             at: self.at,
             changed,
         });
-        save(&book, &receipt)?;
+        save(&mut book, &receipt)?;
         if invalidated {
             return Err(stale());
         }

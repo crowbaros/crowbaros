@@ -75,7 +75,7 @@ impl Remaining {
     }
 }
 
-pub(super) fn remaining(book: &Book, receipt: &mut IntegrationReceipt, places: &Places<'_>) -> Result<Remaining> {
+pub(super) fn remaining(book: &mut Book, receipt: &mut IntegrationReceipt, places: &Places<'_>) -> Result<Remaining> {
     let mut remaining = Remaining::default();
     if receipt.state.resolved() {
         return Ok(remaining);

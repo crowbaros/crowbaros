@@ -298,15 +298,19 @@ fn goal_integration_disconnected_inspections_cannot_block_the_next_live_review()
     let inspect = work.request(&work.first, json!({"type":"inspect","point":point}));
     let review = work.request(&work.first, json!({"type":"review","point":point}));
     let mut db = rusqlite::Connection::open(work.book.state.0.join("recovery.db")).unwrap();
-    let journal = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
     let book = &mut work.book;
     let previous = book.svc.wait_poll_fds();
     start_action(book, 40, &apply);
     wait_for_worker(book, &previous);
+    let journal = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
     let permit = book.svc.on_wake(&mut book.log);
-    assert!(permit.replies.iter().all(|reply| reply.peer_id != 40));
+    assert!(
+        permit.replies.iter().all(|reply| reply.peer_id != 40),
+        "The authorized application ended early: {:?}",
+        permit.replies.iter().map(|reply| &reply.message).collect::<Vec<_>>()
+    );
     for peer in 41..=43 {
         start_action(book, peer, &inspect);
         book.svc.on_peer_gone(peer);

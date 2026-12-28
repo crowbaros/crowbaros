@@ -249,7 +249,7 @@ impl Service {
                 CopyCompletion::Task(key, result) => self.task_copy_ended(&key, result, log),
             }
         }
-        for (peer, outcome) in self.advance_integrations() {
+        for (peer, outcome) in self.advance_integrations(log) {
             effects.push_outcome(Some(peer), outcome);
         }
         for (peer, outcome) in self.advance_removals(log) {

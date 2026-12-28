@@ -37,7 +37,7 @@ fn inspect(kit: &Kit, point: &str, expected: (bool, bool, bool)) -> IntegrationR
         current,
         check_current,
         verified,
-    } = kit.job(action).perform(|_| panic!()).unwrap()
+    } = kit.job(action).perform(&mut Vec::new(), |_| panic!()).unwrap()
     else {
         panic!()
     };
@@ -146,18 +146,18 @@ fn conflicting_images_have_no_apply_token_and_a_preview_cannot_move_to_a_differe
     let apply = kit.apply(chosen);
     let original = kit.plan.goal.clone();
     kit.plan.goal.as_mut().unwrap().goal = "other".into();
-    assert!(kit.job(apply.clone()).perform(|_| panic!()).is_err());
+    assert!(kit.job(apply.clone()).perform(&mut Vec::new(), |_| panic!()).is_err());
     kit.plan.goal = original.clone();
     kit.plan.goal.as_mut().unwrap().revision = 2;
     kit.plan.goal.as_mut().unwrap().current_revision = 2;
-    assert!(kit.job(apply.clone()).perform(|_| panic!()).is_err());
+    assert!(kit.job(apply.clone()).perform(&mut Vec::new(), |_| panic!()).is_err());
     kit.plan.goal = None;
-    assert!(kit.job(apply.clone()).perform(|_| panic!()).is_err());
+    assert!(kit.job(apply.clone()).perform(&mut Vec::new(), |_| panic!()).is_err());
     kit.plan.goal = original;
     let mut linked = false;
     assert!(
         kit.job(apply)
-            .perform(|point| {
+            .perform(&mut Vec::new(), |point| {
                 if point.is_some() {
                     linked = true;
                     return false;
@@ -229,7 +229,7 @@ fn an_interrupted_selection_is_linked_before_the_first_write_and_inspection_neve
     let mut writes = 0;
     let job = kit.job(apply.clone());
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = job.perform(|point| {
+        let _ = job.perform(&mut Vec::new(), |point| {
             if let Some(point) = point {
                 assert_eq!(
                     fs::read(kit.root.join("chapter.txt")).unwrap(),

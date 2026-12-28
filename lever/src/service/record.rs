@@ -2221,6 +2221,12 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn expire_goal_applications(&self, points: &[String], log: &mut Log) {
+        if let Err(error) = self.store.expire_goal_applications(points) {
+            store_failed(log, error.message());
+        }
+    }
+
     pub(super) fn link_goal_application(
         &self,
         project: &str,

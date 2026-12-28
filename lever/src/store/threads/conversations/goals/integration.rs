@@ -42,6 +42,15 @@ impl Store {
             .unwrap_or(true)
     }
 
+    pub(crate) fn expire_goal_applications(&self, points: &[String]) -> Result<(), ProjectError> {
+        let ids = serde_json::to_string(points).map_err(|error| ProjectError::Storage(error.to_string()))?;
+        self.conn.execute(
+            "DELETE FROM goal_integrations WHERE point IN (SELECT value FROM json_each(?1))",
+            [ids],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn integration_goal(&self, project: &str, id: &str) -> Result<IntegrationGoal, ProjectError> {
         let goal = self
             .conn

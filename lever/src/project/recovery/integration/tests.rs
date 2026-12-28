@@ -31,7 +31,7 @@ struct Kit {
 
 impl Job {
     fn run(self, mut permit: impl FnMut() -> bool) -> Result<IntegrationResult> {
-        self.perform(|_| permit())
+        self.perform(&mut Vec::new(), |_| permit())
     }
 }
 

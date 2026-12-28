@@ -118,7 +118,7 @@ impl Service {
         let stopping = matches!(saved.goal.change, GoalChangeKind::Stop | GoalChangeKind::Correct);
         if stopping {
             self.cancel_goal_checks(&saved.thread, &saved.goal.goal);
-            self.stop_integration_checks(&saved.thread, Some(&saved.goal.goal));
+            self.stop_goal_actions(&saved.thread, &saved.goal.goal);
         }
         let mut broadcasts = Vec::new();
         if stopping || saved.goal.change == GoalChangeKind::Edit {

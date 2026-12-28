@@ -244,6 +244,7 @@ impl From<rustix::io::Errno> for Trouble {
 /// The database of recovery points.
 pub(super) struct Book {
     pub(super) conn: Connection,
+    pub(super) expired_integrations: Vec<String>,
     pub(super) free: fn(&Path) -> Option<u64>,
     folder: PathBuf,
 }
@@ -301,6 +302,7 @@ impl Book {
         }
         Ok(Self {
             conn: connect(path).map_err(|error| storage(&error))?,
+            expired_integrations: Vec::new(),
             free: free_space,
             folder: path.parent().unwrap_or(Path::new(".")).to_owned(),
         })
