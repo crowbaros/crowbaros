@@ -8,7 +8,7 @@ fn start_acp(dir: &TempDir, modes: bool, prefix: &str) -> RunningLever {
         &json!({
             "load_session":false, "session_prefix":prefix,"modes":modes,"mode_values":["ask-first","full-access"],
             "models":[{"id":"editor","name":"Editor"}], "default_model":"editor",
-            "turns":[{"match":"","steps":[{"kind":"text","text":"Ready."}]}]
+            "turns":[{"match":"","steps":[{"kind":"title","title":"Editing a manuscript"},{"kind":"text","text":"Ready."}]}]
         }),
     );
     let instance = json!({"id":"editor","name":"Editor","kind":"acp","enabled":true,
