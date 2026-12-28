@@ -636,6 +636,7 @@ CREATE TABLE turns (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     goal_project TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    child_session_notes INTEGER NOT NULL DEFAULT 0 CHECK(child_session_notes IN (0,1)),
     turn_number INTEGER NOT NULL,
     message TEXT NOT NULL,
     shares TEXT,
@@ -668,6 +669,13 @@ CREATE TABLE turns (
 );
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
 CREATE INDEX goal_project_turns ON turns(goal_project) WHERE goal_project IS NOT NULL;
+CREATE INDEX child_note_turns ON turns(thread_id,turn_number) WHERE child_session_notes;
+CREATE TRIGGER end_child_note_session AFTER UPDATE OF harness_session_id,session_instance ON threads
+WHEN OLD.harness_session_id<>'' AND
+    (NEW.harness_session_id IS NOT OLD.harness_session_id OR NEW.session_instance IS NOT OLD.session_instance)
+BEGIN
+    UPDATE turns SET child_session_notes=0 WHERE thread_id=NEW.id AND child_session_notes;
+END;
 CREATE UNIQUE INDEX resuming_turns ON turns(thread_id,resume_after) WHERE resume_after IS NOT NULL;
 CREATE INDEX completed_replies ON turns(thread_id,coalesce(resume_after,turn_number) DESC,turn_number)
     WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';

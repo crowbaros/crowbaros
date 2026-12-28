@@ -71,10 +71,21 @@ impl Store {
         let Some((id, project)) = self
             .conn
             .prepare_cached(
-                "SELECT t.id,coalesce(t.goal_project,c.project) FROM turns t
-             LEFT JOIN project_conversations c ON c.thread=t.thread_id AND t.from_person AND t.sent_by IS NULL
-             WHERE t.thread_id=?1 AND t.turn_number=?2 AND t.state='working'
-               AND (t.goal_project IS NOT NULL OR c.project IS NOT NULL)",
+                "WITH RECURSIVE owners(thread,turn) AS (
+                    VALUES (?1,?2)
+                    UNION
+                    SELECT g.parent_thread,g.parent_turn FROM owners o
+                    JOIN tasks a ON a.child_thread=o.thread AND a.child_turn=(
+                        SELECT max(child_turn) FROM tasks WHERE child_thread=o.thread AND child_turn<=o.turn)
+                    JOIN task_groups g ON g.id=a.group_id
+                    WHERE a.child_turn=o.turn OR NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=o.thread)
+                 )
+                 SELECT t.id,coalesce(t.goal_project,(
+                     SELECT c.project FROM owners o JOIN project_conversations c ON c.thread=o.thread
+                     WHERE o.thread<>t.thread_id OR (t.sent_by IS NULL AND
+                        (t.from_person OR t.origin IN ('wait','task-result','harness')))
+                 )) AS note_project FROM turns t
+                 WHERE t.thread_id=?1 AND t.turn_number=?2 AND t.state='working' AND note_project IS NOT NULL",
             )?
             .query_row(params![thread, turn as i64], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -98,6 +109,12 @@ impl Store {
     }
 
     fn mark_note_reader(db: &Connection, thread: &str, turn: u64) -> rusqlite::Result<()> {
+        db.execute(
+            "UPDATE turns SET child_session_notes=1 WHERE thread_id=?1 AND turn_number=?2
+             AND EXISTS(SELECT 1 FROM tasks WHERE child_thread=?1)
+             AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=?1)",
+            params![thread, turn as i64],
+        )?;
         db.execute(
             "UPDATE tasks SET used_goal_notes=1 WHERE child_thread=?1 AND child_turn=?2",
             params![thread, turn as i64],
@@ -225,17 +242,23 @@ impl Store {
     }
 
     pub(super) fn continue_assignment_notes(&self, child: &str, turn: u64) -> Result<(), String> {
-        let previous = self
+        let copied = self
             .conn
-            .prepare_cached(
-                "SELECT c.id FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-             WHERE t.child_thread=?1 AND t.child_turn<?2 AND t.used_goal_notes
-             ORDER BY t.child_turn DESC LIMIT 1",
+            .execute(
+                "INSERT OR IGNORE INTO goal_note_inputs(turn_id,source)
+                 SELECT t.id,earlier.id FROM turns t JOIN turns earlier ON earlier.thread_id=t.thread_id
+                 WHERE t.thread_id=?1 AND t.turn_number=?2 AND earlier.turn_number<?2 AND earlier.child_session_notes",
+                params![child, turn as i64],
             )
-            .and_then(|mut query| query.query_row(params![child, turn as i64], |r| r.get(0)).optional())
             .map_err(failed)?;
-        if let Some(previous) = previous {
-            self.inherit_goal_notes(previous, child, turn)?;
+        if copied != 0 {
+            Self::mark_note_reader(&self.conn, child, turn).map_err(failed)?;
+            self.conn
+                .execute(
+                    "UPDATE turns SET child_session_notes=0 WHERE thread_id=?1 AND turn_number<?2 AND child_session_notes",
+                    params![child, turn as i64],
+                )
+                .map_err(failed)?;
         }
         Ok(())
     }

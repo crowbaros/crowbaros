@@ -1,5 +1,53 @@
 use super::*;
 
+#[test]
+fn goal_handoff_relay_only_wait_lookups_in_the_reused_child_session_follow_the_assignment() {
+    for (replaced, forget) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let (tree, _, [goal, _]) = setup("goal-reused-waits");
+        let mut request = message(&goal, 1, "read");
+        request.goal = None;
+        start(&tree, &request).unwrap();
+        tree.give("book", &["reader"]);
+        tree.keep_sessions();
+        let notes = [
+            fact(&tree, "The river is tidal", 4),
+            fact(&tree, "The ford is upstream", 5),
+        ];
+        let waits = ["first", "second"].map(|id| set_wait(&tree, "reader", id, false));
+        tree.end("reader", &TurnState::Done);
+        let session = if replaced { "another" } else { "reader" };
+        for (i, ready) in waits.iter().enumerate() {
+            if i == 1 {
+                tree.store.set_harness_session_id("reader", session).unwrap();
+            }
+            let turn = tree.store.begin_wait_turn(ready, "Read the atlas", 25).unwrap();
+            assert!(matches!(tree.store.goal_turn("reader", turn), Ok(GoalTurn::Unscoped)));
+            tree.store.remember_goal_notes("reader", turn, &notes[i..=i]).unwrap();
+            assert!(tree.store.note_reader("reader", turn).unwrap().is_some());
+            tree.end("reader", &TurnState::Done);
+        }
+        let mut next = tree.request("book", 1, &TaskReport::Each);
+        next.assignments[0].continue_child = Some("reader".into());
+        let mut plan = ordinary("reader", "full-access");
+        if let DelegatePlan::Parent { session_id, .. } = &mut plan {
+            *session_id = Some(session.into());
+        }
+        tree.store
+            .begin_group(&next, &folder(), &[plan], admission(false, 27))
+            .unwrap();
+        let turn = tree.last_turn("reader");
+        assert_eq!(turn, 4);
+        assert!(tree.store.goal_inputs_visible("reader", turn, &[]).unwrap());
+        let (note, revision) = &notes[forget];
+        tree.store.forget_note("p-book", note, *revision).unwrap();
+        assert_eq!(
+            tree.store.goal_inputs_visible("reader", turn, &[]).unwrap(),
+            replaced && forget == 0
+        );
+        tree.close();
+    }
+}
+
 fn continued_assignment(forget_first: bool) {
     let (mut tree, _, [goal, _]) = setup("goal-nested-sources");
     let quote = "The old edition calls the brook Alder";

@@ -3109,14 +3109,15 @@ no turn or Model call for one.
   can read, a web address, or a file that is in the project now. Lever holds
   the suggestion in memory and saves only that it asked and how you answered.
   The thread's record says that `find_notes` and `keep_note` ran, without what
-  they were given or returned. When a goal turn or a message from you in
-  the project conversation looks up notes, Lever keeps the project, note
+  they were given or returned. When the project conversation, an attached
+  assignment or a wait in that work looks up notes, Lever keeps the project, note
   IDs and revisions, without text or search terms. If the Agent chooses
   a goal later in the turn, those checks follow the work it assigns.
-  The message keeps the goal you chose, if any.
-  This includes a native helper's lookups and those of
-  a child assigned to the goal with its parent's access. Making the
-  child independent leaves the check in place for its original assignment.
+  Even without a goal, Lever checks notes before sending briefs,
+  returning wait plans or passing answers to another session. This
+  includes lookups by native helpers and by children with their parent's
+  access. Making a child independent leaves the check in place for its
+  original assignment.
   The goal links to the answer without previewing it. Lever refuses a suggestion
   with characters you could not see. A suggestion without a source links to
   the message the turn answers. Only the main session of a turn you started
@@ -5576,7 +5577,8 @@ When an assignment uses project notes, the handoff keeps the request
 IDs and leaves out the titles, questions, activity and answer excerpts.
 This includes notes used by the turn that wrote its brief, by earlier
 turns of the assignment and by results it received. A child continued
-in the same session carries the earlier assignment's checks with it.
+in the same session carries the earlier assignment's checks and any
+notes it read when a wait returned between assignments.
 When the brief may include notes, Lever leaves the assignment and group
 labels out of the evidence it gives the Agent, completion notices and
 the goal's task list. If a prerequisite fails, Lever names it by its
