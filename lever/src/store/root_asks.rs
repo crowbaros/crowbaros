@@ -65,7 +65,7 @@ impl Store {
     pub(crate) fn pending_root_ask_turns(&self, thread: &str) -> rusqlite::Result<Vec<u64>> {
         self.conn
             .prepare_cached("SELECT turn_number FROM pending_root_asks WHERE thread_id=?1")?
-            .query_map([thread], |row| row.get(0))?
+            .query_map([thread], |row| Ok(row.get::<_, i64>(0)? as u64))?
             .collect()
     }
 
