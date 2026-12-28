@@ -302,7 +302,7 @@ impl Decision {
             DecisionReason::Share => "Choose what this thread can see or use.",
             DecisionReason::DesktopAsk => "Approval lets the thread carry out the listed acts as root.",
             DecisionReason::Interrupted => "Check what ran. Repeating work can repeat an action or charge.",
-            DecisionReason::ResultOnHold => "Review the saved results before returning them to the parent.",
+            DecisionReason::ResultOnHold => "Opening the review leaves the saved results on hold.",
             DecisionReason::TaskStart => "Check the task before continuing.",
         }
     }

@@ -6,6 +6,7 @@ pub(super) struct DraftSelection {
     key: String,
     text: u64,
     selection: (usize, usize),
+    sidebar: Option<String>,
 }
 
 impl Navigation {
@@ -14,6 +15,8 @@ impl Navigation {
         intent: &AgentIntent,
         agent: &agent::AgentController,
         input: &crate::composer::Composer,
+        window: &Window,
+        filter: &FocusHandle,
     ) {
         let leaving = match intent {
             AgentIntent::Action(ThreadAction::List) => true,
@@ -29,10 +32,21 @@ impl Navigation {
         if !leaving || agent.state().list_view() || agent.pending_question().is_some() {
             return;
         }
+        let sidebar = if !self.list_shown || self.in_thread_area {
+            None
+        } else if self.keeps_focus(filter, window) {
+            Some("filter".to_owned())
+        } else {
+            self.rows
+                .iter()
+                .find(|row| self.keeps_focus(&row.focus, window))
+                .map(|row| row.id.clone())
+        };
         self.before_visit = Some(DraftSelection {
             key: agent.current_draft_key(),
             text: gpui::hash(&input.text()),
             selection: input.selection(),
+            sidebar,
         });
     }
 
@@ -45,10 +59,13 @@ impl Navigation {
             return None;
         }
         let saved = self.before_visit.take()?;
-        (agent.pending_question().is_none()
-            && saved.key == agent.current_draft_key()
-            && saved.text == gpui::hash(&input.text()))
-        .then_some(saved.selection)
+        if agent.pending_question().is_some() || saved.key != agent.current_draft_key() {
+            return None;
+        }
+        if self.list_shown && !self.in_thread_area && saved.sidebar.is_some() {
+            self.restore_focus = saved.sidebar;
+        }
+        (saved.text == gpui::hash(&input.text())).then_some(saved.selection)
     }
 
     pub(in crate::drawer) fn from_place(place: agent::controller::ListPlace) -> Self {

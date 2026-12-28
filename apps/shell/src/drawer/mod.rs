@@ -1696,7 +1696,9 @@ impl AgentSurface {
         }
         let agent = &self.model.read(cx).agent;
         let input = self.input.read(cx);
-        self.navigation_mut().remember_draft(&intent, agent, input);
+        let filter = self.filter_input.focus_handle(cx);
+        self.navigation_mut()
+            .remember_draft(&intent, agent, input, window, &filter);
         let returning = matches!(
             intent,
             AgentIntent::Action(ThreadAction::BackFromVisit | ThreadAction::BackFromList)

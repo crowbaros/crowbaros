@@ -668,3 +668,58 @@ fn two_held_groups_from_one_thread_have_two_choices_and_one_owner(cx: &mut TestA
     }
     assert!(has(win, Role::Status, "Threads with results on hold · 1"));
 }
+
+#[gpui::test]
+fn decisions_opened_beside_a_draft_return_to_the_same_keyboard_row(cx: &mut TestAppContext) {
+    bind(cx);
+    for (chooser, filter) in [(false, false), (true, false), (true, true)] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, _commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::NewInProject("notes".into())));
+            m.agent_tx = Some(tx);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1024., false, cx));
+        win.simulate_resize(size(px(1024.), px(760.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep this paragraph");
+        let threads = if chooser {
+            vec![holder(), question()]
+        } else {
+            vec![holder()]
+        };
+        deliver(&view, win, json!({"event":"threads","threads":threads}));
+        if filter {
+            win.update(|w, cx| w.focus(&view.read(cx).filter_input.focus_handle(cx), cx));
+            win.simulate_input("Notes");
+        } else {
+            win.simulate_keystrokes("ctrl-l down");
+        }
+        win.run_until_parked();
+        let row = |win: &mut VisualTestContext| {
+            win.update(|w, cx| {
+                let v = view.read(cx);
+                v.navigation().place(Some(w), &v.filter_input, cx).focus
+            })
+        };
+        let origin = row(win).expect("keyboard row");
+        assert_eq!(origin == "filter", filter);
+        assert!(!model.read_with(win, |m, _| m.agent.state().list_view()));
+        win.simulate_keystrokes("ctrl-shift-l");
+        if chooser {
+            win.simulate_keystrokes("down enter");
+        }
+        deliver(&view, win, visit());
+        assert!(has(win, Role::Button, "Resume · Check the list"));
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "Keep this paragraph"
+        );
+        assert_eq!(row(win).as_deref(), Some(origin.as_str()));
+    }
+}
