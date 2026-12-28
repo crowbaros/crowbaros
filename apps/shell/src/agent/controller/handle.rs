@@ -3,8 +3,8 @@ mod decisions;
 mod goals;
 
 use super::{
-    AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectPanel, QuoteTarget, RootOp, ThreadAction, Undo,
-    Visit, draft_key,
+    AgentController, AgentEffect, AgentIntent, FocusTarget, Origin, ProjectPanel, QuoteTarget, RootOp, ThreadAction,
+    Undo, Visit, draft_key,
 };
 use crate::agent::types::{
     AgentCommand, AgentEvent, ErrorCode, GoalsEvent, HistoryDelivery, NoteReply, NotesEvent, RequestState, ThreadSource,
@@ -692,7 +692,7 @@ impl AgentController {
             .zip(self.search_origin())
             .filter(|(s, origin)| origin.thread() == s.thread);
         let Some(Visit::Search {
-            origin: (_, place),
+            origin: Origin { place, .. },
             previous,
             request,
             ..
@@ -871,10 +871,7 @@ impl AgentController {
                 if let Some(notes) = self.project.notes_mut() {
                     notes.ask(&mut effects);
                 }
-                let visiting = match &mut self.in_hand.before_visit {
-                    Some(Visit::Search { unsaved_input, .. }) => unsaved_input.as_deref_mut(),
-                    _ => None,
-                };
+                let visiting = self.in_hand.before_visit.as_mut().and_then(Visit::draft_mut);
                 self.composer.refresh_projects(&self.project, &self.state, visiting);
                 self.refresh_project_start(&mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);

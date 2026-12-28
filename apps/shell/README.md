@@ -880,12 +880,12 @@ exercise the choices and verify which prompts reach the harness.
   render as readable acts (e.g. `Captured Editor`, `Captured Virtual-1`) with
   no picture unless the thread opened the window, input acts render under the
   `Use` badge with expandable typed-text detail, and the bar mark (and fullscreen `MarkOverlay`) shows `Using` (with the pointer icon
-  in an accent pill, taking precedence over `Working` while yielding to
-  `Waiting`) whenever Fulcrum reports the Agent's pointer is actively using a
+  in an accent pill, below a live request and above a held result)
+  whenever Fulcrum reports the Agent's pointer is actively using a
   window (`active_uses` in `shares_changed` / `list_shares`), and `Looking`
   while any thread holds a live Allowance or an active capture stream
   (`active_streams` in `shares_changed` / `list_shares`, highlighting the pill
-  and taking precedence over `Working` while yielding to `Waiting` and `Using`),
+  during capture even if a finished group needs review),
   also highlighting briefly on each single take.
 - In a new thread, **Browse commands** starts a slash command in an
   empty message box. Escape removes the shortcut's slash if you haven't
@@ -1775,19 +1775,20 @@ exercise the choices and verify which prompts reach the harness.
   a narrow pane) stops just that child. While a child works, the parent’s Send arrow stays beside
   **Stop all** and lights up when a message is ready.
 - The mark covers every thread, from Lever's `activity` and watched list
-  and Fulcrum's `shares_changed` and `asks`. It shows `Waiting` while a
-  request or a held group needs a decision, or while
-  Fulcrum holds a thread's ask to act as root (it draws that ask over the
-  Agent's surface alone, and never brings the surface up, so the mark is how
-  the person finds out; Stop refuses it), else `Using` while the
-  Agent's pointer is actively using a window, else `Working` while any thread
-  works, else `Looking` while any thread holds a live Allowance, else `Done`
-  once the last working thread ends with the drawer put away, until the drawer
-  is summoned or put away. It is shown in the bar and, whenever a fullscreen
+  and Fulcrum's `shares_changed` and `asks`. A live request or an ask to act as
+  root takes priority. The mark shows **Waiting**. Fulcrum draws a root
+  ask only over the Agent's surface and never brings that surface up.
+  Stop refuses it. Next come **Using** while the pointer works in a window
+  and **Looking** during live capture. A held group shows **Waiting** even
+  when other threads are working. The mark still announces **Done** for
+  work that finished while the drawer was away. Summon the drawer to
+  review the result. With no decision pending the mark shows **Working**
+  during work or **Looking** for a live Allowance. It is shown in the bar and, whenever a fullscreen
   window covers the bar while the drawer is put away, in a floating overlay
   surface (`crowbaros-mark`) at the top right. Hover over **Waiting** or
   **Working** for a count of decisions and other working threads. Each
   held group counts once here, including work held by a finished child.
+  Two asks from one thread count as two separate decisions.
   Move away to dismiss it. Super+Space, then `>agent activity`, shows
   the same counts by keyboard. Neither preview opens the drawer.
   Click **Waiting** to review a decision or **Working** to visit a

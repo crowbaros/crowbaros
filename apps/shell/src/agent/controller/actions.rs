@@ -812,7 +812,11 @@ impl AgentController {
                 let nested = self.history_return();
                 let read = match &mut self.in_hand.before_visit {
                     Some(Visit::Goals {
-                        origin: (ThreadAction::OpenConversation { thread, project }, _),
+                        origin:
+                            Origin {
+                                destination: ThreadAction::OpenConversation { thread, project },
+                                ..
+                            },
                         returning,
                         ..
                     }) => Some((
@@ -843,7 +847,12 @@ impl AgentController {
                     }));
                     return false;
                 }
-                let Some((previous, place)) = self.in_hand.before_visit.as_ref().map(Visit::origin).cloned() else {
+                let Some(Origin {
+                    destination: previous,
+                    place,
+                    input,
+                }) = self.in_hand.before_visit.as_ref().map(Visit::origin).cloned()
+                else {
                     return false;
                 };
                 if matches!(previous, ThreadAction::List) {
@@ -852,12 +861,6 @@ impl AgentController {
                     self.in_hand.before_list = before_list;
                     return listed;
                 }
-                let input = match &self.in_hand.before_visit {
-                    Some(Visit::Search { unsaved_input, .. } | Visit::Decision { unsaved_input, .. }) => {
-                        unsaved_input.clone()
-                    }
-                    _ => None,
-                };
                 if self.project.saving && input.is_some() {
                     return false;
                 }
@@ -2170,13 +2173,21 @@ impl AgentController {
         })
     }
 
-    pub(super) fn visit_origin(&self) -> (ThreadAction, Option<ReadingPlace>) {
+    fn origin_at(&self, destination: ThreadAction) -> Origin {
+        Origin {
+            destination,
+            place: self.in_hand.place(&self.state),
+            input: self.composer.unsaved_input(&self.state),
+        }
+    }
+
+    pub(super) fn visit_origin(&self) -> Origin {
         self.in_hand
             .before_visit
             .as_ref()
-            .map(Visit::origin)
+            .map(Visit::first_origin)
             .cloned()
-            .unwrap_or_else(|| (self.current_destination(), self.in_hand.place(&self.state)))
+            .unwrap_or_else(|| self.origin_at(self.current_destination()))
     }
 
     pub(super) fn visit_history(
@@ -2191,9 +2202,8 @@ impl AgentController {
         } else {
             self.current_destination()
         };
-        let place = self.in_hand.place(&self.state);
+        let origin = self.origin_at(previous);
         let request = self.asks.place(&self.state);
-        let unsaved_input = self.composer.unsaved_input(&self.state);
         let keep = self.visiting_goal();
         let prior_visit = self
             .in_hand
@@ -2205,10 +2215,9 @@ impl AgentController {
         self.show_visited_thread(ThreadSource::History(link.clone()), effects);
         self.asks.restore_place(request.as_ref(), &self.state, source);
         self.in_hand.before_visit = Some(Visit::Search {
-            origin: (previous, place),
+            origin,
             previous: prior_visit,
             request,
-            unsaved_input,
             returning: None,
         });
         if let Some(point) = link.point {
@@ -2220,7 +2229,10 @@ impl AgentController {
 
     pub(super) fn search_origin(&self) -> Option<ThreadSource> {
         let Visit::Search {
-            origin: (previous, _), ..
+            origin: Origin {
+                destination: previous, ..
+            },
+            ..
         } = self.in_hand.before_visit.as_ref()?
         else {
             return None;

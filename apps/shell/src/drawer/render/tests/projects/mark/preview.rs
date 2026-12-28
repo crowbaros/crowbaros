@@ -302,7 +302,7 @@ fn opening_the_drawer_or_locking_takes_the_summary_away(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_thread_waiting_on_a_protected_ask_is_counted_once(cx: &mut TestAppContext) {
+fn a_thread_waiting_on_a_protected_ask_is_counted_once_per_ask(cx: &mut TestAppContext) {
     let (model, mut bar) = desktop(cx, false, 0);
     model.update(cx, |m, cx| {
         m.agent.handle_intent(AgentIntent::AsksWaiting(vec!["other".into()]));
@@ -310,6 +310,14 @@ fn a_thread_waiting_on_a_protected_ask_is_counted_once(cx: &mut TestAppContext) 
     });
     hover(&mut bar, true);
     assert!(has(&mut bar, Role::Status, "1 waiting"));
+    model.update(cx, |m, cx| {
+        m.agent
+            .handle_intent(AgentIntent::AsksWaiting(vec!["other".into(), "other".into()]));
+        cx.refresh_windows();
+    });
+    bar.run_until_parked();
+    assert!(has(&mut bar, Role::Status, "2 waiting"));
+    assert_eq!(hint(&mut bar), "Click to refresh");
 }
 
 #[gpui::test]

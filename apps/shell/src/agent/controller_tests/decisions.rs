@@ -241,3 +241,40 @@ fn a_task_waiting_to_start_needs_the_same_group_task_and_reason_on_arrival() {
         assert_eq!(ctrl.state().thread(), Some(if valid { "parent" } else { "t-1" }));
     }
 }
+
+#[test]
+fn decision_holds_leave_active_window_use_and_capture_visible() {
+    use crate::compositor::{ActiveCaptureStream, ActiveWindowUse};
+    let mut ctrl = waiting();
+    let show = |ctrl: &mut AgentController, using: bool, looking: bool| {
+        ctrl.handle_intent(AgentIntent::SharesState {
+            allowances: vec![],
+            active_uses: if using {
+                vec![ActiveWindowUse {
+                    thread: "t-1".into(),
+                    window: "0x4".into(),
+                }]
+            } else {
+                vec![]
+            },
+            active_streams: if looking {
+                vec![ActiveCaptureStream {
+                    thread: "t-1".into(),
+                    kind: "display".into(),
+                    target: "DP-1".into(),
+                }]
+            } else {
+                vec![]
+            },
+            stopped: false,
+        });
+    };
+    show(&mut ctrl, true, true);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
+    assert!(ctrl.state().mark_shows_stop());
+    show(&mut ctrl, false, true);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
+    show(&mut ctrl, false, false);
+    assert_eq!(ctrl.state().mark(), Mark::Waiting);
+    assert!(!ctrl.state().mark_shows_stop());
+}

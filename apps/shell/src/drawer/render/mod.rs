@@ -1265,8 +1265,8 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
-            .when(in_thread && available >= p.grow(400.), |main| {
-                main.children(decisions::request_context(&controller, p).map(in_column))
+            .when(in_thread, |main| {
+                main.children(decisions::request_context(&controller, available, p).map(in_column))
             })
             .when(show_thread && view != View::Form && !split, |main| {
                 main.children(self.scope_bar(&controller, p, cx).map(in_column))

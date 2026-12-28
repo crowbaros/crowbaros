@@ -67,7 +67,12 @@ fn active_turns(state: &AgentState, asks: &super::Asks) -> HashMap<String, Activ
     active
 }
 
-type Origin = (ThreadAction, Option<ReadingPlace>);
+#[derive(Clone, Debug)]
+pub(super) struct Origin {
+    pub(super) destination: ThreadAction,
+    pub(super) place: Option<ReadingPlace>,
+    pub(super) input: Option<Box<UnsentThreadDraft>>,
+}
 
 #[derive(Debug)]
 pub(super) enum Visit {
@@ -75,7 +80,6 @@ pub(super) enum Visit {
     Decision {
         origin: Origin,
         link: DecisionLink,
-        unsaved_input: Option<Box<UnsentThreadDraft>>,
     },
     Goals {
         origin: Origin,
@@ -89,12 +93,41 @@ pub(super) enum Visit {
         origin: Origin,
         previous: Option<Box<Visit>>,
         request: Option<super::asks::RequestPlace>,
-        unsaved_input: Option<Box<UnsentThreadDraft>>,
         returning: Option<u64>,
     },
 }
 
 impl Visit {
+    pub(super) fn draft_mut(&mut self) -> Option<&mut UnsentThreadDraft> {
+        let mut visit = self;
+        loop {
+            let (origin, previous) = match visit {
+                Self::Search { origin, previous, .. } | Self::Goals { origin, previous, .. } => (origin, previous),
+                Self::Decision { origin, .. } | Self::Activity(origin) => return origin.input.as_deref_mut(),
+            };
+            if origin.input.is_some() {
+                return origin.input.as_deref_mut();
+            }
+            visit = previous.as_deref_mut()?;
+        }
+    }
+
+    pub(super) fn first_origin(&self) -> &Origin {
+        let mut visit = self;
+        while let Self::Search {
+            previous: Some(previous),
+            ..
+        }
+        | Self::Goals {
+            previous: Some(previous),
+            ..
+        } = visit
+        {
+            visit = previous;
+        }
+        visit.origin()
+    }
+
     pub(super) fn origin(&self) -> &Origin {
         match self {
             Self::Activity(origin)

@@ -56,7 +56,7 @@ use slash_menu::SlashMenu;
 #[cfg(test)]
 pub(crate) use slash_menu::list_for_key;
 pub(crate) use snapshot::AgentRenderSnapshot;
-use threads_in_hand::{ThreadsInHand, Visit};
+use threads_in_hand::{Origin, ThreadsInHand, Visit};
 pub(crate) use types::NoteAction;
 pub(crate) use types::*;
 use unfolded::Unfolded;

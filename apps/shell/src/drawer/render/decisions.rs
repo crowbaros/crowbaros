@@ -12,7 +12,7 @@ fn context(decision: &Decision, controller: &AgentRenderSnapshot) -> String {
     )
 }
 
-pub(super) fn request_context(controller: &AgentRenderSnapshot, p: Palette) -> Option<Div> {
+pub(super) fn request_context(controller: &AgentRenderSnapshot, available: Pixels, p: Palette) -> Option<Div> {
     let decision = controller.decision.as_ref()?;
     let ask = controller.pending_ask.as_ref()?;
     if !decision.link.matches_request(&ask.link) {
@@ -25,6 +25,12 @@ pub(super) fn request_context(controller: &AgentRenderSnapshot, p: Palette) -> O
         "{} · {project} · {source} · {consequence}",
         decision.link.target.status()
     );
+    let compact = available < p.grow(320.);
+    let heading = if compact {
+        format!("{source} · {project}")
+    } else {
+        source
+    };
     Some(
         div()
             .flex_none()
@@ -42,9 +48,16 @@ pub(super) fn request_context(controller: &AgentRenderSnapshot, p: Palette) -> O
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().w_full().truncate().text_color(rgb(p.text)).child(project))
-                    .child(div().w_full().truncate().child(source))
-                    .child(div().w_full().whitespace_normal().child(consequence))
+                    .when(!compact, |d| {
+                        d.child(div().w_full().truncate().text_color(rgb(p.text)).child(project))
+                    })
+                    .child(div().w_full().truncate().child(heading))
+                    .child(
+                        div()
+                            .w_full()
+                            .when_else(compact, gpui::Styled::truncate, gpui::Styled::whitespace_normal)
+                            .child(consequence),
+                    )
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()),
             ),
     )

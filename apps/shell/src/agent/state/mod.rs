@@ -1390,16 +1390,11 @@ impl AgentState {
     }
 
     fn refresh_mark(&mut self) {
-        let base = if self.has_held_decisions() {
-            Mark::Waiting
-        } else {
-            self.work_mark()
-        };
-        // Active Using/Looking outrank Working so the user sees remote activity; Waiting stays first.
-        self.mark = match base {
+        self.mark = match self.work_mark() {
             Mark::Waiting => Mark::Waiting,
             _ if self.connected && self.any_window_in_use() => Mark::Using,
             _ if self.connected && self.any_capture_stream_active() => Mark::Looking,
+            Mark::Idle | Mark::Working | Mark::Looking if self.has_held_decisions() => Mark::Waiting,
             Mark::Working => Mark::Working,
             Mark::Idle | Mark::Done | Mark::Looking if self.connected && self.any_allowance_active() => Mark::Looking,
             other => other,

@@ -36,10 +36,6 @@ impl AgentController {
             Some(task_location(&link, &source)?)
         };
         let origin = self.visit_origin();
-        let unsaved_input = match &self.in_hand.before_visit {
-            Some(Visit::Decision { unsaved_input, .. }) => unsaved_input.clone(),
-            _ => self.composer.unsaved_input(&self.state),
-        };
         self.project.close();
         self.show_thread(ThreadSource::Conversation(link.thread.clone()), true, effects);
         if self.menu().is_some() {
@@ -52,11 +48,7 @@ impl AgentController {
         } else {
             effects.push(AgentEffect::Focus(FocusTarget::Request));
         }
-        self.in_hand.before_visit = Some(Visit::Decision {
-            origin,
-            link,
-            unsaved_input,
-        });
+        self.in_hand.before_visit = Some(Visit::Decision { origin, link });
         Some(source)
     }
 

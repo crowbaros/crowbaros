@@ -186,58 +186,60 @@ fn a_decision_withdrawn_by_another_client_keeps_its_place_but_cannot_open(cx: &m
 #[gpui::test]
 fn a_direct_visit_keeps_the_consequence_visible_below_a_long_goal(cx: &mut TestAppContext) {
     bind(cx);
-    let model = new_thread_before_inventory(cx);
-    model.update(cx, |m, _| {
-        let mut catalog = crate::theme_catalog::showing(&nullkeel_light());
-        catalog.active.text_size = super::super::text_size(20);
-        m.themes = Some(catalog);
-    });
-    let (view, win) =
-        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
-    win.simulate_resize(size(px(360.), px(920.)));
-    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    win.simulate_input("Keep my draft");
-    deliver(&view, win, projects());
-    let mut threads = waiting_threads(true, false);
-    threads["threads"][1]["decisions"] = json!([{
-        "link":{"thread":"child","turn":1,"target":{"kind":"request","id":"same"}},
-        "origin":"delegate","reason":"question","project":"one","project_name":"Books",
-        "goal":{"thread":"parent","goal":"goal-one","revision":2,"text":"Check every reference before revising the final chapter"}
-    }]);
-    deliver(&view, win, threads);
-    win.simulate_keystrokes("ctrl-shift-l");
-    deliver(&view, win, request_source("child"));
-    win.update(gpui::Window::simulate_next_frame);
-    win.run_until_parked();
-    let tree = crowbar_ui::capture_window_tree(win).unwrap();
-    let context = tree
-        .nodes
-        .iter()
-        .map(|(_, node)| node)
-        .find(|node| {
-            node.role() == Role::Label
-                && node.label().is_some_and(|label| {
-                    label.contains("final chapter")
-                        && label.contains("Delegate child")
-                        && label.contains("Your answer goes to this thread.")
-                })
-        })
-        .expect("project, goal, source and consequence on the visited question");
-    let bounds = context.bounds().unwrap();
-    let scale = f64::from(win.update(|w, _| w.scale_factor()));
-    assert!(
-        bounds.width() <= 360. * scale && bounds.height() >= 3. * 27. * scale,
-        "{bounds:?}"
-    );
-    assert!(bounds.height() <= 5. * 28. * scale, "{bounds:?}");
-    assert_eq!(
-        model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread.clone()),
-        "child"
-    );
-    win.simulate_keystrokes("alt-left");
-    win.simulate_input(" here");
-    assert_eq!(
-        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
-        "Keep my draft here"
-    );
+    for height in [920., 600.] {
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| {
+            let mut catalog = crate::theme_catalog::showing(&nullkeel_light());
+            catalog.active.text_size = super::super::text_size(20);
+            m.themes = Some(catalog);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Keep my draft");
+        deliver(&view, win, projects());
+        let mut threads = waiting_threads(true, false);
+        threads["threads"][1]["decisions"] = json!([{
+            "link":{"thread":"child","turn":1,"target":{"kind":"request","id":"same"}},
+            "origin":"delegate","reason":"question","project":"one","project_name":"Books",
+            "goal":{"thread":"parent","goal":"goal-one","revision":2,"text":"Check every reference before revising the final chapter"}
+        }]);
+        deliver(&view, win, threads);
+        win.simulate_keystrokes("ctrl-shift-l");
+        deliver(&view, win, request_source("child"));
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let context = tree
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| {
+                node.role() == Role::Label
+                    && node.label().is_some_and(|label| {
+                        label.contains("final chapter")
+                            && label.contains("Delegate child")
+                            && label.contains("Your answer goes to this thread.")
+                    })
+            })
+            .expect("project, goal, source and consequence on the visited question");
+        let bounds = context.bounds().unwrap();
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        assert!(
+            bounds.width() <= 360. * scale && bounds.height() >= 3. * 27. * scale,
+            "{bounds:?}"
+        );
+        assert!(bounds.height() <= 5. * 28. * scale, "{bounds:?}");
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.pending_question().unwrap().thread.clone()),
+            "child"
+        );
+        win.simulate_keystrokes("alt-left");
+        win.simulate_input(" here");
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "Keep my draft here"
+        );
+    }
 }
