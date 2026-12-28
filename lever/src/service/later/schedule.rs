@@ -81,10 +81,18 @@ pub(super) struct Live {
     pub(super) event_ready_at: Instant,
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum WaitLoad {
+    #[default]
+    Unread,
+    Retry,
+    Loaded,
+}
+
 /// Lever's waits that outlast their turn, as it watches them.
 #[derive(Default)]
 pub(in super::super) struct LaterWaits {
-    pub(super) loaded: bool,
+    pub(super) load: WaitLoad,
     pub(super) clock: Clock,
     pub(super) schedules_current: bool,
     pub(super) live: HashMap<String, Live>,

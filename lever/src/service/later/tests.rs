@@ -100,6 +100,7 @@ fn saved_event_after_error(check: impl FnOnce(&mut Service, &mut Log, &str, rusq
 fn goal_continuation_a_failed_waits_read_on_restart_keeps_a_saved_event() {
     saved_event_after_error(|service, log, _, db| {
         service.later = LaterWaits::default();
+        assert_eq!(service.later_next_timeout(|_| false), None);
         db.execute("UPDATE waits SET fired = x'00'", []).unwrap();
         service.load_later_waits(log);
         assert!(service.later.live.is_empty());

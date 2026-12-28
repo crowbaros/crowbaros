@@ -27,8 +27,8 @@ mod tests;
 
 use schedule::{
     CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, MIN_TURN_GAP, On,
-    START_RETRY, Unsaved, WATCHER_RETRY, advance_time, calendar, file_what, gap_after_restart, hour_full, parse_on,
-    parse_set_wait, state_of, wait_event, wait_wire,
+    START_RETRY, Unsaved, WATCHER_RETRY, WaitLoad, advance_time, calendar, file_what, gap_after_restart, hour_full,
+    parse_on, parse_set_wait, state_of, wait_event, wait_wire,
 };
 pub(super) use schedule::{LaterWaits, parse_wait_note, wait_note};
 
@@ -77,9 +77,10 @@ impl Service {
 
     /// Reads the waits from the record once, after Lever starts.
     pub(super) fn load_later_waits(&mut self, log: &mut Log) {
-        if self.later.loaded {
+        if self.later.load == WaitLoad::Loaded {
             return;
         }
+        self.later.load = WaitLoad::Retry;
         let waits = match self.store.waits(None) {
             Ok(waits) => waits,
             Err(err) => {
@@ -94,7 +95,7 @@ impl Service {
                 return;
             }
         }
-        self.later.loaded = true;
+        self.later.load = WaitLoad::Loaded;
         for record in waits {
             if !self.later.live.contains_key(&record.id) {
                 self.watch_later_wait(&record);
@@ -348,12 +349,8 @@ impl Service {
     /// How long until a wait on the clock comes, a turn a wait could not
     /// start is tried again, or Lever tries again to watch a thread's windows.
     pub(super) fn later_next_timeout(&self, checking: impl Fn(&str) -> bool) -> Option<Duration> {
-        // Lever's first wake reads them, before it first polls.
-        if !self.later.loaded {
-            return Some(START_RETRY);
-        }
         let now = unix_now();
-        let mut earliest: Option<Duration> = None;
+        let mut earliest = (self.later.load == WaitLoad::Retry).then_some(START_RETRY);
         let mut take = |d: Duration| earliest = Some(earliest.map_or(d, |e: Duration| e.min(d)));
         for (id, live) in &self.later.live {
             match &live.unsaved {
