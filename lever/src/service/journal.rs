@@ -43,6 +43,7 @@ struct RequestEnd {
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
+    DesktopAsks(String),
     Delegate(TaskStop),
     Group(GroupStop),
     Waits(Option<String>),
@@ -59,7 +60,7 @@ impl PendingStop {
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::AllQueues => true,
-            Self::Queue(thread) => thread == id,
+            Self::Queue(thread) | Self::DesktopAsks(thread) => thread == id,
             Self::Delegate(stop) => stop.child.thread == id || stop.below.iter().any(|child| child.thread == id),
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
@@ -81,6 +82,7 @@ pub(super) struct WriteBehindJournal {
     unsaved_subagent_endings: Vec<SubagentEnding>,
     /// Ends of requests the database did not take, tried again on each wake.
     unsaved_request_ends: Vec<RequestEnd>,
+    unsaved_ask_ends: BTreeSet<String>,
     task_endings: BTreeSet<(String, u64)>,
     retry_tasks: bool,
     returns: Vec<(TaskReturn, Option<Instant>)>,
@@ -105,6 +107,7 @@ impl WriteBehindJournal {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
             || !self.unsaved_request_ends.is_empty()
+            || !self.unsaved_ask_ends.is_empty()
             || !self.incomplete_turns.is_empty()
             || !self.stops.is_empty()
             || !self.withdrawals.is_empty()
@@ -324,8 +327,19 @@ impl WriteBehindJournal {
         });
     }
 
+    pub(super) fn end_desktop_ask(&mut self, store: &Store, id: &str) -> Result<bool, String> {
+        let result = store.forget_root_ask(id);
+        if result.is_err() {
+            self.unsaved_ask_ends.insert(id.to_owned());
+        } else {
+            self.unsaved_ask_ends.remove(id);
+        }
+        result
+    }
+
     pub(super) fn flush(&mut self, store: &Store) {
         let now = unix_now();
+        self.unsaved_ask_ends.retain(|id| store.forget_root_ask(id).is_err());
         self.unsaved_request_ends.retain(|end| {
             store
                 .end_request(

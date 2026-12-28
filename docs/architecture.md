@@ -3282,7 +3282,8 @@ from what [Lever supports today](../lever/README.md#delegate).
   failed. Recovery after a restart still relies on the saved evidence.
   The decision list, goal status and queue count only questions that
   still need an answer. Lever tracks answers and withdrawals it could
-  not save on the open connection. Stop and Finish also check the saved
+  not save on the open connection and retries them through the same
+  journal as other requests and Stops. Stop and Finish also check the
   work that could return on restart. Archiving withdraws questions only
   if the archive commits.
   A delegate waiting only for its own delegates yields its

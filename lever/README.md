@@ -1982,10 +1982,12 @@ ACP today:
   with its half-second wait. If the record cannot be updated, Lever leaves
   an answered or withdrawn ask out of the decision list, the goals and
   the queue's count of tasks waiting for an answer. An assignment keeps
-  its project place while the act runs. If the record still holds the ask
-  when Lever restarts, Fulcrum asks again. The earlier answer gives no
-  permission to run it again. When the root helper is unavailable, as at
-  boot, Lever keeps the ask and tries again every 2 seconds.
+  its project place while the act runs. Lever retries the write on each
+  wake and tells the person when it could not save a Stop. If the record
+  still holds the ask when Lever restarts, Fulcrum asks again. The earlier
+  answer gives no permission to run it again. When the root helper is
+  unavailable, as at boot, Lever keeps the ask and tries again every
+  2 seconds.
   Stopping, archiving or deleting the thread withdraws its acts as root.
   Stop all does the same for every thread. Lever closes the connections
   and tells any waiting tool. The root helper cancels each ask with Fulcrum.

@@ -556,7 +556,7 @@ impl Service {
             deadline: since + self.root_asks.in_turn_wait,
         };
         if let Err(err) = self.root_asks.start(record, Some(in_turn)) {
-            let _ = self.store.forget_root_ask(&id);
+            let _ = self.record().end_desktop_ask(&id);
             return mcp_error(&err);
         }
         self.desktop_ask_changed(thread_id, turn);
@@ -585,7 +585,7 @@ impl Service {
                     if let Some(ask) = self.root_asks.asks.get_mut(&id) {
                         ask.running = true;
                         let (thread, turn) = (ask.record.thread_id.clone(), ask.record.turn);
-                        if let Err(err) = self.store.forget_root_ask(&id) {
+                        if let Err(err) = self.record().end_desktop_ask(&id) {
                             let _ = log.write(Event::Error, &format!("could not forget a running act as root: {err}"));
                         }
                         self.desktop_ask_changed(&thread, turn);
@@ -597,7 +597,7 @@ impl Service {
             let Some(ask) = self.root_asks.asks.remove(&id) else {
                 continue;
             };
-            let removal = self.store.forget_root_ask(&id);
+            let removal = self.record().end_desktop_ask(&id);
             if let Err(err) = &removal {
                 let _ = log.write(
                     Event::Error,
@@ -668,7 +668,7 @@ impl Service {
                     self.root_asks.resume_retry_at = Some(Instant::now() + RESUME_RETRY);
                     continue;
                 }
-                let _ = self.store.forget_root_ask(&id);
+                let _ = self.record().end_desktop_ask(&id);
                 self.desktop_ask_changed(&thread_id, turn);
                 let outcome = RootOutcome::Failed {
                     message: err,

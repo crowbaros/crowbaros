@@ -1013,6 +1013,8 @@ impl Service {
             }
         }
         if let Err(err) = self.store.forget_root_asks_of(thread_id) {
+            self.record()
+                .retry_stop(journal::PendingStop::DesktopAsks(thread_id.into()));
             let _ = log.write(
                 Event::Error,
                 &format!("could not forget a thread's acts as root: {err}"),
@@ -1031,7 +1033,7 @@ impl Service {
     fn withdraw_root_asks_for(&mut self, thread_id: &str, turn: Option<u64>, why: &str, log: &mut Log) {
         for (record, peer, running) in self.root_asks.withdraw_thread(thread_id, turn) {
             self.desktop_ask_changed(&record.thread_id, record.turn);
-            if let Err(err) = self.store.forget_root_ask(&record.id) {
+            if let Err(err) = self.record().end_desktop_ask(&record.id) {
                 let _ = log.write(
                     Event::Error,
                     &format!("could not forget a withdrawn act as root: {err}"),

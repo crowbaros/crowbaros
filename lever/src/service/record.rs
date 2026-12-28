@@ -2557,6 +2557,10 @@ impl<'a> Recorder<'a> {
         self.store.save_changes(target, result, compared_at)
     }
 
+    pub(super) fn end_desktop_ask(&mut self, id: &str) -> Result<bool, String> {
+        self.journal.end_desktop_ask(self.store, id)
+    }
+
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
         self.journal.retry_stop(stop);
     }
