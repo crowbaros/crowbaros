@@ -2,8 +2,7 @@ use super::*;
 
 mod recovery;
 
-fn original_acp(modes: bool) {
-    let dir = TempDir::new();
+fn fresh_acp(dir: &TempDir, modes: bool) -> Project {
     let folder = dir.0.join("Draft");
     fs::create_dir(&folder).unwrap();
     let start = |prefix: &str| {
@@ -38,7 +37,27 @@ fn original_acp(modes: bool) {
     assert_eq!(added["reply"], "goal-changed", "{added}");
     lever.kill_and_wait();
     let lever = start("fresh-");
-    let mut peer = handshake(&lever.person);
+    Project {
+        peer: handshake(&lever.person),
+        lever,
+        parent: thread.into(),
+        goal: added["goal"]["goal"].clone(),
+        project,
+        folder,
+    }
+}
+
+fn original_acp(modes: bool) {
+    let dir = TempDir::new();
+    let Project {
+        lever: _lever,
+        mut peer,
+        parent,
+        project,
+        goal,
+        ..
+    } = fresh_acp(&dir, modes);
+    let thread = parent.as_str();
     let mut explained = false;
     for (turn, text) in [(2, "What remains?"), (3, "Continue here")] {
         let sent = call(&mut peer, json!({"op":"send","thread":thread,"text":text}));
@@ -61,7 +80,7 @@ fn original_acp(modes: bool) {
             &mut peer,
             json!({"op":"project-goals","version":1,"project":project,"thread":thread}),
         );
-        assert_eq!(page["goals"][0]["goal"], added["goal"]["goal"]);
+        assert_eq!(page["goals"][0]["goal"], goal);
         assert_eq!(page["goals"][0]["state"], "open");
     }
     assert!(!prompt.contains("<thread-history>") && !prompt.contains("Unrelated earlier message"));
@@ -80,6 +99,63 @@ fn goal_handoff_a_fresh_session_on_the_original_acp_instance_receives_the_accoun
 #[test]
 fn goal_handoff_recovery_an_acp_session_without_modes_can_continue_without_the_goal_account() {
     original_acp(false);
+}
+
+#[test]
+fn goal_handoff_revalidation_a_chosen_goal_requires_access_proof_and_explains_how_to_continue_without_it() {
+    let dir = TempDir::new();
+    let mut project = fresh_acp(&dir, false);
+    let sent = call(
+        &mut project.peer,
+        json!({
+            "op":"send","thread":project.parent,"conversation":project.project,"draft_key":"chosen","expected_mode":"ask-first",
+            "workspace":{"type":"root","folder":project.folder},"text":"Check the selected proof",
+            "goal":{"goal":project.goal,"expected_revision":1}
+        }),
+    );
+    let failed = if sent["reply"] == "sent" {
+        let events = turn_events(&mut project.peer, &project.parent, sent["turn"].as_u64().unwrap());
+        let end = events.last().unwrap();
+        assert_eq!(end["event"], "failed", "{events:?}");
+        end.clone()
+    } else {
+        assert_eq!(sent["reply"], "error", "{sent}");
+        sent
+    };
+    let ordinary = call(
+        &mut project.peer,
+        json!({"op":"send","thread":project.parent,"text":"Just talk here"}),
+    );
+    assert_eq!(ordinary["reply"], "sent", "{ordinary}");
+    let events = turn_events(&mut project.peer, &project.parent, ordinary["turn"].as_u64().unwrap());
+    assert_eq!(text_of(&events), "Ready.", "{events:?}");
+    assert_eq!(
+        crate::common::stub_prompts(&dir.0.join("editor.log")),
+        ["Unrelated earlier message", "Just talk here"]
+    );
+    let page = project.page();
+    assert_eq!(page["goals"][0]["goal"], project.goal);
+    assert_eq!(page["goals"][0]["state"], "open");
+    let reason = failed["message"].as_str().unwrap().to_lowercase();
+    assert!(
+        reason.contains("goal")
+            && reason.contains("access")
+            && ["confirm", "verify", "prove"].iter().any(|word| reason.contains(word)),
+        "{reason}"
+    );
+    assert!(
+        [
+            "without",
+            "choose another",
+            "select another",
+            "switch",
+            "ordinary message",
+            "deselect"
+        ]
+        .iter()
+        .any(|word| reason.contains(word)),
+        "{reason}"
+    );
 }
 
 fn ordinary_history(remove: bool) {

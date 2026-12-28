@@ -765,3 +765,53 @@ fn goal_status_both_clients_see_one_live_request_but_only_the_surface_can_visit_
     assert_eq!(book.harness.spawns(), 0);
     book.assert_no_work();
 }
+
+#[test]
+fn goal_handoff_revalidation_forgetting_before_set_wait_keeps_the_plan_out_of_storage_replies_and_events() {
+    let (mut book, thread, _) = working_goal();
+    let text = "The mill gates open at noon";
+    let kept = book.call(json!({"op":"keep-note","project":book.project,"draft":{"kind":"fact","text":text}}));
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let (auth, session) = mcp_credentials(&book.harness, &thread);
+    let mut request = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"find_notes","arguments":{}});
+    let found = book
+        .svc
+        .handle_request(33, false, true, &request, &mut book.log)
+        .reply
+        .unwrap();
+    assert_eq!(found["ok"], true, "{found}");
+    let notes: Value = serde_json::from_str(found["text"].as_str().unwrap()).unwrap();
+    assert_eq!(notes["notes"][0]["text"], text);
+    let forgotten = book.call(json!({"op":"forget-note","project":book.project,
+        "note":kept["note"]["note"],"expected_revision":1}));
+    assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    request["tool"] = json!("set_wait");
+    request["arguments"] = json!({"on":"notification_arrived","note":text});
+    let outcome = book.svc.handle_request(33, false, true, &request, &mut book.log);
+    let reply = outcome.reply.unwrap();
+    let echoed = reply["text"].as_str().unwrap().contains(text);
+    let published = outcome
+        .broadcasts
+        .iter()
+        .any(|event| event.message["event"] == "wait" && event.message["wait"]["note"] == text);
+    let saved: bool = book
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM waits WHERE thread_id=?1 AND instr(spec,?2)>0)",
+            [&thread, text],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!((saved, echoed, published), (false, false, false));
+    if reply["ok"] == true {
+        let held: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+        assert_eq!(held["held"], "goal-note", "{held}");
+        assert!(held["note"].is_null());
+    } else {
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["text"].as_str().unwrap().to_lowercase().contains("note"),
+            "{reply}"
+        );
+    }
+}

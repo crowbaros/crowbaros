@@ -1,9 +1,24 @@
 use super::*;
 
+mod delivery;
 mod plans;
+mod waits;
 
 const ENTRY: &str = "Atlas shows a stepping stone at Maple Bend";
 const UPDATE: &str = "Atlas now shows a bridge farther upstream";
+
+fn six_notes(project: &mut Project) {
+    for n in 1..=5 {
+        let kept = call(
+            &mut project.peer,
+            json!({
+                "op":"keep-note","project":project.project,"draft":{"kind":"fact","text":format!("Atlas reference {n}")}
+            }),
+        );
+        assert_eq!(kept["reply"], "note-kept", "{kept}");
+    }
+    Atlas::keep(project, false);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
