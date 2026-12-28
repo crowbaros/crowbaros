@@ -173,6 +173,95 @@ fn goal_integration_a_linked_revision_is_durable_before_a_check_can_record_it() 
 }
 
 #[test]
+fn goal_integration_only_work_from_the_current_generation_calls_for_review() {
+    for with_turn in [false, true] {
+        check_review(with_turn, |goal| {
+            vec![
+                GoalChange::Finish {
+                    goal: goal.clone(),
+                    expected_revision: 1,
+                },
+                GoalChange::Reopen {
+                    goal,
+                    expected_revision: 2,
+                },
+            ]
+        });
+        check_review(with_turn, |goal| {
+            vec![
+                GoalChange::Stop {
+                    goal: goal.clone(),
+                    expected_revision: 1,
+                },
+                GoalChange::Resume {
+                    goal,
+                    expected_revision: 2,
+                },
+            ]
+        });
+        check_review(with_turn, |goal| {
+            vec![GoalChange::Correct {
+                goal,
+                expected_revision: 1,
+                text: "Compare the maps of the harbor".into(),
+                done_when: None,
+                stop_when: None,
+            }]
+        });
+    }
+}
+
+fn check_review(with_turn: bool, changes: impl FnOnce(String) -> Vec<GoalChange>) {
+    let (mut tree, query, [id, other]) = setup("goal-point-generation");
+    if with_turn {
+        start(&tree, &message(&id, 1, "previous")).unwrap();
+        tree.end("book", &TurnState::Done);
+    }
+    for (goal, point) in [(&id, "i-map"), (&other, "i-text")] {
+        let selection = tree.store.integration_goal(&query.project, goal).unwrap();
+        tree.store
+            .link_goal_application(&query.project, point, &selection)
+            .unwrap();
+    }
+    let changes = changes(id.clone());
+    let revision = changes.len() as u64 + 1;
+    let edit = GoalChange::Edit {
+        goal: other.clone(),
+        expected_revision: 1,
+        text: "Include both maps".into(),
+        done_when: None,
+        stop_when: None,
+    };
+    for (i, change) in std::iter::once(edit).chain(changes).enumerate() {
+        tree.store
+            .change_goal(
+                &request(&query, i + 3, change),
+                true,
+                GoalActor::Terminal,
+                12 + i as i64,
+            )
+            .unwrap();
+    }
+    tree.reopen();
+    let page = tree.store.project_goals(&query, true).unwrap();
+    let edited = &page.status[&other];
+    assert_eq!(edited.kind, GoalAttention::Review, "{edited:?}");
+    assert!(edited.next.contains("Compare"), "{edited:?}");
+    let fresh = &page.status[&id];
+    let point = fresh.integration.as_ref().unwrap();
+    assert_eq!((point.point.as_str(), point.revision), ("i-map", 1));
+    assert_eq!(fresh.kind, GoalAttention::Waiting, "{fresh:?}");
+    let selected = tree.store.integration_goal(&query.project, &id).unwrap();
+    tree.store
+        .link_goal_application(&query.project, "i-new", &selected)
+        .unwrap();
+    let page = tree.store.project_goals(&query, true).unwrap();
+    assert_eq!(page.status[&id].kind, GoalAttention::Review);
+    assert_eq!(page.status[&id].integration.as_ref().unwrap().revision, revision);
+    tree.close();
+}
+
+#[test]
 fn goal_integration_a_later_unsuccessful_turn_needs_attention_without_losing_the_point() {
     for (state, reason) in [
         (TurnState::Failed, "failed"),

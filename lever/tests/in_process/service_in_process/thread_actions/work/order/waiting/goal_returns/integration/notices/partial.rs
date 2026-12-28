@@ -401,6 +401,46 @@ fn recover_first_line(separate_copy: bool) {
 }
 
 #[test]
+fn goal_integration_the_same_edit_in_two_copies_depends_on_the_application_that_wrote_it() {
+    let (mut work, thread, goal, first) = assigned_copy();
+    let (chapter, _) = work.copy_of(&first);
+    let mut assignment = proposed();
+    assignment["files"] = json!(["text", "map.ppm"]);
+    let (second, _) = work.child_of(&thread, "illustrated", &assignment);
+    let (illustrated, folder) = work.copy_of(&second);
+    draw_map(&mut work, &second, &folder);
+    report(&mut work, &second, Path::new(&folder));
+    let project = json!(work.text("SELECT project_id FROM threads WHERE id=?1", &thread));
+    let owner = json!({"goal":goal,"expected_revision":1});
+    let pair = &mut work.pair;
+    let text = apply_one(pair, &project, &owner, &chapter, "text");
+    assert_eq!(proposals(pair, &text, 2), std::slice::from_ref(&illustrated));
+    let (shown, request) = preview(pair, &project, &owner, &illustrated, &["text", "map.ppm"]);
+    assert!(shown["digest"].is_string(), "{shown}");
+    let map = by_person(pair, &request);
+    assert_eq!(map["state"], "applied", "{map}");
+    assert_eq!(map["written"], json!(["map.ppm"]), "{map}");
+    let (same, _) = preview(pair, &project, &owner, &illustrated, &["text", "map.ppm"]);
+    assert!(same["digest"].is_null(), "{same}");
+    assert!(
+        same["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["unchanged"] == true),
+        "{same}"
+    );
+    let current = proposals(pair, &map, 2);
+    assert!(current.is_empty(), "{current:?}");
+    recover(pair, &text);
+    let mut both = [chapter, illustrated];
+    both.sort();
+    assert_eq!(proposals(pair, &map, 2), both);
+    assert_eq!(fs::read(pair.project.join("text")).unwrap(), b"start\nsame\nlast\n");
+    assert_eq!(fs::read(pair.project.join("map.ppm")).unwrap(), IMAGE);
+}
+
+#[test]
 fn goal_integration_a_receipt_with_only_selections_cannot_prove_an_edit_was_applied() {
     let (mut work, thread, goal, child) = assigned_copy();
     let (copy, _) = work.copy_of(&child);

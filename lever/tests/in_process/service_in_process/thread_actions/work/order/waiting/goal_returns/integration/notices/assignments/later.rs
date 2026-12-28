@@ -142,6 +142,35 @@ fn after_application(next: NextTurn, image: bool) {
 }
 
 #[test]
+fn goal_integration_later_work_reopens_the_copy_selected_by_an_earlier_point() {
+    for edit in [false, true] {
+        let (mut work, thread, goal, first) = assigned_copy();
+        let (second, _) = work.child_of(&thread, "ending", &proposed());
+        let (chapter, _) = work.copy_of(&first);
+        let (_, folder) = work.copy_of(&second);
+        report_text(&mut work, &second, 1, Path::new(&folder), "start\nsame\nnew ending\n");
+        let project = json!(work.text("SELECT project_id FROM threads WHERE id=?1", &thread));
+        let owner = json!({"goal":goal,"expected_revision":1});
+        let mut apply = |child: &str| {
+            let (copy, _) = work.copy_of(child);
+            let (shown, request) = partial::preview(&mut work.pair, &project, &owner, &copy, &["text"]);
+            assert!(shown["digest"].is_string(), "{shown}");
+            let saved = by_person(&mut work.pair, &request);
+            assert_eq!(saved["state"], "applied", "{saved}");
+            saved
+        };
+        let earlier = apply(&first);
+        let latest = apply(&second);
+        assert_ne!(earlier["point"], latest["point"]);
+        assert!(proposals(&mut work.pair, &latest, 2).is_empty());
+        next_turn(&mut work, &first, NextTurn::Message, edit);
+        let expected: Vec<_> = edit.then_some(chapter).into_iter().collect();
+        assert_eq!(proposals(&mut work.pair, &latest, 2), expected);
+        assert!(!work.pair.project.join("map.ppm").exists());
+    }
+}
+
+#[test]
 fn goal_integration_a_wait_from_a_later_message_can_add_an_image_in_a_verified_copy() {
     after_application(NextTurn::WaitFromMessage, true);
 }
@@ -303,5 +332,35 @@ fn goal_integration_a_direct_message_to_a_helper_can_add_work_after_the_person_a
         receipt.proposed_copies(&after.tasks),
         BTreeSet::from([copy.as_str()]),
         "{after:?} {current}"
+    );
+    let pair = &mut work.pair;
+    let deleted = pair.service.handle_request(
+        PERSON,
+        true,
+        false,
+        &json!({"op":"delete","thread":helper}),
+        &mut pair.log,
+    );
+    assert!(deleted.reply.is_none(), "{:?}", deleted.reply);
+    pair.harness.push_event(HarnessEvent::SessionDeleted {
+        thread_id: helper.clone(),
+        result: Ok(()),
+    });
+    pair.service.on_harness_readable(&mut pair.log);
+    work.rows_until(|w| w.text("SELECT count(*)||'' FROM threads WHERE id=?1", &helper) == "0");
+    let (status, compared) = finished_copy(&mut work, &thread, &child, 2);
+    assert!(
+        compared["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edit| edit["path"] == "map.ppm")
+    );
+    let current = inspect(&mut work.pair, &saved);
+    let receipt: IntegrationReceipt = serde_json::from_value(current["receipt"].clone()).unwrap();
+    assert_eq!(
+        receipt.proposed_copies(&status.tasks),
+        BTreeSet::from([copy.as_str()]),
+        "{status:?} {current}"
     );
 }
