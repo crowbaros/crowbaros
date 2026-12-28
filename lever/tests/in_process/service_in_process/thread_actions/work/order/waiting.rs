@@ -1,3 +1,5 @@
+mod goal_returns;
+
 use super::*;
 use crowbar_lever::keyring::MemoryKeyring;
 use crowbar_lever::settings::SettingsManager;

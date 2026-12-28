@@ -1,6 +1,8 @@
 //! Waits that outlast their turn, schedules, and a Stop that holds every
 //! wait, against `crowbar-stub-harness` (#592).
 
+mod goals;
+
 use crate::common;
 
 use common::fake_fulcrum::*;

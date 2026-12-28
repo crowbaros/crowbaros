@@ -1056,8 +1056,13 @@ impl Service {
             || parent.harness_instance != target.instance
             || parent.needs_history
             || !self.results_fit(&target.parent, &parent)?
-            || target.recovered && self.check_recovery_owner(&target.parent, &parent).is_err()
         {
+            return Ok(TaskDelivery::Hold);
+        }
+        if !self.instance_ready_for_return(&parent) {
+            return Ok(TaskDelivery::Wait);
+        }
+        if target.recovered && self.check_recovery_owner(&target.parent, &parent).is_err() {
             return Ok(TaskDelivery::Hold);
         }
         if let Some((task, limit)) = self.answer_wait(&target.parent)? {

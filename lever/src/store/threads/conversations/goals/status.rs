@@ -1,3 +1,4 @@
+mod continuations;
 mod decisions;
 
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};

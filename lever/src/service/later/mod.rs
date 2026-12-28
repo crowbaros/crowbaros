@@ -20,14 +20,15 @@
 //!   event on each change, and `end-wait` ends one.
 
 mod clock;
+mod goals;
 mod schedule;
 #[cfg(test)]
 mod tests;
 
 use schedule::{
     CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, MIN_TURN_GAP, On,
-    START_RETRY, WATCHER_RETRY, advance_time, calendar, file_what, gap_after_restart, hour_full, parse_on,
-    parse_set_wait, state_of, wait_event, wait_wire,
+    START_RETRY, Unsaved, WATCHER_RETRY, WaitLoad, advance_time, calendar, file_what, gap_after_restart, hour_full,
+    parse_on, parse_set_wait, state_of, wait_event, wait_wire,
 };
 pub(super) use schedule::{LaterWaits, parse_wait_note, wait_note};
 
@@ -76,10 +77,10 @@ impl Service {
 
     /// Reads the waits from the record once, after Lever starts.
     pub(super) fn load_later_waits(&mut self, log: &mut Log) {
-        if self.later.loaded {
+        if self.later.load == WaitLoad::Loaded {
             return;
         }
-        self.later.loaded = true;
+        self.later.load = WaitLoad::Retry;
         let waits = match self.store.waits(None) {
             Ok(waits) => waits,
             Err(err) => {
@@ -87,13 +88,19 @@ impl Service {
                 return;
             }
         };
-        for record in waits {
-            self.watch_later_wait(&record);
-        }
-        // Restore stopped threads so a Stop outlasts restarts until the person's next message.
         match self.store.waits_stopped_threads() {
             Ok(threads) => self.later.stopped.extend(threads),
-            Err(err) => store_failed(log, &err),
+            Err(err) => {
+                store_failed(log, &err);
+                return;
+            }
+        }
+        self.later.load = WaitLoad::Loaded;
+        for record in waits {
+            if !self.later.live.contains_key(&record.id) {
+                self.watch_later_wait(&record);
+                self.recover_goal_file(&record, log);
+            }
         }
     }
 
@@ -174,9 +181,21 @@ impl Service {
         }
     }
 
+    pub(super) fn refresh_report_harnesses(&mut self) -> Result<(), String> {
+        let runnable = self
+            .enabled_instances()
+            .filter(|inst| self.resolve_send_instance(&inst.id, true, None).is_ok())
+            .map(|inst| inst.id.clone())
+            .collect::<Vec<_>>();
+        self.record().set_report_harnesses(&runnable)
+    }
+
     /// Re-arms pending waits and queued messages for every non-archived thread
     /// whose target harness instance is now runnable.
-    pub(super) fn rearm_threads_for_runnable_instances(&mut self) {
+    pub(super) fn rearm_threads_for_runnable_instances(&mut self, log: &mut Log) {
+        if let Err(err) = self.refresh_report_harnesses() {
+            store_failed(log, &err);
+        }
         self.rearm_later_waits_for_runnable_instances();
         let Ok(threads) = self.recorded().threads(None) else {
             return;
@@ -203,6 +222,9 @@ impl Service {
             .map(|record| {
                 self.later.pending.remove(&record.id);
                 self.later.start_retry.remove(&record.id);
+                if record.held_by_goal() {
+                    self.later.live.remove(&record.id);
+                }
                 if let Some(live) = self.later.live.get_mut(&record.id) {
                     live.unsaved = None;
                     live.seen_seq = self.waits.current_seq();
@@ -213,6 +235,9 @@ impl Service {
     }
 
     fn watch_later_wait(&mut self, record: &WaitRecord) {
+        if record.held_by_goal() {
+            return;
+        }
         let Some(on) = parse_on(record) else {
             return;
         };
@@ -248,7 +273,6 @@ impl Service {
                 event_ready_at: Instant::now() + gap_after_restart(&record.kind, &record.fired, unix_now()),
             },
         );
-        // Re-watch file waits on startup (changes while Lever was stopped are unknown).
         if let Some(path) = file
             && !self.waits.has_file_scope(&record.id)
             && self
@@ -284,7 +308,8 @@ impl Service {
     /// Watches the files of each wait on one whose folders are not watched,
     /// as after a restart when its folder was not there, and reads what
     /// Base and the projects say changed.
-    fn watch_later_machine(&mut self) {
+    fn watch_later_machine(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
         // Retry lost scopes immediately and drop retry state for ended waits.
         let lost = self.waits.take_lost_file_scopes();
         for owner in &lost {
@@ -322,22 +347,32 @@ impl Service {
                     live.seen_seq = live.seen_seq.max(seq);
                 }
             }
+            if self.later.live.get(&id).is_some_and(|live| live.unsaved.is_none())
+                && let Ok(Some(record)) = self.store.wait(&id)
+            {
+                broadcasts.extend(self.recover_goal_file(&record, log));
+            }
         }
         self.sync_machine_sources();
         self.drain_machine_sources();
+        broadcasts
     }
 
     /// How long until a wait on the clock comes, a turn a wait could not
     /// start is tried again, or Lever tries again to watch a thread's windows.
     pub(super) fn later_next_timeout(&self, checking: impl Fn(&str) -> bool) -> Option<Duration> {
-        // Lever's first wake reads them, before it first polls.
-        if !self.later.loaded {
-            return None;
-        }
         let now = unix_now();
-        let mut earliest: Option<Duration> = None;
+        let mut earliest = (self.later.load == WaitLoad::Retry).then_some(START_RETRY);
         let mut take = |d: Duration| earliest = Some(earliest.map_or(d, |e: Duration| e.min(d)));
         for (id, live) in &self.later.live {
+            match &live.unsaved {
+                Some(Unsaved::Hold { retry, .. }) => {
+                    take(retry.saturating_duration_since(Instant::now()));
+                    continue;
+                }
+                Some(Unsaved::Event(_)) => take(START_RETRY),
+                None => {}
+            }
             if let On::Event(matcher) = &live.on
                 && live.unsaved.is_none()
                 && self.waits.has_unseen_events(&live.thread_id, matcher, live.seen_seq)
@@ -377,9 +412,6 @@ impl Service {
                 let since = self.later.files_tried.get(id).map_or(FILES_RETRY, Instant::elapsed);
                 take(FILES_RETRY.saturating_sub(since));
             }
-        }
-        if self.later.live.values().any(|live| live.unsaved.is_some()) {
-            take(START_RETRY);
         }
         for id in &self.later.pending {
             let Some(live) = self.later.live.get(id) else {
@@ -473,11 +505,20 @@ impl Service {
             return (Vec::new(), Vec::new());
         }
         self.watch_later_windows();
-        self.watch_later_machine();
+        let mut broadcasts = self.watch_later_machine(log);
         let now = unix_now();
-        let mut broadcasts = self.refresh_wait_clock(now, log);
+        broadcasts.extend(self.refresh_wait_clock(now, log));
         let ids: Vec<String> = self.later.live.keys().cloned().collect();
         for id in ids {
+            if let Some(live) = self.later.live.get_mut(&id)
+                && let Some(Unsaved::Hold { reason, retry }) = live.unsaved
+            {
+                if retry <= Instant::now() {
+                    live.unsaved = None;
+                    self.hold_goal_wait(&id, Some(reason), &mut broadcasts, log);
+                }
+                continue;
+            }
             let Some(event) = self.later_wait_came(&id, now) else {
                 continue;
             };
@@ -528,7 +569,15 @@ impl Service {
 
     /// The event a wait's thread is to be told of, when it came.
     fn later_wait_came(&mut self, id: &str, now: i64) -> Option<Value> {
-        let unsaved = self.later.live.get_mut(id)?.unsaved.take();
+        let live = self.later.live.get_mut(id)?;
+        let unsaved = match live.unsaved.take() {
+            Some(Unsaved::Event(event)) => Some(event),
+            hold @ Some(Unsaved::Hold { .. }) => {
+                live.unsaved = hold;
+                return None;
+            }
+            None => None,
+        };
         let pending = self.later.pending.contains(id);
         let live = self.later.live.get(id)?;
         if unsaved.is_some() && !(live.repeat && matches!(live.on, On::Event(_))) {
@@ -625,7 +674,7 @@ impl Service {
 
     /// A held wait drops its match. Other waits keep it until the thread
     /// is free and the gap between turns has elapsed.
-    fn later_wait_has_event(&mut self, id: &str, event: Value, log: &mut Log) -> Vec<Broadcast> {
+    fn later_wait_has_event(&mut self, id: &str, mut event: Value, log: &mut Log) -> Vec<Broadcast> {
         let mut record = match self.store.wait(id) {
             Ok(Some(record)) => record,
             Ok(None) => {
@@ -637,7 +686,7 @@ impl Service {
                 if let Some(live) = self.later.live.get_mut(id)
                     && !self.later.stopped.contains(&live.thread_id)
                 {
-                    live.unsaved = Some(event);
+                    live.unsaved = Some(Unsaved::Event(event));
                 }
                 return Vec::new();
             }
@@ -652,11 +701,17 @@ impl Service {
         if record.pending.is_some() && !record.repeat {
             return Vec::new();
         }
+        if self.observe_goal_file(&record, &mut event).is_err() {
+            let mut broadcasts = Vec::new();
+            if self.hold_goal_wait(id, Some("goal-folder"), &mut broadcasts, log) {
+                return broadcasts;
+            }
+        }
         let data = event.to_string();
         if let Err(err) = self.store.set_wait_pending(id, Some(&data)) {
             store_failed(log, &err);
             if let Some(live) = self.later.live.get_mut(id) {
-                live.unsaved = Some(event);
+                live.unsaved = Some(Unsaved::Event(event));
             }
             return Vec::new();
         }
@@ -669,9 +724,23 @@ impl Service {
         vec![wait_event(&came, state_of(&came), None, &self.later.clock)]
     }
 
+    pub(super) fn instance_ready_for_return(&self, meta: &crate::store::ThreadMeta) -> bool {
+        !self.any_free_models_stale_for(&meta.harness_instance)
+            && self
+                .resolve_send_instance(&meta.harness_instance, true, Some(&meta.harness_name))
+                .is_ok()
+    }
+
+    fn retry_wait_after_error(&mut self, id: &str, err: &str, log: &mut Log) {
+        store_failed(log, err);
+        self.later
+            .start_retry
+            .insert(id.to_owned(), Instant::now() + START_RETRY);
+    }
+
     fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
         self.free_for_machine_turn(thread_id)
-            && self.is_thread_instance_runnable(thread_id)
+            && matches!(self.recorded().meta(thread_id), Ok(Some(meta)) if self.instance_ready_for_return(&meta))
             && self.recorded().pending_task_move(thread_id) == Ok(false)
     }
 
@@ -770,10 +839,7 @@ impl Service {
                 return None;
             }
             Err(err) => {
-                store_failed(log, &err);
-                self.later
-                    .start_retry
-                    .insert(id.to_string(), Instant::now() + START_RETRY);
+                self.retry_wait_after_error(id, &err, log);
                 return None;
             }
         };
@@ -794,20 +860,18 @@ impl Service {
                     .and_then(|()| self.hold_waits_for_stop(Some(&record.thread_id), log));
                 match held {
                     Ok(held) => broadcasts.extend(held),
-                    Err(err) => {
-                        store_failed(log, &err);
-                        self.later.pending.remove(id);
-                    }
+                    Err(err) => self.retry_wait_after_error(id, &err, log),
                 }
                 return None;
             }
             Ok(false) => {}
-            // On store read error, leave the wait intact and drop only from pending.
             Err(err) => {
-                store_failed(log, &err);
-                self.later.pending.remove(id);
+                self.retry_wait_after_error(id, &err, log);
                 return None;
             }
+        }
+        if !self.goal_wait_ready(&record, broadcasts, log) {
+            return None;
         }
         if started_threads.contains(&record.thread_id) || !self.ready_for_machine_turn(&record.thread_id) {
             self.later.start_retry.remove(id);
@@ -967,6 +1031,17 @@ impl Service {
             return fail(format!("The machine has {MAX_WAITS} waits, the most it may have."));
         }
         let mut spec = new.spec;
+        let linked = match self.recorded().goal_turn(thread_id, turn) {
+            Ok(crate::store::GoalTurn::Open) => true,
+            Ok(crate::store::GoalTurn::Unscoped) => false,
+            Ok(crate::store::GoalTurn::Closed) => {
+                return fail("The goal changed. Check the current instructions.".into());
+            }
+            Err(error) => return fail(error),
+        };
+        if linked && let Some(folder) = self.session_catalog_folder(thread_id) {
+            spec["goal_folder"] = json!(folder);
+        }
         let mut what = new.what;
         let mut on = new.on;
         if let On::Process { pid, .. } = on {
@@ -1006,13 +1081,17 @@ impl Service {
                 }
             }
             On::Event(EventMatcher::FileChanged { path }) => {
-                let rel = match self
-                    .thread_project_root(thread_id)
-                    .and_then(|root| project_path(&root, path.as_deref()))
-                {
+                let root = match self.thread_project_root(thread_id) {
+                    Ok(root) => root,
+                    Err(msg) => return fail(msg),
+                };
+                let rel = match project_path(&root, path.as_deref()) {
                     Ok(rel) => rel,
                     Err(msg) => return fail(msg),
                 };
+                if linked && let Err(msg) = goals::remember_file(&mut spec, &root, rel.as_deref(), new.repeat) {
+                    return fail(msg);
+                }
                 if let Err(msg) = self.add_file_scope(&id, thread_id, rel.as_deref()) {
                     return fail(msg);
                 }
@@ -1058,10 +1137,12 @@ impl Service {
         } else {
             "Your thread's next turn starts when it comes, and the wait ends."
         });
+        let mut broadcasts = vec![wait_event(&record, "waiting", None, &self.later.clock)];
+        broadcasts.extend(self.recover_goal_file(&record, log));
         RequestOutcome {
             reply: Some(mcp_result(true, reply.to_string(), None)),
             subscribe: None,
-            broadcasts: vec![wait_event(&record, "waiting", None, &self.later.clock)],
+            broadcasts,
         }
     }
 
@@ -1165,6 +1246,9 @@ impl Service {
     /// each change after.
     pub(super) fn handle_waits(&mut self, thread: Option<&str>, watch: bool, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
+        if watch && self.later.load != WaitLoad::Loaded {
+            return error_outcome(ErrorCode::StorageError, "Lever could not read all waits. Try again.");
+        }
         let broadcasts = self.refresh_wait_clock(unix_now(), log);
         match self.store.waits(thread) {
             Ok(waits) => {
@@ -1206,7 +1290,7 @@ impl Service {
         let held = match self.store.waits(Some(thread_id)) {
             Ok(waits) => waits
                 .into_iter()
-                .filter(|w| w.held.is_some() && w.held.as_deref() != Some("goal"))
+                .filter(WaitRecord::lifts_on_message)
                 .collect::<Vec<_>>(),
             Err(err) => {
                 store_failed(log, &err);
@@ -1215,8 +1299,11 @@ impl Service {
         };
         // Mark already-passed waits as HELD_PASSED before lifting so a crash mid-lift cannot fire them.
         for record in &held {
+            if !self.later.live.contains_key(&record.id) {
+                self.watch_later_wait(record);
+            }
             let Some(live) = self.later.live.get_mut(&record.id) else {
-                continue;
+                return broadcasts;
             };
             live.unsaved = None;
             let gone = match live.on {
@@ -1241,6 +1328,16 @@ impl Service {
             self.drain_machine_sources_fully();
         }
         let seq = self.waits.current_seq();
+        for record in &held {
+            match self.resume_goal_file(record, now) {
+                Ok(Some(held)) => broadcasts.extend(self.moved_waits(&[held])),
+                Ok(None) => {}
+                Err(err) => {
+                    store_failed(log, &err);
+                    return broadcasts;
+                }
+            }
+        }
         let lifted = match self.store.lift_waits(thread_id, now) {
             Ok(lifted) => lifted,
             Err(err) => {

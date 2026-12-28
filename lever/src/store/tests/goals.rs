@@ -164,6 +164,7 @@ proptest! {
                         done_when: Some("Printed".into()), stop_when: None, state: GoalState::Open,
                         actor, change: GoalChangeKind::Add, changed: now, scope: None, pending_stops: Vec::new(),
                         changed_turn: None, routes: Vec::new(), earlier_routes: false,
+                        continuations: Vec::new(), earlier_continuations: false,
                     };
                     accepted.push((change, expected.clone()));
                     histories.push(vec![expected]);

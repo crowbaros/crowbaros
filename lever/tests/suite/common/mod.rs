@@ -778,6 +778,26 @@ pub(crate) fn read_pid_file(path: &Path) -> u32 {
     std::fs::read_to_string(path).unwrap().trim().parse().unwrap()
 }
 
+pub(crate) fn child_gate(dir: &Path) -> std::path::PathBuf {
+    let go = dir.join("go.fifo");
+    rustix::fs::mkfifoat(rustix::fs::CWD, &go, rustix::fs::Mode::from_raw_mode(0o600)).unwrap();
+    go
+}
+
+pub(crate) fn release_child(go: &Path) {
+    let mut fifo = None;
+    wait_until("the process to read its FIFO", || {
+        use std::os::unix::fs::OpenOptionsExt;
+        fifo = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(go)
+            .ok();
+        fifo.is_some()
+    });
+    std::io::Write::write_all(&mut fifo.unwrap(), b"go\n").unwrap();
+}
+
 pub(crate) fn wait_until(what: &str, met: impl FnMut() -> bool) {
     wait_within(Duration::from_secs(30), what, met);
 }

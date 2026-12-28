@@ -87,6 +87,16 @@ wire_word! {
 }
 
 wire_word! {
+    GoalContinuationState {
+        Waiting => "waiting",
+        Pending => "pending",
+        Held => "held",
+        Blocked => "blocked",
+        Returned => "returned",
+    }
+}
+
+wire_word! {
     GoalActor {
         Drawer => "drawer",
         Terminal => "terminal",

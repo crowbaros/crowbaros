@@ -1261,7 +1261,7 @@ fn a_delegate_that_could_only_read_gets_no_copy() {
     nothing_begun(&pair);
 }
 
-fn reads_models(pair: &mut Pair, folder: &std::path::Path) {
+pub(super) fn reads_models(pair: &mut Pair, folder: &std::path::Path) {
     pair.harness.take_calls();
     let read = json!({"op":"models","instance":"fake","cwd":folder});
     pair.service.handle_request(3, true, false, &read, &mut pair.log);

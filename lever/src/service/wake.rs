@@ -293,6 +293,24 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(key));
                     outcome
                 }
+                ProjectCheck::ReportFolder { report, .. } => {
+                    if let Some(folders) = result.launch_folders()
+                        && let Some(folder) = folders.first()
+                        && self.session_matches_folders(&report.thread, folders)
+                        && self
+                            .checked_thread_folder(&report.thread, &report.cwd, folders, result.checked_copy.as_ref())
+                            .is_ok()
+                        && let Err(error) =
+                            self.record()
+                                .confirm_report_folder(&report.thread, &report.group, report.revision, folder)
+                    {
+                        wire::store_failed(log, &error);
+                    }
+                    if let Some(owner) = &report.owner {
+                        self.check_held_report_folder(Some(owner), &report.group, log);
+                    }
+                    continue;
+                }
                 ProjectCheck::Automatic { start, .. } => {
                     starts.push(super::ops::CheckedStart { start, result });
                     continue;
@@ -394,11 +412,17 @@ impl Service {
                     self.checked_discussion(peer, call, &folders, &result)
                 }
                 ProjectCheck::Parent {
-                    thread, turn, session, ..
+                    thread,
+                    turn,
+                    session,
+                    continuation,
+                    ..
                 } => {
-                    effects
-                        .broadcasts
-                        .extend(self.checked_parent_prompt(&thread, turn, session, result.folder(), log));
+                    effects.broadcasts.extend(if continuation {
+                        self.checked_goal_prompt(&thread, turn, session, &result, log)
+                    } else {
+                        self.checked_parent_prompt(&thread, turn, session, result.folder(), log)
+                    });
                     continue;
                 }
                 ProjectCheck::Prompt { child, turn, folders } => {

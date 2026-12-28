@@ -5,6 +5,23 @@ use super::Store;
 use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, Row, params};
 
+pub(crate) struct ReportFolder {
+    pub(crate) owner: Option<String>,
+    pub(crate) thread: String,
+    pub(crate) group: String,
+    pub(crate) revision: u64,
+    pub(crate) cwd: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GoalWake<'a> {
+    Wait(&'a str),
+    Group(&'a str),
+    Report(&'a str),
+    Assignment { group: &'a str, task: &'a str },
+    Turn(u64),
+}
+
 /// One wait that outlasts its turn, as the record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WaitRecord {
@@ -20,7 +37,7 @@ pub struct WaitRecord {
     pub what: String,
     /// Whether it waits again after its turn starts.
     pub repeat: bool,
-    /// Why it is held, when it is: `stop`, `goal`, `too-often`, or `passed`.
+    /// Why it is held, including a goal that needs review.
     pub held: Option<String>,
     pub held_at: Option<i64>,
     pub lifted_at: Option<i64>,
@@ -34,6 +51,19 @@ pub struct WaitRecord {
     /// How many turns it has started.
     pub turns: u64,
     pub created_at: i64,
+}
+
+impl WaitRecord {
+    pub(crate) fn held_by_goal(&self) -> bool {
+        self.held
+            .as_deref()
+            .and_then(crowbar_protocol::lever::goal_hold_reason)
+            .is_some()
+    }
+
+    pub(crate) fn lifts_on_message(&self) -> bool {
+        !matches!(self.held.as_deref(), None | Some("passed")) && !self.held_by_goal()
+    }
 }
 
 const COLUMNS: &str =
@@ -184,10 +214,10 @@ impl Store {
         self.wait(id)
     }
 
-    /// Lifts holds for a thread Stop or for coming too often. A wait held
+    /// Lifts holds for a move, a thread Stop or coming too often. A wait held
     /// for coming too often forgets when it started turns. A wait held by
     /// a thread Stop keeps those times. Passed waits and waits held for a
-    /// stopped goal stay held.
+    /// goal stay held.
     /// Returns the waits it lifted.
     pub fn lift_waits(&self, thread_id: &str, now: i64) -> Result<Vec<WaitRecord>, String> {
         self.all_or_none("lift waits", || {
@@ -195,7 +225,7 @@ impl Store {
             let held: Vec<WaitRecord> = self
                 .waits(Some(thread_id))?
                 .into_iter()
-                .filter(|w| !matches!(w.held.as_deref(), None | Some("passed" | "goal")))
+                .filter(WaitRecord::lifts_on_message)
                 .collect();
             for wait in &held {
                 self.conn
@@ -217,7 +247,8 @@ impl Store {
     pub fn set_wait_pending(&self, id: &str, pending: Option<&str>) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE waits SET pending = ?2 WHERE id = ?1 AND held IS NULL",
+                "UPDATE waits SET pending = ?2 WHERE id = ?1 AND held IS NULL
+                    AND (goal_source IS NULL OR repeat OR pending IS NULL OR ?2 IS NULL)",
                 params![id, pending],
             )
             .map_err(|e| format!("could not keep the wait's event: {e}"))?;
@@ -238,9 +269,10 @@ impl Store {
     pub(crate) fn begin_wait_turn(&self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
         const READY: &str = "id = ?1 AND thread_id = ?2 AND pending = ?3 AND turns = ?4 AND held IS NULL \
              AND EXISTS (SELECT 1 FROM threads WHERE id = ?2 AND waits_stopped = 0 AND archived = 0) \
-             AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id = ?2 AND state = 'queued') \
+             AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id = ?2 AND state IN ('queued','steering','confirming')) \
              AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?2 AND state = 'working')";
         self.all_or_none("begin a wait turn", || {
+            self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
             let source: Option<i64> = self
                 .conn
                 .query_row(
@@ -281,8 +313,46 @@ impl Store {
             if let Some(source) = source {
                 self.inherit_goal(&wait.thread_id, turn, source as u64)?;
                 self.check_goal_turn(&wait.thread_id, turn)?;
+                self.conn
+                    .execute(
+                        "UPDATE goal_turns SET wake_turn=?3,wake_wait=?4,wake_what=?5,wake_event=?6,
+                        wake_note=CASE WHEN json_valid(?7) THEN ?7->>'$.note' END
+                     WHERE thread=?1 AND turn=?2",
+                        params![
+                            wait.thread_id,
+                            turn as i64,
+                            source,
+                            wait.id,
+                            wait.what,
+                            wait.pending,
+                            wait.spec
+                        ],
+                    )
+                    .map_err(|e| format!("could not keep the goal’s wait receipt: {e}"))?;
+                if wait.repeat {
+                    self.conn
+                        .execute(
+                            "UPDATE goal_wakes SET failures=0,receipt=NULL WHERE wait_id=?1",
+                            [&wait.id],
+                        )
+                        .map_err(|e| format!("could not reset the goal’s wait: {e}"))?;
+                }
             }
             Ok(turn)
+        })
+    }
+
+    pub(crate) fn failed_goal_wait(
+        &self,
+        id: &str,
+        reason: Option<&str>,
+        now: i64,
+    ) -> Result<Option<WaitRecord>, String> {
+        self.all_or_none("check a goal’s wait", || {
+            match self.goal_wake_failed(GoalWake::Wait(id), reason)? {
+                Some(held) => self.hold_wait(id, &held, now),
+                None => Ok(None),
+            }
         })
     }
 

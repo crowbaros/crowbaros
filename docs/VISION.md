@@ -422,6 +422,14 @@ The person can go from a goal to the original message, a request or
 the work behind a result and return to the same place and draft.
 The saved record is available even with every harness offline.
 
+The Agent can end a turn while it waits for an assignment, a process
+or a file. The person can see why it is waiting and what will wake it.
+When the result arrives, work follows the latest instructions and
+stops at the agreed point, such as review before publication. The
+person sees what Lever observed in the folder or copy separately
+from the Agent's answer. If delivery is uncertain, the person can
+inspect the exact turn and decide what remains.
+
 A person can send work for one goal. The whole turn, the tasks it
 gives out and their attached work belong to that goal. The drawer and
 terminal show what **Stop goal** will reach. Stopping the references

@@ -137,6 +137,7 @@ pub(super) struct RecoveryBinding {
 
 pub(super) struct WorkingTurn {
     pub(super) recovery: Option<Box<RecoveryBinding>>,
+    pub(super) wait_spec: Option<String>,
     pub(super) delivery: Option<Box<ThreadDelivery>>,
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
@@ -227,6 +228,7 @@ impl WorkingTurn {
             turn,
             message: String::new(),
             recovery: None,
+            wait_spec: None,
             delivery: None,
             from_person: false,
             given_by_person: false,
@@ -3345,7 +3347,7 @@ impl Service {
         }
         self.catalog.forget_pending_effort(thread_id);
         if let Some(active) = self.turns.working_turn(thread_id)
-            && (active.task_context.is_some() || active.launch.is_some())
+            && (active.task_context.is_some() || active.launch.is_some() || active.wait_spec.is_some())
         {
             let check = crate::harness::PromptCheck { turn };
             let Some(harness) = self.thread_harness_mut(thread_id) else {
@@ -3571,6 +3573,22 @@ impl Service {
         })
     }
 
+    pub(super) fn begin_goal_prompt(&mut self, thread_id: &str, turn: u64, continuation: bool) -> Result<(), String> {
+        let valid = self.turns.working_turn(thread_id).is_some_and(|active| {
+            active
+                .wait_spec
+                .as_deref()
+                .is_none_or(|spec| self.matches_wait_target(thread_id, spec, active.folder))
+        });
+        if !valid {
+            Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-folder"))
+        } else if continuation && !self.is_thread_instance_runnable(thread_id) {
+            Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-access"))
+        } else {
+            self.record().begin_goal_dispatch(thread_id, turn)
+        }
+    }
+
     pub(super) fn send_ready_prompt(
         &mut self,
         thread_id: &str,
@@ -3679,6 +3697,14 @@ impl Service {
             }
         }
         let delegate_prompt = delegate.as_ref().and_then(delegation_target_prompt);
+        let continuation = if scoped && !from_person {
+            match self.recorded().goal_return_prompt(thread_id, turn, false) {
+                Ok(prompt) => prompt,
+                Err(reason) => return self.fail_turn(thread_id, turn, reason, log),
+            }
+        } else {
+            None
+        };
         let goal_prompt = (scoped && from_person && self.offers_main_tools(thread_id))
             .then(|| self.recorded().routing_source(thread_id, turn).ok()?.1)
             .flatten()
@@ -3691,6 +3717,7 @@ impl Service {
             && share_prompt.is_none()
             && delegate_prompt.is_none()
             && goal_prompt.is_none()
+            && continuation.is_none()
             && image_fallback_blocks.is_empty()
             && resolved_images.is_empty()
             && resolved_documents.is_empty();
@@ -3705,7 +3732,7 @@ impl Service {
         if let Some(target) = &delegate_prompt {
             context_parts.push(target.as_str());
         }
-        if let Some(target) = &goal_prompt {
+        if let Some(target) = goal_prompt.as_ref().or(continuation.as_ref()) {
             context_parts.push(target);
         }
         if let Some(shared) = &share_prompt {
@@ -3717,9 +3744,9 @@ impl Service {
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         if scoped
-            && from_person
+            && (from_person || continuation.is_some())
             && self.thread_harness(thread_id).is_some()
-            && let Err(error) = self.record().begin_goal_dispatch(thread_id, turn)
+            && let Err(error) = self.begin_goal_prompt(thread_id, turn, continuation.is_some())
         {
             return self.fail_turn(thread_id, turn, error, log);
         }

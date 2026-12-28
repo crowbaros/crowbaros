@@ -245,6 +245,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   work went to the wrong goal, select the intended one for the new
   message. The correction itself sends nothing.
 
+  In `--status` and `--goal-history GOAL`, **Waiting** names what can
+  start another turn. **Pending** means the result is ready or its
+  turn is running. Read the reason for **Blocked** or **Held** before
+  trying again. Follow **Return** for the Agent's answer. Compare
+  **Observed** with the current file in the indicated folder or copy.
+  A return leaves the goal open. Use `crowbar-agent waits` and
+  `crowbar-agent tasks THREAD` to inspect outstanding work.
+
   When the conversation and its attached work are idle,
   `--finish-goal` marks it finished and `--reopen-goal` opens it again.
   Neither sends a message. These commands leave your draft and

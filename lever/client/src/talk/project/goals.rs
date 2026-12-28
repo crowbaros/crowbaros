@@ -4,8 +4,8 @@ use super::{ClientRequest, Connection, Ended, Reply, Result, plain, refused, res
 use crate::commands::pending_stop_notice;
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
-    ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalRevision, GoalState, GoalStatus, GoalWork,
-    LaunchThread, ProjectGoals, goal_link, message_link, order_goals, unmatched_helper_notice,
+    ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalContinuationState, GoalRevision, GoalState,
+    GoalStatus, GoalWork, LaunchThread, ProjectGoals, goal_link, message_link, order_goals, unmatched_helper_notice,
 };
 
 #[derive(Debug, PartialEq)]
@@ -272,8 +272,31 @@ fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalSt
     if let Some(stop) = &goal.stop_when {
         println!("Stop when  {}", plain(stop));
     }
-    if current && goal.routes.is_empty() && goal.scope.is_none() && goal.state == GoalState::Open {
+    if current
+        && goal.routes.is_empty()
+        && goal.continuations.is_empty()
+        && goal.scope.is_none()
+        && goal.state == GoalState::Open
+    {
         println!("No message or assignment sent for this goal.");
+    }
+    for work in &goal.continuations {
+        let id = work.wait.as_ref().or(work.task.as_ref()).map_or("Work", String::as_str);
+        println!("{}  {}", plain(id), plain(&work.label()));
+        let link = work.link().unwrap_or_default();
+        if let Some(turn) = work.return_turn {
+            println!("Return  Turn {turn}  {link}");
+        } else {
+            println!("Request  Turn {}  {link}", work.source_turn);
+            if work.state == GoalContinuationState::Held
+                && let Some(wait) = &work.wait
+            {
+                println!("End this wait  crowbar-agent end-wait {}", plain(wait));
+            }
+        }
+    }
+    if goal.earlier_continuations {
+        println!("Check Waiting and Tasks for more work on this goal.");
     }
     for route in &goal.routes {
         let target = route.link().unwrap_or_default();

@@ -2045,6 +2045,12 @@ exercise the choices and verify which prompts reach the harness.
   for review. Each retry uses the original change and key, even if
   you closed the drawer or archived and restored the conversation.
   If Lever refuses the wording, edit it and save again.
+- A selected goal shows what it is **Waiting** for, what is **Pending**
+  and why work is **Blocked** or **Held**. **Open request** goes to the
+  turn that gave the work. **Open return** takes you to the result.
+  Compare **Observed** with the Agent's answer and check the current
+  files in the named folder or copy. If a return may already have
+  reached the Agent, check what took effect before sending more work.
 - Check the selected goal's **Stop scope**. It covers whole turns
   [sent for this goal](../../lever/client/README.md), its assignments
   and their attached work. Press `S` for **Stop goal**, even while work is in

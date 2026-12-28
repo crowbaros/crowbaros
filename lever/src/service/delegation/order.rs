@@ -362,6 +362,23 @@ impl Service {
     ) -> Result<PlannedStart, NoStart> {
         let waiting = self.recorded().due_task(&check.task).map_err(NoStart::Unsaved)?;
         let waiting = waiting.ok_or(NoStart::Waits)?;
+        if let Some(held) = self
+            .recorded()
+            .goal_wake_hold(
+                &waiting.parent,
+                crate::store::GoalWake::Assignment {
+                    group: &waiting.task.group,
+                    task: &waiting.task.id,
+                },
+            )
+            .map_err(NoStart::Unsaved)?
+        {
+            return Err(NoStart::Refused(
+                crowbar_protocol::lever::goal_hold_reason(held)
+                    .unwrap_or("The goal changed. Check the current instructions.")
+                    .into(),
+            ));
+        }
         if self.start_waits(&waiting).map_err(NoStart::Unsaved)? || self.project_revision() != check.folders.revision {
             return Err(NoStart::Waits);
         }

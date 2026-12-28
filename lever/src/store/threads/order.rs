@@ -18,6 +18,14 @@ const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
 pub(super) const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
     WHEN g.delivery='held' AND g.needs_decision
          AND EXISTS (SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.state IN ('interrupted','stopped')) THEN 'broken-off'
+    WHEN EXISTS (
+        SELECT 1 FROM goal_group_origins s WHERE s.group_id=g.id AND (
+            EXISTS(SELECT 1 FROM queued q WHERE q.thread_id=g.parent_thread AND q.from_person
+                AND q.state IN ('queued','steering','confirming') AND (q.goal IS NULL OR q.goal=s.goal))
+            OR EXISTS(SELECT 1 FROM turns b LEFT JOIN goal_turns w ON w.thread=b.thread_id AND w.turn=b.turn_number
+                WHERE b.thread_id=g.parent_thread AND b.turn_number>g.parent_turn AND b.from_person
+                  AND b.state='working' AND (w.goal IS NULL OR w.goal=s.goal))))
+        THEN 'instruction'
     ELSE 'free' END";
 
 const WAITING: &str = "t.ended_at IS NULL AND t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)";
@@ -364,6 +372,13 @@ impl Store {
             let Some(waiting) = self.due_task(task)? else {
                 return Ok(None);
             };
+            self.check_goal_wake(
+                &waiting.parent,
+                crate::store::GoalWake::Assignment {
+                    group: &waiting.task.group,
+                    task: &waiting.task.id,
+                },
+            )?;
             if let Some(project) = &waiting.project {
                 if self.delegation_project(&waiting.parent)?.as_ref() != Some(project)
                     || self.project_capacity(project, project_limit)?.active >= usize::from(project_limit)

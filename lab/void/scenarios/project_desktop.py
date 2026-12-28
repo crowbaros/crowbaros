@@ -24,12 +24,19 @@ LABELS = 'Check the labels on the north map'
 DROPPED = 'Check the labels on the west map'
 KEY = 'Prepare the south map key'
 EAST_KEY = 'Describe the east map key'
+WAIT_FOR_PROOF = 'Check the east key when proof.txt changes'
+PROOF_NOTE = 'Read the proof and stop for review.'
+PROOF_ANSWER = 'The key needs review before printing.'
 RELEASE = ROOT + '/goal-release'
 MAP_DRAFT = 'Keep this map draft'
 
 
 def script():
     return [
+        {'match': '[A wait you set came: proof.txt', 'reply': PROOF_ANSWER},
+        {'match': WAIT_FOR_PROOF, 'tool_call': {'name': 'crowbar_set_wait',
+            'arguments': {'on': 'file_changed', 'path': 'proof.txt', 'note': PROOF_NOTE}},
+         'after_tool': 'Waiting for the map proof.'},
         {'match': EAST_KEY, 'reply': 'East map key ready'},
         {'match': KEY, 'reply': 'South map key ready'},
         {'match': LABELS, 'hold_until': RELEASE,
@@ -509,7 +516,7 @@ def conversation(stub, projects, atlas, beacon):
     click(stub, 'project-heading:' + projects[BEACON])
     opened(BEACON, beacon, note)
     session.check('the other project kept its draft and both conversations stayed in place',
-                  len(turns(stub)) == before + 4 and bound_conversations(records(), bindings))
+                  len(turns(stub)) == before + 7 and bound_conversations(records(), bindings))
 
 
 def goals_match(page, project, thread, turn, source, expected, *, idle=True, latest=None):
@@ -837,6 +844,100 @@ def project_goals(stub, projects, thread, turn, source):
                   and requests[-1]['decision'] == 'text' and not requests[-1]['forbidden_found']
                   and not requests[-1]['tool_output'] and draft not in requests[-1]['prompt']
                   and DROPPED not in requests[-1]['prompt'] and not stub.lever_surface(waits)['waits'])
+    draft += ' back'
+    requested = last[0] + 1
+    returned = requested + 1
+    send(final, 'map-proof', WAIT_FOR_PROOF)
+    allow = session.wait('Ask first names the wait on the proof',
+                         lambda: proof_permission(session.agent_view(), thread, requested), timeout=60)
+    shown(allow)
+    capture(session, '41a-proof-request')
+    click(stub, allow)
+    session.wait('the linked turn ends and leaves its draft alone',
+                 lambda: (v := session.agent_view()) and completed(v, thread, requested)
+                 and v['draft'] == draft and 'Waiting for the map proof.' in v['state']['turns'][-1]['answer'], timeout=60)
+    proof = (requested, WAIT_FOR_PROOF)
+    waiting_rows = read([resumed, final], latest=proof)
+    work = waiting_rows[1]['continuations']
+    session.check('only the corrected goal waits for the named file',
+                  len(work) == 1 and work[0].get('wait') and work[0]['state'] == 'waiting'
+                  and work[0]['source_turn'] == requested and work[0]['plan'] == PROOF_NOTE
+                  and work[0]['revision'] == 4 and work[0]['folder'] == ATLAS and waiting_rows[0] == siblings[0])
+    wait = work[0]['wait']
+    waiting_status = terminal('waiting', '--status')
+    session.check('reading the terminal starts no additional work',
+                  wait in waiting_status and PROOF_NOTE in waiting_status and 'Waiting · proof.txt' in waiting_status
+                  and len(turns(stub)) == before + 5)
+    session.key('ctrl', 'shift', 'g')
+    selected(resumed)
+    session.key('end')
+    selected(final)
+    source_link = f'goal-return:{key_id}:4:{wait}:{requested}'
+    if not stub.control(session.agent_view(), source_link):
+        session.key('pgdn')
+    shown(source_link)
+    capture(session, '42-waiting')
+    session.python(f"""
+from pathlib import Path
+path = Path({ROOT!r}) / 'proof.txt'
+path.write_text('east key\\n')
+path.replace(Path({ATLAS!r}) / path.name)
+""", stub.person)
+    link = f'goal-return:{key_id}:4:{wait}:{returned}'
+    session.wait('the selected goal shows one return and the draft survives',
+                 lambda: (v := session.agent_view()) and stub.control(v, link) and v['draft'] == draft
+                 and completed(v, thread, returned) and PROOF_ANSWER in v['state']['turns'][-1]['answer'], timeout=60)
+    rows = read([resumed, final], latest=proof)
+    status = terminal('returned', '--status')
+    session.check('the clients agree on the observed file, revision and exact return',
+                  rows[0] == siblings[0] and proof_return(rows[1], thread, wait, requested, status)
+                  and stub.lever_surface(waits)['waits'] == [])
+    capture(session, '43-returned')
+    click(stub, link)
+    session.wait('the linked turn opens and keeps the draft',
+                 lambda: (v := session.agent_view()) and stub.control(v, 'request-back')
+                 and completed(v, thread, returned) and v['draft'] == draft)
+    capture(session, '44-review-proof')
+    session.key('alt', 'left')
+    shown(link)
+    session.key('esc')
+    shown('project-goals')
+    session.type(' again')
+    session.wait('the return keeps the original draft and keyboard focus',
+                 lambda: session.agent_view()['draft'] == draft + ' again')
+    requests = turns(stub)[before + 3:]
+    session.check('one tool call, one explanation and one return left the goal open',
+                  [r['decision'] for r in requests] == ['tool_call', 'text', 'text']
+                  and 'proof.txt' in requests[-1]['prompt'] and 'file_changed' in requests[-1]['prompt']
+                  and all(not r['forbidden_found'] for r in requests))
+
+
+def proof_permission(view, thread, requested):
+    state = view['state']
+    if state['thread'] != thread or not state['turns']:
+        return None
+    last = state['turns'][-1]
+    pending = [ask for ask in last.get('requests', []) if ask['state'] == 'waiting']
+    if last['turn'] != requested or last['message'] != WAIT_FOR_PROOF or len(pending) != 1:
+        return None
+    ask = pending[0]
+    if (ask['title'] == 'crowbar_set_wait'
+            and json.loads(ask['detail']) == dict(on='file_changed', path='proof.txt', note=PROOF_NOTE)
+            and any(answer['answer'] == 'once' for answer in ask['answers'])):
+        return f"answer:{ask['request']}:once"
+    return None
+
+
+def proof_return(goal, thread, wait, requested, status):
+    work = goal.get('continuations', [])
+    target = requested + 1
+    expected = dict(revision=4, thread=thread, wait=wait, state='returned',
+                    source_turn=requested, return_turn=target, folder=ATLAS)
+    return (goal.get('state') == 'open' and len(work) == 1
+            and all(work[0].get(key) == value for key, value in expected.items())
+            and not work[0].get('copy') and '9 bytes' in work[0].get('observed', '')
+            and all(part in status for part in [wait, 'Returned ·', 'Observed · proof.txt', '9 bytes',
+                                               f'crowbar-thread://{thread}#turn-{target}']))
 
 
 def goal_routes_match(goal, place, expected):

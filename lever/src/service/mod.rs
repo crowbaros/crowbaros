@@ -892,6 +892,7 @@ impl Service {
             trees: trees::TreeBridgeState::default(),
             titles: titles::TitleCoordinator::default(),
         };
+        let _ = service.refresh_report_harnesses();
         service.capabilities().remember_initial_status();
         service.restore_shared_pictures();
         for (side, parent) in service.store.attached_sides().unwrap_or_default() {

@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 71;
+pub(super) const SCHEMA_VERSION: u32 = 72;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -246,6 +246,86 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            WHEN t.progress_turn IS NOT NULL AND EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id)
            THEN t.progress_turn WHEN t.state='interrupted' THEN t.child_turn END
          WHERE t.state IN ('interrupted','failed','stopped') AND p.state='interrupted';
+         CREATE TEMP VIEW goal_turn_evidence AS
+         SELECT w.*,coalesce(w.copy_id,t.goal_copy_id) AS work_copy
+         FROM main.goal_turns w LEFT JOIN main.tasks t ON t.id=w.assignment;
+         CREATE TEMP VIEW goal_denials AS
+         SELECT id,thread_id,turn_number FROM main.requests
+         WHERE state='answered' AND kind NOT IN ('question','keep_note') AND answer IN ('no','never','declined');
+         CREATE TEMP VIEW declined_assignments AS
+         SELECT t.id AS task,r.thread_id,r.turn_number FROM main.tasks t
+         JOIN goal_denials r ON r.thread_id=t.child_thread AND r.turn_number=t.child_turn
+         UNION ALL
+         SELECT w.assignment,r.thread_id,r.turn_number FROM main.goal_turns w
+         JOIN goal_denials r ON r.thread_id=w.thread AND r.turn_number=w.turn WHERE w.assignment IS NOT NULL;
+         CREATE TEMP TRIGGER retain_assignment_denial AFTER UPDATE OF child_turn ON main.tasks
+         WHEN OLD.child_turn IS NOT NULL AND NEW.child_turn IS NOT OLD.child_turn AND NOT NEW.retained_goal_denial
+           AND EXISTS (SELECT 1 FROM goal_denials WHERE thread_id=OLD.child_thread AND turn_number=OLD.child_turn)
+         BEGIN
+             UPDATE tasks SET retained_goal_denial=1 WHERE id=NEW.id;
+         END;
+         CREATE TEMP VIEW held_goal_reports AS
+         SELECT g.id,g.parent_thread,g.parent_turn,coalesce(r.goal,w.goal) AS goal
+         FROM main.task_groups g
+         LEFT JOIN main.goal_routes r ON r.group_id=g.id
+         LEFT JOIN main.goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
+         WHERE g.delivery='held' AND (r.goal IS NOT NULL OR w.goal IS NOT NULL);
+         CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL);
+         CREATE TEMP TRIGGER recovery_folder AFTER UPDATE OF held ON main.goal_wakes
+         WHEN OLD.group_id IS NOT NULL AND OLD.held='goal-folder' AND NEW.held IS NULL
+         BEGIN
+             INSERT INTO changed_recoveries VALUES(OLD.group_id) ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_harnesses AFTER UPDATE ON report_harnesses
+         BEGIN
+             INSERT INTO changed_recoveries SELECT g.id FROM held_goal_reports g JOIN main.goal_wakes w ON w.group_id=g.id
+             WHERE (w.instance IN (SELECT value FROM json_each(OLD.runnable)))
+                <> (w.instance IN (SELECT value FROM json_each(NEW.runnable))) ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_turn AFTER INSERT ON main.goal_turns
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE parent_thread=NEW.thread AND goal=NEW.goal ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_access AFTER UPDATE OF model,copy_id,pending_task_move,needs_history,project_id ON main.threads
+         WHEN NEW.model IS NOT OLD.model OR NEW.copy_id IS NOT OLD.copy_id OR NEW.project_id IS NOT OLD.project_id
+           OR NEW.pending_task_move IS NOT OLD.pending_task_move OR NEW.needs_history IS NOT OLD.needs_history
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE parent_thread=NEW.id ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_project AFTER UPDATE OF visibility,archive_id ON main.projects
+         WHEN NEW.visibility IS NOT OLD.visibility OR NEW.archive_id IS NOT OLD.archive_id
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE goal IN (SELECT id FROM main.project_goals WHERE project=NEW.id) ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_denied AFTER UPDATE OF state,answer ON main.requests
+         WHEN EXISTS (SELECT 1 FROM goal_denials WHERE id=NEW.id)
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE parent_thread=NEW.thread_id AND (parent_turn=NEW.turn_number OR goal IN (
+                 SELECT goal FROM main.goal_turns WHERE thread=NEW.thread_id AND turn=NEW.turn_number))
+             UNION ALL
+             SELECT g.id FROM declined_assignments r JOIN main.tasks t ON t.id=r.task
+             JOIN main.task_groups g ON g.id=t.group_id
+             WHERE r.thread_id=NEW.thread_id AND r.turn_number=NEW.turn_number AND g.delivery='held'
+             ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_interrupted AFTER UPDATE OF state ON main.turns
+         WHEN NEW.state IN ('interrupted','stopped') OR NEW.state='failed' AND NEW.prompted
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE parent_thread=NEW.thread_id AND (parent_turn=NEW.turn_number OR goal IN (
+                 SELECT goal FROM main.goal_turns WHERE thread=NEW.thread_id AND turn=NEW.turn_number))
+             ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_goal_closed AFTER INSERT ON main.goal_revisions
+         WHEN NEW.state IN ('stopped','finished') OR NEW.action='correct'
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM held_goal_reports
+             WHERE goal=NEW.goal ON CONFLICT DO NOTHING;
+         END;
          CREATE TEMP TRIGGER recovery_delivery AFTER UPDATE OF delivery ON main.task_groups
          WHEN NEW.delivery='held' OR OLD.recovery_version>0
          BEGIN
@@ -860,6 +940,7 @@ CREATE TABLE tasks (
     last_start_failed INTEGER NOT NULL DEFAULT 0,
     person_chose INTEGER NOT NULL CHECK(person_chose IN (0,1)),
     deleted_prompt_may_have_been_sent INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1)),
+    retained_goal_denial INTEGER NOT NULL DEFAULT 0 CHECK(retained_goal_denial IN (0,1)),
     goal_sent_turn INTEGER CHECK(goal_sent_turn>0),
     goal_attempt_turn INTEGER CHECK(goal_attempt_turn>0),
     goal_copy_id TEXT,
@@ -1093,6 +1174,15 @@ CREATE TABLE goal_turns (
     completed INTEGER UNIQUE,
     instance TEXT,
     copy_id TEXT,
+    cwd TEXT,
+    wake_turn INTEGER,
+    wake_mode TEXT,
+    wake_model TEXT,
+    wake_wait TEXT,
+    wake_what TEXT,
+    wake_note TEXT,
+    wake_event TEXT,
+    wake_hold TEXT,
     UNIQUE(thread,turn),
     FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE,
     FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
@@ -1101,7 +1191,8 @@ CREATE INDEX goal_work ON goal_turns(goal,revision);
 CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT NULL;
 CREATE TRIGGER goal_destination AFTER INSERT ON goal_turns
 BEGIN
-    UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id FROM threads t
+    UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id,cwd=t.cwd,
+        wake_mode=t.mode,wake_model=t.model FROM threads t
         WHERE t.id=NEW.thread AND goal_turns.id=NEW.id;
 END;
 CREATE TRIGGER goal_completion AFTER UPDATE OF ended_at ON turns
@@ -1130,8 +1221,50 @@ CREATE VIEW goal_group_origins AS
     SELECT g.id,w.goal,w.revision,w.assignment FROM task_groups g
         JOIN goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
         WHERE NOT EXISTS (SELECT 1 FROM goal_routes r WHERE r.group_id=g.id);
+CREATE TABLE goal_wakes (
+    wait_id TEXT UNIQUE REFERENCES waits(id) ON DELETE CASCADE,
+    group_id TEXT UNIQUE REFERENCES task_groups(id) ON DELETE CASCADE,
+    instance TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    model TEXT,
+    cwd TEXT NOT NULL,
+    copy_id TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    held TEXT,
+    receipt TEXT,
+    CHECK((wait_id IS NULL) <> (group_id IS NULL))
+);
+CREATE INDEX held_report_folders ON goal_wakes(group_id) WHERE group_id IS NOT NULL AND held='goal-folder';
+CREATE TRIGGER goal_wait AFTER INSERT ON waits WHEN NEW.goal_source IS NOT NULL
+BEGIN
+    INSERT INTO goal_wakes(wait_id,instance,mode,model,cwd,copy_id)
+    SELECT NEW.id,harness_instance,mode,model,cwd,copy_id FROM threads WHERE id=NEW.thread_id;
+END;
+CREATE TRIGGER held_goal_wait AFTER UPDATE OF held ON waits
+WHEN NEW.goal_source IS NOT NULL AND (
+    NEW.held IS NULL OR OLD.pending IS NOT NULL OR
+    (NEW.held='goal-folder' AND OLD.held<>NEW.held)
+)
+BEGIN
+    UPDATE goal_wakes SET receipt=CASE WHEN NEW.held IS NOT NULL THEN OLD.pending END WHERE wait_id=NEW.id;
+END;
+CREATE TRIGGER release_goal_wait AFTER UPDATE OF goal_source ON waits
+WHEN OLD.goal_source IS NOT NULL AND NEW.goal_source IS NULL
+BEGIN
+    DELETE FROM goal_wakes WHERE wait_id=NEW.id;
+    UPDATE waits SET spec=json_remove(spec,'$.goal_folder','$.goal_root','$.goal_file')
+        WHERE id=NEW.id AND CASE WHEN json_valid(spec) THEN
+            json_type(spec,'$.goal_folder') IS NOT NULL OR json_type(spec,'$.goal_root') IS NOT NULL END;
+END;
+CREATE TRIGGER release_goal_groups AFTER DELETE ON goal_turns
+BEGIN
+    DELETE FROM goal_wakes WHERE group_id IN (
+        SELECT g.id FROM task_groups g WHERE g.parent_thread=OLD.thread AND g.parent_turn=OLD.turn
+            AND NOT EXISTS(SELECT 1 FROM goal_routes r WHERE r.group_id=g.id));
+END;
 CREATE TRIGGER retire_goal BEFORE DELETE ON project_goals
 BEGIN
+    DELETE FROM goal_wakes WHERE group_id IN (SELECT group_id FROM goal_routes WHERE goal=OLD.id);
     UPDATE queued SET state='dropped' WHERE state='queued' AND
         (goal=OLD.id OR goal_source IN (SELECT id FROM goal_turns WHERE goal=OLD.id));
     UPDATE waits SET held='goal',held_at=unixepoch(),pending=NULL

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::harness::LIMITED_ACCESS;
 use crowbar_protocol::lever::{
-    MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
+    GoalHold, MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -45,10 +45,26 @@ pub(super) fn summary(
         ("ready", _) if revision > 0 => RecoveryState::Returning,
         _ => return Ok(None),
     };
-    Ok(Some(TaskRecovery { revision, state }))
+    Ok(Some(TaskRecovery {
+        return_hold: None,
+        revision,
+        state,
+    }))
 }
 
 impl Store {
+    pub(crate) fn set_report_harnesses(&self, runnable: &[String]) -> Result<(), String> {
+        let ids = serde_json::to_string(runnable).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO report_harnesses(rowid,runnable) VALUES(1,?1)
+             ON CONFLICT(rowid) DO UPDATE SET runnable=excluded.runnable WHERE runnable<>excluded.runnable",
+                [ids],
+            )
+            .map_err(|e| format!("Could not refresh the harnesses for pending reports. {e}"))?;
+        Ok(())
+    }
+
     pub(crate) fn take_recovery_changes(&self) -> Result<Vec<(String, TaskSummary)>, String> {
         let failed = |e| format!("could not read assignment changes: {e}");
         if !self
@@ -130,6 +146,67 @@ impl Store {
             .map_err(|e| format!("could not check the assignment: {e}"))
     }
 
+    pub(crate) fn held_report_folder(
+        &self,
+        after: &str,
+        owner: Option<&str>,
+    ) -> Result<Option<crate::store::ReportFolder>, crate::project::ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT g.parent_thread,g.id,g.recovery_version,w.cwd FROM goal_wakes w
+             JOIN task_groups g ON g.id=w.group_id JOIN threads t ON t.id=g.parent_thread
+             JOIN goal_group_origins a ON a.group_id=g.id JOIN project_goals p ON p.id=a.goal
+             WHERE w.group_id IS NOT NULL AND w.held='goal-folder' AND g.delivery='held'
+               AND t.cwd=w.cwd AND t.copy_id IS w.copy_id AND NOT t.archived
+               AND (?1 IS NULL OR (p.thread=?1 AND w.group_id>?2))
+             ORDER BY w.group_id<=?2,w.group_id LIMIT 1",
+            )?
+            .query_row(params![owner, after], |r| {
+                Ok(crate::store::ReportFolder {
+                    owner: owner.map(str::to_owned),
+                    thread: r.get(0)?,
+                    group: r.get(1)?,
+                    revision: r.get::<_, i64>(2)? as u64,
+                    cwd: r.get(3)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub(crate) fn confirm_report_folder(
+        &self,
+        thread: &str,
+        group: &str,
+        revision: u64,
+        folder: &crate::project::Folder,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE goal_wakes SET held=NULL WHERE group_id=?1 AND held='goal-folder' AND cwd=?2
+             AND EXISTS (SELECT 1 FROM task_groups g JOIN threads t ON t.id=g.parent_thread
+               WHERE g.id=?1 AND g.parent_thread=?3 AND g.delivery='held' AND g.recovery_version=?4
+                 AND g.folder_id=?5 AND t.cwd=?2 AND t.copy_id IS goal_wakes.copy_id AND NOT t.archived)",
+                params![group, folder.path, thread, revision as i64, folder.identity],
+            )
+            .map_err(|e| format!("Could not confirm the folder for these results. {e}"))?;
+        Ok(())
+    }
+
+    pub(super) fn goal_report_hold(&self, group: &str) -> Result<Option<GoalHold>, String> {
+        let parent: Option<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT g.parent_thread FROM task_groups g JOIN goal_group_origins o ON o.group_id=g.id WHERE g.id=?1",
+            )
+            .and_then(|mut query| query.query_row([group], |row| row.get(0)).optional())
+            .map_err(|e| format!("could not read the report’s goal: {e}"))?;
+        let Some(parent) = parent else { return Ok(None) };
+        Ok(self
+            .goal_wake_hold(&parent, crate::store::GoalWake::Group(group))?
+            .and_then(GoalHold::from_code))
+    }
+
     pub(crate) fn recovery_tasks(&self, request: &RecoverTasks) -> Result<Vec<TaskSummary>, String> {
         let tasks = self.group_tasks(&request.thread, &request.group)?;
         if tasks.len() > MAX_ACTIVE_DELEGATES
@@ -182,7 +259,14 @@ impl Store {
             return Ok(None);
         }
         let mut turns = Vec::new();
-        if !matches!(request.action, RecoveryAction::ReturnResults {}) {
+        if matches!(request.action, RecoveryAction::ReturnResults {}) {
+            if self
+                .goal_wake_hold(&request.thread, crate::store::GoalWake::Group(&request.group))?
+                .is_some()
+            {
+                return Ok(None);
+            }
+        } else {
             for task in tasks.iter().filter(|task| request.action.selects(task)) {
                 let Some(child) = &task.child else { return Ok(None) };
                 let turn = self.conn.query_row(

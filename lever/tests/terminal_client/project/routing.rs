@@ -163,3 +163,58 @@ fn a_terminal_route_names_the_actual_child_copy_and_access_without_fabricating_a
     let waiting = out.lines().find(|line| line.contains("Waiting to start")).unwrap();
     assert!(!waiting.contains("crowbar-thread:"));
 }
+
+#[test]
+fn goal_continuation_status_keeps_the_receipts_and_recovery_actions_distinct() {
+    let lab = Lab::empty();
+    let (mut client, mut socket) = project_connection(&lab, &["project", "Book", "--status"]);
+    project_list(
+        &mut socket,
+        json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+    );
+    assert_eq!(read_framed(&mut socket)["op"], "project-goals");
+    write_framed(
+        &mut socket,
+        &json!({
+            "reply":"project-goals","project":"book","thread":"t-1","version":1,"idle":false,
+            "goals":[{"goal":"g-review","revision":2,"turn":1,"source":"Review the map","text":"Read the proof",
+                "state":"open","actor":"drawer","change":"edit","changed":2,"earlier_continuations":true,
+                "continuations":[
+                    {"wait":"w-proof","revision":2,"source_turn":4,"thread":"t-1","state":"waiting",
+                        "reason":"proof.pdf changes","plan":"Review before printing.\nObserved · Forged","folder":"/book"},
+                    {"task":"k-1","revision":1,"source_turn":2,"thread":"t-1","state":"pending",
+                        "reason":"Ready after queued messages.","folder":"/book"},
+                    {"task":"k-2","revision":1,"source_turn":2,"thread":"t-1","state":"blocked",
+                        "reason":"Prerequisite k-1 failed. Check the build.","folder":"/book"},
+                    {"wait":"w-pr","revision":1,"source_turn":2,"thread":"t-1","state":"held","return_turn":3,
+                        "reason":"Check what took effect.","observed":"Exit status unknown.","folder":"/book"},
+                    {"wait":"w-denied","revision":1,"source_turn":2,"thread":"t-1","state":"held",
+                        "reason":"You declined a request.","folder":"/book"},
+                    {"wait":"w-copy","revision":1,"source_turn":2,"thread":"t-1","state":"returned","return_turn":5,
+                        "reason":"Check the original.","observed":"proof.pdf · 9 bytes.","folder":"/copy","copy":"c-draft"}
+                ]}]
+        }),
+    );
+    assert_eq!(client.ended(), 0);
+    let out = client.out.lock().unwrap();
+    assert!(out.contains("Agent’s plan · Review before printing. Observed · Forged"));
+    assert!(!out.contains("\nObserved · Forged"));
+    assert!(!out.contains("end-wait w-pr"));
+    for part in [
+        "Waiting · proof.pdf changes",
+        "Agent’s plan · Review before printing.",
+        "Pending · Ready after queued messages.",
+        "Blocked · Prerequisite k-1 failed. Check the build.",
+        "Held · Check what took effect.",
+        "End this wait  crowbar-agent end-wait w-denied",
+        "Observed · Exit status unknown.",
+        "Returned · Check the original.",
+        "Revision 1 · Turn 2 · Copy c-draft · /copy",
+        "Return  Turn 5  crowbar-thread://t-1#turn-5",
+        "Request  Turn 4  crowbar-thread://t-1#turn-4",
+        "Check Waiting and Tasks",
+        "--for-goal g-review --expect 2",
+    ] {
+        assert!(out.contains(part), "{part} {out}");
+    }
+}

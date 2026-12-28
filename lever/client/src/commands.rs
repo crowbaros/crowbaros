@@ -585,10 +585,13 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
     for wait in &waits {
         let mut how = Vec::new();
         match wait.held.as_deref() {
-            Some("goal") => how.push("held because you stopped the goal. Set a new wait to start again".into()),
             Some("too-often") => how.push("held: it came too often".to_string()),
             Some("passed") => how.push("passed while it was held: it will not come".to_string()),
-            Some(_) => how.push("held until your next message to the thread".to_string()),
+            Some(held) => how.push(
+                crowbar_protocol::lever::goal_hold_reason(held)
+                    .unwrap_or("held until your next message to the thread")
+                    .to_string(),
+            ),
             None => {}
         }
         if wait.came {
@@ -1000,7 +1003,17 @@ pub(crate) fn recover(
             if group.is_some_and(|id| id != tasks[0].group) {
                 continue;
             }
-            let Some(request) = action.request(thread, tasks) else {
+            let returning = matches!(action, RecoveryAction::ReturnResults {});
+            let request = if returning && group.is_some() {
+                RecoveryAction::return_rechecking_folder(thread, tasks)
+            } else {
+                action.request(thread, tasks)
+            };
+            let Some(request) = request else {
+                if returning && let Some(reason) = TaskSummary::return_hold(tasks) {
+                    eprintln!("{reason}");
+                    return Ok(Ended::Failed);
+                }
                 continue;
             };
             if let RecoveryAction::SendAgain { .. } = action {
@@ -1153,7 +1166,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             if tasks.iter().filter(|t| remaining.selects(t)).count() > 1 && remaining.request(thread, tasks).is_some() {
                 println!("  crowbar-agent recover {} --remaining {group}", plain(thread));
             }
-            if (RecoveryAction::ReturnResults {}).request(thread, tasks).is_some() {
+            if let Some(reason) = TaskSummary::return_hold(tasks) {
+                println!("  {reason}");
+            } else if (RecoveryAction::ReturnResults {}).request(thread, tasks).is_some() {
                 println!("  crowbar-agent recover {} --return {group}", plain(thread));
             }
             if !tasks.iter().any(|task| task.group_stopped) && tasks.iter().any(TaskSummary::can_stop_group) {

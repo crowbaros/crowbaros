@@ -302,7 +302,6 @@ pub(super) fn wait_line(
     format: TimeFormat,
 ) -> (String, WaitTone) {
     match wait.held.as_deref() {
-        Some("goal") => return ("Goal stopped. Set a new wait to start again.".into(), WaitTone::Held),
         Some("too-often") => {
             return (
                 "Held: it came too often. Your next message lifts it.".into(),
@@ -312,7 +311,14 @@ pub(super) fn wait_line(
         Some("passed") => {
             return ("Passed while it was held. It will not come.".into(), WaitTone::Quiet);
         }
-        Some(_) => return ("Held until your next message".into(), WaitTone::Held),
+        Some(held) => {
+            return (
+                crowbar_protocol::lever::goal_hold_reason(held)
+                    .unwrap_or("Held until your next message")
+                    .into(),
+                WaitTone::Held,
+            );
+        }
         None => {}
     }
     if wait.came {
