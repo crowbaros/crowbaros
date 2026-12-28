@@ -292,6 +292,7 @@ pub(super) struct WorkingSubagent {
 
 struct SubagentRun {
     subagent_id: String,
+    launches: Vec<u64>,
     turn: u64,
     stop: SubagentStop,
 }
@@ -894,8 +895,32 @@ impl TurnTracker {
         self.pending_helpers.get(thread).is_some_and(|ids| ids.contains(id))
     }
 
-    pub(super) fn identify_helper(&mut self, thread: &str, session: &str, id: &str, turn: u64) {
-        if let Some(ids) = self.pending_helpers.get_mut(thread) {
+    pub(super) fn remember_launch(&mut self, thread: &str, session: &str, id: &str, launch: u64) {
+        if let Some(run) = self
+            .harness_children
+            .get_mut(thread)
+            .and_then(|sessions| sessions.get_mut(session))
+            .and_then(|runs| runs.last_mut())
+            && run.subagent_id == id
+            && run.launches.last() != Some(&launch)
+        {
+            run.launches.push(launch);
+        }
+    }
+
+    pub(super) fn launched_subagent(&self, thread: &str, session: &str, launch: u64) -> Option<(u64, String)> {
+        let run = self
+            .harness_children
+            .get(thread)?
+            .get(session)?
+            .iter()
+            .rev()
+            .find(|run| run.launches.contains(&launch))?;
+        Some((run.turn, run.subagent_id.clone()))
+    }
+
+    pub(super) fn identify_helper(&mut self, thread: &str, session: &str, id: &str, turn: u64, confirmed: bool) {
+        if confirmed && let Some(ids) = self.pending_helpers.get_mut(thread) {
             ids.remove(id);
         }
         if let Some(helper) = self.working_subagents.get_mut(id) {
@@ -948,6 +973,7 @@ impl TurnTracker {
                 run.stop = stop;
             } else {
                 runs.push(SubagentRun {
+                    launches: Vec::new(),
                     subagent_id: subagent_id.clone(),
                     turn: subagent.turn,
                     stop,
@@ -1734,6 +1760,7 @@ impl TurnTracker {
             && runs.last().is_none_or(|run| run.subagent_id != subagent_id)
         {
             runs.push(SubagentRun {
+                launches: Vec::new(),
                 subagent_id: subagent_id.into(),
                 turn,
                 stop,
@@ -4487,7 +4514,7 @@ mod tests {
                     VALUES ('g',1,'Read','open','drawer','add',1,X'01',X'03'),('g',2,'Read','stopped','drawer','stop',2,X'02',X'04');
                  INSERT INTO goal_turns(thread,turn,goal,revision) VALUES ('thread',1,'g',1);"
             ).unwrap();
-            let pending = crate::harness::SubagentLaunch::pending_id();
+            let pending = crate::harness::SubagentLaunch::next_id();
             service.handle_subagent_updated(
                 "thread",
                 "reader",
@@ -4496,6 +4523,7 @@ mod tests {
                     state: Some(SubagentState::Working),
                     error: None,
                     launch: Some(crate::harness::SubagentLaunch {
+                        run: None,
                         turn: Some(1),
                         pending: Some(pending),
                         unfollowed: false,
@@ -4523,6 +4551,7 @@ mod tests {
                         state: Some(SubagentState::Done),
                         error: None,
                         launch: Some(crate::harness::SubagentLaunch {
+                            run: None,
                             turn: Some(1),
                             pending: Some(pending),
                             unfollowed: false,
@@ -4538,7 +4567,7 @@ mod tests {
                 whole_thread
             );
             assert_eq!(service.recorded().subagent_stop_asked(&id), whole_thread);
-            service.identify_launch("thread", pending, Some(owner), &mut log);
+            service.identify_launch("thread", pending, None, Some(owner), &mut log);
             if whole_thread || owner == 1 || finished {
                 assert!(caller(&service).is_err());
             } else {
@@ -4579,7 +4608,7 @@ mod tests {
                 },
             );
             service.turns.begin_working_turn("thread".into(), prompt);
-            let pending = crate::harness::SubagentLaunch::pending_id();
+            let pending = crate::harness::SubagentLaunch::next_id();
             service.handle_subagent_updated(
                 "thread",
                 "reader",
@@ -4588,6 +4617,7 @@ mod tests {
                     state: Some(SubagentState::Working),
                     error: None,
                     launch: Some(crate::harness::SubagentLaunch {
+                        run: None,
                         turn: Some(1),
                         pending: Some(pending),
                         unfollowed: false,
@@ -4604,7 +4634,24 @@ mod tests {
             assert!(!service.recorded().subagent_stop_asked(&record.id));
             assert!(!service.recorded().request_comes_too_late("thread", Some("reader")));
             assert!(service.track_command("thread", 1, Some(&record.id), "run", &ActState::Background));
-            service.identify_launch("thread", pending, Some(owner), &mut log);
+            let parent = crate::harness::SubagentLaunch::next_id();
+            service.identify_launch("thread", pending, Some(parent), Some(2), &mut log);
+            assert_eq!(service.recorded().subagent_turn("thread", "reader").unwrap(), Some(2));
+            assert!(service.recorded().launch_pending("thread", &record.id));
+            assert!(
+                service
+                    .recorded()
+                    .tool_caller("thread", true, Some("reader"), "Stopped.")
+                    .unwrap_err()
+                    .contains("turn")
+            );
+            assert!(!service.recorded().subagent_stop_asked(&record.id));
+            assert!(!service.recorded().request_comes_too_late("thread", Some("reader")));
+            let command = &service.turns.moved_commands["thread"]["run"];
+            assert_eq!(command.turn, 2);
+            assert!(command.stop_asked.is_none());
+            service.identify_launch("thread", parent, None, Some(owner), &mut log);
+            assert!(!service.recorded().launch_pending("thread", &record.id));
             assert_eq!(service.recorded().subagent_stop_asked(&record.id), owner == stopped);
             assert_eq!(
                 service.recorded().request_comes_too_late("thread", Some("reader")),

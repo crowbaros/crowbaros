@@ -1071,8 +1071,18 @@ impl<'a> Recorded<'a> {
         self.stop_over_new_subagent(thread_id, turn)
     }
 
-    pub(super) fn subagent_at_turn(&self, thread: &str, session: &str, turn: u64) -> Option<String> {
-        self.store.subagent_at_turn(thread, session, turn).ok().flatten()
+    pub(super) fn launched_subagent(
+        &self,
+        thread: &str,
+        session: &str,
+        turn: u64,
+        run: Option<u64>,
+    ) -> Option<(u64, String)> {
+        if let Some(run) = run {
+            return self.turns.launched_subagent(thread, session, run);
+        }
+        let id = self.store.subagent_at_turn(thread, session, turn).ok()??;
+        Some((turn, id))
     }
 
     pub(super) fn subagent_summary(&self, thread_id: &str, session: &str) -> Result<Option<SubagentSummary>, String> {
@@ -3978,15 +3988,21 @@ impl<'a> Recorder<'a> {
         self.turns.note_subagent_thread(thread_id.to_string());
     }
 
+    pub(super) fn remember_launch(&mut self, thread: &str, session: &str, id: &str, run: u64) {
+        self.turns.remember_launch(thread, session, id, run);
+    }
+
     pub(super) fn identify_launch(
         &mut self,
         thread: &str,
         pending: u64,
+        parent: Option<u64>,
         owner: Option<u64>,
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
-        let records = self.store.identify_launch(thread, pending, owner)?;
+        let records = self.store.identify_launch(thread, pending, parent, owner)?;
         for (session, turn, record) in &records {
-            self.turns.identify_helper(thread, session, &record.id, *turn);
+            self.turns
+                .identify_helper(thread, session, &record.id, *turn, parent.is_none());
         }
         Ok(records)
     }

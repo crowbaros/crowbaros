@@ -120,6 +120,7 @@ impl Store {
         &self,
         thread: &str,
         pending: u64,
+        parent: Option<u64>,
         owner: Option<u64>,
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
         self.all_or_none("identify a helper's launcher", || {
@@ -158,8 +159,13 @@ impl Store {
                     record.at = Some(at);
                     *turn = next;
                 }
-                self.conn.execute("DELETE FROM pending_launches WHERE id=?1", [&record.id])
-                    .map_err(|e| format!("could not finish assigning a helper: {e}"))?;
+                if let Some(parent) = parent {
+                    self.conn.execute("UPDATE pending_launches SET pending=?1 WHERE id=?2", params![parent as i64, record.id])
+                        .map_err(|e| format!("could not link a helper to its launcher: {e}"))?;
+                } else {
+                    self.conn.execute("DELETE FROM pending_launches WHERE id=?1", [&record.id])
+                        .map_err(|e| format!("could not finish assigning a helper: {e}"))?;
+                }
             }
             Ok(records)
         })
@@ -185,6 +191,7 @@ impl Store {
             SubagentOrigin::Call(id) if !id.is_empty() => Some(id),
             _ => None,
         };
+        let starts = matches!(patch.origin, SubagentOrigin::Launch) && patch.state == Some(SubagentState::Working);
         let existing: Option<Row> = self
             .conn
             .query_row(
@@ -194,8 +201,10 @@ impl Store {
                       WHERE ?3 IS NOT NULL AND s.thread_id=?1 AND s.harness_session_id=?2 AND a.harness_call_id=?3
                       ORDER BY s.seq DESC LIMIT 1),
                      (SELECT id FROM subagents WHERE thread_id=?1 AND harness_session_id=?2 ORDER BY seq DESC LIMIT 1)
-                 )",
-                params![patch.thread_id, patch.harness_session_id, call],
+                 ) AND (NOT ?4 OR state='working' OR NOT EXISTS (
+                    SELECT 1 FROM pending_launches p WHERE p.id=subagents.id
+                 ))",
+                params![patch.thread_id, patch.harness_session_id, call, starts],
                 |r| {
                     Ok((
                         r.get(0)?,

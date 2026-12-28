@@ -12,9 +12,8 @@ mod setup;
 
 use crate::harness::{
     Departing, EffortOption, EffortSelector, EffortTarget, Failure, GivenInstructions, Harness, HarnessCapabilities,
-    HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchLinks, LaunchSession,
-    MAX_IMAGES_IN_ACT, ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches,
-    TurnOutcome, ViewedImage,
+    HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT,
+    ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches, TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -172,7 +171,6 @@ struct Protocol {
     child_turns: HashMap<String, HelperTurn>,
     unclaimed_turns: HashMap<String, HelperTurn>,
     ended_helpers: HashMap<String, Option<u64>>,
-    linked_launches: LaunchLinks,
     instructions: GivenInstructions,
     configured_instructions: Option<String>,
     instruction_change: Option<String>,
@@ -638,8 +636,12 @@ impl Protocol {
                 }
             }
         }
-        self.linked_launches
-            .resolve(&self.thread, pending, parent, owner, &mut self.events);
+        self.events.push(Event::SubagentOwner {
+            thread_id: self.thread.clone(),
+            pending,
+            parent,
+            turn: owner,
+        });
     }
 
     fn report_early_helpers(&mut self) {
@@ -1231,7 +1233,6 @@ impl Harness for Codex {
         self.protocol.child_turns.clear();
         self.protocol.unclaimed_turns.clear();
         self.protocol.ended_helpers.clear();
-        self.protocol.linked_launches = LaunchLinks::default();
         self.protocol.commands = Default::default();
         self.protocol.withdraw(None);
         self.protocol.work = None;

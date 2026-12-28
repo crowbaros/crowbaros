@@ -471,6 +471,8 @@ pub(super) enum Step {
     SubagentAct {
         subagent: String,
         #[serde(default)]
+        update: bool,
+        #[serde(default)]
         subagent_title: Option<String>,
         id: String,
         #[serde(default = "default_tool_kind")]

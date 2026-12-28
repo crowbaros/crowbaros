@@ -281,6 +281,7 @@ pub(super) fn run_subagent_step(
         }
         Step::SubagentAct {
             subagent,
+            update,
             subagent_title,
             id,
             tool_kind,
@@ -314,7 +315,7 @@ pub(super) fn run_subagent_step(
                     None => title.clone(),
                 };
                 let mut upd = json!({
-                    "sessionUpdate": "tool_call",
+                    "sessionUpdate": if *update { "tool_call_update" } else { "tool_call" },
                     "toolCallId": format!("{subagent}:{id}"),
                     "title": prefixed_title,
                     "kind": tool_kind,

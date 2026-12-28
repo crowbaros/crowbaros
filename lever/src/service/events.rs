@@ -25,6 +25,11 @@ use crowbar_protocol::lever::{
     TurnState,
 };
 
+enum SubagentActSource<'a> {
+    Session(Option<&'a str>),
+    Recorded(u64, String),
+}
+
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         if matches!(
@@ -287,23 +292,24 @@ impl Service {
             HarnessEvent::SubagentOwner {
                 thread_id,
                 pending,
+                parent,
                 turn,
             } => {
                 if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
                     return Effects::default();
                 }
-                self.identify_launch(&thread_id, pending, turn, log)
+                self.identify_launch(&thread_id, pending, parent, turn, log)
             }
             HarnessEvent::LaunchedPrompt {
                 thread_id,
-                turn,
+                run,
                 harness_subagent_id,
                 text,
             } => {
                 if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
                     return Effects::default();
                 }
-                let Some(id) = self.recorded().subagent_at_turn(&thread_id, &harness_subagent_id, turn) else {
+                let Some((turn, id)) = self.turns.launched_subagent(&thread_id, &harness_subagent_id, run) else {
                     return Effects::default();
                 };
                 let mut broadcasts = self.record().flush_subagent_text(&thread_id, turn, &id, None, log);
@@ -319,6 +325,7 @@ impl Service {
             HarnessEvent::LauncherRefused {
                 thread_id,
                 turn,
+                run,
                 parent,
                 harness_call_id,
                 detail,
@@ -333,7 +340,17 @@ impl Service {
                     detail: detail.as_deref(),
                 };
                 if let Some(parent) = parent {
-                    self.on_subagent_act(&thread_id, &parent, (None, Some(turn)), &harness_call_id, fields, log)
+                    let Some((turn, id)) = self.recorded().launched_subagent(&thread_id, &parent, turn, run) else {
+                        return Effects::default();
+                    };
+                    self.on_subagent_act(
+                        &thread_id,
+                        &parent,
+                        SubagentActSource::Recorded(turn, id),
+                        &harness_call_id,
+                        fields,
+                        log,
+                    )
                 } else {
                     let previous = (self.turns.working_turn_number(&thread_id) != Some(turn)).then_some(turn);
                     self.on_act(&thread_id, &harness_call_id, false, previous, fields, log)
@@ -365,7 +382,7 @@ impl Service {
             } => self.on_subagent_act(
                 &thread_id,
                 &harness_subagent_id,
-                (subagent_title.as_deref(), None),
+                SubagentActSource::Session(subagent_title.as_deref()),
                 &harness_call_id,
                 super::shares::ShareActFields {
                     kind: kind.as_deref(),
@@ -1752,7 +1769,7 @@ impl Service {
         &mut self,
         thread_id: &str,
         harness_subagent_id: &str,
-        (subagent_title, launch_turn): (Option<&str>, Option<u64>),
+        source: SubagentActSource<'_>,
         harness_call_id: &str,
         fields: super::shares::ShareActFields<'_>,
         log: &mut Log,
@@ -1764,23 +1781,21 @@ impl Service {
             detail: _,
         } = fields;
         let mut broadcasts = Vec::new();
-        let (turn, sub_id) = if let Some(turn) = launch_turn {
-            let Some(id) = self.recorded().subagent_at_turn(thread_id, harness_subagent_id, turn) else {
-                return Effects::default();
-            };
-            (turn, id)
-        } else {
-            let Some((turn, sub)) = self.ensure_subagent(
-                thread_id,
-                harness_subagent_id,
-                subagent_title,
-                Some(harness_call_id),
-                &mut broadcasts,
-                log,
-            ) else {
-                return Effects::default();
-            };
-            (turn, sub.id)
+        let (turn, sub_id) = match source {
+            SubagentActSource::Recorded(turn, id) => (turn, id),
+            SubagentActSource::Session(subagent_title) => {
+                let Some((turn, sub)) = self.ensure_subagent(
+                    thread_id,
+                    harness_subagent_id,
+                    subagent_title,
+                    Some(harness_call_id),
+                    &mut broadcasts,
+                    log,
+                ) else {
+                    return Effects::default();
+                };
+                (turn, sub.id)
+            }
         };
         self.observe_command(thread_id, turn, Some(&sub_id), harness_call_id, fields);
         if matches!(

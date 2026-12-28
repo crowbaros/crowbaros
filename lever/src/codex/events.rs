@@ -629,20 +629,23 @@ impl Codex {
                     input.consumed = true;
                     helper.pending = input.pending.map(PendingHelper::Inherited);
                     launch = Some(crate::harness::SubagentLaunch {
+                        run: None,
                         turn: helper.turn,
                         unfollowed: false,
                         pending: helper.pending.map(PendingHelper::id),
                     });
                 } else if p.turn.is_some() && helper.turn != p.turn && p.ended_helpers.contains_key(sid) {
-                    let id = crate::harness::SubagentLaunch::pending_id();
+                    let id = crate::harness::SubagentLaunch::next_id();
                     helper.pending = Some(PendingHelper::Direct(id));
                     launch = Some(crate::harness::SubagentLaunch {
+                        run: None,
                         turn: helper.turn,
                         unfollowed: false,
                         pending: Some(id),
                     });
                 } else if let Some(pending) = helper.pending.map(PendingHelper::id) {
                     launch = Some(crate::harness::SubagentLaunch {
+                        run: None,
                         turn: helper.turn,
                         unfollowed: false,
                         pending: Some(pending),
@@ -993,6 +996,7 @@ impl Protocol {
             }
             if claimed {
                 return Some(crate::harness::SubagentLaunch {
+                    run: None,
                     turn: Some(turn),
                     unfollowed: false,
                     pending,
@@ -1078,6 +1082,7 @@ impl Protocol {
             && let Some(pending) = helper.pending.map(PendingHelper::id)
         {
             launch = Some(crate::harness::SubagentLaunch {
+                run: None,
                 turn: helper.turn,
                 pending: Some(pending),
                 unfollowed: false,

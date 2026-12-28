@@ -132,9 +132,16 @@ impl Service {
         Some((recorded_turn, record))
     }
 
-    pub(super) fn identify_launch(&mut self, thread: &str, pending: u64, owner: Option<u64>, log: &mut Log) -> Effects {
+    pub(super) fn identify_launch(
+        &mut self,
+        thread: &str,
+        pending: u64,
+        parent: Option<u64>,
+        owner: Option<u64>,
+        log: &mut Log,
+    ) -> Effects {
         let mut effects = Effects::default();
-        let records = match self.record().identify_launch(thread, pending, owner) {
+        let records = match self.record().identify_launch(thread, pending, parent, owner) {
             Ok(records) => records,
             Err(error) => {
                 self.record().could_not_save(thread, &error, log);
@@ -147,9 +154,10 @@ impl Service {
                 thread_id: thread.into(),
                 message: subagent_event(thread, turn, &record),
             });
-            let Some(stop) = self
-                .recorded()
-                .turn_stopped(thread, turn)
+            if parent.is_some() {
+                continue;
+            }
+            let Some(stop) = (self.recorded().stop_caught(thread, turn) || self.recorded().turn_stopped(thread, turn))
                 .then(Instant::now)
                 .or_else(|| self.stop_for_new_subagent(thread, &session, turn))
             else {
@@ -373,6 +381,10 @@ impl Service {
             }
             was_working
         };
+        if let Some(run) = launch.and_then(|launch| launch.run) {
+            self.record()
+                .remember_launch(thread_id, harness_subagent_id, &record.id, run);
+        }
         let unchanged = before.is_some_and(|prior| {
             prior.id == record.id
                 && prior.title == record.title

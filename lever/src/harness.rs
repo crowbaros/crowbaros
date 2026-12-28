@@ -739,42 +739,14 @@ pub struct SubagentLaunch {
     pub turn: Option<u64>,
     pub unfollowed: bool,
     pub pending: Option<u64>,
+    pub run: Option<u64>,
 }
 
 impl SubagentLaunch {
-    pub(crate) fn pending_id() -> u64 {
+    pub(crate) fn next_id() -> u64 {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         NEXT.fetch_add(1, Ordering::Relaxed)
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct LaunchLinks(HashMap<u64, Vec<u64>>);
-
-impl LaunchLinks {
-    pub(crate) fn resolve(
-        &mut self,
-        thread: &str,
-        pending: u64,
-        parent: Option<u64>,
-        turn: Option<u64>,
-        events: &mut Vec<HarnessEvent>,
-    ) {
-        if parent == Some(pending) {
-            return;
-        }
-        let mut linked = self.0.remove(&pending).unwrap_or_default();
-        linked.push(pending);
-        if let Some(parent) = parent {
-            self.0.entry(parent).or_default().extend(linked);
-        } else {
-            events.extend(linked.into_iter().map(|pending| HarnessEvent::SubagentOwner {
-                thread_id: thread.into(),
-                pending,
-                turn,
-            }));
-        }
     }
 }
 
@@ -960,17 +932,19 @@ pub enum HarnessEvent {
     SubagentOwner {
         thread_id: String,
         pending: u64,
+        parent: Option<u64>,
         turn: Option<u64>,
     },
     LaunchedPrompt {
         thread_id: String,
-        turn: u64,
+        run: u64,
         harness_subagent_id: String,
         text: String,
     },
     LauncherRefused {
         thread_id: String,
         turn: u64,
+        run: Option<u64>,
         parent: Option<String>,
         harness_call_id: String,
         detail: Option<String>,
