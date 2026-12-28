@@ -527,7 +527,7 @@ impl AgentController {
             return effects;
         }
         self.state.end_sending(from.as_deref());
-        if code.as_str() != crate::agent::types::DISCONNECTED {
+        if keyed && code.as_str() != crate::agent::types::DISCONNECTED {
             self.composer.request_receipt(&self.state, &mut effects);
         }
         let title = from.map_or_default(|thread| self.thread_title(&thread));
@@ -1340,7 +1340,7 @@ impl AgentController {
         if refuses_send && error_code == Some(ErrorCode::NoThread) && self.state.thread().is_none() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
         }
-        if connected || refuses_send {
+        if connected || (refuses_send && self.composer.pending_key() == error_request.as_deref()) {
             self.composer.request_receipt(&self.state, &mut effects);
         }
         if is_sent {

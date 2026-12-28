@@ -144,7 +144,7 @@ impl Store {
             && self.person_waits_on_goal(&entry.goal, entry.revision - 1)?
         {
             return Err(ProjectError::Refused(
-                "A newer message is waiting for this goal. Leave it in the queue and check it before correcting the goal.",
+                "A message from the person is waiting for this goal here or in an attached child. Check it before correcting the goal.",
             ));
         }
         self.conn.execute(

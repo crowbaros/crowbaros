@@ -7099,7 +7099,7 @@ and a link to the goal. To give work, include
 Use a fresh brief when continuing an eligible child of the same goal.
 When the person chose a goal, omitting the field keeps their choice
 through a wording edit. An explicit revision must still be current.
-If a newer message from the person is waiting for the same goal in
+If a message from the person is waiting for the same goal in
 the conversation or an attached child, Lever refuses the Agent’s
 correction and keeps the message queued.
 The usual target, access, approval and capacity checks still apply.

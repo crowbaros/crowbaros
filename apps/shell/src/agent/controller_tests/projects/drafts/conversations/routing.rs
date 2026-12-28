@@ -148,6 +148,61 @@ fn losing_a_goal_receipt_checks_the_key_after_disconnect_and_restart_without_res
 }
 
 #[test]
+fn an_ordinary_refusal_never_settles_an_unanswered_goal_message_in_another_thread() {
+    for elsewhere in [false, true] {
+        let mut ctrl = targeted();
+        act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+        let pending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+        let sending = ctrl.handle_event(saved_event(&pending, true));
+        assert!(sending.iter().any(|effect| matches!(effect,
+            AgentEffect::SendWithShare { command: AgentCommand::Send {
+                draft_key: Some(key), goal: Some(_), .. }, .. } if Some(key.as_str()) == pending.key()
+        )));
+        no_replay(&act(&mut ctrl, ThreadAction::Open("newer".into())));
+        no_replay(
+            &ctrl.handle_event(
+                crate::agent::wire::parse_agent_event(&serde_json::json!({
+                    "reply":"resumed","thread":"newer","cwd":"/work/Books","mode":"ask-first",
+                    "turns":[{"turn":1,"message":"Open this","state":"done","answer":"Ready."}]
+                }))
+                .unwrap(),
+            ),
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("Leave the index alone".into()));
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        let id = sent
+            .iter()
+            .find_map(|effect| match effect {
+                AgentEffect::SendLeverCommand(AgentCommand::Send {
+                    thread: Some(thread),
+                    request: Some(id),
+                    draft_key: None,
+                    ..
+                }) if thread == "newer" => Some(id.clone()),
+                _ => None,
+            })
+            .expect("ordinary message");
+        if elsewhere {
+            no_replay(&act(&mut ctrl, ThreadAction::Open("loose".into())));
+        }
+        let refused = ctrl.handle_event(AgentEvent::Error {
+            request: Some(id),
+            code: "refused".into(),
+            message: "Check the folder.".into(),
+        });
+        assert!(!has_command(&refused, |cmd| matches!(
+            cmd,
+            AgentCommand::ResolveDraft { .. }
+        )));
+        assert!(ctrl.state().sends_from(Some("main")));
+        assert!(!ctrl.state().sends_from(Some("newer")));
+        let settled = archive(&ctrl.handle_event(accepted(&pending)));
+        assert!(settled.pending.is_none() && settled.goals.is_empty());
+        assert_eq!(settled.followups["newer"], "Leave the index alone");
+    }
+}
+
+#[test]
 fn an_unaccepted_message_keeps_its_target_but_cannot_follow_a_moved_conversation() {
     let mut ctrl = targeted();
     let pending = submit(&mut ctrl);

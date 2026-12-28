@@ -49,7 +49,7 @@ enum Confirmation {
     Secret(Box<secrets::PendingSecret>),
     Thread(thread_request::PendingThread),
     Note(notes::PendingNote),
-    Action(ConfirmedAction),
+    Action(Box<ConfirmedAction>),
     Image(Box<images::PendingImage>),
     Launch(Box<launch::PendingLaunch>),
     Project(Box<project_actions::PendingProjectAction>),
@@ -839,7 +839,7 @@ impl Service {
                     };
                 self.mcp.confirmations.insert(
                     peer_id,
-                    Confirmation::Action(ConfirmedAction {
+                    Confirmation::Action(Box::new(ConfirmedAction {
                         approval: Approval {
                             turn,
                             arrived,
@@ -852,7 +852,7 @@ impl Service {
                         meta: meta_session.map(str::to_string),
                         tool: tool.into(),
                         arguments: arguments.clone(),
-                    }),
+                    })),
                 );
                 return RequestOutcome {
                     reply: None,
