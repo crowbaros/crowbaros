@@ -144,6 +144,8 @@ impl GoalEdit {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Listing {
+    capacity: Option<Box<ProjectQueue>>,
+    retried: bool,
     rows: Vec<GoalRevision>,
     status: BTreeMap<String, GoalStatus>,
 }
@@ -428,7 +430,18 @@ impl GoalsPanel {
             self.error = Some("Could not confirm the conversation. Reopen the project.".into());
             return;
         }
+        if query.after.is_some() && page.capacity != self.incoming.capacity {
+            if self.incoming.retried {
+                self.clear_rows();
+                self.error = Some("Project work changed while reading its status. Reopen Goals.".into());
+            } else {
+                self.read(None, effects);
+                Arc::make_mut(&mut self.incoming).retried = true;
+            }
+            return;
+        }
         let incoming = Arc::make_mut(&mut self.incoming);
+        incoming.capacity = page.capacity;
         incoming.rows.extend(page.goals);
         if self.history.is_none() {
             incoming.status.extend(page.status);
@@ -438,7 +451,12 @@ impl GoalsPanel {
             return;
         }
         self.reading = None;
-        let Listing { mut rows, status } = Arc::unwrap_or_clone(std::mem::take(&mut self.incoming));
+        let Listing {
+            mut rows,
+            status,
+            capacity,
+            ..
+        } = Arc::unwrap_or_clone(std::mem::take(&mut self.incoming));
         if self.history.is_none() {
             order_goals(&mut rows, &status);
         }
@@ -465,7 +483,7 @@ impl GoalsPanel {
                 .map(GoalTarget::from)
         };
         self.idle = page.idle;
-        self.capacity = page.capacity.map(Arc::from);
+        self.capacity = capacity.map(Arc::from);
         self.session_jobs = page.session_jobs;
         self.unmatched_helpers = page.unmatched_helpers;
         self.latest = page.latest;
@@ -696,7 +714,7 @@ impl GoalsPanel {
 
     pub(super) fn hear(&mut self, event: GoalsEvent, effects: &mut Vec<AgentEffect>) {
         match event {
-            GoalsEvent::Page(page) => self.page(page, effects),
+            GoalsEvent::Page(page) => self.page(*page, effects),
             GoalsEvent::Changed { project, thread } if self.project == project && self.thread == thread => {
                 self.refresh(effects);
             }

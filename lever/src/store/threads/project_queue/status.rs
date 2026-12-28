@@ -1,6 +1,7 @@
 use super::{ATTACHED, HELD_BACK, PROJECT_TASKS, Store, YIELDED, failed, ready_for_place};
 use crowbar_protocol::lever::{
-    DelegationSettings, PREPARING_COPY, ProjectAssignment, ProjectLimitSource, ProjectQueue, StartNeed, project_wait,
+    DelegationSettings, FleetTaskState, PREPARING_COPY, ProjectAssignment, ProjectLimitSource, ProjectQueue, StartNeed,
+    project_wait,
 };
 
 const PER_SECTION: usize = 32;
@@ -28,7 +29,10 @@ impl Store {
                     (SELECT revision FROM goal_group_origins WHERE group_id=g.id) AS revision,
                     {HELD_BACK} AS held,
                     EXISTS(SELECT 1 FROM preparing_task_copies c WHERE c.task=t.id) AS preparing,
-                    EXISTS(SELECT 1 FROM resting_task_copies c WHERE c.task=t.id) AS resting
+                    EXISTS(SELECT 1 FROM resting_task_copies c WHERE c.task=t.id) AS resting,
+                    EXISTS(SELECT 1 FROM project_start_checks c WHERE c.task=t.id AND c.waiting_for IS NULL) AS checking,
+                    (SELECT waiting_for FROM project_start_checks WHERE task=t.id) AS deferred,
+                    t.last_start_failed OR t.child_thread IS NULL AS check_progress
              {PROJECT_TASKS}
                AND (({ATTACHED}) OR t.id IN (SELECT task FROM waiting_tasks))
              ORDER BY g.seq,t.position"
@@ -37,7 +41,10 @@ impl Store {
         let mut rows = query.query([project]).map_err(failed)?;
         let mut running = 0;
         let mut waiting = 0;
-        let mut position = 0;
+        let mut waiting_with_place = 0;
+        let mut checking = 0;
+        let mut queued = 0;
+        let mut behind = Vec::new();
         let mut goals = 0;
         let mut others = 0;
         let mut tasks = Vec::new();
@@ -49,31 +56,50 @@ impl Store {
                 continue;
             }
             let has_place: bool = row.get("running").map_err(failed)?;
-            if has_place {
+            let task = row.get::<_, String>(2).map_err(failed)?;
+            let held_place = if has_place && row.get::<_, bool>("check_progress").map_err(failed)? {
+                self.occupied_wait(&task)?
+            } else {
+                None
+            };
+            if has_place && held_place.is_none() {
                 running += 1;
             } else {
                 waiting += 1;
+                waiting_with_place += usize::from(has_place);
             }
-            let ready: bool = row.get("ready").map_err(failed)?;
-            position += usize::from(ready);
+            let eligible = row.get::<_, bool>("ready").map_err(failed)?;
+            let deferred: Option<String> = row.get("deferred").map_err(failed)?;
+            let ready = eligible && deferred.is_none();
+            let reserved = row.get::<_, bool>("checking").map_err(failed)?;
+            let position = ready.then(|| {
+                let place = if reserved { &mut checking } else { &mut queued };
+                *place += 1;
+                *place
+            });
             let goal: Option<String> = row.get("goal").map_err(failed)?;
             let count = if goal.is_some() { &mut goals } else { &mut others };
             if *count >= PER_SECTION || !self.visible_parent(&parent, project, unavailable)? {
                 continue;
             }
             *count += 1;
-            let task = row.get::<_, String>(2).map_err(failed)?;
+            let held: String = row.get("held").map_err(failed)?;
             let waiting_for = if has_place {
-                None
-            } else if row.get::<_, bool>("preparing").map_err(failed)? {
-                Some(PREPARING_COPY.into())
+                held_place
+            } else if held != "free" {
+                Some(self.held_work(&task, &held, limit)?)
             } else if row.get::<_, bool>("resting").map_err(failed)? {
                 Some("Waiting to try the copy again".into())
-            } else if ready {
-                None
+            } else if !eligible {
+                Some(self.held_work(&task, &held, limit)?)
+            } else if row.get::<_, bool>("preparing").map_err(failed)? {
+                Some(PREPARING_COPY.into())
             } else {
-                Some(self.held_work(&task, &row.get::<_, String>("held").map_err(failed)?, limit)?)
+                deferred
             };
+            if ready && !reserved {
+                behind.push(tasks.len());
+            }
             tasks.push(ProjectAssignment {
                 task,
                 parent,
@@ -81,9 +107,14 @@ impl Store {
                     .filter(|line| !crowbar_protocol::lever::note_hides_text(line)),
                 goal,
                 revision: row.get::<_, Option<i64>>("revision").map_err(failed)?.map(|n| n as u64),
-                position: ready.then_some(position),
+                position,
                 waiting_for,
             });
+        }
+        for index in behind {
+            if let Some(position) = &mut tasks[index].position {
+                *position += checking;
+            }
         }
         for member in &mut tasks {
             if let Some(position) = member.position
@@ -91,7 +122,9 @@ impl Store {
             {
                 member.waiting_for = Some(match limit {
                     None => "Check Lever Settings to start this task.".into(),
-                    Some(n) if position > usize::from(n).saturating_sub(running) => project_wait(n),
+                    Some(n) if position > usize::from(n).saturating_sub(running + waiting_with_place) => {
+                        project_wait(n)
+                    }
                     Some(_) => "Checking the assignment before it starts".into(),
                 });
             }
@@ -99,29 +132,47 @@ impl Store {
         Ok(ProjectQueue {
             running,
             waiting,
+            waiting_with_place,
             limit,
             source,
             tasks,
         })
     }
 
+    fn occupied_wait(&self, id: &str) -> Result<Option<String>, String> {
+        let (_, task) = self.assigned_task(id)?;
+        let reason = match task
+            .fleet
+            .as_deref()
+            .and_then(crowbar_protocol::lever::FleetTaskView::status)
+        {
+            Some(FleetTaskState::Unsent) => Some("Not sent. Start with fleet sync.".into()),
+            Some(FleetTaskState::Working) => None,
+            Some(state) => Some(state.label().into()),
+            None => task.retry_reason(),
+        };
+        Ok(reason.map(|why| format!("Holding a project place · {why}")))
+    }
+
     fn visible_parent(&self, parent: &str, project: &str, unavailable: &[&str]) -> Result<bool, String> {
-        let origin = self.lineage(parent)?.origin;
-        if unavailable.contains(&parent) || unavailable.contains(&origin.as_str()) {
-            return Ok(false);
-        }
-        self.conn
+        let above = self.threads_above(parent)?;
+        let origin = above.last().map_or(parent, String::as_str);
+        let mut visible = self
+            .conn
             .prepare_cached(
-                "SELECT 1 FROM threads t JOIN projects p ON p.id=t.project_id
-                 JOIN threads parent ON parent.id=?3
-                 WHERE t.id=?1 AND p.id=?2 AND p.archive_id IS NULL
-                   AND NOT t.archived AND t.project_choices IS NULL AND t.project_state IN ('chosen','matched')
-                   AND NOT parent.archived AND parent.project_choices IS NULL
-                   AND (parent.project_id IS NULL OR parent.project_id=p.id AND parent.project_state IN ('chosen','matched'))
-                   AND NOT EXISTS(SELECT 1 FROM thread_sides WHERE child IN (t.id,parent.id) AND independent=0)",
+                "SELECT 1 FROM threads t JOIN projects p ON p.id=?2
+             WHERE t.id=?1 AND p.visibility='visible' AND p.archive_id IS NULL
+               AND NOT t.archived AND t.project_choices IS NULL
+               AND (t.project_id=p.id AND t.project_state IN ('chosen','matched') OR t.id<>?3 AND t.project_id IS NULL)
+               AND NOT EXISTS(SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0)",
             )
-            .and_then(|mut query| query.exists([origin.as_str(), project, parent]))
-            .map_err(failed)
+            .map_err(failed)?;
+        for thread in std::iter::once(parent).chain(above.iter().map(String::as_str)) {
+            if unavailable.contains(&thread) || !visible.exists([thread, project, origin]).map_err(failed)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn held_work(&self, id: &str, held: &str, limit: Option<u8>) -> Result<String, String> {
@@ -130,6 +181,9 @@ impl Store {
             if let Some(below) = &mut task.delegates
                 && below.project_limit.is_some()
             {
+                if limit.is_none() && below.awaited && !below.stop_unconfirmed && below.pending_stops.is_empty() {
+                    return Ok("Waiting for a project place to answer. Check Lever Settings.".into());
+                }
                 below.project_limit = limit;
             }
             return Ok(task
@@ -137,12 +191,22 @@ impl Store {
                 .unwrap_or_else(|| "Waiting for its delegates".into()));
         }
         task.needs = match held {
+            "instruction" => return Ok("Waiting for the newer message in the parent thread.".into()),
             "stopped" => Some(StartNeed::Message),
             "broken-off" => Some(StartNeed::Decision),
             _ => task.needs,
         };
         if task.project_limit.is_some() {
-            task.project_limit = limit;
+            if limit.is_some() {
+                task.project_limit = limit;
+            } else if task.needs.is_none()
+                && task
+                    .after
+                    .iter()
+                    .all(|a| a.state == crowbar_protocol::lever::TaskState::Done)
+            {
+                return Ok("Check Lever Settings to start this task.".into());
+            }
         }
         Ok(task.wait_status().unwrap_or_else(|| "Waiting to start".into()))
     }

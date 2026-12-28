@@ -131,7 +131,11 @@ impl<'a> Activity<'a> {
         Ok(())
     }
 
-    pub(super) fn read(&mut self, goal: &GoalRevision) -> Result<GoalStatus, ProjectError> {
+    pub(super) fn read(
+        &mut self,
+        goal: &GoalRevision,
+        queue: Option<&crowbar_protocol::lever::ProjectQueue>,
+    ) -> Result<GoalStatus, ProjectError> {
         let mut status = GoalStatus {
             kind: GoalAttention::Unknown,
             next: String::new(),
@@ -191,6 +195,13 @@ impl<'a> Activity<'a> {
             status.tasks = self.tasks(&goal.goal, closed)?;
             status.more_tasks = status.tasks.len() > TASKS;
             status.tasks.truncate(TASKS);
+            if let Some(queue) = queue {
+                for task in &mut status.tasks {
+                    if let Some(live) = queue.for_goal(Some(&goal.goal)).find(|a| a.task == task.id) {
+                        task.waiting.clone_from(&live.waiting_for);
+                    }
+                }
+            }
         }
         (status.kind, status.next) = attention(goal, &status, closed);
         Ok(status)
@@ -293,7 +304,7 @@ impl<'a> Activity<'a> {
             .prepare_cached(&format!(
                 "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,substr(coalesce(t.purpose,g.purpose),1,512),
                 c.thread,c.turn,h.copy_id,n.need,
-                (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id),
+                EXISTS(SELECT 1 FROM meta WHERE key='task_queue:'||t.id),
                 EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks r ON r.id=d.prerequisite
                         WHERE d.task=t.id AND r.state<>'done'),
                 EXISTS (SELECT 1 FROM preparing_task_copies x WHERE x.task=t.id)
@@ -317,9 +328,11 @@ impl<'a> Activity<'a> {
                     let state = TaskState::from(row.get::<_, String>(4)?);
                     let waiting = if state == TaskState::Starting {
                         let need = row.get::<_, Option<String>>(9)?.map(StartNeed::from);
-                        let reason = task_start_status(need.as_ref(), row.get(10)?, row.get(12)?);
+                        let reason = task_start_status(need.as_ref(), None, row.get(12)?);
                         if reason.is_none() && row.get::<_, bool>(11)? {
                             Some("Waiting for earlier tasks to succeed.".into())
+                        } else if reason.is_none() && row.get::<_, bool>(10)? {
+                            Some("Waiting for a project place.".into())
                         } else {
                             reason
                         }

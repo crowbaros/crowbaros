@@ -550,20 +550,22 @@ impl<'a> Recorded<'a> {
         query: &ProjectGoals,
         idle: bool,
         confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+        settings: Option<&crowbar_protocol::lever::DelegationSettings>,
     ) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store.read_project_goals(
+        self.store.goal_page(
             query,
             idle,
-            &self.goal_requests(confirmations),
+            Some(&self.goal_requests(confirmations)),
             &self.turns.unavailable_history(),
+            settings,
         )
     }
 
     pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store
-            .goal_page(query, false, None, &self.turns.unavailable_history())
+            .goal_page(query, false, None, &self.turns.unavailable_history(), None)
     }
 
     fn goal_requests(
@@ -598,16 +600,6 @@ impl<'a> Recorded<'a> {
             &self.goal_requests(confirmations),
             &self.turns.unavailable_history(),
         )
-    }
-
-    pub(super) fn project_queue(
-        &self,
-        project: &str,
-        settings: Option<&crowbar_protocol::lever::DelegationSettings>,
-    ) -> Result<crowbar_protocol::lever::ProjectQueue, ProjectError> {
-        self.store
-            .project_queue(project, settings, &self.turns.unavailable_history())
-            .map_err(ProjectError::Storage)
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
@@ -2722,6 +2714,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn set_start_needs(&mut self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
         self.store.set_start_needs(needs)
+    }
+
+    pub(super) fn set_project_checks(&mut self, checks: &BTreeMap<String, Option<&str>>) -> Result<(), String> {
+        self.store.set_project_checks(checks)
     }
 
     pub(super) fn set_preparing_copies(

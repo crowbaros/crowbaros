@@ -258,6 +258,14 @@ fn closing_an_unconfirmed_member_is_final_and_releases_its_parent_branch_and_pro
         )
     };
     assert_eq!(places(), (2, 2, 2));
+    let queue = || store.project_queue("book", None, &[]).unwrap();
+    let unsent = queue();
+    assert!(
+        unsent.tasks.iter().all(|task| task.label().contains("fleet sync")),
+        "{unsent:?}"
+    );
+    assert_eq!((unsent.running, unsent.waiting, unsent.waiting_with_place), (0, 2, 2));
+    assert!(unsent.summary().contains("2 waiting tasks hold places."));
     let close = || store.end_fleet_wait(&stored(&store, &missing.id.task), State::OutcomeUnknown, 17);
     assert!(close().is_err());
     let first = contact(&store, &missing);
@@ -272,6 +280,15 @@ fn closing_an_unconfirmed_member_is_final_and_releases_its_parent_branch_and_pro
     assert!(success.ready.is_none());
     assert_eq!(places(), (1, 1, 1));
     let stale = contact(&store, &missing);
+    let unconfirmed = queue();
+    assert_eq!(
+        (unconfirmed.running, unconfirmed.waiting, unconfirmed.waiting_with_place),
+        (0, 1, 1)
+    );
+    assert!(
+        unconfirmed.tasks[0].label().contains("Awaiting confirmation"),
+        "{unconfirmed:?}"
+    );
     let closed = close().unwrap();
     assert!(close().is_err());
     assert_eq!(places(), (0, 0, 0));

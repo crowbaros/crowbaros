@@ -181,6 +181,8 @@ fn the_project_counts_admitted_work_once_and_only_ranks_ready_starts() {
     assert_eq!(held.tasks[1].position, None);
     assert_eq!(held.tasks[3].task, last[0].id);
     assert_eq!(held.tasks[3].position, Some(1));
+    let unreadable = tree.store.project_queue(&query.project, None, &[]).unwrap();
+    assert_eq!(unreadable.tasks[1].waiting_for.as_deref(), StartNeed::Unlock.sentence());
     tree.store.set_start_needs(&Default::default()).unwrap();
     settings.project_limits.insert(query.project.clone(), 2);
     let raised = status(&settings);
@@ -281,5 +283,117 @@ fn an_attached_parent_waiting_for_its_delegates_yields_its_place_without_losing_
     assert_eq!(tasks[0].position, None);
     assert_eq!(tasks[1].task, nested);
     assert_eq!(tasks[1].waiting_for, None);
+    tree.end("citation", &TurnState::Done);
+    tree.store.set_answer_waits(&[(owner, 1)].into()).unwrap();
+    let held = tree.store.project_queue(&query.project, None, &[]).unwrap();
+    assert_eq!((held.running, held.waiting, held.waiting_with_place), (0, 1, 0));
+    assert_eq!(
+        held.tasks[0].waiting_for.as_deref(),
+        Some("Waiting for a project place to answer. Check Lever Settings.")
+    );
+    tree.close();
+}
+
+#[test]
+fn project_capacity_checks_the_whole_line_of_work_before_naming_a_task() {
+    let (tree, query, _) = setup("goal-place-ancestor");
+    occupied(&tree);
+    tree.give("index", &["reader"]);
+    let id = tree.give("reader", &["citations"]).remove(0);
+    let visible = |excluded: &[&str]| {
+        let queue = tree.store.project_queue(&query.project, None, excluded).unwrap();
+        assert_eq!(queue.running + queue.waiting, 3);
+        queue.tasks.iter().any(|a| a.task == id)
+    };
+    assert!(visible(&[]));
+    assert!(!visible(&["index"]));
+    tree.store
+        .conn
+        .execute("UPDATE threads SET archived=1 WHERE id='index'", [])
+        .unwrap();
+    assert!(!visible(&[]));
+    tree.store
+        .conn
+        .execute_batch(
+            "UPDATE threads SET archived=0 WHERE id='index';
+        UPDATE projects SET visibility='removed' WHERE id='p-book';",
+        )
+        .unwrap();
+    assert!(!visible(&[]));
+    tree.close();
+}
+
+#[test]
+fn project_capacity_an_unsent_retry_has_a_place_and_its_own_reason() {
+    let (tree, query, _) = setup("goal-place-backoff");
+    occupied(&tree);
+    tree.store
+        .start_failed("index", 1, None, &crowbar_protocol::lever::StartFailure::Exited)
+        .unwrap();
+    let queue = tree.store.project_queue(&query.project, None, &[]).unwrap();
+    assert_eq!(tree.store.project_capacity(&query.project, 1).unwrap().active, 1);
+    assert!(queue.tasks[0].label().contains("No prompt was sent."), "{queue:?}");
+    assert_eq!((queue.running, queue.waiting, queue.waiting_with_place), (0, 1, 1));
+    assert!(queue.summary().contains("1 waiting task holds a place."));
+    assert!(queue.tasks[0].position.is_none());
+    tree.close();
+}
+
+#[test]
+fn project_capacity_a_resting_copy_is_not_being_prepared() {
+    let (tree, query, [goal, _]) = setup("goal-place-resting");
+    unscoped(&tree);
+    occupied(&tree);
+    let (_, tasks) = tree
+        .store
+        .begin_group(&for_goal(&tree, &goal, 1), &folder(), &[waiting()], one_place())
+        .unwrap();
+    let copy = [tasks[0].id.clone()].into();
+    tree.store.set_preparing_copies(&copy, &copy).unwrap();
+    let queue = tree
+        .store
+        .project_queue(&query.project, Some(&DelegationSettings::default()), &[])
+        .unwrap();
+    let row = queue.for_goal(Some(&goal)).next().unwrap();
+    assert!(row.position.is_none());
+    assert_eq!(row.waiting_for.as_deref(), Some("Waiting to try the copy again"));
+    tree.close();
+}
+
+#[test]
+fn project_capacity_defers_only_the_current_check_and_rebuilds_order_after_restart() {
+    let (mut tree, query, [first, second]) = setup("goal-place-defer");
+    unscoped(&tree);
+    occupied(&tree);
+    let tasks = [first, second].map(|goal| {
+        tree.store
+            .begin_group(&for_goal(&tree, &goal, 1), &folder(), &[waiting()], one_place())
+            .unwrap()
+            .1
+            .remove(0)
+            .id
+    });
+    tree.end("index", &TurnState::Done);
+    let settings = DelegationSettings {
+        per_project: 1,
+        ..Default::default()
+    };
+    let read = |t: &Tree| t.store.project_queue(&query.project, Some(&settings), &[]).unwrap();
+    let reason = "Waiting for the parent and start checks";
+    let checks = [(tasks[0].clone(), Some(reason)), (tasks[1].clone(), None)].into();
+    tree.store.take_changed_waits().unwrap();
+    tree.store.set_project_checks(&checks).unwrap();
+    assert_eq!(tree.store.take_changed_waits().unwrap().len(), 2);
+    tree.store.set_project_checks(&checks).unwrap();
+    assert!(tree.store.take_changed_waits().unwrap().is_empty());
+    let queue = read(&tree);
+    assert_eq!(queue.tasks[0].position, None);
+    assert_eq!(queue.tasks[0].waiting_for.as_deref(), Some(reason));
+    assert_eq!(queue.tasks[1].position, Some(1));
+    tree.reopen();
+    let queue = read(&tree);
+    assert_eq!(queue.tasks[0].position, Some(1));
+    assert_eq!(queue.tasks[1].position, Some(2));
+    assert_eq!(queue.tasks[1].waiting_for, Some(project_wait(1)));
     tree.close();
 }

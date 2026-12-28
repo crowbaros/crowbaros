@@ -967,7 +967,7 @@ impl AgentEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GoalsEvent {
-    Page(crowbar_protocol::lever::GoalPage),
+    Page(Box<crowbar_protocol::lever::GoalPage>),
     Saved(Box<crowbar_protocol::lever::GoalChanged>),
     Changed {
         project: String,

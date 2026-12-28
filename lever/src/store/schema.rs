@@ -110,6 +110,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE start_needs (task TEXT PRIMARY KEY, need TEXT NOT NULL) WITHOUT ROWID;
          CREATE TEMP TABLE preparing_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE resting_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE project_start_checks (task TEXT PRIMARY KEY, waiting_for TEXT) WITHOUT ROWID;
          CREATE TEMP TABLE answer_waits (task TEXT PRIMARY KEY, project_limit INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN
@@ -126,6 +127,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              DELETE FROM start_needs WHERE task=NEW.id;
              DELETE FROM preparing_task_copies WHERE task=NEW.id;
              DELETE FROM resting_task_copies WHERE task=NEW.id;
+             DELETE FROM project_start_checks WHERE task=NEW.id;
          END;
          CREATE TEMP TRIGGER prerequisite_changed AFTER UPDATE OF state ON main.tasks
          WHEN NEW.state<>OLD.state

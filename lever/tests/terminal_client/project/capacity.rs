@@ -59,3 +59,43 @@ fn project_status_distinguishes_refused_work_from_waits_and_shows_the_project_se
     assert_eq!(out.matches("Queue position").count(), 1);
     assert_eq!(out.matches("Project delegates").count(), 1);
 }
+
+#[test]
+fn a_stop_between_status_pages_discards_the_outdated_queue_before_printing() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &["project", "Book", "--status"]);
+    project_list(
+        &mut connection,
+        json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+    );
+    let empty = json!({"running":0,"waiting":0,"limit":1,"source":"project","tasks":[]});
+    let mut first = json!({"reply":"project-goals","project":"book","thread":"t-1","version":1,"idle":false,"next":32,
+        "capacity":{"running":0,"waiting":1,"limit":1,"source":"project","tasks":[
+            {"parent":"t-1","task":"task-draft","goal":"g-two","revision":1,"waiting_for":"Waiting on a stale copy"}]},
+        "goals":[{"goal":"g-one","revision":1,"turn":1,"source":"Read","text":"Check the references",
+        "state":"open","actor":"terminal","change":"add","changed":1}]});
+    let second = json!({"reply":"project-goals","project":"book","thread":"t-1","version":1,"idle":true,
+        "capacity":empty,"status":{"g-two":{"kind":"stopped","next":"Check what took effect.","tasks":[
+            {"id":"task-draft","group":"source-group","thread":"t-1","turn":1,"state":"stopped"}]}},
+        "goals":[{"goal":"g-two","revision":2,"turn":1,"source":"Read","text":"Write an ending",
+        "state":"stopped","actor":"drawer","change":"stop","changed":2}]});
+    for _ in 0..2 {
+        let start = read_framed(&mut connection);
+        assert_eq!(start["op"], "project-goals");
+        assert!(start["after"].is_null());
+        write_framed(&mut connection, &first);
+        assert_eq!(read_framed(&mut connection)["after"], 32);
+        write_framed(&mut connection, &second);
+        first["capacity"] = empty.clone();
+        first["idle"] = json!(true);
+    }
+    assert_eq!(client.ended(), 0);
+    let out = client.out.lock().unwrap();
+    assert!(!out.contains("stale copy"), "{out}");
+    assert!(
+        out.contains("0 running · 0 waiting") && out.contains("stopped"),
+        "{out}"
+    );
+    assert_eq!(out.matches("Project delegates").count(), 1);
+    assert_eq!(out.matches("Check the references").count(), 1);
+}

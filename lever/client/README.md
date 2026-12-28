@@ -220,9 +220,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   all parents. It shows the project limit and whether the project or
   the default in Lever Settings sets it. Estimated cost is unknown.
   Look above the goals for other work and under each goal for its tasks,
-  the revision that gave them and any reason for waiting. Queue positions
-  put ready tasks in order across the project. A refusal has no place in
-  line. You can send a message even when every place is taken.
+  the revision that gave them and any reason for waiting. The summary
+  says how many waiting tasks still hold a place, for example while
+  Lever waits for another machine to confirm a start. Queue positions
+  put ready tasks in order across the project. A refusal has no place
+  in line. You can send a message even when every place is taken.
 
   You can also ask in the project conversation. With a harness that
   can verify the main session, the Agent can answer a question there,

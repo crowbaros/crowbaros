@@ -21,8 +21,15 @@ pub(super) fn counts(goals: &GoalsPanel, goal: &str) -> Option<String> {
 }
 
 pub(super) fn assignment(surface: &AgentSurface, task: &ProjectAssignment, p: Palette) -> Stateful<Div> {
+    task_status(surface, task, task.label(), p)
+}
+
+pub(super) fn detail(surface: &AgentSurface, task: &ProjectAssignment, p: Palette) -> Stateful<Div> {
+    task_status(surface, task, task.detail(), p)
+}
+
+fn task_status(surface: &AgentSurface, task: &ProjectAssignment, text: String, p: Palette) -> Stateful<Div> {
     let id = format!("goal-capacity-task:{}", task.task);
-    let text = task.label();
     line(text.clone(), p.text, p)
         .id(SharedString::from(id.clone()))
         .role(Role::Status)

@@ -1,13 +1,13 @@
 use super::*;
 
-struct Conversation {
+pub(super) struct Conversation {
     project: String,
     thread: String,
     goals: [Value; 2],
 }
 
 impl Conversation {
-    fn open(plan: &mut Plan) -> Self {
+    pub(super) fn open(plan: &mut Plan) -> Self {
         plan.open(0);
         let project = plan
             .working
@@ -29,7 +29,7 @@ impl Conversation {
         Self { project, thread, goals }
     }
 
-    fn status(&self, plan: &mut Plan) -> Value {
+    pub(super) fn status(&self, plan: &mut Plan) -> Value {
         let request = json!({"op":"project-goals","version":1,"project":self.project,"thread":self.thread});
         let pair = &mut plan.working.pair;
         let page = person(pair, &request);
@@ -310,4 +310,24 @@ fn room_for_a_goal_does_not_restore_lost_access_an_old_folder_or_a_disallowed_ha
         assert!(child_of(&plan.working, &task).is_empty());
         assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 1);
     }
+}
+
+#[test]
+fn the_project_queue_and_next_step_use_the_same_limit_during_a_change() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let task = book.admit(&mut plan, 0, 1, "references");
+    plan.working.finishes(&book.thread, 1);
+    let goal = book.goals[0].as_str().unwrap();
+    let before = book.status(&mut plan);
+    let old = before["status"][goal]["next"].as_str().unwrap();
+    assert!(old.contains("Limit of 1"), "{before}");
+    settings(&mut plan.working, json!({"per_project":2}));
+    let page = book.status(&mut plan);
+    assert_eq!(page["capacity"]["limit"], 2);
+    let current = &page["status"][goal];
+    assert_eq!(current["tasks"][0]["id"], task);
+    assert_ne!(current["next"], old, "{page}");
+    assert_eq!(current["next"], page["capacity"]["tasks"][1]["waiting_for"]);
+    assert_eq!(current["tasks"][0]["waiting"], current["next"]);
 }

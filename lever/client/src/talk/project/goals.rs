@@ -339,13 +339,55 @@ fn show(thread: &str, goal: &GoalRevision, current: bool, status: Option<&GoalSt
     );
 }
 
+fn project_summary(page: &crowbar_protocol::lever::GoalPage, empty: bool) {
+    println!(
+        "Conversation  {}  {}",
+        plain(&page.thread),
+        if page.idle { "Idle" } else { "Busy" }
+    );
+    if let Some(queue) = &page.capacity {
+        println!("{}", queue.summary());
+        for task in queue.for_goal(None) {
+            assignment(task);
+        }
+        if queue.omitted() > 0 {
+            println!(
+                "{} more in the project. Check tasks in their parent threads.",
+                queue.omitted()
+            );
+        }
+    }
+    if let Some(source) = &page.latest {
+        println!(
+            "Latest turn you started  Turn {}  {}{}",
+            source.turn,
+            plain(&source.message),
+            if source.shortened { "…" } else { "" }
+        );
+    }
+    if empty {
+        println!("No goals yet.");
+    } else {
+        println!("Stop covers work sent for that goal and the tasks still attached to it. Other work continues.");
+        println!("Actions may already have taken effect. Check the results before starting again.");
+        println!("Correct replaces instructions and stops earlier work on that goal. It sends no message.");
+    }
+    if let Some(notice) = unmatched_helper_notice(page.unmatched_helpers) {
+        println!("{notice}");
+    }
+    if page.session_jobs {
+        println!("Scheduled jobs continue. Stop thread ends them.");
+    }
+}
+
 fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
     let mut goals = Vec::new();
+    let mut retried = false;
     let mut capacity = None;
     let mut status = std::collections::BTreeMap::new();
     loop {
         let reply = lever.request(&ClientRequest::ProjectGoals(query.clone()))?;
-        let Reply::ProjectGoals(page) = reply else {
+        let Reply::ProjectGoals(mut page) = reply else {
             refused(&reply);
             return Ok(Ended::Failed);
         };
@@ -358,62 +400,40 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
             eprintln!("The project conversation changed. Check its status again.");
             return Ok(Ended::Failed);
         }
-        if query.after.is_none() && query.goal.is_none() {
-            println!(
-                "Conversation  {}  {}",
-                plain(&page.thread),
-                if page.idle { "Idle" } else { "Busy" }
-            );
-            if let Some(queue) = &page.capacity {
-                println!("{}", queue.summary());
-                for task in queue.for_goal(None) {
-                    assignment(task);
+        if query.goal.is_none() {
+            if query.after.is_some() && page.capacity != capacity {
+                if retried {
+                    eprintln!("Project work changed while reading its status. Check the project again.");
+                    return Ok(Ended::Failed);
                 }
-                if queue.omitted() > 0 {
-                    println!(
-                        "{} more in the project. Check tasks in their parent threads.",
-                        queue.omitted()
+                retried = true;
+                query.after = None;
+                goals.clear();
+                status.clear();
+                continue;
+            }
+            goals.append(&mut page.goals);
+            status.append(&mut page.status);
+            if page.next.is_none() {
+                project_summary(&page, goals.is_empty());
+                order_goals(&mut goals, &status);
+                for goal in &goals {
+                    show(
+                        &page.thread,
+                        goal,
+                        true,
+                        status.get(&goal.goal),
+                        page.capacity.as_deref(),
                     );
                 }
             }
             capacity = page.capacity;
-            if let Some(source) = page.latest {
-                println!(
-                    "Latest turn you started  Turn {}  {}{}",
-                    source.turn,
-                    plain(&source.message),
-                    if source.shortened { "…" } else { "" }
-                );
-            }
-            if page.goals.is_empty() {
-                println!("No goals yet.");
-            } else {
-                println!(
-                    "Stop covers work sent for that goal and the tasks still attached to it. Other work continues."
-                );
-                println!("Actions may already have taken effect. Check the results before starting again.");
-                println!("Correct replaces instructions and stops earlier work on that goal. It sends no message.");
-            }
-            if let Some(notice) = unmatched_helper_notice(page.unmatched_helpers) {
-                println!("{notice}");
-            }
-            if page.session_jobs {
-                println!("Scheduled jobs continue. Stop thread ends them.");
-            }
-        }
-        if query.goal.is_none() {
-            goals.extend(page.goals);
-            status.extend(page.status);
         } else {
             for goal in &page.goals {
                 show(&page.thread, goal, false, None, None);
             }
         }
         if page.next.is_none() {
-            order_goals(&mut goals, &status);
-            for goal in &goals {
-                show(&page.thread, goal, true, status.get(&goal.goal), capacity.as_deref());
-            }
             return Ok(Ended::Done);
         }
         query.after = page.next;

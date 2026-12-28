@@ -80,6 +80,7 @@ impl Service {
             return broadcasts;
         };
         let mut remaining = self.project_places(&due);
+        let mut checks = BTreeMap::new();
         let mut preparing = BTreeSet::new();
         let mut resting = BTreeSet::new();
         for waiting in &due {
@@ -102,14 +103,19 @@ impl Service {
             if resting_copy {
                 resting.insert(task.to_owned());
             } else if delayed && copy.is_none() {
+                checks.insert(task.to_owned(), Some("Waiting to try the start again"));
                 continue;
             }
             let mut place = false;
             let next: Result<Option<StartCheck>, String> = (|| {
                 if !checking && !resting_copy && copy.is_none() && self.start_waits(waiting)? {
+                    checks.insert(task.to_owned(), Some("Waiting for the parent and start checks"));
                     return Ok(None);
                 }
                 place = self.project_place(waiting, &mut remaining, !resting_copy)?;
+                if place && !resting_copy {
+                    checks.insert(task.to_owned(), None);
+                }
                 if !place && self.start_copy_of(task).is_some() {
                     self.end_start_copies(|copied| copied == task);
                     return Ok(None);
@@ -131,6 +137,7 @@ impl Service {
                 Ok(Some(check)) => broadcasts.extend(self.check_task_start(check, log)),
                 Err(err) => {
                     self.end_start_copies(|copied| copied == task);
+                    checks.insert(task.to_owned(), Some("Waiting to try the start again"));
                     store_failed(log, &err);
                     self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
                 }
@@ -139,7 +146,11 @@ impl Service {
                 preparing.insert(task.to_owned());
             }
         }
-        if let Err(err) = self.record().set_preparing_copies(&preparing, &resting) {
+        if let Err(err) = self
+            .record()
+            .set_project_checks(&checks)
+            .and_then(|()| self.record().set_preparing_copies(&preparing, &resting))
+        {
             store_failed(log, &err);
             self.turns.look_at_waiting_tasks_again(Some(now + UNSAVED_RETRY));
         }

@@ -209,13 +209,12 @@ impl Details<'_> {
                 turn: child.turn,
                 target: GoalDestination::Task { id: task.id.clone() },
             };
-            let mut open = self.link(link, assigned.map_or_else(label, |a| a.label()), window, cx);
+            let title = assigned.map_or_else(label, |row| row.purpose.clone().unwrap_or_else(|| row.task.clone()));
+            body = body.child(self.link(link, title, window, cx));
             if let Some(row) = assigned {
-                open = open.child(self.surface.visible_control(format!("goal-capacity-task:{}", row.task)));
+                body = body.child(capacity::detail(self.surface, row, p));
             }
-            body = body
-                .child(open)
-                .child(line(format!("{} · Turn {}", child.thread, child.turn), p.muted, p));
+            body = body.child(line(format!("{} · Turn {}", child.thread, child.turn), p.muted, p));
         } else if let Some(row) = assigned {
             body = body.child(capacity::assignment(self.surface, row, p));
         } else {

@@ -2997,8 +2997,10 @@ work is done and where to stop.
 **Project delegates** shows how many assignments are running and
 waiting across all goals and other parents in the project. Check the
 [project limit](#waiting-for-a-project-place), where it comes from and
-each task's reason for waiting. A queue position counts only tasks that
-are ready to start. You can still send a message when every place is in use.
+each task's reason for waiting. A task can hold a place while it waits
+for a retry or a reply from another machine. The count says how many do.
+Only tasks ready to start have a queue position. You can still send a
+message when every place is in use.
 
 Ask in ordinary language. On a harness that lets Lever verify the
 main session, the Agent can answer a quick question in place, record
@@ -7035,7 +7037,7 @@ for a read.
 ```
 
 ```json
-{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"capacity":{"running":0,"waiting":0,"limit":8,"source":"default","tasks":[]},"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}],"status":{"g-01a2b3c4d5e6":{"kind":"waiting","next":"No work underway. Send a message for this goal.","requests":[]}}}
+{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"capacity":{"running":0,"waiting":0,"waiting_with_place":0,"limit":8,"source":"default","tasks":[]},"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}],"status":{"g-01a2b3c4d5e6":{"kind":"waiting","next":"No work underway. Send a message for this goal.","requests":[]}}}
 ```
 
 Omit `goal` for current revisions in creation order. To inspect earlier
@@ -7057,9 +7059,11 @@ names the person's request for that change. A link such as
 goal in its owning conversation.
 
 Current pages include `capacity` for the whole project. History omits it.
-`running` counts occupied places. `waiting` counts all admitted assignments
-without a place, including those waiting for prerequisites or their own
-delegates. Refusals and queued conversation messages count toward neither.
+`running` and `waiting` count each admitted assignment once. A task can
+wait for a prerequisite, its own delegates, a retry or another machine.
+`waiting_with_place` counts the waiting tasks that still hold a place.
+Add it to `running` to find how many places are in use. Refusals and
+queued conversation messages count toward neither total.
 `source` is `project` for a project setting, `default` for the default in
 Lever Settings or `unavailable` when the settings cannot be read. Only the
 first two include `limit`. There is no cost estimate.
@@ -7069,10 +7073,15 @@ saved group and member order. Both counts include omitted rows. Each row
 names the `task` and `parent`, with `purpose` when given and `goal` and
 `revision` when assigned to a goal. A waiting task includes `waiting_for`.
 Only ready starts have a one-based `position` in the shared queue.
+Tasks already checking a place come first. A task waiting for the parent
+or for another attempt has no position. If the queue changes between
+pages, both clients discard the partial list and try once more.
+
 The list leaves out briefs. A group still counts against the project
-that admitted it if its parent moves. Only work whose parent and
-origin are still visible in the project has a row. Attached Side
-threads stay private. Use [tasks](#tasks) in the parent for details.
+that admitted it if its parent moves. A row appears only when the
+project and every thread from the parent to the origin are visible.
+Attached Side threads stay private. Use [tasks](#tasks) in the parent
+for details.
 
 `routes` lists up to eight recent local destinations. A history entry
 shows just its revision. A correction receipt shows earlier work.

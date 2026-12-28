@@ -1999,10 +1999,11 @@ exercise the choices and verify which prompts reach the harness.
 - **Project delegates** shows running and waiting counts, the limit
   and whether it comes from this project or the default in Lever Settings.
   Estimated cost is unknown. Select a goal to see the revision for each
-  assignment and why it waits. Queue positions count ready starts across
-  the whole project. A refused task never joins the queue. Use Page Down
-  to read **Other work in this project** and Page Up to return. You can
-  still ask a question while every place is in use.
+  assignment and why it waits. The summary says how many waiting tasks
+  still hold a place, for example during a retry. Queue positions count
+  ready starts across the project. A refused task never joins the queue.
+  Use Page Down to read **Other work in this project** and Page Up to
+  return. You can still ask a question while every place is in use.
 - Ask a quick question in the conversation or describe several
   results together. With a harness that can verify the main session,
   the Agent can record each goal and give out separate assignments.

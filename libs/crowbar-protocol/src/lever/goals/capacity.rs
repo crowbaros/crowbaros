@@ -1,11 +1,14 @@
 use super::super::words::ProjectLimitSource;
 use serde::{Deserialize, Serialize};
 
-/// Project places in use and admitted work without a place, across all parents.
+/// Running and waiting assignments across all parents in a project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectQueue {
     pub running: usize,
     pub waiting: usize,
+    /// Waiting assignments that still occupy project places.
+    #[serde(default)]
+    pub waiting_with_place: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u8>,
     pub source: ProjectLimitSource,
@@ -38,8 +41,13 @@ impl ProjectQueue {
             (Some(n), ProjectLimitSource::Default) => format!("Limit {n} · Default in Lever Settings"),
             _ => "Limit unavailable · Check Lever Settings".into(),
         };
+        let held = match self.waiting_with_place {
+            0 => String::new(),
+            1 => "\n1 waiting task holds a place.".into(),
+            n => format!("\n{n} waiting tasks hold places."),
+        };
         format!(
-            "Project delegates · {} running · {} waiting\n{limit} · Estimated cost unknown",
+            "Project delegates · {} running · {} waiting{held}\n{limit} · Estimated cost unknown",
             self.running, self.waiting
         )
     }
@@ -58,6 +66,10 @@ impl ProjectQueue {
 impl ProjectAssignment {
     pub fn label(&self) -> String {
         let name = self.purpose.as_ref().unwrap_or(&self.task);
+        format!("{name} · {}", self.detail())
+    }
+
+    pub fn detail(&self) -> String {
         let owner = self.revision.map_or_else(
             || format!("Parent {}", self.parent),
             |revision| format!("Revision {revision}"),
@@ -66,6 +78,6 @@ impl ProjectAssignment {
         let order = self
             .position
             .map_or_default(|position| format!(" · Queue position {position}"));
-        format!("{name} · {owner} · {status}{order}")
+        format!("{owner} · {status}{order}")
     }
 }

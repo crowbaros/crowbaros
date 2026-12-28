@@ -294,7 +294,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::Projects { projects, home, hidden } => Some(AgentEvent::Projects(hidden, projects, home)),
         WireReply::ProjectSaved { project } => Some(AgentEvent::ProjectSaved(project)),
-        WireReply::ProjectGoals(page) => Some(AgentEvent::Goals(GoalsEvent::Page(page))),
+        WireReply::ProjectGoals(page) => Some(AgentEvent::Goals(GoalsEvent::Page(Box::new(page)))),
         WireReply::GoalChanged(saved) => Some(AgentEvent::Goals(GoalsEvent::Saved(saved))),
         WireReply::ProjectNotes(found) => Some(AgentEvent::Notes(NotesEvent::Found(found))),
         WireReply::NoteKept {

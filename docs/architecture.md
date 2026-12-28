@@ -3265,15 +3265,20 @@ from what [Lever supports today](../lever/README.md#delegate).
   ordinary parents share this queue. A conversation turn needs no place.
   Both clients read the current limit, its source, counts and wait reasons
   from the same records that govern starts. A refusal takes no place or
-  position. A delegate waiting only for its own delegates yields its
-  project place. Keep parent
-  and branch places for the whole assignment. A fresh task can
+  position. Count each assignment once. Include a pending retry or
+  unconfirmed remote start in the waiting count and show that it still
+  holds a place. A delegate waiting only for its own delegates yields its
+  project place. Keep parent and branch places for the whole assignment.
+  A fresh task can
   [wait for a project place](../lever/README.md#waiting-for-a-project-place)
   only after the ordinary checks and approval. Bind the group to its
   project and save the limit that held the task back alongside the
   assignment. The request and its retry key keep their meaning. No queued
   message can turn into an assignment. Consider eligible tasks in saved
-  group and member order within each project. Recheck the project, policy
+  group and member order within each project. The scheduler records which
+  starts it is checking and which it deferred in the open connection.
+  Read these decisions with the goals to show queue positions. Each
+  restart checks eligibility afresh. Recheck the project, policy
   and approved access at launch, including for orders saved without a
   project binding. Work held for a decision, message or unlock reserves no
   project place. [The store](../lever/src/store/threads/project_queue.rs)

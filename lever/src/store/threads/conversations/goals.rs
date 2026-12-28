@@ -267,25 +267,24 @@ impl Store {
             .query_row([thread], |row| row.get(0))?)
     }
 
-    pub(crate) fn read_project_goals(
-        &self,
-        query: &ProjectGoals,
-        idle: bool,
-        pending: &[GoalRequest<'_>],
-        unavailable: &[&str],
-    ) -> Result<GoalPage, ProjectError> {
-        self.goal_page(query, idle, Some(pending), unavailable)
-    }
-
     pub(crate) fn goal_page(
         &self,
         query: &ProjectGoals,
         idle: bool,
         pending: Option<&[GoalRequest<'_>]>,
         unavailable: &[&str],
+        settings: Option<&crowbar_protocol::lever::DelegationSettings>,
     ) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
+        let capacity = if query.goal.is_none() && pending.is_some() {
+            Some(Box::new(
+                self.project_queue(&query.project, settings, unavailable)
+                    .map_err(ProjectError::Storage)?,
+            ))
+        } else {
+            None
+        };
         let filter = if query.goal.is_some() {
             "AND g.id=?4 AND r.revision>?3 ORDER BY r.revision"
         } else {
@@ -337,7 +336,7 @@ impl Store {
                     }
                 }
                 if query.goal.is_none() && pending.is_some() {
-                    status.insert(goal.goal.clone(), activity.read(goal)?);
+                    status.insert(goal.goal.clone(), activity.read(goal, capacity.as_deref())?);
                 }
             }
         }
@@ -360,7 +359,7 @@ impl Store {
             session_jobs: false,
             unmatched_helpers,
             status,
-            capacity: None,
+            capacity,
             goals: rows.into_iter().map(|(_, goal)| goal).collect(),
             next,
         })
@@ -422,7 +421,7 @@ impl Store {
                 goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
             }
             let mut activity = status::Activity::new(&tx, &query.project, &query.thread, pending, unavailable)?;
-            Some(activity.read(&goal)?)
+            Some(activity.read(&goal, None)?)
         };
         tx.commit()?;
         Ok(query.link.available(&query.thread, &goal, status.as_ref()))

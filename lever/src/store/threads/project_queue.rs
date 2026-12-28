@@ -144,6 +144,43 @@ impl Store {
         Ok(self.group_project(&group, child)?.map(|project| (task, project)))
     }
 
+    pub(crate) fn set_project_checks(&self, checks: &BTreeMap<String, Option<&str>>) -> Result<(), String> {
+        let mut current: BTreeMap<String, Option<String>> = self
+            .conn
+            .prepare_cached("SELECT task,waiting_for FROM project_start_checks")
+            .and_then(|mut query| query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+            .map_err(failed)?;
+        let changed: Vec<_> = checks
+            .iter()
+            .filter(|(task, reason)| current.remove(task.as_str()).as_ref().map(Option::as_deref) != Some(**reason))
+            .collect();
+        if changed.is_empty() && current.is_empty() {
+            return Ok(());
+        }
+        self.all_or_none("note the assignment start checks", || {
+            for (task, reason) in changed {
+                self.conn
+                    .execute(
+                        "INSERT OR REPLACE INTO project_start_checks SELECT task,?2 FROM waiting_tasks WHERE task=?1",
+                        params![task, reason],
+                    )
+                    .map_err(failed)?;
+                self.conn
+                    .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                    .map_err(failed)?;
+            }
+            for task in current.keys() {
+                self.conn
+                    .execute("DELETE FROM project_start_checks WHERE task=?1", [task])
+                    .map_err(failed)?;
+                self.conn
+                    .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                    .map_err(failed)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn set_answer_waits(&self, waits: &BTreeMap<String, u8>) -> Result<(), String> {
         let current: BTreeMap<String, u8> = self
             .conn

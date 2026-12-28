@@ -1,6 +1,10 @@
 use super::*;
 
 fn refresh(drawer: &mut Drawer<'_>, capacity: Value) {
+    refresh_with(drawer, capacity, |_| {});
+}
+
+fn refresh_with(drawer: &mut Drawer<'_>, capacity: Value, change: impl FnOnce(&mut Value)) {
     deliver(
         &drawer.view,
         drawer.win,
@@ -28,6 +32,7 @@ fn refresh(drawer: &mut Drawer<'_>, capacity: Value) {
     snapshot["goals"][1]["routes"] = json!([{
         "revision":1,"source_turn":2,"task":"key","instance":"reviewer","mode":"","state":"refused","sent":false
     }]);
+    change(&mut snapshot);
     deliver(&drawer.view, drawer.win, snapshot);
     drawer.no_save();
 }
@@ -88,4 +93,64 @@ fn project_places_and_waits_refresh_around_the_selected_goal_and_preserve_the_dr
         assert_eq!(agent.current_draft(), "Conversation draft");
         assert!(!agent.state().harness_started());
     });
+}
+
+#[test]
+fn a_capacity_change_between_pages_retries_once_and_never_combines_the_two_queues() {
+    for settles in [true, false] {
+        let mut agent = conversation();
+        let first = read(act(&mut agent, GoalAction::Open));
+        let mut query = first;
+        for attempt in 0..2 {
+            assert!(query.after.is_none());
+            let mut start = page(&query, 1);
+            start["next"] = json!(32);
+            start["capacity"] = json!({"running":0,"waiting":1,"source":"default","tasks":[],"limit":2});
+            start["goals"].as_array_mut().unwrap().pop();
+            let next = read(agent.handle_event(parse_agent_event(&start).unwrap()));
+            assert_eq!(next.after, Some(32));
+            let mut end = page(&next, 1);
+            end["goals"].as_array_mut().unwrap().remove(0);
+            end["capacity"] = start["capacity"].clone();
+            if !settles || attempt == 0 {
+                end["capacity"]["waiting"] = json!(0);
+            }
+            let effects = agent.handle_event(parse_agent_event(&end).unwrap());
+            if attempt == 0 {
+                query = read(effects);
+                continue;
+            }
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::ProjectGoals(_))))
+            );
+            let view = agent.project().goals().unwrap();
+            if settles {
+                assert_eq!(view.capacity.as_ref().unwrap().waiting, 1);
+                assert_eq!(view.rows.len(), 2);
+            } else {
+                assert!(view.capacity.is_none() && view.current().is_none() && view.error.is_some());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_yielded_assignment_keeps_the_reason_outside_the_link_in_a_narrow_drawer(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let title = "Check the street labels and the footnotes for the old river crossing in the final chapter";
+    let why = "Waiting for a project place to answer. Limit of 1 delegate at once.";
+    let capacity = json!({"running":1,"waiting":1,"limit":1,"source":"project","tasks":[
+        {"parent":"t-2","task":"other"},{"parent":"t-1","task":"map","goal":"g-map",
+         "revision":1,"purpose":title,"waiting_for":why}]});
+    refresh_with(&mut d, capacity, |snapshot| {
+        let row = &mut snapshot["status"]["g-map"]["tasks"][0];
+        row["purpose"] = json!(title);
+        row["state"] = json!("working");
+        row["child"] = json!({"thread":"t-child","turn":1});
+    });
+    assert!(has(d.win, Role::Status, &format!("Revision 1 · {why}")));
+    assert!(has(d.win, Role::Link, title));
+    assert!(!has(d.win, Role::Label, "Old wait text"));
 }
