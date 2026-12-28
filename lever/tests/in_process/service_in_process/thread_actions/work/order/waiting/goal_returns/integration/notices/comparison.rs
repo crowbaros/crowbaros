@@ -1,6 +1,14 @@
 use super::*;
 
-fn compare_sibling_turn(edit: bool) {
+enum Comparison {
+    Empty,
+    Changed,
+    Incomplete,
+}
+
+fn compare_sibling_turn(comparison: Comparison) {
+    let edit = !matches!(comparison, Comparison::Empty);
+    let incomplete = matches!(comparison, Comparison::Incomplete);
     let (mut work, owner, saved, check) = ready_to_check("grep -qx 'from task' text && grep -qx original dependency");
     let dependency = work.pair.project.join("dependency");
     fs::write(&dependency, "original\n").unwrap();
@@ -24,6 +32,12 @@ fn compare_sibling_turn(edit: bool) {
         fs::write(&dependency, "different\n").unwrap();
     }
     let pair = &mut work.pair;
+    if incomplete {
+        let nested = pair.project.join("Edition");
+        fs::create_dir(&nested).unwrap();
+        let opened = by_person(pair, &json!({"op":"open-project","path":nested}));
+        assert_eq!(opened["reply"], "project-saved", "{opened}");
+    }
     pair.harness.push_event(HarnessEvent::PromptFinished {
         thread_id: sibling.into(),
         turn: 1,
@@ -41,10 +55,12 @@ fn compare_sibling_turn(edit: bool) {
         events.extend(pair.service.on_wake(&mut pair.log).broadcasts);
         std::thread::yield_now();
     };
-    assert_eq!(summary["incomplete"], false, "{summary}");
-    assert_eq!(summary["files"], usize::from(edit), "{summary}");
+    assert_eq!(summary["incomplete"], incomplete, "{summary}");
+    assert_eq!(summary["files"], usize::from(edit && !incomplete), "{summary}");
     let observed = by_person(pair, &json!({"op":"read-changes","thread":sibling,"turn":1}));
-    if edit {
+    if incomplete {
+        assert!(observed.get("files").is_none(), "{observed}");
+    } else if edit {
         assert_eq!(observed["files"][0]["path"], "dependency", "{observed}");
         assert_eq!(observed["files"][0]["kind"], "modified", "{observed}");
     }
@@ -68,10 +84,15 @@ fn compare_sibling_turn(edit: bool) {
 
 #[test]
 fn goal_integration_a_siblings_comparison_invalidates_a_checked_dependency_without_a_harness_edit_event() {
-    compare_sibling_turn(true);
+    compare_sibling_turn(Comparison::Changed);
+}
+
+#[test]
+fn goal_integration_an_incomplete_sibling_comparison_also_invalidates_the_review() {
+    compare_sibling_turn(Comparison::Incomplete);
 }
 
 #[test]
 fn goal_integration_a_siblings_complete_empty_comparison_leaves_the_verified_result_alone() {
-    compare_sibling_turn(false);
+    compare_sibling_turn(Comparison::Empty);
 }

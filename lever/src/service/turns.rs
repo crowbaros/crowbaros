@@ -3425,15 +3425,15 @@ impl Service {
             target,
             result,
         } = finished;
+        if !target.compared {
+            return Vec::new();
+        }
         let Some(current) = self
             .change_target(&thread, turn, log)
             .filter(|current| current.project == target.project && current.id == target.id)
         else {
-            return Vec::new();
+            return vec![super::wire::files_edited(None, None)];
         };
-        if !target.compared {
-            return Vec::new();
-        }
         let result = result.filter(|_| current == target);
         let ancestors = result
             .as_ref()
@@ -3446,7 +3446,7 @@ impl Service {
                 false
             })
         {
-            return Vec::new();
+            return vec![super::wire::files_edited(None, None)];
         }
         let summary = result
             .filter(|(r, _)| !r.incomplete || !r.files.is_empty())
@@ -3460,14 +3460,15 @@ impl Service {
             store_failed(log, error.message());
             Vec::new()
         });
-        if summary
+        let changed = summary
             .as_ref()
-            .is_some_and(|change| change.files > 0 || change.incomplete)
-        {
+            .is_none_or(|change| change.files > 0 || change.incomplete);
+        if changed && summary.is_some() {
             self.turns.goal_work_changed(&thread, turn);
         }
         let overlaps = self.record().file_events(&thread, turn, summary.is_some(), log);
         std::iter::once(changes_event(&thread, turn, summary))
+            .chain(changed.then(|| super::wire::files_edited(Some(thread), None)))
             .chain(
                 beside
                     .into_iter()

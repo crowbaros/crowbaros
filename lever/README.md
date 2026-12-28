@@ -8265,10 +8265,13 @@ a file for the first time, connections that sent `projects` with `watch` get:
 ```
 
 While Lever has goal results on record, another reported edit to the
-same file in the same turn also sends this notice. Lever sends it after
-applying or recovering files, including when a write may have stopped
-partway. A review or recovery preview can also finish an interrupted
-file swap. Lever sends the notice if that changes files or folders.
+same file in the same turn also sends this notice. At the end of a turn,
+Lever sends it if the comparison finds changes or cannot rule them out,
+even when the harness reported no edits and the turn had no goal.
+Lever also sends it after applying or recovering files, including when
+a write may have stopped partway. A review or recovery preview can also
+finish an interrupted file swap. Lever sends the notice if that changes
+files or folders.
 
 A saved command can change files even if it fails or stops. When the
 command ends, Lever sends `files-edited` with the command's `run_id`.
