@@ -35,10 +35,7 @@ use crowbar_actions::{
     apps::AppsStartArgs,
 };
 use crowbar_protocol::settings::LeverSettingsPage;
-use crowbar_theme::{
-    lock_screen::LockScreenLayout,
-    wallpaper::{Fit, SetupEdits, Source},
-};
+use crowbar_theme::wallpaper::{Fit, SetupEdits, Source};
 use crowbar_ui::{TextInput, confirm_bar, status_footer};
 use gpui::{
     AnyView, App, Context, Div, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, Role, ScrollHandle,
@@ -780,15 +777,6 @@ impl WallpapersPage {
         self.gallery.cards.handle(choice, cx)
     }
 
-    fn set_layout(&mut self, layout: LockScreenLayout, cx: &mut Context<Settings>) {
-        self.release_dim(cx);
-        self.move_on();
-        self.appearance
-            .state
-            .edit(|preferences| preferences.lock_layout = layout);
-        self.appearance.send(cx);
-    }
-
     fn follow_desktop(&mut self, follows: bool, cx: &mut Context<Settings>) {
         self.release_dim(cx);
         self.move_on();
@@ -883,7 +871,7 @@ impl SettingsPage for WallpapersPage {
         self.appearance.state.drawn();
         let tools = Tools { palette: p, window, cx };
         self.controls.stacked = header::stacks(self.target(), &tools);
-        self.controls.open |= self.lock_screen.follows.is_focused(window);
+        self.controls.open |= self.lock_screen.adjusting(window);
         self.controls.open_around_focus(window);
         self.create.prompt.update(cx, |prompt, _| {
             prompt.set_palette(p);

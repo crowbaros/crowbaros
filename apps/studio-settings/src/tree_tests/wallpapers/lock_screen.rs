@@ -8,7 +8,7 @@ use crowbar_actions::{
 };
 use crowbar_protocol::settings::{ControlRequest, LOCK_SCREEN_TAB};
 use crowbar_theme::{
-    lock_screen::LockScreenLayout,
+    lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreenLayout},
     wallpaper::{Adjustments, Dim, Plain, SetupEdits},
 };
 use gpui::{Bounds, Pixels};
@@ -142,6 +142,108 @@ fn each_layout_is_saved_at_once_shown_in_the_preview_and_undone(cx: &mut TestApp
     assert!(on(cx, Role::RadioButton, "Split"));
     click_control(cx, Role::Button, UNDO);
     assert_eq!(account.locks_with().layout, LockScreenLayout::Minimal);
+}
+
+#[gpui::test]
+fn hiding_and_showing_the_card_are_independent_of_the_layout_and_wallpaper(cx: &mut TestAppContext) {
+    let (account, _, cx) = open(cx);
+    let before = account.locks_with();
+    assert!(on(cx, Role::RadioButton, "Never"));
+    assert!(on(cx, Role::RadioButton, "Both"));
+    click_control(cx, Role::RadioButton, "10 sec");
+    keypress(cx, "right");
+    focused(cx, Role::RadioButton, "30 sec");
+    click_control(cx, Role::RadioButton, "Keyboard");
+    keypress(cx, "right");
+    focused(cx, Role::RadioButton, "Mouse");
+    visible(
+        cx,
+        Role::Status,
+        "Move or click the mouse, or press Enter to show the card.",
+    );
+    let hidden = LockScreenAppearance {
+        card_timeout: CardTimeout::Seconds30,
+        card_reveal: CardReveal::Mouse,
+        ..before.clone()
+    };
+    assert_eq!(account.locks_with(), hidden);
+    click_control(cx, Role::RadioButton, "Never");
+    assert_eq!(account.locks_with().card_reveal, CardReveal::Mouse);
+    keypress(cx, "ctrl-z");
+    assert_eq!(account.locks_with(), hidden);
+    click_control(cx, Role::Tab, "Desktop");
+    assert!(assert_window_tree(cx).find(Role::RadioButton, "Mouse").is_none());
+    click_control(cx, Role::Tab, "Lock Screen");
+    assert!(on(cx, Role::RadioButton, "Mouse"));
+    assert!(on(cx, Role::RadioButton, "30 sec"));
+}
+
+#[gpui::test]
+fn dimming_the_clock_previews_at_once_and_saves_once_with_either_wallpaper(cx: &mut TestAppContext) {
+    let (account, view, cx) = open(cx);
+    let preview_dim = |cx: &VisualTestContext| {
+        cx.read(|cx| {
+            view.read(cx)
+                .pages
+                .wallpapers
+                .drawn_lock_screen()
+                .unwrap()
+                .clock_dim
+                .percent()
+        })
+    };
+    for follows in [true, false] {
+        if !follows {
+            click_control(cx, Role::Switch, FOLLOW);
+            click_control(cx, Role::RadioButton, "1 min");
+        }
+        let before = account.shows();
+        assert_eq!(before.lock_screen.follows_desktop, follows);
+        click_control(cx, Role::Tab, "Lock Screen");
+        tab_to(cx, Role::Slider, "Dim clock");
+        keypress(cx, "end");
+        assert_eq!(preview_dim(cx), ClockDim::MAX);
+        keypress(cx, "left");
+        assert_eq!(preview_dim(cx), ClockDim::MAX - 5);
+        assert_eq!(account.shows(), before);
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        let saved = account.shows();
+        assert_eq!(saved.revision, before.revision + 1);
+        assert_eq!(saved.wallpaper_adjustments, before.wallpaper_adjustments);
+        let wanted = LockScreenAppearance {
+            clock_dim: ClockDim::new(ClockDim::MAX - 5).unwrap(),
+            ..before.lock_screen.clone()
+        };
+        assert_eq!(saved.lock_screen, wanted);
+        keypress(cx, "ctrl-z");
+        assert_eq!(account.locks_with(), before.lock_screen);
+        assert_eq!(preview_dim(cx), 0);
+    }
+}
+
+#[gpui::test]
+fn a_drag_of_the_clock_slider_leaves_the_wallpaper_dim_alone(cx: &mut TestAppContext) {
+    let (account, _, cx) = open(cx);
+    click_control(cx, Role::Switch, FOLLOW);
+    let before = account.shows();
+    let tree = assert_window_tree(cx);
+    let slider = tree.find(Role::Slider, "Dim clock").unwrap();
+    let scale = cx.update(|window, _| window.scale_factor());
+    let start = slider.center_logical(scale).unwrap();
+    let end = point(start.x + px(200.), start.y);
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(account.shows(), before);
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let saved = account.shows();
+    assert_eq!(saved.revision, before.revision + 1);
+    assert_eq!(saved.lock_screen.clock_dim.percent(), ClockDim::MAX);
+    assert_eq!(
+        saved.lock_screen.wallpaper_adjustments,
+        before.lock_screen.wallpaper_adjustments
+    );
 }
 
 #[gpui::test]
@@ -343,7 +445,11 @@ async fn the_preview_has_the_picture_of_the_lock_screen_and_the_desktops_once_th
     });
     click_control(cx, Role::Tab, "Lock Screen");
     let shows = |settings: &Settings, picture: bool| {
-        let drawn = settings.pages.wallpapers.drawn_lock_screen();
+        let drawn = settings
+            .pages
+            .wallpapers
+            .drawn_lock_screen()
+            .map(|face| &face.wallpaper);
         drawn.is_some_and(|drawn| drawn.image.is_some() == picture && drawn.ground.is_none() == picture)
     };
     cx.condition(&view, |this, _| shows(this, true)).await;
@@ -375,7 +481,7 @@ fn frames_until_the_preview_settles(
         let shown = cx.read(|cx| {
             let page = &view.read(cx).pages.wallpapers;
             assert!(page.appearance.holds_only_pictures_on_show());
-            let drawn = page.drawn_lock_screen()?;
+            let drawn = &page.drawn_lock_screen()?.wallpaper;
             let (picture, _) = drawn.image.as_ref()?;
             let green = picture.as_bytes(0)?.starts_with(&[30, 200, 10]);
             let whole = drawn.arriving.is_none_or(|opacity| opacity >= 1.);
@@ -684,6 +790,11 @@ fn the_lock_screen_controls_stay_in_reach_in_small_windows_large_text_and_every_
             let controls = LAYOUTS.map(|name| (Role::RadioButton, name)).into_iter().chain([
                 (Role::RadioButton, "Center"),
                 (Role::Slider, "Dim"),
+                (Role::Slider, "Dim clock"),
+                (Role::RadioButton, "Never"),
+                (Role::RadioButton, "1 min"),
+                (Role::RadioButton, "Keyboard"),
+                (Role::RadioButton, "Both"),
                 (Role::Switch, "Tint to theme"),
                 (Role::Switch, FOLLOW),
                 (Role::Button, "Lock Now"),
@@ -731,7 +842,18 @@ fn tab_reaches_every_lock_screen_control_once_and_keeps_it_in_view(cx: &mut Test
             let at = passed.iter().position(|passed| passed == name);
             at.unwrap_or_else(|| panic!("{name} at {width}: {passed:?}"))
         };
-        let order = ["Lock Now", "Centered", "Fill", "Dim", FOLLOW, "Tint to theme"].map(place);
+        let order = [
+            "Lock Now",
+            "Centered",
+            "Fill",
+            "Dim",
+            FOLLOW,
+            "Tint to theme",
+            "Dim clock",
+            "Never",
+            "Both",
+        ]
+        .map(place);
         assert!(order.is_sorted(), "{passed:?}");
     }
 }

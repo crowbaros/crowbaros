@@ -11,7 +11,10 @@ use crowbar_actions::{
         AppearanceChange, AppearancePreferences, LockWallpaperChange, PreferenceEdits, WallpaperChange, WallpaperTarget,
     },
 };
-use crowbar_theme::wallpaper::{Dim, SetupEdits, Source};
+use crowbar_theme::{
+    lock_screen::ClockDim,
+    wallpaper::{Dim, SetupEdits, Source},
+};
 
 const MOVED: &str = "The wallpaper was not applied. The desktop changed a moment ago, so choose it again.";
 const KEEP_MOVED: &str =
@@ -284,6 +287,11 @@ impl AppearanceState {
                 ..SetupEdits::default()
             },
         );
+        self.queue.held = true;
+    }
+
+    pub(in crate::pages) fn hold_clock_dim(&mut self, dim: ClockDim) {
+        self.edit(|preferences| preferences.lock_clock_dim = dim);
         self.queue.held = true;
     }
 

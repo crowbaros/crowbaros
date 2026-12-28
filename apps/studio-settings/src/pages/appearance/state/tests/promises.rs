@@ -184,6 +184,12 @@ fn preference() -> impl Strategy<Value = PreferenceEdits> {
         }),
         one(&[true, false], |e, v| e.reduced_motion = v),
         one(&LockScreenLayout::ALL, |e, v| e.lock_layout = v),
+        one(&CardTimeout::ALL, |e, v| e.lock_card_timeout = v),
+        one(&CardReveal::ALL, |e, v| e.lock_card_reveal = v),
+        one(
+            &[0, 15, ClockDim::MAX].map(|level| ClockDim::new(level).unwrap()),
+            |e, v| e.lock_clock_dim = v,
+        ),
     ])
 }
 

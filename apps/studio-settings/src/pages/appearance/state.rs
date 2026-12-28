@@ -158,6 +158,9 @@ impl AppLook {
         let preferences = AppearancePreferences {
             reduced_motion: false,
             lock_layout: LockScreenLayout::default(),
+            lock_card_timeout: Default::default(),
+            lock_card_reveal: Default::default(),
+            lock_clock_dim: Default::default(),
             ..*saved.preferences()
         };
         Self(saved.colors().clone(), preferences)

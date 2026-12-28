@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Filter, Made, WallpapersPage};
+use super::{Filter, Made, WallpapersPage, header::Dimmer};
 use crate::{
     Settings,
     pages::{
@@ -10,7 +10,7 @@ use crate::{
     tree_tests::{add_harbor, tests::fake_backends},
 };
 use crowbar_actions::appearance::WallpaperTarget;
-use crowbar_theme::wallpaper::{Dim, Source};
+use crowbar_theme::wallpaper::Source;
 use crowbar_ui::{TextInput, TreeControl, audit_tree, capture_window_tree};
 use gpui::{Context, Entity, FocusHandle, Role, TestAppContext, VisualTestContext, px, size};
 
@@ -68,7 +68,7 @@ const CHANGES: [(&str, Change); 16] = [
         "a step of Dim waits",
         Change::Page(|page, on, cx| {
             if on {
-                page.hold_dim(Dim::new(5).unwrap(), None, cx);
+                page.hold_dim(Dimmer::Wallpaper, 5, None, cx);
             } else {
                 page.controls.dimming = None;
                 page.appearance.state.undo();

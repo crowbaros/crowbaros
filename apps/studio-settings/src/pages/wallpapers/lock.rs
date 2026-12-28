@@ -10,13 +10,13 @@ use crate::{
 use chrono::Timelike;
 use crowbar_actions::{
     ActionError,
-    appearance::WallpaperTarget,
+    appearance::{AppearancePreferences, WallpaperTarget},
     fulcrum::FulcrumBridge,
     power::{self, PowerLocked},
     time_format::clock,
 };
 use crowbar_theme::{
-    lock_screen::LockScreenLayout,
+    lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreenLayout},
     style::SurfaceStyle,
     typography::TextSize,
     wallpaper::{Fit, Ground, Veil},
@@ -39,6 +39,7 @@ struct Drawn {
     geometry: Geometry,
     palette: Palette,
     style: SurfaceStyle,
+    clock_dim: ClockDim,
     picture: Option<(ImageId, (u32, u32))>,
     ground: Option<Ground>,
     veil: Option<Veil>,
@@ -47,7 +48,10 @@ struct Drawn {
 }
 
 pub(crate) struct LockScreen {
-    pub(super) layouts: [FocusHandle; LockScreenLayout::ALL.len()],
+    layouts: [FocusHandle; LockScreenLayout::ALL.len()],
+    timeouts: [FocusHandle; CardTimeout::ALL.len()],
+    reveals: [FocusHandle; CardReveal::ALL.len()],
+    pub(super) clock_dim: FocusHandle,
     pub(super) follows: FocusHandle,
     pub(super) lock_now: FocusHandle,
     bridge: Arc<dyn FulcrumBridge>,
@@ -61,6 +65,9 @@ impl LockScreen {
     pub(in crate::pages) fn new(person: String, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
         Self {
             layouts: std::array::from_fn(|_| tab_focus(cx)),
+            timeouts: std::array::from_fn(|_| tab_focus(cx)),
+            reveals: std::array::from_fn(|_| tab_focus(cx)),
+            clock_dim: tab_focus(cx),
             follows: tab_focus(cx),
             lock_now: tab_focus(cx),
             bridge,
@@ -95,10 +102,14 @@ impl LockScreen {
     }
 
     pub(super) fn is_focused(&self, window: &Window) -> bool {
-        let shown = [&self.follows, &self.lock_now];
-        shown
+        self.adjusting(window) || self.lock_now.is_focused(window) || self.layouts.iter().any(|f| f.is_focused(window))
+    }
+
+    pub(super) fn adjusting(&self, window: &Window) -> bool {
+        [&self.follows, &self.clock_dim]
             .into_iter()
-            .chain(&self.layouts)
+            .chain(&self.timeouts)
+            .chain(&self.reveals)
             .any(|focus| focus.is_focused(window))
     }
 
@@ -122,12 +133,14 @@ impl LockScreen {
         palette: Palette,
         style: SurfaceStyle,
         wallpaper: SampleWallpaper,
+        clock_dim: ClockDim,
         window: &mut Window,
     ) {
         let drawn = Drawn {
             geometry,
             palette,
             style,
+            clock_dim,
             picture: wallpaper.image.as_ref().map(|(image, own)| (image.id, *own)),
             ground: wallpaper.ground,
             veil: wallpaper.veil,
@@ -140,7 +153,7 @@ impl LockScreen {
         }
         let face = Face {
             corner: CORNER,
-            ..Face::new(geometry, palette, style, wallpaper)
+            ..Face::new(geometry, palette, style, wallpaper, clock_dim)
         };
         let replaced = self.face.replace((drawn, face));
         if let Some(shade) = replaced.and_then(|(_, face)| face.backing.image().cloned()) {
@@ -188,8 +201,8 @@ impl LockScreen {
 
 impl WallpapersPage {
     #[cfg(test)]
-    pub(crate) fn drawn_lock_screen(&self) -> Option<&SampleWallpaper> {
-        self.lock_screen.face.as_ref().map(|(_, face)| &face.wallpaper)
+    pub(crate) fn drawn_lock_screen(&self) -> Option<&Face> {
+        self.lock_screen.face.as_ref().map(|(_, face)| face)
     }
 
     pub(super) fn draw_lock_screen(&mut self, p: Palette, text: TextSize, window: &mut Window, cx: &Context<Settings>) {
@@ -201,7 +214,15 @@ impl WallpapersPage {
         let preferences = state.preferences();
         let geometry = Geometry::new(preferences.lock_layout, display, time_format::current(cx));
         let style = p.surface_style(preferences.visuals);
-        self.lock_screen.draw(geometry, p, style, wallpaper, window);
+        self.lock_screen
+            .draw(geometry, p, style, wallpaper, preferences.lock_clock_dim, window);
+    }
+
+    fn edit_lock(&mut self, cx: &mut Context<Settings>, edit: impl FnOnce(&mut AppearancePreferences)) {
+        self.release_dim(cx);
+        self.move_on();
+        self.appearance.state.edit(edit);
+        self.appearance.send(cx);
     }
 }
 
@@ -222,11 +243,53 @@ fn layout_field(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         enabled: state.editable(),
         focus: |page: &WallpapersPage| &page.lock_screen.layouts,
         label: LockScreenLayout::label,
-        choose: WallpapersPage::set_layout,
+        choose: |page, layout, cx| page.edit_lock(cx, |preferences| preferences.lock_layout = layout),
     };
     let current = state.preferences().lock_layout;
     let control = header::segments(page, layouts, LockScreenLayout::ALL, current, tools);
     header::field("Layout", control, header::LAYOUT_LABEL, state.editable(), tools)
+}
+
+fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
+    const LABEL: f32 = 124.;
+    let state = &page.appearance.state;
+    let enabled = state.editable();
+    let preferences = state.preferences();
+    let timeout = Control {
+        id: "card-timeout",
+        name: "Hide sign-in card",
+        enabled,
+        focus: |page: &WallpapersPage| &page.lock_screen.timeouts,
+        label: CardTimeout::label,
+        choose: |page, timeout, cx| page.edit_lock(cx, |preferences| preferences.lock_card_timeout = timeout),
+    };
+    let reveal = Control {
+        id: "card-reveal",
+        name: "Show card with",
+        enabled,
+        focus: |page: &WallpapersPage| &page.lock_screen.reveals,
+        label: CardReveal::label,
+        choose: |page, reveal, cx| page.edit_lock(cx, |preferences| preferences.lock_card_reveal = reveal),
+    };
+    let (hide, show) = (timeout.name, reveal.name);
+    let timeout_field = header::segments(page, timeout, CardTimeout::ALL, preferences.lock_card_timeout, tools);
+    let reveal_field = header::segments(page, reveal, CardReveal::ALL, preferences.lock_card_reveal, tools);
+    let clock = header::dim_slider(page, header::Dimmer::Clock, tools);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(header::adjustments(page, tools))
+        .child(header::field("Dim clock", clock, LABEL, enabled, tools))
+        .child(header::field(hide, timeout_field, LABEL, enabled, tools))
+        .child(header::field(show, reveal_field, LABEL, enabled, tools))
+        .when(preferences.lock_card_reveal == CardReveal::Mouse, |fields| {
+            fields.child(tools.status(
+                "card-reveal-hint",
+                "Move or click the mouse, or press Enter to show the card.",
+                tools.palette.muted,
+            ))
+        })
 }
 
 pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
@@ -239,9 +302,7 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
     if stacked {
         return header::stacked_header(page, preview, sample, (lock_button(page, tools), LOCK_NOW), tools)
             .child(layout_field(page, tools))
-            .when(page.controls.open, |header| {
-                header.child(header::adjustments(page, tools))
-            });
+            .when(page.controls.open, |header| header.child(adjustments(page, tools)));
     }
     let buttons = tools.palette.text_size().grow(LOCK_NOW);
     let below = div()
@@ -249,13 +310,16 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .flex_col()
         .gap(px(8.))
         .child(layout_field(page, tools))
-        .child(header::adjustments(page, tools));
+        .child(adjustments(page, tools));
     header::side_by_side(page, preview, sample, (lock_button(page, tools), buttons), below, tools)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{super::WallpapersPage, NOT_LOCKED};
+    use super::{
+        super::{WallpapersPage, header::Dimmer},
+        NOT_LOCKED,
+    };
     use crate::{
         Settings,
         pages::PageId,
@@ -311,7 +375,7 @@ mod tests {
     fn a_lock_waits_for_no_write_and_a_dim_that_is_held_is_saved_with_it(cx: &mut TestAppContext) {
         let (_dir, paths, asked, view, cx) = open(false, cx);
         act(&view, cx, |page, cx| {
-            page.hold_dim(Dim::new(10).unwrap(), None, cx);
+            page.hold_dim(Dimmer::Wallpaper, 10, None, cx);
             page.lock_now(cx);
             page.lock_now(cx);
         });
