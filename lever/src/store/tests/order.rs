@@ -111,12 +111,6 @@ fn store_for(name: &str) -> Store {
     store
 }
 
-fn discard(store: Store) {
-    let folder = store.path().parent().unwrap().to_owned();
-    store.close().unwrap();
-    std::fs::remove_dir_all(folder).unwrap();
-}
-
 struct Saved(Vec<Vec<Vec<Value>>>);
 
 impl Saved {

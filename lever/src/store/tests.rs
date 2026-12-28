@@ -1391,6 +1391,12 @@ fn store_in_temp(name: &str) -> Store {
     Store::open(&dir.join("lever.sqlite"), 1).unwrap()
 }
 
+fn discard(store: Store) {
+    let folder = store.path().parent().unwrap().to_owned();
+    store.close().unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 const PROJECT_LIMIT: u8 = crowbar_protocol::lever::DelegationSettings::DEFAULT_PER_PROJECT;
 
 fn admission(by_person: bool, now: i64) -> Admission {
