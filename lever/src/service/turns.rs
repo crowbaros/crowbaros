@@ -1208,6 +1208,7 @@ impl TurnTracker {
         requested_turn: Option<u64>,
         now: Instant,
     ) -> Vec<String> {
+        self.launches.entry(thread_id.into()).or_default().stop(requested_turn);
         let mut child_sessions_to_cancel = Vec::new();
         let pending = self.pending_helpers.get(thread_id);
         for sub in self.working_subagents.values_mut() {
@@ -1531,6 +1532,12 @@ impl TurnTracker {
 
     pub(super) fn launch_event(&mut self, thread: &str, event: LaunchEvent) -> Option<(u64, Source)> {
         self.launches.entry(thread.into()).or_default().apply(event)
+    }
+
+    pub(super) fn launch_stopped(&self, thread: &str, turn: u64) -> bool {
+        self.launches
+            .get(thread)
+            .is_some_and(|launches| launches.stopped.contains(&turn))
     }
 
     pub(super) fn run_owner(&self, thread: &str, run: u64) -> Option<Source> {

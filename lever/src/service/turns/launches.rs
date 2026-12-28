@@ -7,6 +7,7 @@ pub(super) struct SessionLaunches {
     calls: HashMap<u64, LaunchSender>,
     runs: HashMap<u64, Source>,
     candidates: HashMap<u64, Vec<u64>>,
+    pub(super) stopped: HashSet<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,24 @@ impl Source {
 }
 
 impl SessionLaunches {
+    pub(super) fn stop(&mut self, turn: Option<u64>) {
+        if let Some(turn) = turn {
+            self.stopped.insert(turn);
+            return;
+        }
+        self.stopped.extend(self.root);
+        self.stopped
+            .extend(self.calls.values().filter_map(|sender| match sender {
+                LaunchSender::Turn(turn) => Some(*turn),
+                _ => None,
+            }));
+        self.stopped
+            .extend(self.runs.values().filter_map(|source| match source {
+                Source::Known(turn) => Some(*turn),
+                Source::Pending { .. } => None,
+            }));
+    }
+
     pub(super) fn source(&self, call: u64) -> Option<Source> {
         match self.calls.get(&call)? {
             LaunchSender::Turn(turn) => Some(Source::Known(*turn)),
@@ -61,7 +80,7 @@ impl SessionLaunches {
             };
             for call in calls {
                 match self.source(*call) {
-                    Some(Source::Known(turn)) if allowed(turn) => {}
+                    Some(Source::Known(turn)) if !self.stopped.contains(&turn) && allowed(turn) => {}
                     Some(Source::Pending { run, .. }) => todo.push(run),
                     _ => return false,
                 }
@@ -201,6 +220,60 @@ mod tests {
                         assert_eq!(launches.owner(run), Some(Source::Known(wanted)));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn goal_shutdown_a_pending_permission_respects_stops_before_and_after_the_run_begins() {
+        for scope in [None, Some(1), Some(2), Some(3)] {
+            for cut in 0..=3 {
+                let mut launches = SessionLaunches {
+                    root: Some(1),
+                    ..Default::default()
+                };
+                let events = [
+                    Sent {
+                        call: 1,
+                        sender: LaunchSender::Session,
+                    },
+                    Sent {
+                        call: 2,
+                        sender: LaunchSender::Turn(2),
+                    },
+                    Started {
+                        run: 3,
+                        calls: vec![1, 2],
+                    },
+                ];
+                let (before, after) = events.split_at(cut);
+                for event in before {
+                    launches.apply(event.clone());
+                }
+                launches.stop(scope);
+                for event in after {
+                    launches.apply(event.clone());
+                }
+                let caught_first = scope.is_none_or(|turn| turn == 1);
+                let caught_second = scope == Some(2) || (scope.is_none() && cut >= 2);
+                assert_eq!(
+                    launches.all_senders(3, |_| true),
+                    !caught_first && !caught_second,
+                    "{scope:?} {cut}"
+                );
+                launches.apply(Finished {
+                    call: 1,
+                    unresolved: Vec::new(),
+                });
+                assert_eq!(launches.all_senders(3, |_| true), !caught_second, "{scope:?} {cut}");
+                launches.root = Some(4);
+                launches.apply(Sent {
+                    call: 5,
+                    sender: LaunchSender::Session,
+                });
+                launches.apply(Started { run: 6, calls: vec![5] });
+                assert_eq!(launches.owner(6), Some(Source::Known(4)));
+                assert!(!launches.stopped.contains(&4));
             }
         }
     }

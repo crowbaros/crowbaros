@@ -279,9 +279,25 @@ type LauncherKey = (String, String);
 struct ObservedRun {
     id: u64,
     calls: Vec<LauncherKey>,
-    ended: bool,
+    end: Option<RunEnd>,
     replaced: bool,
     link: RunLink,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunEnd {
+    Failed,
+    Finished,
+}
+
+impl RunEnd {
+    fn of(state: Option<&str>) -> Option<Self> {
+        match state {
+            None | Some("working") => None,
+            Some("failed") => Some(Self::Failed),
+            Some(_) => Some(Self::Finished),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -303,7 +319,7 @@ pub(super) struct PendingSubagentCall {
     pub(super) thread_id: String,
     id: u64,
     sender_run: Option<u64>,
-    assigned: bool,
+    assigned_run: Option<u64>,
     observed: bool,
     pub(super) title: Option<String>,
     pub(super) prompt: Option<String>,

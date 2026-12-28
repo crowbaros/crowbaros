@@ -244,6 +244,77 @@ fn check_reuse_in_batch(spoken: bool, stop_first: bool, cut: usize) {
 }
 
 #[test]
+fn goal_native_work_a_change_of_launcher_in_the_same_batch_spares_the_other_branch() {
+    use crowbar_lever::harness::{LaunchEvent, LaunchSender, SubagentLaunch};
+    for cut in 0..=10 {
+        let (mut book, thread, [first, second]) = working();
+        let fact = |event| HarnessEvent::Launch {
+            thread_id: thread.clone(),
+            event,
+        };
+        let start = |run, sender| {
+            [
+                fact(LaunchEvent::Sent { call: run - 1, sender }),
+                fact(LaunchEvent::Started {
+                    run,
+                    calls: vec![run - 1],
+                }),
+            ]
+        };
+        let update = |id: &str, run: Option<u64>| HarnessEvent::SubagentUpdated {
+            thread_id: thread.clone(),
+            harness_subagent_id: id.into(),
+            title: Some(id.into()),
+            state: Some(if run.is_some() { "working" } else { "done" }.into()),
+            error: None,
+            launch: run.map(|run| SubagentLaunch {
+                run: Some(run),
+                ..Default::default()
+            }),
+        };
+        book.harness.register_subagent("reader", None);
+        book.harness.push_events(start(2, LaunchSender::Session));
+        book.harness
+            .push_events([update("reader", Some(2)), update("reader", None)]);
+        compare(&mut book, &thread, &second);
+        stop(&mut book, &thread, &first);
+        assert!(task_cancellations(&book.harness).is_empty());
+        let mut events = Vec::from(start(4, LaunchSender::Session));
+        events.push(update("check", Some(4)));
+        events.extend(start(6, LaunchSender::Helper(4)));
+        events.extend([update("page", Some(6)), update("check", None)]);
+        events.extend(start(8, LaunchSender::Helper(2)));
+        events.push(update("check", Some(8)));
+        let tail = events.split_off(cut);
+        let mut cancelled = Vec::new();
+        book.harness.register_subagent("check", None);
+        book.harness.register_subagent("page", Some("check"));
+        for batch in [events, tail] {
+            if batch.is_empty() {
+                continue;
+            }
+            if batch.iter().any(|event| {
+                matches!(
+                    event,
+                    HarnessEvent::Launch {
+                        event: LaunchEvent::Started { run: 8, .. },
+                        ..
+                    }
+                )
+            }) {
+                book.harness.register_subagent("check", Some("reader"));
+            }
+            book.harness.push_events(batch);
+            book.svc.on_harness_readable(&mut book.log);
+            cancelled.extend(task_cancellations(&book.harness));
+        }
+        assert_eq!(cancelled, ["check"], "cut {cut}");
+        let saved = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(saved["turns"][2]["subagents"][1]["state"], "working", "{saved}");
+    }
+}
+
+#[test]
 fn goal_native_work_a_helper_waking_without_a_new_launch_keeps_its_own_stop() {
     let (mut book, thread, [first, second]) = working();
     book.harness

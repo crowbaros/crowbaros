@@ -1057,6 +1057,11 @@ impl<'a> Recorded<'a> {
         matches!(self.turn_state(thread, turn), Ok(Some(TurnState::Stopped)))
     }
 
+    pub(super) fn stop_for_launch(&self, thread: &str, turn: u64) -> Option<Instant> {
+        (self.turns.launch_stopped(thread, turn) || self.stop_caught(thread, turn) || self.turn_stopped(thread, turn))
+            .then(Instant::now)
+    }
+
     pub(super) fn stopped_launch(&self, thread_id: &str, child: &str, turn: u64) -> bool {
         !self.turns.may_resume_subagent(thread_id, child) && self.turn_stopped(thread_id, turn)
     }
