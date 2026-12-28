@@ -42,7 +42,7 @@ fn ordinary_wait(project: &mut Project, dir: &Path, args: Value) -> Value {
     wait.clone()
 }
 
-fn restart(project: &mut Project, dir: &Path, other: &Path, due: usize) {
+pub(super) fn restart(project: &mut Project, dir: &Path, other: &Path, due: usize) {
     project.lever.kill_and_wait();
     if due != 0 {
         let db = store(&project.lever);
@@ -63,9 +63,13 @@ fn reopen(project: &mut Project, dir: &Path, other: &Path) {
     assert_eq!(instances["reply"], "instances", "{instances}");
 }
 
-fn after_return(project: &mut Project, text: &str) {
+pub(super) fn after_return(project: &mut Project, text: &str) {
+    returned_to(&mut project.peer, &project.parent, text);
+}
+
+pub(super) fn returned_to(peer: &mut UnixStream, thread: &str, text: &str) {
     wait_until("the scheduled message to reach the Agent and finish", || {
-        let history = resume(&mut project.peer, &project.parent);
+        let history = resume(peer, thread);
         let Some(turn) = history["turns"]
             .as_array()
             .unwrap()
@@ -293,4 +297,43 @@ fn goal_handoff_revalidation_forgetting_a_note_updates_an_already_subscribed_wai
 #[test]
 fn goal_handoff_revalidation_archiving_a_linked_passage_updates_an_already_subscribed_wait() {
     subscribed_wait(Change::Archive);
+}
+
+#[test]
+fn goal_handoff_access_a_stopped_wait_loses_its_plan_once_and_ignores_unrelated_notes() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let atlas = Atlas::keep(&mut project, false);
+    let turn = project.linked("plan", "Wait for the atlas proof");
+    let receipt = tool_results(&mut project.peer, &project.parent, turn);
+    let id = &receipt["replies"][0]["wait"];
+    assert!(id.is_string(), "{receipt}");
+    assert_eq!(
+        call(&mut project.peer, json!({"op":"stop","thread":project.parent}))["reply"],
+        "ok"
+    );
+    let mut drawer = handshake(&project.lever.surface);
+    let query = json!({"op":"waits","watch":true});
+    let before = call(&mut drawer, query.clone());
+    assert_eq!(before["waits"][0]["wait"], *id);
+    assert_eq!(before["waits"][0]["held"], "stop");
+    assert_eq!(before["waits"][0]["note"], ENTRY);
+    let changed = |event: &&Value| event["event"] == "wait" && event["wait"]["wait"] == *id;
+    atlas.change(&mut project, Change::Forget);
+    let (events, hidden) = drawer_events(&mut drawer, &query);
+    let updates = events.iter().filter(changed).collect::<Vec<_>>();
+    assert_eq!(updates.len(), 1, "{events:?}");
+    assert_eq!(updates[0]["wait"]["held"], "stop");
+    atlas.private(&updates[0].to_string());
+    atlas.private(&hidden.to_string());
+    let added = call(
+        &mut project.peer,
+        json!({"op":"keep-note","project":project.project,
+        "draft":{"kind":"fact","text":"The cover is blue"}}),
+    );
+    assert_eq!(added["reply"], "note-kept", "{added}");
+    let (events, after) = drawer_events(&mut drawer, &query);
+    assert_eq!(after["waits"], hidden["waits"]);
+    assert_eq!(events.iter().filter(changed).count(), 0, "{events:?}");
 }

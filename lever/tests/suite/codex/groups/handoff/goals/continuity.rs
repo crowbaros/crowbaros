@@ -102,6 +102,40 @@ fn goal_handoff_recovery_an_acp_session_without_modes_can_continue_without_the_g
 }
 
 #[test]
+fn goal_handoff_access_a_session_without_modes_explains_the_omitted_goals_only_once() {
+    let dir = TempDir::new();
+    let mut project = fresh_acp(&dir, false);
+    let mut explanations = Vec::new();
+    for text in ["What remains?", "Continue here", "Check the title"] {
+        let sent = call(
+            &mut project.peer,
+            json!({"op":"send","thread":project.parent,"text":text}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let turn = sent["turn"].as_u64().unwrap();
+        let events = turn_events(&mut project.peer, &project.parent, turn);
+        assert_eq!(text_of(&events), "Ready.", "{events:?}");
+        for event in events {
+            let text = event["text"].as_str().unwrap_or_default().to_lowercase();
+            if event["event"] == "note" && text.contains("goal") && text.contains("access") {
+                explanations.push(turn);
+            }
+        }
+    }
+    assert_eq!(
+        crate::common::stub_prompts(&dir.0.join("editor.log")),
+        [
+            "Unrelated earlier message",
+            "What remains?",
+            "Continue here",
+            "Check the title"
+        ]
+    );
+    assert_eq!(project.page()["goals"][0]["state"], "open");
+    assert_eq!(explanations, [2]);
+}
+
+#[test]
 fn goal_handoff_revalidation_a_chosen_goal_requires_access_proof_and_explains_how_to_continue_without_it() {
     let dir = TempDir::new();
     let mut project = fresh_acp(&dir, false);

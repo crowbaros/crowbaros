@@ -25,7 +25,7 @@ fn ordered_review(project: &mut Project, dir: &Path) -> (Value, Value) {
     (results[0].clone(), before[0].clone())
 }
 
-fn read_again(project: &mut Project, dir: &Path, task: &Value) -> Value {
+pub(super) fn read_again(project: &mut Project, dir: &Path, task: &Value) -> Value {
     let n = send_calls(
         dir,
         &mut project.peer,

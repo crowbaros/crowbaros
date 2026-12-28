@@ -1,11 +1,25 @@
 use super::*;
 
+mod access;
 mod delivery;
 mod plans;
 mod waits;
 
 const ENTRY: &str = "Atlas shows a stepping stone at Maple Bend";
 const UPDATE: &str = "Atlas now shows a bridge farther upstream";
+
+fn drawer_events(drawer: &mut UnixStream, request: &Value) -> (Vec<Value>, Value) {
+    write_frame(drawer, request).unwrap();
+    let mut events = Vec::new();
+    let reply = read_until(drawer, |frame| {
+        if frame.get("reply").is_some() {
+            return true;
+        }
+        events.push(frame.clone());
+        false
+    });
+    (events, reply)
+}
 
 fn six_notes(project: &mut Project) {
     for n in 1..=5 {

@@ -766,8 +766,7 @@ fn goal_status_both_clients_see_one_live_request_but_only_the_surface_can_visit_
     book.assert_no_work();
 }
 
-#[test]
-fn goal_handoff_revalidation_forgetting_before_set_wait_keeps_the_plan_out_of_storage_replies_and_events() {
+fn forgotten_plan() -> (Book, String, Value, &'static str) {
     let (mut book, thread, _) = working_goal();
     let text = "The mill gates open at noon";
     let kept = book.call(json!({"op":"keep-note","project":book.project,"draft":{"kind":"fact","text":text}}));
@@ -786,6 +785,35 @@ fn goal_handoff_revalidation_forgetting_before_set_wait_keeps_the_plan_out_of_st
         "note":kept["note"]["note"],"expected_revision":1}));
     assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
     request["tool"] = json!("set_wait");
+    (book, thread, request, text)
+}
+
+#[test]
+fn goal_handoff_access_a_refused_file_wait_does_not_leave_a_watcher_behind() {
+    let (mut book, _, mut request, text) = forgotten_plan();
+    let idle = book.svc.wait_poll_fds().len();
+    request["arguments"] = json!({"on":"file_changed","path":"proof.txt","note":text});
+    let refused = book.svc.handle_request(33, false, true, &request, &mut book.log);
+    let reply = refused.reply.unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["text"].as_str().unwrap().to_lowercase().contains("note"),
+        "{reply}"
+    );
+    assert!(!refused.broadcasts.iter().any(|e| e.message["event"] == "wait"));
+    let after_refusal = book.svc.wait_poll_fds().len();
+    request["arguments"] = json!({"on":"file_changed","path":"proof.txt"});
+    let accepted = book.svc.handle_request(33, false, true, &request, &mut book.log);
+    let reply = accepted.reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(accepted.broadcasts.iter().any(|e| e.message["event"] == "wait"));
+    assert_eq!(book.svc.wait_poll_fds().len(), idle + 1);
+    assert_eq!(after_refusal, idle);
+}
+
+#[test]
+fn goal_handoff_revalidation_forgetting_before_set_wait_keeps_the_plan_out_of_storage_replies_and_events() {
+    let (mut book, thread, mut request, text) = forgotten_plan();
     request["arguments"] = json!({"on":"notification_arrived","note":text});
     let outcome = book.svc.handle_request(33, false, true, &request, &mut book.log);
     let reply = outcome.reply.unwrap();

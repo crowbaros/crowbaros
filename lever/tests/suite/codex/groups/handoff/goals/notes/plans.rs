@@ -135,3 +135,55 @@ fn goal_handoff_recovery_a_note_forgotten_after_moving_cannot_supply_the_return_
 fn goal_handoff_recovery_a_readable_plan_returns_once_and_forgetting_the_note_hides_its_preview() {
     migrated_plan(Change::Forget, When::AfterReturn);
 }
+
+fn returned_plan_in_drawer(change: Change) {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let atlas = Atlas::keep(&mut project, true);
+    let source = project.linked("plan", "Wait for the atlas proof");
+    let receipt = tool_results(&mut project.peer, &project.parent, source);
+    let wait = &receipt["replies"][0]["wait"];
+    assert!(wait.is_string(), "{receipt}");
+    notify(&project);
+    let returned = turn_events(&mut project.peer, &project.parent, source + 1);
+    assert_eq!(text_of(&returned), "answered", "{returned:?}");
+    assert_eq!(call(&mut project.peer, json!({"op":"waits"}))["waits"], json!([]));
+    let mut drawer = handshake(&project.lever.surface);
+    let watching = call(&mut drawer, json!({"op":"projects","watch":true}));
+    assert_eq!(watching["reply"], "projects", "{watching}");
+    let query = json!({"op":"project-goals","version":1,"project":project.project,"thread":project.parent});
+    let before = call(&mut drawer, query.clone());
+    let row = &before["goals"][0]["continuations"][0];
+    assert_eq!(row["wait"], *wait, "{before}");
+    assert_eq!(row["state"], "returned");
+    assert_eq!(row["plan"], ENTRY);
+    atlas.change(&mut project, change);
+    let (events, after) = drawer_events(&mut drawer, &query);
+    let row = &after["goals"][0]["continuations"][0];
+    assert_eq!(row["wait"], *wait, "{after}");
+    assert_eq!(row["state"], "returned");
+    assert_eq!(row["return_turn"], source + 1);
+    atlas.private(&row.to_string());
+    assert!(
+        events.iter().any(|event| event["event"] == "goals-changed"
+            && event["project"] == project.project
+            && event["thread"] == project.parent),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn goal_handoff_access_forgetting_a_returned_plan_updates_the_open_goals_drawer() {
+    returned_plan_in_drawer(Change::Forget);
+}
+
+#[test]
+fn goal_handoff_access_correcting_a_returned_plan_updates_the_open_goals_drawer() {
+    returned_plan_in_drawer(Change::Correct);
+}
+
+#[test]
+fn goal_handoff_access_archiving_the_source_of_a_returned_plan_updates_the_open_goals_drawer() {
+    returned_plan_in_drawer(Change::Archive);
+}
