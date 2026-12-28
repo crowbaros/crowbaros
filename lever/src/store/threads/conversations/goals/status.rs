@@ -341,11 +341,12 @@ impl<'a> Activity<'a> {
     fn tasks(&self, goal: &str, closed: u64) -> rusqlite::Result<Vec<GoalTask>> {
         self.db
             .prepare_cached(&format!(
-                "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,substr(coalesce(t.purpose,g.purpose),1,512),
+                "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,
+                CASE WHEN g.note_turn IS NULL THEN substr(coalesce(t.purpose,g.purpose),1,512) END,
                 c.thread,c.turn,
                 CASE WHEN p.id IS NOT NULL AND json_extract(p.setup,'$') IS NOT 'removed' THEN h.copy_id END,
                 n.need,
-                EXISTS(SELECT 1 FROM meta WHERE key='task_queue:'||t.id),
+                (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id),
                 EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks r ON r.id=d.prerequisite
                         WHERE d.task=t.id AND r.state<>'done'),
                 EXISTS (SELECT 1 FROM preparing_task_copies x WHERE x.task=t.id),
@@ -387,11 +388,9 @@ impl<'a> Activity<'a> {
                     let state = TaskState::from(row.get::<_, String>(4)?);
                     let waiting = if state == TaskState::Starting {
                         let need = row.get::<_, Option<String>>(9)?.map(StartNeed::from);
-                        let reason = task_start_status(need.as_ref(), None, row.get(12)?);
+                        let reason = task_start_status(need.as_ref(), row.get(10)?, row.get(12)?);
                         if reason.is_none() && row.get::<_, bool>(11)? {
                             Some("Waiting for earlier tasks to succeed.".into())
-                        } else if reason.is_none() && row.get::<_, bool>(10)? {
-                            Some("Waiting for a project place.".into())
                         } else {
                             reason
                         }

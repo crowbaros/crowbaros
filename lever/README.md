@@ -5577,8 +5577,10 @@ IDs and leaves out the titles, questions, activity and answer excerpts.
 This includes notes used by the turn that wrote its brief, by earlier
 turns of the assignment and by results it received. A child continued
 in the same session carries the earlier assignment's checks with it.
-When the brief may include notes, Lever also leaves the assignment and
-group labels out of the evidence it gives the Agent.
+When the brief may include notes, Lever leaves the assignment and group
+labels out of the evidence it gives the Agent, completion notices and
+the goal's task list. If a prerequisite fails, Lever names it by its
+position in the group.
 
 A child with its parent's access can use a current note in a brief, a
 continuation or a wait plan even when it cannot open the linked message.

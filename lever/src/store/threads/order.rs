@@ -208,7 +208,8 @@ impl Store {
         let mut lost = self
             .conn
             .prepare_cached(&format!(
-                "SELECT t.id,p.id,p.position,p.purpose,p.state,p.id IN (SELECT task FROM waiting_tasks),
+                "SELECT t.id,p.id,p.position,CASE WHEN g.note_turn IS NULL THEN p.purpose END,
+                    p.state,p.id IN (SELECT task FROM waiting_tasks),
                     p.id IN (SELECT task FROM resumable_tasks)
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  JOIN task_prerequisites d ON d.task=t.id JOIN tasks p ON p.id=d.prerequisite
