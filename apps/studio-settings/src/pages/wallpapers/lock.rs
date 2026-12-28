@@ -276,13 +276,11 @@ fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .child(header::field("Dim clock", clock, LABEL, enabled, tools))
         .child(header::field(hide, timeout_field, LABEL, enabled, tools))
         .child(header::field(show, reveal_field, LABEL, enabled, tools))
-        .when(preferences.lock_card_reveal == CardReveal::Mouse, |fields| {
-            fields.child(tools.status(
-                "card-reveal-hint",
-                "Move or click the mouse, or press Enter to show the card.",
-                tools.palette.muted,
-            ))
-        })
+        .child(tools.status(
+            "card-reveal-hint",
+            "Enter always brings the card back.",
+            tools.palette.muted,
+        ))
 }
 
 pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {

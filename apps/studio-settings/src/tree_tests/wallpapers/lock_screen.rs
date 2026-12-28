@@ -161,11 +161,6 @@ fn hiding_and_showing_the_card_are_independent_of_the_layout_and_wallpaper(cx: &
     click_control(cx, Role::RadioButton, "Keyboard");
     keypress(cx, "right");
     focused(cx, Role::RadioButton, "Mouse");
-    visible(
-        cx,
-        Role::Status,
-        "Move or click the mouse, or press Enter to show the card.",
-    );
     let hidden = LockScreenAppearance {
         card_timeout: CardTimeout::Seconds30,
         card_reveal: CardReveal::Mouse,
@@ -181,6 +176,26 @@ fn hiding_and_showing_the_card_are_independent_of_the_layout_and_wallpaper(cx: &
     click_control(cx, Role::Tab, "Lock Screen");
     assert!(on(cx, Role::RadioButton, "Mouse"));
     assert!(on(cx, Role::RadioButton, "30 sec"));
+}
+
+#[gpui::test]
+fn changing_what_shows_the_card_keeps_the_gallery_in_place(cx: &mut TestAppContext) {
+    let (_account, _, cx) = open(cx);
+    let first_row = |cx: &mut VisualTestContext| {
+        assert_window_tree(cx)
+            .find(Role::RadioButton, "Wallpaper: Solid")
+            .unwrap()
+            .bounds
+            .unwrap()
+            .y0
+    };
+    let top = first_row(cx);
+    for name in ["Mouse", "Keyboard", "Both"] {
+        click_control(cx, Role::RadioButton, name);
+        assert!(on(cx, Role::RadioButton, name));
+        assert_eq!(first_row(cx), top, "{name}");
+        visible(cx, Role::Status, "Enter always brings the card back.");
+    }
 }
 
 #[gpui::test]
