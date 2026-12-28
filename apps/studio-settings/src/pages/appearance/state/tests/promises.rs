@@ -470,8 +470,12 @@ impl Model {
     }
 
     fn choose_theme(&mut self, theme: &str) -> bool {
-        if self.shown.keep && self.shown.backdrop == Backdrop::Builtin && self.before().backdrop != Backdrop::Builtin {
-            self.start_another();
+        if self.shown.keep && self.shown.backdrop == Backdrop::Builtin {
+            if self.before().backdrop == Backdrop::Builtin {
+                self.chose_wallpaper = false;
+            } else {
+                self.start_another();
+            }
         }
         let stays = self.shown.keep || matches!(self.shown.backdrop, Backdrop::Plain(..));
         let new_ground = self.chose_wallpaper && matches!(self.shown.backdrop, Backdrop::Plain(..)) && self.shown.keep;
@@ -1491,6 +1495,70 @@ fn staying_on_the_same_unlisted_builtin_does_not_create_an_undo_step() -> Checke
         window.act(&Act::Undo)?;
         window.settle()?;
         assert_eq!(window.state.saved().theme_id(), "harbor");
+    }
+    Ok(())
+}
+
+#[test]
+fn releasing_a_builtin_unlisted_by_the_destination_follows_its_own_background() -> Checked {
+    use Act::{Background, Keep, Theme, Write};
+    let mut window = Window::new(false);
+    for act in [
+        Background(1),
+        Theme(4),
+        Keep,
+        Theme(3),
+        Write,
+        Write,
+        Write,
+        Keep,
+        Theme(4),
+        Keep,
+        Theme(2),
+        Keep,
+    ] {
+        assert!(!window.act(&act)?);
+    }
+    let preview = window.face();
+    window.settle()?;
+    assert_eq!(window.state.error, None);
+    assert_eq!(window.face(), preview);
+    assert!(!window.state.setup().keep);
+    assert_eq!(window.state.saved().theme_id(), "nord");
+    assert_eq!(window.state.saved().background(), Some("signal-feather.png"));
+    Ok(())
+}
+
+#[test]
+fn releasing_a_builtin_listed_by_the_destination_remembers_its_name() -> Checked {
+    use Act::{Follow, Keep, Theme, Write};
+    for tail in [[Keep, Follow], [Theme(2), Theme(1)]] {
+        let mut window = Window::new(false);
+        for act in [
+            Theme(4),
+            Keep,
+            Theme(3),
+            Write,
+            Write,
+            Keep,
+            Theme(4),
+            Keep,
+            Theme(1),
+            Keep,
+            Write,
+        ]
+        .iter()
+        .chain(&tail)
+        {
+            assert!(!window.act(act)?);
+        }
+        let preview = window.face();
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.face(), preview);
+        assert!(!window.state.setup().keep);
+        assert_eq!(window.state.saved().theme_id(), "nullkeel-light");
+        assert_eq!(window.state.saved().background(), Some("signal-feather.png"));
     }
     Ok(())
 }
