@@ -1,8 +1,24 @@
 use super::*;
 
+mod permission;
+mod received;
+
 const QUESTION: &str = "Quote the atlas entry";
 const ORDINARY: &str = "Earlier unrelated message";
 const PART: &str = "stepping stone";
+const LATER: &str = "The appendix lists the ferry timetable.";
+
+fn keep_later(project: &mut Project) -> Atlas {
+    let kept = call(
+        &mut project.peer,
+        json!({"op":"keep-note","project":project.project,"draft":{"kind":"fact","text":LATER}}),
+    );
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    Atlas {
+        note: kept["note"]["note"].as_str().unwrap().to_owned(),
+        source: None,
+    }
+}
 
 fn read(arguments: Value) -> Value {
     json!({"name":"read_thread","arguments":arguments})
