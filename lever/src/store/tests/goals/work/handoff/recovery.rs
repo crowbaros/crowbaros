@@ -85,17 +85,30 @@ fn fact(tree: &Tree, text: &str, time: i64) -> (String, u64) {
     (note.id, note.revision)
 }
 
-fn finish_reader(tree: &Tree, text: &str) -> TaskResult {
-    tree.store
-        .conn
-        .execute(
-            "UPDATE turns SET answer=?1 WHERE thread_id='reader' AND turn_number=1",
-            [text],
-        )
-        .unwrap();
+fn reader_return(tree: &Tree, turn: u64, text: &str) -> crate::store::TaskReturn {
+    assert_eq!(
+        tree.store
+            .conn
+            .execute(
+                "UPDATE turns SET answer=?1 WHERE thread_id='reader' AND turn_number=?2 AND state='working'",
+                params![text, turn as i64],
+            )
+            .unwrap(),
+        1
+    );
     tree.end_turn("reader", &TurnState::Done);
-    let ended = tree.store.finish_task("reader", 1, 21).unwrap().finished().unwrap();
-    let mut report = tree.store.group_results(&ended.ready.unwrap(), &[]).unwrap();
+    tree.store
+        .finish_task("reader", turn, 25)
+        .unwrap()
+        .finished()
+        .unwrap()
+        .ready
+        .unwrap()
+}
+
+fn finish_reader(tree: &Tree, text: &str) -> TaskResult {
+    let ready = reader_return(tree, 1, text);
+    let mut report = tree.store.group_results(&ready, &[]).unwrap();
     assert_eq!(report.len(), 1);
     report.pop().unwrap()
 }
@@ -202,37 +215,52 @@ fn goal_handoff_recovery_every_page_of_a_readable_answer_is_available_only_while
     tree.close();
 }
 
-#[test]
-fn goal_handoff_recovery_evicted_sources_prevent_returning_an_answer_that_cannot_be_checked() {
+fn many_note_sources(count: usize, page_size: usize) {
     let (mut tree, _, [goal, _]) = setup("goal-reader-many-notes");
     start(&tree, &message(&goal, 1, "map")).unwrap();
     let task = tree.give("book", &["reader"]).remove(0);
     tree.end("book", &TurnState::Done);
-    let notes: Vec<_> = (1..=6).map(|i| fact(&tree, &format!("Atlas {i}"), i)).collect();
-    for note in &notes {
-        tree.store
-            .remember_goal_notes("reader", 1, std::slice::from_ref(note))
-            .unwrap();
+    let notes: Vec<_> = (1..=count)
+        .map(|i| fact(&tree, &format!("Atlas {i}"), i as i64))
+        .collect();
+    for page in notes.chunks(page_size) {
+        tree.store.remember_goal_notes("reader", 1, page).unwrap();
     }
-    let report = finish_reader(&tree, "Atlas 1");
-    tree.reopen();
+    let source = &notes[page_size - 1];
+    let text = format!("Atlas {page_size}");
+    let ready = reader_return(&tree, 1, &text);
     let first = TaskResultPage { task, offset: 0 };
+    let read = || {
+        let mut report = tree.store.group_results(&ready, &[]).unwrap();
+        assert_eq!(report.len(), 1);
+        let result = tree.store.task_result("book", &first, &[]).unwrap().unwrap();
+        [report.pop().unwrap(), result]
+    };
+    for result in read() {
+        assert_eq!(result.answer.as_deref(), Some(text.as_str()));
+    }
+    tree.store.forget_note("p-book", &source.0, source.1).unwrap();
+    for result in read() {
+        withheld(&result, &first.task, &text);
+    }
+    tree.reopen();
     let result = tree.store.task_result("book", &first, &[]).unwrap().unwrap();
-    withheld(&report, &first.task, "Atlas 1");
-    withheld(&result, &first.task, "Atlas 1");
+    withheld(&result, &first.task, &text);
     tree.close();
 }
 
 #[test]
-fn goal_handoff_recovery_a_claimed_wait_rechecks_its_plan_before_dispatch_and_history() {
-    let (mut tree, _, [goal, _]) = setup("goal-plan-at-dispatch");
-    let text = "Use the two gates at the mill";
-    let note = fact(&tree, text, 4);
-    let source = start(&tree, &message(&goal, 1, "plan")).unwrap();
-    tree.store
-        .remember_goal_notes("book", source, std::slice::from_ref(&note))
-        .unwrap();
-    let planned = WaitRecord {
+fn goal_handoff_revalidation_six_separate_lookups_keep_the_earliest_source_until_it_is_forgotten() {
+    many_note_sources(6, 1);
+}
+
+#[test]
+fn goal_handoff_revalidation_the_last_note_of_the_first_page_still_matters_after_reading_a_full_project() {
+    many_note_sources(crowbar_protocol::lever::MAX_PROJECT_NOTES, 40);
+}
+
+pub(super) fn planned_wait(text: &str) -> WaitRecord {
+    WaitRecord {
         id: "check".into(),
         thread_id: "book".into(),
         kind: "notification_arrived".into(),
@@ -247,8 +275,49 @@ fn goal_handoff_recovery_a_claimed_wait_rechecks_its_plan_before_dispatch_and_hi
         fired: Vec::new(),
         turns: 0,
         created_at: 12,
-    };
-    tree.store.insert_wait_on(&planned, Some(source)).unwrap();
+    }
+}
+
+#[test]
+fn goal_handoff_revalidation_a_dispatch_hold_cannot_publish_a_plan_after_losing_history_access() {
+    let (mut tree, _, [goal, _]) = setup("goal-plan-hidden-at-dispatch");
+    let text = "Meet at the north entrance";
+    let note = fact(&tree, text, 4);
+    let turn = start(&tree, &message(&goal, 1, "check")).unwrap();
+    tree.store.remember_goal_notes("book", turn, &[note]).unwrap();
+    let planned = planned_wait(text);
+    tree.store.insert_wait_on(&planned, Some(turn), &[]).unwrap();
+    tree.end("book", &TurnState::Done);
+    assert!(!tree.store.wait_plan_visible("book", &planned.id, &["book"]).unwrap());
+    let held = tree
+        .store
+        .failed_goal_wait(&planned.id, Some("goal-note"), 24)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.held.as_deref(), Some("goal-note"));
+    assert!(!held.spec.contains(text));
+    tree.reopen();
+    assert!(
+        !tree
+            .text("SELECT spec FROM waits WHERE id=?1", &planned.id)
+            .contains(text)
+    );
+    assert!(!tree.store.wait_plan_visible("book", &planned.id, &[]).unwrap());
+    assert!(tree.store.lift_waits("book", 31).unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
+fn goal_handoff_recovery_a_claimed_wait_rechecks_its_plan_before_dispatch_and_history() {
+    let (mut tree, _, [goal, _]) = setup("goal-plan-at-dispatch");
+    let text = "Use the two gates at the mill";
+    let note = fact(&tree, text, 4);
+    let source = start(&tree, &message(&goal, 1, "plan")).unwrap();
+    tree.store
+        .remember_goal_notes("book", source, std::slice::from_ref(&note))
+        .unwrap();
+    let planned = planned_wait(text);
+    tree.store.insert_wait_on(&planned, Some(source), &[]).unwrap();
     tree.end("book", &TurnState::Done);
     let turn = tree.store.begin_wait_turn(&planned, text, 23).unwrap();
     assert!(tree.store.goal_inputs_visible("book", turn, &[]).unwrap());

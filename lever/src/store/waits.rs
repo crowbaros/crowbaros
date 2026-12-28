@@ -103,23 +103,38 @@ fn wait_from_row(db: &rusqlite::Connection, r: &Row<'_>) -> rusqlite::Result<Wai
 impl Store {
     /// Keeps a new wait with its thread.
     pub fn insert_wait(&self, wait: &WaitRecord) -> Result<(), String> {
-        self.insert_wait_on(wait, None)
+        self.insert_wait_on(wait, None, &[])
     }
 
-    pub(crate) fn insert_wait_on(&self, wait: &WaitRecord, turn: Option<u64>) -> Result<(), String> {
+    pub(crate) fn insert_wait_on(
+        &self,
+        wait: &WaitRecord,
+        turn: Option<u64>,
+        unavailable: &[&str],
+    ) -> Result<(), String> {
         self.all_or_none("save the wait and its origin", || {
             if let Some(turn) = turn {
                 self.check_goal_turn(&wait.thread_id, turn)?;
+            }
+            let turn = turn.map(|turn| turn as i64);
+            let note_turn = self.conn.prepare_cached(
+                "SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2
+                   AND (goal_project IS NOT NULL OR EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=turns.id))
+                   AND CASE WHEN json_valid(?3) THEN json_type(?3,'$.note')='text' END",
+            ).and_then(|mut q| q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0)).optional())
+                .map_err(|e| format!("Could not check the wait's plan. {e}"))?;
+            if let Some(source) = note_turn
+                && Self::goal_notes_visible(&self.conn, source, &wait.thread_id, unavailable)
+                    .map_err(|e| format!("Could not check the wait's notes. {e}"))? == Some(false)
+            {
+                return Err("A project note used for this plan changed or is unavailable. Check the notes and set a new wait.".into());
             }
             let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
             self.conn
                 .execute(
                     &format!(
                         "INSERT INTO waits ({COLUMNS},goal_source,note_turn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                          (SELECT id FROM goal_turns WHERE thread=?2 AND turn=?15),
-                          (SELECT id FROM turns WHERE thread_id=?2 AND turn_number=?15 AND
-                             (goal_project IS NOT NULL OR EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=turns.id))
-                             AND CASE WHEN json_valid(?4) THEN json_type(?4,'$.note')='text' END))"
+                          (SELECT id FROM goal_turns WHERE thread=?2 AND turn=?15),?16)"
                     ),
                     params![
                         wait.id,
@@ -136,7 +151,8 @@ impl Store {
                         fired,
                         wait.turns as i64,
                         wait.created_at,
-                        turn.map(|turn| turn as i64),
+                        turn,
+                        note_turn,
                     ],
                 )
                 .map_err(|e| format!("could not keep the wait: {e}"))?;
@@ -375,6 +391,9 @@ impl Store {
         now: i64,
     ) -> Result<Option<WaitRecord>, String> {
         self.all_or_none("check a goal’s wait", || {
+            if reason == Some("goal-note") {
+                self.remove_wait_plan(id)?;
+            }
             match self.goal_wake_failed(GoalWake::Wait(id), reason)? {
                 Some(held) => self.hold_wait(id, &held, now),
                 None if reason == Some("goal-note") && self.wait(id)?.is_some_and(|wait| wait.held.is_none()) => {

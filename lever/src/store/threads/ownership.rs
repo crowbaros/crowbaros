@@ -198,6 +198,7 @@ impl Store {
     }
 
     pub(super) fn bind_assignment_goal(&self, task: &str) -> Result<(), String> {
+        self.inherit_brief_notes(task)?;
         let child = self.conn.query_row(
             "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
              SELECT t.child_thread,t.child_turn,w.goal,w.revision,t.id FROM tasks t

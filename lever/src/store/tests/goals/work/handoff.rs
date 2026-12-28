@@ -465,6 +465,16 @@ fn goal_handoff_note_links_follow_current_history_access_and_survive_only_as_obs
     tree.store
         .remember_goal_notes("book", turn, &[(note.id.clone(), 1)])
         .unwrap();
+    let planned = recovery::planned_wait("Private index note");
+    let error = tree
+        .store
+        .insert_wait_on(&planned, Some(turn), &["t-source"])
+        .unwrap_err();
+    assert!(error.contains("note") && !error.contains("Private index"));
+    assert!(tree.store.wait(&planned.id).unwrap().is_none());
+    tree.store.insert_wait_on(&planned, Some(turn), &[]).unwrap();
+    assert_eq!(tree.store.wait(&planned.id).unwrap().unwrap(), planned);
+    assert!(tree.store.delete_wait(&planned.id).unwrap());
     tree.store
         .conn
         .execute(

@@ -2,8 +2,9 @@ use super::{Broadcast, Log, START_RETRY, Service, Unsaved, WaitRecord, store_fai
 use crate::project::FolderFingerprint;
 use crate::project_files::FileChange;
 use crate::service::machine_events::{MachineEvent, format_machine_event_json, project_root};
+use crate::service::wire::EventFrame;
 use crate::store::GoalWake;
-use crowbar_protocol::lever::{DirectoryIdentity, GoalEvidence, GoalEvidenceKind, GoalEvidenceState, GoalPage};
+use crowbar_protocol::lever::{DirectoryIdentity, Event, GoalEvidence, GoalEvidenceKind, GoalEvidenceState, GoalPage};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use rustix::io::Errno;
 use serde_json::{Value, json};
@@ -46,6 +47,33 @@ fn observed(state: &Value) -> Value {
 }
 
 impl Service {
+    pub(in crate::service) fn update_wait_plans(&mut self, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+        if broadcasts.iter().any(|broadcast| {
+            matches!(&broadcast.message, EventFrame::Event(event) if matches!(event.as_ref(),
+                Event::NotesChanged { .. } | Event::Archived { archived: true, .. } | Event::Deleted { .. }
+                | Event::Projects { .. } | Event::ThreadUpdated { cwd: Some(_), .. }))
+        }) {
+            self.publish_hidden_plans(broadcasts, log);
+        }
+    }
+
+    pub(in crate::service) fn publish_hidden_plans(&mut self, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+        match self.record().recheck_wait_plans(None) {
+            Ok(held) if !held.is_empty() => {
+                broadcasts.retain(|broadcast| {
+                    !matches!(&broadcast.message, EventFrame::Event(event) if matches!(event.as_ref(),
+                        Event::Wait { wait, .. } if held.iter().any(|record| record.id == wait.wait)))
+                });
+                broadcasts.extend(self.moved_waits(&held));
+            }
+            Ok(_) => {}
+            Err(err) => {
+                store_failed(log, &err);
+                self.later.load = super::WaitLoad::Retry;
+            }
+        }
+    }
+
     fn open_goal_root(&self, thread: &str) -> Result<(File, String), String> {
         let cwd = self.recorded().meta(thread)?.ok_or(CHECK_FOLDER)?.cwd;
         let path = Path::new(&cwd);

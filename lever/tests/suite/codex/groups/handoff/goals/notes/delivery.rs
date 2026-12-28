@@ -68,6 +68,31 @@ fn goal_handoff_revalidation_a_linked_passage_must_be_readable_by_each_recipient
 }
 
 #[test]
+fn goal_handoff_revalidation_a_child_without_note_access_never_receives_a_quoted_brief() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    Atlas::keep(&mut project, false);
+    fs::write(
+        dir.0.join("tool-calls"),
+        json!([{"name":"find_notes","arguments":{}}, give("read-only", &[ENTRY])]).to_string(),
+    )
+    .unwrap();
+    let turn = project.linked("read-only", "Use the review tools");
+    let receipt = tool_results(&mut project.peer, &project.parent, turn);
+    assert_eq!(receipt["replies"][0]["notes"][0]["text"], ENTRY);
+    let child = receipt["replies"][1]["tasks"][0]["child"].as_str().unwrap();
+    wait_until("a decision about sending the read-only assignment", || {
+        resume(&mut project.peer, child)["turns"][0]["state"] != "working"
+    });
+    let record = resume(&mut project.peer, child);
+    let failed = &record["turns"][0];
+    assert_eq!(failed["state"], "failed", "{record}");
+    explains_missing_note(&failed["error"]);
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
 fn goal_handoff_revalidation_a_child_repeating_its_brief_cannot_relay_a_note_the_parent_forgot() {
     let dir = TempDir::new();
     let other = TempDir::new();

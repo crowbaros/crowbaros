@@ -2423,11 +2423,16 @@ today from the deliveries that establish these guarantees.
   Leave excerpts and project notes out of the handoff. The Agent can
   request details through the same main-session check as goal routing.
   Record a file wait's root identity and observation with its return.
-  Recheck metadata beneath that root without following links. For notes
-  looked up during a goal turn, keep bounded references to the returned
-  revisions, never the search or note text. Forgetting a note severs its
-  reference. Check the current project and history access before showing
-  any source. A missing source cannot supply an excerpt.
+  Recheck metadata beneath that root without following links. For every
+  note returned during a goal turn, keep its ID and revision, never the
+  search or note text. Bound the displayed evidence separately. Carry
+  those dependencies through briefs, assignment continuations, results
+  and wait plans. Forgetting a note severs its reference. Check the
+  reader’s current project access and the recipient’s access to the
+  notes and any linked messages before delivery. Recheck a plan when
+  saving it, when its sources change and on restart. Tell wait watchers
+  when a plan becomes unavailable. A missing source cannot supply an
+  excerpt or start a return from that plan.
 - **The drawer keeps unfinished goals in memory.** Keep the project,
   conversation and source turn with the wording and both conditions.
   A correction also names its goal and revision. Keep an unconfirmed

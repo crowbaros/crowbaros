@@ -3563,7 +3563,21 @@ impl<'a> Recorder<'a> {
 
     /// Keeps a wait that outlasts its turn.
     pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64) -> Result<(), String> {
-        self.store.insert_wait_on(wait, Some(turn))
+        self.store
+            .insert_wait_on(wait, Some(turn), &self.turns.unavailable_history())
+    }
+
+    pub(super) fn recheck_wait_plans(&mut self, lifting: Option<&str>) -> Result<Vec<WaitRecord>, String> {
+        let hidden = self
+            .store
+            .recheck_wait_plans(lifting, &self.turns.unavailable_history(), unix_now())?;
+        Ok(hidden
+            .into_iter()
+            .map(|(wait, turn)| {
+                self.turns.goal_work_changed(&wait.thread_id, turn);
+                wait
+            })
+            .collect())
     }
 
     /// Ends a wait, and says whether the record still had it.

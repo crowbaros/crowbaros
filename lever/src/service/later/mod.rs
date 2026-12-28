@@ -81,6 +81,16 @@ impl Service {
             return;
         }
         self.later.load = WaitLoad::Retry;
+        match self.record().recheck_wait_plans(None) {
+            Ok(held) => {
+                let events = self.moved_waits(&held);
+                self.defer_broadcasts(events);
+            }
+            Err(err) => {
+                store_failed(log, &err);
+                return;
+            }
+        }
         let waits = match self.store.waits(None) {
             Ok(waits) => waits,
             Err(err) => {
@@ -1298,7 +1308,7 @@ impl Service {
         self.load_later_waits(log);
         let now = unix_now();
         let mut broadcasts = self.refresh_wait_clock(now, log);
-        let held = match self.store.waits(Some(thread_id)) {
+        let mut held = match self.store.waits(Some(thread_id)) {
             Ok(waits) => waits
                 .into_iter()
                 .filter(WaitRecord::lifts_on_message)
@@ -1308,6 +1318,17 @@ impl Service {
                 return broadcasts;
             }
         };
+        if !held.is_empty() {
+            let hidden = match self.record().recheck_wait_plans(Some(thread_id)) {
+                Ok(hidden) => hidden,
+                Err(err) => {
+                    store_failed(log, &err);
+                    return broadcasts;
+                }
+            };
+            held.retain(|record| !hidden.iter().any(|h| h.id == record.id));
+            broadcasts.extend(self.moved_waits(&hidden));
+        }
         // Mark already-passed waits as HELD_PASSED before lifting so a crash mid-lift cannot fire them.
         for record in &held {
             if !self.later.live.contains_key(&record.id) {

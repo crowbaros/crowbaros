@@ -1456,6 +1456,7 @@ impl Service {
     }
 
     fn tell_threads_above(&mut self, broadcasts: &mut Vec<wire::Broadcast>, log: &mut Log) {
+        self.update_wait_plans(broadcasts, log);
         let above = self.record().rows_above(broadcasts, log);
         broadcasts.extend(above);
     }

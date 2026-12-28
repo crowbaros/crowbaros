@@ -99,7 +99,9 @@ fn set_wait(tree: &Tree, thread: &str, id: &str, repeat: bool) -> WaitRecord {
         turns: 0,
         created_at: 12,
     };
-    tree.store.insert_wait_on(&wait, Some(tree.last_turn(thread))).unwrap();
+    tree.store
+        .insert_wait_on(&wait, Some(tree.last_turn(thread)), &[])
+        .unwrap();
     wait
 }
 
@@ -336,7 +338,8 @@ fn a_stop_commits_all_or_nothing_and_resume_never_revives_an_old_origin() {
                     id: "w-late".into(),
                     ..wait.clone()
                 },
-                Some(awake)
+                Some(awake),
+                &[],
             )
             .is_err()
     );

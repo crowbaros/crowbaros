@@ -1529,7 +1529,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not close the group's report: {e}"))?;
             self.heard_of(&target.parent, turn, &[&target.group])?;
-            self.carry_assignment(&target.group, turn)?;
+            self.carry_assignment(&target.group, &target.parent, turn)?;
             self.conn.execute(
                 "INSERT INTO goal_turns(thread,turn,goal,revision,assignment,wake_turn)
                  SELECT g.parent_thread,?3,w.goal,w.revision,w.assignment,g.parent_turn FROM task_groups g

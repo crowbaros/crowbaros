@@ -52,6 +52,10 @@ fn restart(project: &mut Project, dir: &Path, other: &Path, due: usize) {
             due
         );
     }
+    reopen(project, dir, other);
+}
+
+fn reopen(project: &mut Project, dir: &Path, other: &Path) {
     fs::write(dir.join("record-parent"), "").unwrap();
     project.lever = start_with_instances(dir, vec![receiver(other)]);
     project.peer = handshake(&project.lever.person);
@@ -135,6 +139,39 @@ fn goal_handoff_revalidation_a_forgotten_note_holds_a_due_repeating_wait_across_
 }
 
 #[test]
+fn goal_handoff_revalidation_reload_holds_a_future_timer_whose_linked_passage_is_already_hidden() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let atlas = Atlas::keep(&mut project, true);
+    let id = timer(&mut project, &dir.0, false, 1);
+    project.lever.kill_and_wait();
+    assert_eq!(
+        store(&project.lever)
+            .execute(
+                "UPDATE threads SET archived=1 WHERE id=?1",
+                [atlas.source.as_ref().unwrap()]
+            )
+            .unwrap(),
+        1
+    );
+    reopen(&mut project, &dir.0, &other.0);
+    held_timer(&mut project, &id, &atlas);
+    let restored = call(
+        &mut project.peer,
+        json!({"op":"archive","thread":atlas.source,"archived":false}),
+    );
+    assert_eq!(restored["reply"], "archived", "{restored}");
+    held_timer(&mut project, &id, &atlas);
+    let spec: String = store(&project.lever)
+        .query_row("SELECT spec FROM waits WHERE id=?1", [id.as_str().unwrap()], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    atlas.private(&spec);
+}
+
+#[test]
 fn goal_handoff_revalidation_a_hidden_timer_allows_other_waits_and_new_work_after_stop_and_restart() {
     let dir = TempDir::new();
     let other = TempDir::new();
@@ -155,6 +192,10 @@ fn goal_handoff_revalidation_a_hidden_timer_allows_other_waits_and_new_work_afte
     assert!(stopped["waits"].as_array().unwrap().iter().all(|w| w["held"] == "stop"));
     atlas.change(&mut project, Change::Forget);
     restart(&mut project, &dir.0, &other.0, 0);
+    let stopped = call(&mut project.peer, json!({"op":"waits"}));
+    assert_eq!(stopped["waits"].as_array().unwrap().len(), 2);
+    assert!(stopped["waits"].as_array().unwrap().iter().all(|w| w["held"] == "stop"));
+    atlas.private(&stopped.to_string());
     let fresh = ordinary_wait(
         &mut project,
         &dir.0,

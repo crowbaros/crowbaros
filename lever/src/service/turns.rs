@@ -3605,6 +3605,14 @@ impl Service {
         }
     }
 
+    pub(super) fn check_goal_inputs(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+        if matches!(self.recorded().goal_inputs_visible(thread, turn), Ok(true)) {
+            Ok(())
+        } else {
+            Err(self.record().hold_goal_dispatch(thread, turn, "goal-note"))
+        }
+    }
+
     pub(super) fn send_ready_prompt(
         &mut self,
         thread_id: &str,
@@ -3778,8 +3786,7 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
-        if !from_person && !matches!(self.recorded().goal_inputs_visible(thread_id, turn), Ok(true)) {
-            let error = self.record().hold_goal_dispatch(thread_id, turn, "goal-note");
+        if !from_person && let Err(error) = self.check_goal_inputs(thread_id, turn) {
             return self.fail_turn(thread_id, turn, error, log);
         }
         if scoped

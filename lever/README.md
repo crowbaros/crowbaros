@@ -2252,6 +2252,14 @@ ACP today:
   out of Waiting and the goal's return record. Check the linked turn
   and any effects before ending the wait and sending fresh instructions.
 
+  Lever checks the plan before saving it. If a note the turn used has
+  already changed or become unavailable, `set_wait` refuses the plan.
+  If access changes later, connected clients receive a `wait` event
+  without the plan. Lever checks saved plans again on restart, including
+  one-time and repeating schedules. A thread Stop stays in effect until
+  your next message. That message can lift the other waits while a wait
+  with an unavailable plan stays held for review.
+
   **Stopping a thread holds its saved waits.** A `stop` holds the saved waits of the
   thread it stops, whether or not a turn works, and `stop-all` holds every
   thread's. Both end [Claude Code jobs](#claude-code-jobs) in the threads
@@ -5503,8 +5511,10 @@ used goal notes.
 
 Some ACP harnesses report no access modes. On the original instance,
 you can still send an ordinary message when there are no assignments
-to hand over. Lever tells you why it left out the goals. A move or an
-assignment handoff still needs a harness that can confirm access.
+to hand over. Lever tells you why it left out the goals. If you chose
+a goal for the message, Lever asks you to send it without a goal or
+choose a harness that can confirm access. Moves and assignment handoffs
+also require confirmed access.
 
 The receiving message must succeed before live goal waits and reports
 can return there. The source, assignment IDs and conditions stay with
@@ -5552,18 +5562,21 @@ Lever summarizes up to eight open requests per assignment and eight
 questions per request. It marks any omissions and limits titles and
 questions to 512 bytes each. The full questions and choices stay in
 the child that asked them. Only the person can answer.
-For an assignment that looked up project notes on a goal turn, the
-handoff keeps the request IDs and leaves out the titles, questions,
-activity and answer excerpts.
+When an assignment uses project notes, the handoff keeps the request
+IDs and leaves out the titles, questions, activity and answer excerpts.
+This includes notes used by the turn that wrote its brief, by earlier
+turns of the assignment and by results it received.
 
 Reports, prerequisites and every page of `task_result` can include the
 answer while the reader and recipient can still see the same notes
 and the recipient can open any linked messages. A goal shows a note
 link only when the thread that looked it up can read the source.
-Lever checks again before an automatic return. If a note changed,
-a source is unavailable or a turn used more than five distinct note
-revisions, the result explains why Lever withheld the answer. You can
-open the original child thread.
+Lever checks every note revision returned across all lookups in the
+turn, including those beyond the four most recent notes shown as
+evidence. `earlier_evidence` indicates more observations. Lever checks
+again before an automatic return. If a note changed or a source is
+unavailable, the result explains why Lever withheld the answer. You
+can open the original child thread.
 
 Each finished group still gets its [result turn](#what-a-report-holds) once,
 after queued messages. That report can include the original result of a

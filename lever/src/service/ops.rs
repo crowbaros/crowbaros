@@ -36,7 +36,7 @@ use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    Admission, CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, SavedAccess,
+    Admission, CheckedFolder, DelegatePlan, GoalTurn, HandoffKind, NewThread, QueuedFolder, QueuedRecord, SavedAccess,
     TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
@@ -4280,12 +4280,17 @@ impl Service {
                     && active.move_commit.is_none()
                     && meta.working_turn == Some(turn)
                     && meta.mode == active.mode
-                    && matches!(
-                        self.recorded().goal_turn(thread, turn),
-                        Ok(crate::store::GoalTurn::Unscoped)
-                    )
+                    && let Ok(goal @ (GoalTurn::Unscoped | GoalTurn::Open)) = self.recorded().goal_turn(thread, turn)
                     && self.can_omit_goal_account(thread, &session, &meta)
                 {
+                    if goal == GoalTurn::Open {
+                        return self.fail_turn(
+                            thread,
+                            turn,
+                            "This harness cannot confirm access for the chosen goal. Send the message without a goal or choose another harness.",
+                            log,
+                        );
+                    }
                     if let Some(active) = self.turns.working_turn_mut(thread) {
                         active.handoff_pending = false;
                         active.handoff_prompt = None;
@@ -4558,6 +4563,9 @@ impl Service {
             };
             if let Err(err) = self.record().record_delegate_source(child, turn, source) {
                 return self.fail_turn(child, turn, &err, log);
+            }
+            if let Err(error) = self.check_goal_inputs(child, turn) {
+                return self.fail_turn(child, turn, error, log);
             }
         }
         let guide = if let Some(context) = continuation {

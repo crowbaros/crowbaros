@@ -5,7 +5,6 @@ use crowbar_protocol::lever::{NoteSource, TurnOrigin};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
 
-const TRACKED: usize = 5;
 pub(super) const WITHHELD: &str = "This answer is withheld because Lever cannot verify all the project notes it used. Check the sources before relying on this result.";
 
 fn can_read_notes(db: &Connection, project: &str, caller: &str, unavailable: &[&str]) -> rusqlite::Result<bool> {
@@ -58,15 +57,10 @@ impl Store {
                 "INSERT OR REPLACE INTO goal_note_sources(turn_id,note,revision)
                  VALUES (?1,(SELECT id FROM project_notes WHERE id=?2 AND revision=?3),?3)",
             )?;
-            for (note, revision) in notes.iter().take(TRACKED + 1).rev() {
+            for (note, revision) in notes.iter().rev() {
                 insert.execute(params![id, note, *revision as i64])?;
             }
         }
-        tx.execute(
-            "DELETE FROM goal_note_sources WHERE turn_id=?1 AND sequence IN (
-                SELECT sequence FROM goal_note_sources WHERE turn_id=?1 ORDER BY sequence DESC LIMIT -1 OFFSET ?2)",
-            params![id, (TRACKED + 1) as i64],
-        )?;
         Self::mark_note_reader(&tx, thread, turn)?;
         tx.commit()
     }
@@ -89,7 +83,7 @@ impl Store {
             "WITH RECURSIVE inputs(id) AS (
                 VALUES (?1) UNION SELECT i.source FROM goal_note_inputs i JOIN inputs a ON i.turn_id=a.id
              )
-             SELECT t.thread_id,p.id,n.source,count(*) OVER (PARTITION BY a.id)
+             SELECT DISTINCT t.thread_id,p.id,n.source
              FROM inputs a LEFT JOIN turns t ON t.id=a.id
              LEFT JOIN goal_note_sources s ON s.turn_id=a.id
              LEFT JOIN project_notes n ON n.id=s.note AND n.revision=s.revision AND n.project=t.goal_project
@@ -103,9 +97,6 @@ impl Store {
                 return Ok(Some(false));
             };
             let reader: String = row.get(0)?;
-            if row.get::<_, i64>(3)? > TRACKED as i64 {
-                return Ok(Some(false));
-            }
             let source = row.get::<_, Option<String>>(2)?;
             if !readable_source(db, &project, recipient, source.as_deref(), unavailable)?
                 || reader != recipient && !can_read_notes(db, &project, &reader, unavailable)?
@@ -147,17 +138,73 @@ impl Store {
     }
 
     pub(crate) fn wait_plan_visible(&self, thread: &str, wait: &str, unavailable: &[&str]) -> Result<bool, String> {
-        let source = self
+        let plan = self
             .conn
-            .prepare_cached("SELECT note_turn FROM waits WHERE id=?1 AND thread_id=?2")
+            .prepare_cached(
+                "SELECT note_turn,CASE WHEN held IS NOT 'goal-note' AND json_valid(spec) THEN json_type(spec,'$.note') IS 'text' ELSE 0 END
+                 FROM waits WHERE id=?1 AND thread_id=?2 AND note_turn IS NOT NULL",
+            )
             .and_then(|mut q| {
-                q.query_row([wait, thread], |row| row.get::<_, Option<i64>>(0))
+                q.query_row([wait, thread], |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)))
                     .optional()
             })
-            .map_err(failed)?
-            .flatten();
-        let Some(source) = source else { return Ok(true) };
-        Ok(Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)? != Some(false))
+            .map_err(failed)?;
+        let Some((source, present)) = plan else { return Ok(true) };
+        Ok(
+            present
+                && Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)? != Some(false),
+        )
+    }
+
+    pub(in crate::store) fn remove_wait_plan(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE waits SET spec=json_remove(spec,'$.note') WHERE id=?1 AND json_valid(spec)",
+                [id],
+            )
+            .map(drop)
+            .map_err(failed)
+    }
+
+    pub(crate) fn recheck_wait_plans(
+        &self,
+        lifting: Option<&str>,
+        unavailable: &[&str],
+        now: i64,
+    ) -> Result<Vec<(crate::store::WaitRecord, u64)>, String> {
+        self.all_or_none("check the saved wait plans", || {
+            let plans = self
+                .conn
+                .prepare_cached(
+                    "SELECT w.id,w.thread_id,t.turn_number FROM waits w JOIN turns t ON t.id=w.note_turn
+                 WHERE w.note_turn IS NOT NULL
+                   AND (w.held IS NOT 'goal-note' OR CASE WHEN json_valid(w.spec) THEN json_type(w.spec,'$.note')='text' END)
+                   AND (?1 IS NULL OR w.thread_id=?1 AND w.held IS NOT NULL) ORDER BY w.seq",
+                )
+                .and_then(|mut q| {
+                    q.query_map([lifting], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .map_err(failed)?;
+            let mut hidden = Vec::new();
+            for (id, thread, turn) in plans {
+                if self.wait_plan_visible(&thread, &id, unavailable)? {
+                    continue;
+                }
+                self.remove_wait_plan(&id)?;
+                let Some(mut record) = self.wait(&id)? else { continue };
+                if record.held.is_none() || lifting.is_some() && record.lifts_on_message() {
+                    let Some(held) = self.hold_wait(&id, "goal-note", now)? else {
+                        continue;
+                    };
+                    record = held;
+                }
+                hidden.push((record, turn as u64));
+            }
+            Ok(hidden)
+        })
     }
 
     pub(crate) fn goal_inputs_visible(&self, thread: &str, turn: u64, unavailable: &[&str]) -> Result<bool, String> {
@@ -189,6 +236,36 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn inherit_brief_notes(&self, task: &str) -> Result<(), String> {
+        let input = self
+            .conn
+            .prepare_cached(
+                "SELECT p.id,t.child_thread,t.child_turn FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             JOIN goal_note_readers p ON p.thread_id=g.parent_thread AND p.turn_number=g.parent_turn
+             WHERE t.id=?1 AND t.child_thread IS NOT NULL",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_row([task], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+                    .optional()
+            })
+            .map_err(failed)?;
+        if let Some((source, thread, turn)) = input {
+            self.inherit_goal_notes(source, &thread, turn as u64)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn task_note_source(&self, task: &str) -> Result<Option<i64>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT c.id FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+             WHERE t.id=?1 AND t.used_goal_notes",
+            )
+            .and_then(|mut query| query.query_row([task], |r| r.get(0)).optional())
+            .map_err(failed)
+    }
+
     pub(crate) fn inherit_task_notes(
         &self,
         task: &str,
@@ -196,15 +273,7 @@ impl Store {
         turn: u64,
         unavailable: &[&str],
     ) -> Result<(), String> {
-        let source = self
-            .conn
-            .prepare_cached(
-                "SELECT c.id FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-             WHERE t.id=?1 AND t.used_goal_notes",
-            )
-            .and_then(|mut query| query.query_row([task], |r| r.get(0)).optional())
-            .map_err(failed)?;
-        if let Some(source) = source
+        if let Some(source) = self.task_note_source(task)?
             && Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)? == Some(true)
         {
             self.inherit_goal_notes(source, thread, turn)?;
@@ -272,7 +341,10 @@ impl Store {
             .map_err(failed)?;
         for turn in &mut record.turns {
             if protected.contains(&turn.turn) {
-                if matches!(turn.origin, Some(TurnOrigin::Wait | TurnOrigin::TaskResult)) {
+                if matches!(
+                    turn.origin,
+                    Some(TurnOrigin::Assignment | TurnOrigin::Wait | TurnOrigin::TaskResult)
+                ) {
                     turn.message.clear();
                 }
                 turn.answer.clear();
