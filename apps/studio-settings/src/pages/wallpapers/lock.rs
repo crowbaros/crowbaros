@@ -10,7 +10,7 @@ use crate::{
 use chrono::Timelike;
 use crowbar_actions::{
     ActionError,
-    appearance::{AppearancePreferences, WallpaperTarget},
+    appearance::WallpaperTarget,
     fulcrum::FulcrumBridge,
     power::{self, PowerLocked},
     time_format::clock,
@@ -216,13 +216,6 @@ impl WallpapersPage {
         let style = p.surface_style(preferences.visuals);
         self.lock_screen
             .draw(geometry, p, style, wallpaper, preferences.lock_clock_dim, window);
-    }
-
-    fn edit_lock(&mut self, cx: &mut Context<Settings>, edit: impl FnOnce(&mut AppearancePreferences)) {
-        self.release_dim(cx);
-        self.move_on();
-        self.appearance.state.edit(edit);
-        self.appearance.send(cx);
     }
 }
 

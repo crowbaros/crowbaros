@@ -31,7 +31,9 @@ use crate::{
 };
 use crowbar_actions::{
     ActionError,
-    appearance::{WallpaperAddArgs, WallpaperFile, WallpaperTarget, add_wallpaper, remove_wallpaper},
+    appearance::{
+        AppearancePreferences, WallpaperAddArgs, WallpaperFile, WallpaperTarget, add_wallpaper, remove_wallpaper,
+    },
     apps::AppsStartArgs,
 };
 use crowbar_protocol::settings::LeverSettingsPage;
@@ -617,6 +619,13 @@ impl WallpapersPage {
     fn release_dim(&mut self, cx: &mut Context<Settings>) {
         self.controls.dimming = None;
         self.appearance.state.release();
+        self.appearance.send(cx);
+    }
+
+    fn edit_lock(&mut self, cx: &mut Context<Settings>, edit: impl FnOnce(&mut AppearancePreferences)) {
+        self.release_dim(cx);
+        self.move_on();
+        self.appearance.state.edit(edit);
         self.appearance.send(cx);
     }
 

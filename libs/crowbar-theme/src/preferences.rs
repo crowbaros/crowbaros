@@ -6,7 +6,7 @@ use crate::{
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, IconStyle},
     json::present,
-    lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreenLayout},
+    lock_layout::{CardReveal, CardTimeout, ClockDim, LockScreenLayout},
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, TextSize, Typography},
     wallpaper,
