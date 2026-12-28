@@ -1013,6 +1013,7 @@ impl Service {
     }
 
     fn desktop_ask_changed(&mut self, thread_id: &str, turn: u64) {
+        self.turns.check_row_of(thread_id);
         self.turns.goal_work_changed(thread_id, turn);
     }
 

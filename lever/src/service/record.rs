@@ -560,7 +560,7 @@ impl<'a> Recorded<'a> {
             &self.turns.unavailable_history(),
             settings,
             |thread, turn| {
-                if self.journal.turn_ending(thread, turn).is_some() {
+                if self.journal.saving_assignment(thread, turn) {
                     return Some(AssignmentProgress::Saving);
                 }
                 self.turns

@@ -343,6 +343,97 @@ fn the_project_queue_and_next_step_use_the_same_limit_during_a_change() {
 }
 
 #[test]
+fn project_capacity_notifies_both_desktop_transitions_for_an_independent_parent() {
+    use crate::common::fake_root_helper::{Answer, FakeRootHelper};
+    use std::sync::mpsc;
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let child = plan.child(0).unwrap();
+    let parent = plan.working.parent.clone();
+    let pair = &mut plan.working.pair;
+    let (answer, hold) = mpsc::channel();
+    let mut replies = Some(hold);
+    let root = FakeRootHelper::spawn(&pair._dir.0.join("approval.sock"), move |_| {
+        Answer::Hold(replies.take().unwrap())
+    });
+    pair.service.set_root_helper_socket(root.path.clone());
+    let (auth, session) = mcp_credentials(&pair.harness, &child);
+    let call = json!({"op":"mcp-call","tool":"run_as_root","auth":auth,"session":session,
+        "arguments":{"argv":["true"]}});
+    let outcome = pair.service.handle_request(81, false, true, &call, &mut pair.log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    root.wait_for_requests(1);
+    let mut changes = Vec::new();
+    let mut record = |event: &crowbar_lever::service::Broadcast| {
+        if event.thread_id == parent
+            && event.message["event"] == "task"
+            && event.message["task"]["child"]["thread"] == child
+        {
+            changes.push(event.message["task"]["waiting"] == true);
+        }
+    };
+    outcome.broadcasts.iter().for_each(&mut record);
+    let before = book.status(&mut plan);
+    let (finish, active) = mpsc::channel();
+    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
+    let pair = &mut plan.working.pair;
+    let deadline = Instant::now() + LIMIT;
+    while pair.count("root_asks") != 0 {
+        pair.service
+            .on_wake(&mut pair.log)
+            .broadcasts
+            .iter()
+            .for_each(&mut record);
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let after = book.status(&mut plan);
+    finish.send(Answer::Stopped).unwrap();
+    assert_eq!(before["capacity"]["waiting_with_place"], 1, "{before}");
+    assert_eq!(after["capacity"]["running"], 1, "{after}");
+    assert_eq!(changes, [true, false]);
+}
+
+#[test]
+fn project_capacity_a_finished_turn_waits_for_the_assignment_outcome_to_save() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let child = plan.child(0).unwrap();
+    let pair = &mut plan.working.pair;
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER deny_outcome BEFORE UPDATE OF state ON tasks
+         WHEN OLD.state='working' AND NEW.state='done'
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    pair.harness.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: child.clone(),
+            text: "Checked.".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    plan.working.rows_until(|w| w.turn_state(&child, 1) == "done");
+    assert_eq!(plan.row(0)["state"], "working");
+    let page = book.status(&mut plan);
+    let capacity = &page["capacity"];
+    assert_eq!(capacity["running"], 0, "{capacity}");
+    assert_eq!(capacity["waiting_with_place"], 1);
+    assert_eq!(
+        capacity["tasks"][0]["waiting_for"],
+        "Holding a project place · Saving the result"
+    );
+    plan.working.pair.db.execute_batch("DROP TRIGGER deny_outcome").unwrap();
+    plan.until("the assignment is saved", |plan| plan.row(0)["state"] == "done");
+    assert_eq!(book.status(&mut plan)["capacity"]["waiting_with_place"], 0);
+}
+
+#[test]
 fn project_capacity_a_lost_prompt_receipt_does_not_put_a_running_assignment_back_in_line() {
     let mut plan = limited(&[assign("fake")]);
     let book = Conversation::open(&mut plan);

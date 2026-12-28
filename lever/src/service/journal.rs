@@ -230,6 +230,14 @@ impl WriteBehindJournal {
         self.task_endings.iter().any(|(t, _)| t == thread) || self.stop_pending(Some(thread))
     }
 
+    pub(super) fn saving_assignment(&self, thread: &str, turn: u64) -> bool {
+        self.turn_ending(thread, turn).is_some()
+            || self
+                .task_endings
+                .iter()
+                .any(|(id, number)| id == thread && *number == turn)
+    }
+
     pub(super) fn keep_task_ending(&mut self, thread: String, turn: u64, retry: bool) {
         self.task_endings.insert((thread, turn));
         self.retry_tasks |= retry;
