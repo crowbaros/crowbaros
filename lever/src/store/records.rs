@@ -19,6 +19,13 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoteReplay {
+    Ordinary,
+    Withheld,
+    Current(i64),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GoalTurn {
     Unscoped,

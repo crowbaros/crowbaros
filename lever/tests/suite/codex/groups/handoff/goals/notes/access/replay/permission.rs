@@ -126,3 +126,57 @@ fn goal_handoff_boundary_the_original_reader_must_still_have_access_when_a_plan_
     assert!(saved["note"].is_null());
     atlas.private(&listed.to_string());
 }
+
+#[test]
+fn goal_handoff_boundary_a_side_can_read_current_notes_and_its_parent_without_sharing_the_side() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    let atlas = Atlas::keep(&mut project, true);
+    let quote = quoted_turn(&mut project);
+    let before = resume(&mut project.peer, &project.parent);
+    let mut surface = handshake(&project.lever.surface);
+    let page = read(json!({"thread_id":project.parent,"turn":quote}));
+    fs::write(
+        dir.0.join("tool-calls"),
+        json!([page,{"name":"find_notes","arguments":{"search":"atlas"}}]).to_string(),
+    )
+    .unwrap();
+    let asked = call(
+        &mut surface,
+        json!({
+            "op":"ask-side","draft_key":format!("{:032x}",42),"text":"Use the review tools",
+            "source":{"thread":project.parent,"instance":"fixture","project":project.project,"cwd":project.folder,
+                      "model":before["model"].as_str().unwrap_or(""),"effort":before["effort"].as_str().unwrap_or("")}
+        }),
+    );
+    assert_eq!(asked["reply"], "sent", "{asked}");
+    let side = asked["thread"].as_str().unwrap();
+    let current = tool_results(&mut surface, side, 1);
+    let opening = &current["replies"][0]["turns"][0];
+    assert_eq!(opening["message"], QUESTION, "{current}");
+    assert_eq!(opening["answer"], ENTRY);
+    assert_eq!(current["replies"][1]["notes"][0]["text"], ENTRY);
+    let probe = send_calls(
+        &dir.0,
+        &mut project.peer,
+        &project.parent,
+        json!([
+            read(json!({"thread_id":side})),{"name":"list_threads","arguments":{}}
+        ]),
+    );
+    let parent = tool_results(&mut project.peer, &project.parent, probe);
+    assert!(parent["replies"][0]["error"].is_string(), "{parent}");
+    assert!(parent["replies"][1]["threads"].is_array(), "{parent}");
+    assert!(!parent["replies"][1].to_string().contains(side));
+    atlas.change(&mut project, Change::Forget);
+    let again = send_calls(&dir.0, &mut surface, side, json!([page, read(json!({"turn":1}))]));
+    let hidden = tool_results(&mut surface, side, again);
+    assert_eq!(hidden["replies"][0]["turns"][0]["message"], QUESTION, "{hidden}");
+    assert_eq!(hidden["replies"][1]["turns"][0]["message"], "Use the review tools");
+    assert!(!hidden.to_string().contains(PART));
+    assert_eq!(
+        resume(&mut project.peer, &project.parent)["turns"][quote as usize - 1]["answer"],
+        ENTRY
+    );
+}

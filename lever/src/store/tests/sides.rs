@@ -416,7 +416,7 @@ fn read_thread_preserves_each_sender_within_the_page_limit() {
     let sender = serde_json::json!({"thread":"index","title":"Check the book","turn":1});
     for view in ["messages", "activity"] {
         let args = serde_json::json!({"turn": 2, "view":view,"max_chars":4});
-        let page = crate::thread_read::read_thread(&store, "parent", &args, 1024, |_, _| true).unwrap();
+        let page = crate::thread_read::read_thread(&store, "parent", 2, &[], &args, 1024, |_, _| true).unwrap();
         assert!(page.len() <= 1024);
         let page: serde_json::Value = serde_json::from_str(&page).unwrap();
         let turn = &page["turns"][0];

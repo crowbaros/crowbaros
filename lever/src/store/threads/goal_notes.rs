@@ -1,12 +1,11 @@
+mod history;
 mod messages;
 mod plans;
 
 use super::Store;
 use super::projects::{AGENT_HISTORY, has_message};
-use crate::store::ThreadRecord;
-use crowbar_protocol::lever::{NoteSource, TurnOrigin};
+use crowbar_protocol::lever::NoteSource;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::BTreeSet;
 
 pub(super) const WITHHELD: &str = "This answer is withheld because Lever cannot verify all the project notes it used. Check the sources before relying on this result.";
 
@@ -315,34 +314,5 @@ impl Store {
             self.inherit_task_notes(&task.map_err(failed)?, thread, turn, unavailable)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn history_for_handoff(&self, thread: &str) -> Result<Option<ThreadRecord>, String> {
-        let Some(mut record) = self.get_thread(thread)? else {
-            return Ok(None);
-        };
-        let protected = self
-            .conn
-            .prepare_cached("SELECT turn_number FROM goal_note_readers WHERE thread_id=?1")
-            .map_err(failed)?
-            .query_map([thread], |r| r.get::<_, i64>(0).map(|turn| turn as u64))
-            .map_err(failed)?
-            .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .map_err(failed)?;
-        for turn in &mut record.turns {
-            if protected.contains(&turn.turn) {
-                if matches!(
-                    turn.origin,
-                    Some(TurnOrigin::Assignment | TurnOrigin::Wait | TurnOrigin::TaskResult)
-                ) {
-                    turn.message.clear();
-                }
-                turn.answer.clear();
-                turn.acts.clear();
-                turn.subagents.clear();
-                turn.error = None;
-            }
-        }
-        Ok(Some(record))
     }
 }

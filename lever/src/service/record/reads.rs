@@ -88,6 +88,8 @@ impl Recorded<'_> {
         crate::thread_read::read_thread(
             self.store,
             caller,
+            turn,
+            &self.turns.unavailable_history(),
             arguments,
             crate::thread_read::MAX_THREAD_READ_BYTES,
             |from, to| self.agent_history_access(from, to).is_some() || self.chose_to_read(from, turn, to),

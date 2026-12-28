@@ -101,9 +101,15 @@ fn history(forget: bool) {
     tree.store.deliver_goal_handoff("book", moved).unwrap();
     tree.store.prompt_sent("book", moved).unwrap();
     let read = |args| {
-        let page = read_thread(&tree.store, "book", &args, MAX_THREAD_READ_BYTES, |from, to| {
-            tree.store.agent_history_access(from, to).unwrap().is_some()
-        })
+        let page = read_thread(
+            &tree.store,
+            "book",
+            moved,
+            &[],
+            &args,
+            MAX_THREAD_READ_BYTES,
+            |from, to| tree.store.agent_history_access(from, to).unwrap().is_some(),
+        )
         .unwrap();
         serde_json::from_str::<Value>(&page).unwrap()["turns"][0].clone()
     };
@@ -155,4 +161,59 @@ fn goal_handoff_boundary_current_history_includes_tools_requests_and_helper_mess
 #[test]
 fn goal_handoff_boundary_forgotten_notes_stay_out_of_tools_requests_and_helper_messages() {
     history(true);
+}
+
+#[test]
+fn goal_handoff_boundary_a_history_page_carries_only_model_text_that_fits_in_the_response() {
+    let (tree, _, [goal, _]) = setup("goal-history-cap");
+    let note = fact(&tree, MARKER, 4);
+    let source = start(&tree, &message(&goal, 1, "source")).unwrap();
+    tree.store
+        .remember_goal_notes("book", source, std::slice::from_ref(&note))
+        .unwrap();
+    tree.store
+        .upsert_act(
+            &ActPatch {
+                thread_id: "book",
+                turn_number: source,
+                harness_call_id: "search",
+                is_new: true,
+                kind: Some("command"),
+                title: Some(&MARKER.repeat(80)),
+                state: Some(&ActState::Done),
+                detail: Some(MARKER),
+                replace_detail: true,
+            },
+            7,
+        )
+        .unwrap();
+    tree.end("book", &TurnState::Done);
+    let reader = start(&tree, &message(&goal, 1, "read")).unwrap();
+    let page = |args, limit| {
+        let text = read_thread(&tree.store, "book", reader, &[], &args, limit, |from, to| {
+            tree.store.agent_history_access(from, to).unwrap().is_some()
+        })
+        .unwrap();
+        assert!(text.len() <= limit);
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let ordinary = page(json!({"turn":source}), MAX_THREAD_READ_BYTES);
+    assert_eq!(ordinary["turns"][0]["message"], "Read the chapter");
+    assert!(tree.store.note_reader("book", reader).unwrap().is_none());
+    let short = page(json!({"view":"activity","limit":2}), 1024);
+    assert_eq!(short["turns"].as_array().unwrap().len(), 1, "{short}");
+    assert_eq!(short["turns"][0]["turn"], reader);
+    assert_eq!(short["response_truncated"], true);
+    assert!(tree.store.note_reader("book", reader).unwrap().is_none());
+    let args = json!({"turn":source,"view":"activity"});
+    let cut = page(args.clone(), 1024);
+    assert_eq!(cut["response_truncated"], true);
+    assert_eq!(cut["turns"][0]["acts"], json!([]), "{cut}");
+    assert!(tree.store.note_reader("book", reader).unwrap().is_none());
+    let full = page(args, MAX_THREAD_READ_BYTES);
+    assert_eq!(full["turns"][0]["acts"][0]["detail"], MARKER);
+    assert!(tree.store.note_reader("book", reader).unwrap().is_some());
+    tree.store.forget_note("p-book", &note.0, note.1).unwrap();
+    assert!(!tree.store.goal_inputs_visible("book", reader, &[]).unwrap());
+    tree.close();
 }

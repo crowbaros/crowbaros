@@ -6,8 +6,8 @@
 
 use crate::mcp;
 use crate::store::{
-    ActRecord, NoteRecord, RequestRecord, SteerRecord, Store, SubagentRecord, ThreadMoveRecord, ThreadRecord,
-    ThreadSummary, TurnRecord,
+    ActRecord, NoteRecord, NoteReplay, RequestRecord, SteerRecord, Store, SubagentRecord, ThreadMoveRecord,
+    ThreadRecord, ThreadSummary, TurnRecord,
 };
 use crowbar_protocol::lever::{
     ActState, DocumentAttachmentWire, ImageAttachmentWire, MessageSender, RequestState, SubagentState, ThreadState,
@@ -93,8 +93,17 @@ struct ReadThreadResponse {
     response_truncated: bool,
 }
 
+#[derive(Clone, Copy)]
+struct HistoryTurn<'a> {
+    record: &'a TurnRecord,
+    moved: Option<&'a ThreadMoveRecord>,
+    notes: NoteReplay,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct TurnView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
     turn: u64,
     state: TurnState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,6 +236,31 @@ struct NoteView {
     text: String,
 }
 
+impl TurnView {
+    fn includes_model_text(&self) -> bool {
+        let act_text = |act: &ActView| !act.title.is_empty() || act.detail.is_some();
+        let generated = self.origin.is_some() || self.sender.is_some();
+        (generated && self.origin != Some(TurnOrigin::TaskResult) && !self.message.is_empty())
+            || !self.answer.is_empty()
+            || self.error.is_some()
+            || self.moved.as_ref().is_some_and(|m| m.error.is_some())
+            || self.steered.iter().any(|s| s.sender.is_some() && !s.text.is_empty())
+            || self.acts.iter().flatten().any(act_text)
+            || self
+                .requests
+                .iter()
+                .flatten()
+                .any(|r| !r.title.is_empty() || r.detail.is_some() || r.path.is_some() || r.answer.is_some())
+            || self.subagents.iter().flatten().any(|sub| {
+                !sub.title.is_empty()
+                    || sub.error.is_some()
+                    || sub.messages.iter().any(|m| !m.text.is_empty())
+                    || sub.acts.iter().any(act_text)
+            })
+            || self.notes.iter().flatten().any(|n| !n.text.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct ListThreadsResponse {
     threads: Vec<ThreadListItem>,
@@ -261,6 +295,8 @@ struct ThreadListItem {
 pub(crate) fn read_thread(
     store: &Store,
     caller: &str,
+    turn: u64,
+    unavailable: &[&str],
     arguments: &Value,
     max_bytes: usize,
     access: impl FnOnce(&str, &str) -> bool,
@@ -269,8 +305,20 @@ pub(crate) fn read_thread(
     if !access(caller, &req.thread_id) {
         return Err(CANNOT_READ.into());
     }
+    store.replay_history(caller, turn, || {
+        thread_page(store, caller, unavailable, &req, max_bytes)
+    })
+}
+
+fn thread_page(
+    store: &Store,
+    caller: &str,
+    unavailable: &[&str],
+    req: &ReadThreadRequest,
+    max_bytes: usize,
+) -> Result<(String, Vec<i64>), String> {
     let meta = store.thread_meta(&req.thread_id)?.ok_or(CANNOT_READ)?;
-    let record = store.get_thread(&req.thread_id)?.ok_or(CANNOT_READ)?;
+    let mut record = store.get_thread(&req.thread_id)?.ok_or(CANNOT_READ)?;
 
     let state = derive_thread_state(&record, meta.current_turn);
     let total_turns = record.turns.len();
@@ -312,76 +360,79 @@ pub(crate) fn read_thread(
 
     if meta.needs_history && total_turns == 0 {
         fit_envelope_in_cap(&mut response, max_bytes);
-        return serialize_json(&response);
+        return Ok((serialize_json(&response)?, Vec::new()));
     }
 
-    let moves_by_turn: HashMap<u64, &ThreadMoveRecord> = record.moves.iter().map(|m| (m.turn, m)).collect();
-
-    let selected: Vec<&TurnRecord> = if let Some(turn_num) = req.turn {
-        let Some(turn) = record.turns.iter().find(|t| t.turn == turn_num) else {
+    let selected: Vec<usize> = if let Some(turn_num) = req.turn {
+        let Some(index) = record.turns.iter().position(|t| t.turn == turn_num) else {
             return Err(format!("Thread {} has no turn {turn_num}.", req.thread_id));
         };
-        vec![turn]
+        vec![index]
     } else {
         record
             .turns
             .iter()
+            .enumerate()
             .rev()
-            .filter(|t| req.before_turn.is_none_or(|bt| t.turn < bt))
-            .filter(|t| req.after_turn.is_none_or(|at| t.turn > at))
+            .filter(|(_, t)| req.before_turn.is_none_or(|bt| t.turn < bt))
+            .filter(|(_, t)| req.after_turn.is_none_or(|at| t.turn > at))
             .take(req.limit)
+            .map(|(index, _)| index)
             .collect()
     };
-
     if selected.is_empty() {
         fit_envelope_in_cap(&mut response, max_bytes);
-        return serialize_json(&response);
+        return Ok((serialize_json(&response)?, Vec::new()));
     }
 
-    let envelope_floor = max_bytes / 2;
-    if fit_envelope_in_cap(&mut response, envelope_floor) {
+    if fit_envelope_in_cap(&mut response, max_bytes / 2) {
         response.response_truncated = true;
     }
-
-    let mut emitted_turns: Vec<&TurnRecord> = Vec::new();
-    for (idx, &turn) in selected.iter().enumerate() {
-        let moved = moves_by_turn.get(&turn.turn).copied();
-        let candidate_view = build_turn_view(turn, req.view, moved, req.text_offset, req.max_chars, None, None);
-        response.turns.push(candidate_view);
-        emitted_turns.push(turn);
-        apply_cursors(&mut response, &record.turns, &emitted_turns, &req);
-
-        let fits = serialized_len(&response)? <= max_bytes;
-        if fits {
+    let moves: HashMap<_, _> = record.moves.iter().map(|m| (m.turn, m)).collect();
+    let mut checked = Vec::new();
+    for &index in &selected {
+        let turn = &mut record.turns[index];
+        let notes = store.prepare_history_turn(&record.id, turn, caller, unavailable)?;
+        checked.push(notes);
+        let source = HistoryTurn {
+            record: turn,
+            moved: moves.get(&turn.turn).copied(),
+            notes,
+        };
+        response
+            .turns
+            .push(build_turn_view(source, req, req.max_chars, None, None));
+        apply_cursors(&mut response, &record.turns, req);
+        if serialized_len(&response)? <= max_bytes {
             continue;
         }
-
-        response.turns.pop();
-        emitted_turns.pop();
         response.response_truncated = true;
-
-        if !response.turns.is_empty() {
-            apply_cursors(&mut response, &record.turns, &emitted_turns, &req);
-            while response.turns.len() > 1 && serialized_len(&response)? > max_bytes {
-                response.turns.pop();
-                emitted_turns.pop();
-                apply_cursors(&mut response, &record.turns, &emitted_turns, &req);
-            }
-            if response.turns.len() == 1 && serialized_len(&response)? > max_bytes {
-                let first_turn = emitted_turns[0];
-                let first_moved = moves_by_turn.get(&first_turn.turn).copied();
-                fit_single_turn_in_cap(&mut response, &record.turns, first_turn, first_moved, &req, max_bytes)?;
-            }
-            break;
+        while response.turns.len() > 1 && serialized_len(&response)? > max_bytes {
+            response.turns.pop();
+            apply_cursors(&mut response, &record.turns, req);
         }
-
-        debug_assert_eq!(idx, 0);
-        fit_single_turn_in_cap(&mut response, &record.turns, turn, moved, &req, max_bytes)?;
+        if serialized_len(&response)? > max_bytes {
+            let first = &record.turns[selected[0]];
+            let source = HistoryTurn {
+                record: first,
+                moved: moves.get(&first.turn).copied(),
+                notes: checked[0],
+            };
+            fit_single_turn_in_cap(&mut response, &record.turns, source, req, max_bytes)?;
+        }
         break;
     }
-
     let encoded = serialize_json(&response)?;
-    Ok(encoded)
+    let inputs = response
+        .turns
+        .iter()
+        .zip(checked)
+        .filter_map(|(view, notes)| match notes {
+            NoteReplay::Current(input) if view.includes_model_text() => Some(input),
+            _ => None,
+        })
+        .collect();
+    Ok((encoded, inputs))
 }
 
 pub(crate) fn list_threads(
@@ -641,13 +692,8 @@ fn shrink_list_item_to_fit(
     Ok(item)
 }
 
-fn apply_cursors(
-    response: &mut ReadThreadResponse,
-    all_turns: &[TurnRecord],
-    emitted: &[&TurnRecord],
-    req: &ReadThreadRequest,
-) {
-    if let (Some(newest), Some(oldest)) = (emitted.first(), emitted.last()) {
+fn apply_cursors(response: &mut ReadThreadResponse, all_turns: &[TurnRecord], req: &ReadThreadRequest) {
+    if let (Some(newest), Some(oldest)) = (response.turns.first(), response.turns.last()) {
         let has_more_before = all_turns.iter().any(|t| t.turn < oldest.turn);
         let has_more_after = all_turns.iter().any(|t| t.turn > newest.turn);
         response.has_more_before = has_more_before;
@@ -704,31 +750,22 @@ fn fit_envelope_in_cap(response: &mut ReadThreadResponse, cap: usize) -> bool {
 fn fit_single_turn_in_cap(
     response: &mut ReadThreadResponse,
     all_turns: &[TurnRecord],
-    turn: &TurnRecord,
-    moved: Option<&ThreadMoveRecord>,
+    source: HistoryTurn<'_>,
     req: &ReadThreadRequest,
     max_bytes: usize,
 ) -> Result<(), String> {
     response.response_truncated = true;
-    let emitted = [turn];
+    let turn = source.record;
 
     let try_build = |resp: &mut ReadThreadResponse,
                      max_chars: usize,
                      activity_limit: Option<usize>,
                      steer_limit: Option<usize>|
      -> Result<Option<TurnView>, String> {
-        let tv = build_turn_view(
-            turn,
-            req.view,
-            moved,
-            req.text_offset,
-            max_chars,
-            activity_limit,
-            steer_limit,
-        );
+        let tv = build_turn_view(source, req, max_chars, activity_limit, steer_limit);
         resp.turns.clear();
         resp.turns.push(tv.clone());
-        apply_cursors(resp, all_turns, &emitted, req);
+        apply_cursors(resp, all_turns, req);
         let fits = serialized_len(resp)? <= max_bytes;
         Ok(fits.then_some(tv))
     };
@@ -799,10 +836,8 @@ fn fit_single_turn_in_cap(
 
     let mut final_view = best_view.unwrap_or_else(|| {
         build_turn_view(
-            turn,
-            req.view,
-            moved,
-            req.text_offset,
+            source,
+            req,
             1,
             chosen_activity_limit.or(Some(0)),
             chosen_steer_limit.or(Some(0)),
@@ -810,7 +845,7 @@ fn fit_single_turn_in_cap(
     });
     response.turns.clear();
     response.turns.push(final_view.clone());
-    apply_cursors(response, all_turns, &emitted, req);
+    apply_cursors(response, all_turns, req);
     if serialized_len(response)? > max_bytes {
         if final_view.error.is_some() {
             final_view.error = None;
@@ -837,20 +872,24 @@ fn fit_single_turn_in_cap(
         }
         response.turns.clear();
         response.turns.push(final_view);
-        apply_cursors(response, all_turns, &emitted, req);
+        apply_cursors(response, all_turns, req);
     }
     Ok(())
 }
 
 fn build_turn_view(
-    turn: &TurnRecord,
-    view: ReadView,
-    moved: Option<&ThreadMoveRecord>,
-    text_offset: usize,
+    source: HistoryTurn<'_>,
+    req: &ReadThreadRequest,
     max_chars: usize,
     activity_limit: Option<usize>,
     steer_limit: Option<usize>,
 ) -> TurnView {
+    let HistoryTurn {
+        record: turn,
+        moved,
+        notes: replay,
+    } = source;
+    let text_offset = req.text_offset;
     let mut truncated = false;
 
     let clean_message = if turn.origin == Some(TurnOrigin::TaskResult) {
@@ -885,7 +924,7 @@ fn build_turn_view(
         })
         .collect();
 
-    let (acts, requests, subagents, notes) = if view == ReadView::Activity {
+    let (acts, requests, subagents, notes) = if req.view == ReadView::Activity {
         let acts_slice: &[ActRecord] = match activity_limit {
             Some(cap) => &turn.acts[..turn.acts.len().min(cap)],
             None => &turn.acts,
@@ -999,13 +1038,15 @@ fn build_turn_view(
         (!sliced.is_empty()).then_some(sliced)
     });
     let moved_view = moved.map(|m| {
-        let (view, t) = move_to_view(m, text_offset, max_chars);
+        let (view, t) = move_to_view(m, text_offset, max_chars, replay);
         truncated |= t;
         view
     });
     let next_text_offset = truncated.then(|| text_offset.saturating_add(max_chars));
 
     TurnView {
+        note: (replay == NoteReplay::Withheld)
+            .then_some("Lever withheld text from this turn because it could not verify its project notes."),
         turn: turn.turn,
         state: turn.state.clone(),
         origin: turn.origin.clone(),
@@ -1053,14 +1094,23 @@ fn build_act_view(act: &ActRecord, text_offset: usize, max_chars: usize) -> (Act
     )
 }
 
-fn move_to_view(m: &ThreadMoveRecord, text_offset: usize, max_chars: usize) -> (ThreadMoveView, bool) {
+fn move_to_view(
+    m: &ThreadMoveRecord,
+    text_offset: usize,
+    max_chars: usize,
+    replay: NoteReplay,
+) -> (ThreadMoveView, bool) {
     let mut truncated = false;
-    let error = m.error.as_deref().and_then(|err| {
-        let clean = crate::fulcrum::strip_share_fences(err);
-        let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
-        truncated |= t;
-        (!sliced.is_empty()).then_some(sliced)
-    });
+    let error = m
+        .error
+        .as_deref()
+        .filter(|_| replay != NoteReplay::Withheld)
+        .and_then(|err| {
+            let clean = crate::fulcrum::strip_share_fences(err);
+            let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
+            truncated |= t;
+            (!sliced.is_empty()).then_some(sliced)
+        });
     (
         ThreadMoveView {
             from_instance: m.from_instance.clone(),
@@ -1151,7 +1201,7 @@ mod tests {
         arguments: &Value,
         max_bytes: usize,
     ) -> Result<String, String> {
-        super::read_thread(store, caller, arguments, max_bytes, |from, to| {
+        super::read_thread(store, caller, 1, &[], arguments, max_bytes, |from, to| {
             store.agent_history_access(from, to).unwrap().is_some()
         })
     }
