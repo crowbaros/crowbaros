@@ -438,7 +438,7 @@ pub(super) struct TurnTracker {
     changes: changes::History,
     /// Subagents currently working, keyed by Lever's `sub-...` ID.
     working_subagents: HashMap<String, WorkingSubagent>,
-    pending_helpers: HashMap<String, HashSet<String>>,
+    pending_helpers: HashMap<String, HashMap<String, u64>>,
     moved_commands: HashMap<String, HashMap<String, MovedCommand>>,
     /// Requests that wait, by Lever's request ID.
     waiting: HashMap<String, Waiting>,
@@ -900,12 +900,15 @@ impl TurnTracker {
             .find(|s| s.thread_id == thread_id && s.harness_session_id == harness_session_id)
     }
 
-    pub(super) fn await_launcher(&mut self, thread: &str, id: &str) {
-        self.pending_helpers.entry(thread.into()).or_default().insert(id.into());
+    pub(super) fn await_launcher(&mut self, thread: &str, id: &str, run: u64) {
+        self.pending_helpers
+            .entry(thread.into())
+            .or_default()
+            .insert(id.into(), run);
     }
 
     pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
-        self.pending_helpers.get(thread).is_some_and(|ids| ids.contains(id))
+        self.pending_helpers.get(thread).is_some_and(|ids| ids.contains_key(id))
     }
 
     pub(super) fn remember_launch(&mut self, thread: &str, session: &str, id: &str, launch: u64) {
@@ -932,8 +935,10 @@ impl TurnTracker {
         Some((run.turn, run.subagent_id.clone()))
     }
 
-    pub(super) fn identify_helper(&mut self, thread: &str, session: &str, id: &str, turn: u64, confirmed: bool) {
-        if confirmed && let Some(ids) = self.pending_helpers.get_mut(thread) {
+    pub(super) fn identify_helper(&mut self, thread: &str, session: &str, id: &str, turn: u64, parent: Option<u64>) {
+        if let Some(parent) = parent {
+            self.await_launcher(thread, id, parent);
+        } else if let Some(ids) = self.pending_helpers.get_mut(thread) {
             ids.remove(id);
         }
         if let Some(helper) = self.working_subagents.get_mut(id) {
@@ -1127,7 +1132,7 @@ impl TurnTracker {
                         && !command
                             .subagent
                             .as_ref()
-                            .is_some_and(|id| pending.is_some_and(|ids| ids.contains(id)))
+                            .is_some_and(|id| pending.is_some_and(|ids| ids.contains_key(id)))
                 })
             })
             .filter_map(|(call_id, command)| {
@@ -1209,7 +1214,7 @@ impl TurnTracker {
         for sub in self.working_subagents.values_mut() {
             if sub.thread_id == thread_id
                 && requested_turn
-                    .is_none_or(|t| sub.turn == t && !pending.is_some_and(|ids| ids.contains(&sub.subagent_id)))
+                    .is_none_or(|t| sub.turn == t && !pending.is_some_and(|ids| ids.contains_key(&sub.subagent_id)))
             {
                 if sub.stop_asked.is_none() {
                     sub.stop_asked = Some(now);
@@ -1219,9 +1224,9 @@ impl TurnTracker {
         }
         if let Some(sessions) = self.harness_children.get_mut(thread_id) {
             for run in sessions.values_mut().flatten() {
-                if requested_turn
-                    .is_none_or(|turn| turn == run.turn && !pending.is_some_and(|ids| ids.contains(&run.subagent_id)))
-                {
+                if requested_turn.is_none_or(|turn| {
+                    turn == run.turn && !pending.is_some_and(|ids| ids.contains_key(&run.subagent_id))
+                }) {
                     run.stop = SubagentStop::Asked;
                 }
             }
@@ -2476,7 +2481,7 @@ impl Service {
                                 .record
                                 .subagent
                                 .as_ref()
-                                .is_some_and(|id| pending.as_ref().is_some_and(|ids| ids.contains(id)))
+                                .is_some_and(|id| pending.as_ref().is_some_and(|ids| ids.contains_key(id)))
                     })
             },
             log,

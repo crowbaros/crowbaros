@@ -74,6 +74,27 @@ fn goal_native_work_stop_discloses_an_unmatched_run_until_the_harness_identifies
         assert_eq!(status["unmatched_helpers"], 1, "{status}");
         assert!(status["goals"][0].get("scope").is_none(), "{status}");
         assert_eq!(status["goals"][1]["scope"]["background"], 0, "{status}");
+        let permission = |book: &mut Book, handle| {
+            let mut ask = command_request(&thread, handle);
+            if let HarnessEvent::PermissionRequested {
+                harness_subagent_id, ..
+            } = &mut ask
+            {
+                *harness_subagent_id = Some("helper".into());
+            }
+            book.harness.push_event(ask);
+            let effects = book.svc.on_harness_readable(&mut book.log);
+            assert!(asks_the_person(&effects));
+            effects
+                .broadcasts
+                .iter()
+                .find(|b| b.message["state"] == "waiting")
+                .unwrap()
+                .message["request"]
+                .clone()
+        };
+        let pending = permission(&mut book, 71);
+        let allow = json!({"op":"answer","thread":thread,"request":pending,"answer":"once"});
         let request = book.change(
             &thread,
             3,
@@ -82,11 +103,21 @@ fn goal_native_work_stop_discloses_an_unmatched_run_until_the_harness_identifies
         let receipt = book.call(request.clone());
         assert_eq!(receipt["unmatched_helpers"], 1, "{receipt}");
         assert!(task_cancellations(&book.harness).is_empty());
+        let denied = book.call(allow.clone());
+        assert_eq!(denied["reply"], "error", "{denied}");
+        assert!(permission_answers(&book.harness).is_empty());
+        book.harness.cover_requests_in("ask-first");
+        let another = permission(&mut book, 72);
+        let decline = book.call(json!({"op":"answer","thread":thread,"request":another,"answer":"no"}));
+        assert_eq!(decline["reply"], "ok", "{decline}");
+        assert_eq!(permission_answers(&book.harness), [(72, Some("no".into()))]);
         book.harness
             .push_event(fact(LaunchEvent::Matched { run: 4, call: winner }));
         book.svc.on_harness_readable(&mut book.log);
         let cancelled = task_cancellations(&book.harness);
         assert_eq!(cancelled.contains(&"helper".to_owned()), winner == 2, "{cancelled:?}");
+        let answered = book.call(allow);
+        assert_eq!(answered["reply"] == "ok", winner == 3, "{answered}");
         let status = book.call(book.goals(&thread));
         assert!(status.get("unmatched_helpers").is_none(), "{status}");
         assert_eq!(

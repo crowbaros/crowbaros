@@ -1,5 +1,5 @@
 use crate::harness::{LaunchEvent, LaunchSender};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct SessionLaunches {
@@ -47,6 +47,27 @@ impl SessionLaunches {
                 _ => return Some(source),
             }
         }
+    }
+
+    fn all_senders(&self, run: u64, mut allowed: impl FnMut(u64) -> bool) -> bool {
+        let mut todo = vec![run];
+        let mut seen = HashSet::new();
+        while let Some(run) = todo.pop() {
+            if !seen.insert(run) {
+                continue;
+            }
+            let Some(calls) = self.candidates.get(&run).filter(|calls| !calls.is_empty()) else {
+                return false;
+            };
+            for call in calls {
+                match self.source(*call) {
+                    Some(Source::Known(turn)) if allowed(turn) => {}
+                    Some(Source::Pending { run, .. }) => todo.push(run),
+                    _ => return false,
+                }
+            }
+        }
+        true
     }
 
     fn start(&mut self, run: u64, calls: Vec<u64>) {
@@ -108,6 +129,15 @@ impl SessionLaunches {
 }
 
 impl super::TurnTracker {
+    pub(in crate::service) fn senders_allow(&self, thread: &str, id: &str, allowed: impl FnMut(u64) -> bool) -> bool {
+        let Some(&pending) = self.pending_helpers.get(thread).and_then(|ids| ids.get(id)) else {
+            return true;
+        };
+        self.launches
+            .get(thread)
+            .is_some_and(|launches| launches.all_senders(pending, allowed))
+    }
+
     pub(in crate::service) fn launch_event(&mut self, thread: &str, event: LaunchEvent) -> Option<(u64, Source)> {
         self.launches.entry(thread.into()).or_default().apply(event)
     }

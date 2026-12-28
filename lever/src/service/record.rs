@@ -916,6 +916,17 @@ impl<'a> Recorded<'a> {
             }
     }
 
+    pub(super) fn can_approve_helper(&self, thread: &str, id: &str) -> bool {
+        self.turns.senders_allow(thread, id, |turn| {
+            !self.stop_caught(thread, turn)
+                && matches!(self.turn_state(thread,turn),Ok(Some(state)) if state!=TurnState::Stopped)
+                && matches!(
+                    self.goal_turn(thread, turn),
+                    Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
+                )
+        })
+    }
+
     pub(super) fn waiting_for_launcher(&self, thread: &str, id: &str) -> Option<&'static str> {
         self.launch_pending(thread, id).then_some(
             "Lever is waiting for the harness to identify the turn that sent this subagent. Try again when it does.",
@@ -4012,8 +4023,7 @@ impl<'a> Recorder<'a> {
     ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
         let records = self.store.identify_launch(thread, pending, parent, owner)?;
         for (session, turn, record) in &records {
-            self.turns
-                .identify_helper(thread, session, &record.id, *turn, parent.is_none());
+            self.turns.identify_helper(thread, session, &record.id, *turn, parent);
         }
         Ok(records)
     }
@@ -4064,10 +4074,10 @@ impl<'a> Recorder<'a> {
         now: i64,
     ) -> Result<(u64, SubagentRecord, bool), String> {
         let (turn, mut record) = self.store.upsert_subagent(patch, now)?;
-        if matches!(patch.origin, crate::store::SubagentOrigin::Pending(_))
+        if let crate::store::SubagentOrigin::Pending(run) = patch.origin
             && !self.turns.is_working_subagent(&record.id)
         {
-            self.turns.await_launcher(patch.thread_id, &record.id);
+            self.turns.await_launcher(patch.thread_id, &record.id, run);
         }
         let ended_unsaved = self.journal.overlay_subagent(&mut record);
         Ok((turn, record, ended_unsaved))

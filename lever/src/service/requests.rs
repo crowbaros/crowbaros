@@ -100,6 +100,15 @@ impl Service {
         if waiting.record.note.is_some() {
             return self.answer_note(thread_id, request_id, answer, responses.as_ref(), log);
         }
+        if (responses.is_some() || !matches!(answer, "no" | "never"))
+            && let Some(id) = waiting.record.subagent.as_deref()
+            && !self.recorded().can_approve_helper(thread_id, id)
+        {
+            return error_outcome(
+                ErrorCode::Working,
+                "Lever cannot confirm who sent this helper. Decline the request or wait for the harness to identify the sender.",
+            );
+        }
         let handle = match waiting.target {
             super::turns::RequestTarget::Harness(handle) => handle,
             super::turns::RequestTarget::Bridge(peer) => {
@@ -253,7 +262,10 @@ impl Service {
             }
             return effects;
         }
-        let allowed = self.mode_allows_request(thread_id, handle);
+        let allowed = self.mode_allows_request(thread_id, handle)
+            && harness_subagent_id
+                .and_then(|session| self.recorded().working_subagent_of_session(thread_id, session))
+                .is_none_or(|sub| self.recorded().can_approve_helper(thread_id, &sub.subagent_id));
         let filtered;
         let image = kind == Some(crate::mcp::TOOL_GENERATE_IMAGE);
         let (harness_call_id, detail, path) = if image {
