@@ -279,7 +279,7 @@ fn reduce(image: &Image, area: crate::geometry::Rect, line: &mut [u32], mut writ
         let stride = image.width as usize;
         for (y, pair) in image.pixels.chunks_exact(2 * stride).enumerate() {
             let (top, bottom) = pair.split_at(stride);
-            let blocks = top.chunks_exact(2).zip(bottom.chunks_exact(2));
+            let blocks = top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0);
             for (pixel, (a, b)) in line[area.x as usize..].iter_mut().zip(blocks) {
                 let mut sum = [2_u16; 4];
                 for sample in [a[0], a[1], b[0], b[1]] {
