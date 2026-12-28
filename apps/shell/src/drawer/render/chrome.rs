@@ -164,6 +164,7 @@ pub(super) struct WaitingView {
 #[derive(Clone, Copy)]
 pub(super) struct ComposerView {
     pub(super) layout: ComposerLayout,
+    pub(super) back_in_panel: bool,
     pub(super) column: f32,
     pub(super) room: style::MessageRoom,
     pub(super) focused: bool,
@@ -2697,6 +2698,7 @@ impl AgentSurface {
     ) -> Div {
         let ComposerView {
             layout,
+            back_in_panel,
             column,
             room,
             focused,
@@ -3122,7 +3124,7 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(
-                                    self.pending_ask_panel(controller, ask, p, window, cx)
+                                    self.pending_ask_panel(controller, ask, back_in_panel, p, window, cx)
                                         .when_some(decisions::panel_context(controller, window, p), |panel, label| {
                                             panel
                                                 .when(

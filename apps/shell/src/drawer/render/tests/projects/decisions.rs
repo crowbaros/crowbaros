@@ -353,6 +353,34 @@ fn refusal_bounds(win: &mut VisualTestContext, width: f32, height: f32, message:
     details.y1 / scale
 }
 
+fn form_context(view: &Entity<AgentSurface>, win: &mut VisualTestContext, reason: &str, height: f32) {
+    let consequence = if reason == "choose-thread" {
+        "This turn can read the thread you choose."
+    } else {
+        "The note will be available to the project."
+    };
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes.iter().any(|(_, node)| node.label().is_some_and(|label| {
+            label.contains("Books") && label.contains("Thread second") && label.contains(consequence)
+        })),
+        "missing {reason} decision context at {height}"
+    );
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button && node.label() == Some("Back to where you left off"))
+            .count(),
+        1,
+        "{reason} Back at {height}"
+    );
+    let back = control_bounds(view, win, "request-back").unwrap();
+    assert!(
+        back.top() >= px(0.) && back.bottom() <= px(height) && back.left() >= px(0.) && back.right() <= px(420.),
+        "{reason} Back at {height}: {back:?}"
+    );
+}
+
 fn refused_form(cx: &mut TestAppContext, reason: &str, request: Value, button: &str, message: &str) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
@@ -369,6 +397,7 @@ fn refused_form(cx: &mut TestAppContext, reason: &str, request: Value, button: &
         "origin":"thread","reason":reason,"project":"two","project_name":"Books"
     }]);
     deliver(&view, win, threads);
+    win.simulate_input("My unrelated draft");
     win.simulate_keystrokes("ctrl-shift-l");
     let mut reply = request_source("second");
     reply["source"]["turns"][0]["requests"][0] = request;
@@ -381,29 +410,33 @@ fn refused_form(cx: &mut TestAppContext, reason: &str, request: Value, button: &
                 win,
                 json!({"reply":"error","code":"invalid-answer","message":message,"request":"same"}),
             );
-            for height in [
-                290., 240., 220., 260., 276., 300., 308., 338., 350., 400., 412., 420., 460., 290.,
-            ] {
-                win.simulate_resize(size(px(420.), px(height)));
+        }
+        let frame = |win: &mut VisualTestContext| {
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+        };
+        for height in [
+            220., 240., 260., 276., 300., 302., 308., 338., 350., 376., 400., 412., 420., 460., 290.,
+        ] {
+            win.simulate_resize(size(px(420.), px(height)));
+            if retry {
                 let bottom = refusal_bounds(win, 420., height, message);
                 let submit = control_bounds(&view, win, button).unwrap();
                 assert!(
                     submit.bottom() <= px(height) && f64::from(f32::from(submit.top())) >= bottom - 1.,
                     "{reason} at {height}: {submit:?}, {bottom}"
                 );
+            } else {
+                frame(win);
             }
+            form_context(&view, win, reason, height);
         }
-        let frame = |win: &mut VisualTestContext| {
-            win.update(gpui::Window::simulate_next_frame);
-            win.run_until_parked();
-        };
-        frame(win);
         if reason == "choose-thread" {
             click_drawer_control(&view, win, "thread-search:same");
             win.simulate_keystrokes("down");
             frame(win);
             view.read_with(win, |v, _| {
-                assert!(v.decision_focus().unwrap().threads.as_ref().unwrap().chosen.is_some())
+                assert!(v.decision_focus().unwrap().threads.as_ref().unwrap().chosen.is_some());
             });
         } else {
             for _ in 0..10 {
@@ -426,6 +459,22 @@ fn refused_form(cx: &mut TestAppContext, reason: &str, request: Value, button: &
             "{reason} retry {retry}: {sent:?}"
         );
     }
+    deliver(
+        &view,
+        win,
+        json!({"reply":"error","code":"invalid-answer","message":message,"request":"same"}),
+    );
+    refusal_bounds(win, 420., 290., message);
+    click_drawer_control(&view, win, "request-back");
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert!(m.agent.render_snapshot().decision.is_none());
+        assert_eq!(m.agent.current_draft(), "My unrelated draft");
+    });
+    assert!(!commands.try_iter().any(|cmd| matches!(
+        cmd,
+        AgentCommand::AnswerQuestion { .. } | AgentCommand::Answer { .. } | AgentCommand::Send { .. }
+    )));
 }
 
 #[gpui::test]

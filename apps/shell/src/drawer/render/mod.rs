@@ -1274,10 +1274,12 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
-            .when(in_thread, |main| {
-                main.children(decisions::request_context(&controller, window, p).map(in_column))
-            })
-            .when(show_thread && view != View::Form && !split, |main| {
+        });
+        let main = main.when(in_thread, |main| {
+            main.children(decisions::request_context(&controller, window, p).map(in_column))
+        });
+        let main = main.when(show_header, |main| {
+            main.when(show_thread && view != View::Form && !split, |main| {
                 main.children(self.scope_bar(&controller, p, cx).map(in_column))
             })
             .when(view == View::List && !split, |main| {
@@ -1477,6 +1479,7 @@ impl Render for AgentSurface {
                     &controller,
                     chrome::ComposerView {
                         layout: composer_layout,
+                        back_in_panel: controller.back_from_visit && !show_header,
                         column,
                         room,
                         focused: composer_focused,

@@ -367,6 +367,7 @@ impl AgentSurface {
                         controller,
                         chrome::ComposerView {
                             layout: chrome::ComposerLayout::Full,
+                            back_in_panel: false,
                             column,
                             room,
                             focused: composer_focused,
@@ -387,7 +388,7 @@ impl AgentSurface {
                                 |area| area.flex_none().px(px(style::GUTTER)).pb(room.below),
                             )
                             .child(
-                                self.pending_ask_panel(controller, ask, p, window, cx)
+                                self.pending_ask_panel(controller, ask, false, p, window, cx)
                                     .debug_selector(|| "subagent-request".into()),
                             ),
                     )

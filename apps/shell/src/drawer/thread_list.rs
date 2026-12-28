@@ -1647,7 +1647,7 @@ impl AgentSurface {
             .gap(px(4.));
         let child_notes = rows::child_activity(state.threads(), &controller.draft_threads, &controller.stopping);
         let restoring = self.navigation().restore_focus.as_deref().and_then(|key| {
-            ["thread:", "thread-details:", "stop-thread:"]
+            ["thread:", "thread-details:"]
                 .iter()
                 .find_map(|prefix| key.strip_prefix(prefix))
         });

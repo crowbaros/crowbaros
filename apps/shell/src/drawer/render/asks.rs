@@ -25,6 +25,8 @@ struct QuestionDismiss {
     short_label: bool,
 }
 
+const ASK_TOGGLE_HEIGHT: f32 = 26.;
+
 struct DockedAskHeader {
     toggle_id: String,
     lead: AnyElement,
@@ -746,7 +748,7 @@ impl AgentSurface {
                     cx,
                 )
             })
-            .min_h(p.grow(26.))
+            .min_h(p.grow(ASK_TOGGLE_HEIGHT))
             .flex_1()
             .min_w_0()
             .flex()
@@ -1103,6 +1105,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         ask: &Arc<agent::PendingAskSnapshot>,
+        back_in_panel: bool,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1307,7 +1310,23 @@ impl AgentSurface {
                         .docked_ask_header(header, p, cx)
                         .when(tight, |d| d.py(px(3.)))
                         .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
-                    let panel = decision(interactive).child(header);
+                    let panel = if back_in_panel {
+                        decision(interactive).child(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    self.thread_back_button(ThreadAction::BackFromVisit, false, p, cx)
+                                        .h(p.grow(ASK_TOGGLE_HEIGHT))
+                                        .ml(px(0.)),
+                                )
+                                .child(header.flex_1().min_w_0().pl(px(0.))),
+                        )
+                    } else {
+                        decision(interactive).child(header)
+                    };
                     if request.suggests_note() {
                         return note::panel(self, panel, available, p, window, cx);
                     }
