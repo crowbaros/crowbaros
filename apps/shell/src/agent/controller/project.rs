@@ -2,7 +2,7 @@
 use super::types::{AgentEffect, FocusTarget, GoalAction, NoteAction};
 use crate::agent::state::AgentState;
 use crate::agent::types::{
-    AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, GoalsEvent, NotesEvent, SavedAction,
+    AgentCommand, CloneJob, ClonePlan, CopyResponse, DirEntry, DirListing, GoalsEvent, NotesEvent, SavedAction,
 };
 use crowbar_actions::git::{CloneField, ClonedRepository};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
@@ -219,6 +219,23 @@ impl ProjectFormState {
 
     pub(super) fn goal_save_pending(&self, request: &str) -> bool {
         self.goal_drafts.waiting_for(request) || self.goals().is_some_and(|panel| panel.waiting_for(request))
+    }
+
+    pub(super) fn goal_files_edited(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let ProjectPanel::Goals(panel) = &mut self.panel {
+            panel.files_edited(effects);
+        }
+    }
+
+    pub(super) fn goal_inspected(
+        &mut self,
+        key: &str,
+        result: Result<CopyResponse, String>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if let ProjectPanel::Goals(panel) = &mut self.panel {
+            panel.inspected(key, result, effects);
+        }
     }
 
     pub(super) fn hear_goals(&mut self, event: GoalsEvent, state: &AgentState, effects: &mut Vec<AgentEffect>) {

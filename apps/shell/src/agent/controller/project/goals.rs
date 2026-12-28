@@ -2,7 +2,7 @@ mod drafts;
 mod inspection;
 pub(crate) use drafts::GoalDrafts;
 
-use super::{ProjectFormState, ProjectPanel};
+use super::ProjectFormState;
 use crate::agent::controller::{
     AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords,
 };
@@ -181,38 +181,6 @@ pub(crate) struct GoalsPanel {
 fn show(effects: &mut Vec<AgentEffect>) {
     effects.push(AgentEffect::ProjectFormOpened);
     effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
-}
-
-impl ProjectFormState {
-    pub(in crate::agent::controller) fn goal_files_edited(&mut self, effects: &mut Vec<AgentEffect>) {
-        if let ProjectPanel::Goals(panel) = &mut self.panel
-            && panel.destination.is_some()
-        {
-            panel.cancel_inspection(effects);
-            panel.destination = Some("Review the result to check the current files.".into());
-            effects.push(AgentEffect::NotifyDrawer);
-        }
-    }
-
-    pub(in crate::agent::controller) fn goal_inspected(
-        &mut self,
-        key: &str,
-        result: Result<CopyResponse, String>,
-        effects: &mut Vec<AgentEffect>,
-    ) {
-        if let ProjectPanel::Goals(panel) = &mut self.panel
-            && panel.inspection.as_deref() == Some(key)
-        {
-            panel.inspection = None;
-            panel.destination = Some(
-                result
-                    .ok()
-                    .and_then(|result| panel.application()?.summary(&result))
-                    .unwrap_or_else(|| "Couldn’t verify the destination. Review the saved result.".into()),
-            );
-            effects.push(AgentEffect::NotifyDrawer);
-        }
-    }
 }
 
 impl GoalsPanel {
@@ -406,6 +374,32 @@ impl GoalsPanel {
         } else if !self.rows.is_empty() && self.opening_goal.take().is_some() {
             self.error = None;
             self.selected = if up { self.rows.last() } else { self.rows.first() }.map(GoalTarget::from);
+        }
+    }
+
+    pub(super) fn files_edited(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.destination.is_some() {
+            self.cancel_inspection(effects);
+            self.destination = Some("Review the result to check the current files.".into());
+            effects.push(AgentEffect::NotifyDrawer);
+        }
+    }
+
+    pub(super) fn inspected(
+        &mut self,
+        key: &str,
+        result: Result<CopyResponse, String>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if self.inspection.as_deref() == Some(key) {
+            self.inspection = None;
+            self.destination = Some(
+                result
+                    .ok()
+                    .and_then(|result| self.application()?.summary(&result))
+                    .unwrap_or_else(|| "Couldn’t verify the destination. Review the saved result.".into()),
+            );
+            effects.push(AgentEffect::NotifyDrawer);
         }
     }
 
