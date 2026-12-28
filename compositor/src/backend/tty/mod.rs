@@ -512,7 +512,7 @@ impl Backend for Tty {
             return Drawn::Nothing;
         };
         if index == 0 {
-            for card in &self.mirrors {
+            for card in &mut self.mirrors {
                 card.resume_after_draw();
             }
         }

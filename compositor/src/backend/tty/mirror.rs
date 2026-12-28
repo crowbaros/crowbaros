@@ -92,7 +92,7 @@ struct Demand {
     modes: Vec<(i32, i32)>,
     ready: bool,
     dirty: bool,
-    deferred: bool,
+    source_drawn: bool,
     locked: bool,
 }
 
@@ -104,7 +104,7 @@ impl Demand {
         self.serial += 1;
         self.ready = false;
         self.dirty = false;
-        self.deferred = false;
+        self.source_drawn = false;
         self.serial
     }
 
@@ -161,8 +161,9 @@ impl Mirror {
             .send((self.demand.submit(matches!(request, Request::Frame(_, false))), request));
     }
 
-    pub(super) fn resume_after_draw(&self) {
-        if self.demand.deferred && self.demand.due() {
+    pub(super) fn resume_after_draw(&mut self) {
+        if self.demand.due() && !self.demand.source_drawn {
+            self.demand.source_drawn = true;
             notify(&self.wake);
         }
     }
@@ -298,11 +299,8 @@ pub(super) fn present(cards: &mut Vec<Mirror>, state: &State, output: Option<u64
     if pending
         && renderer.is_some()
         && !state.locked()
-        && !cards.iter().any(|card| card.demand.due() && card.demand.deferred)
+        && !cards.iter().any(|card| card.demand.due() && card.demand.source_drawn)
     {
-        for card in cards.iter_mut().filter(|card| card.demand.due()) {
-            card.demand.deferred = true;
-        }
         return;
     }
     let Some(scene) = state.mirror_scene(output.number) else {
@@ -608,8 +606,10 @@ mod tests {
             locked: false,
         });
         state.pointer_moved(150.0, 50.0);
-        present(&mut cards, &state, Some(output), Some(&mut renderer));
-        assert!(inbox.try_recv().is_err());
+        for _ in 0..2 {
+            present(&mut cards, &state, Some(output), Some(&mut renderer));
+            assert!(inbox.try_recv().is_err());
+        }
         state.pointer_moved(100.0, 50.0);
         state.run_due_draws();
         cards[0].resume_after_draw();
