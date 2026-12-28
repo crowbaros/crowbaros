@@ -366,18 +366,27 @@ fn form_context(view: &Entity<AgentSurface>, win: &mut VisualTestContext, reason
         })),
         "missing {reason} decision context at {height}"
     );
+    visit_back(view, win, 420., height);
+}
+
+fn visit_back(view: &Entity<AgentSurface>, win: &mut VisualTestContext, width: f32, height: f32) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
     assert_eq!(
         tree.nodes
             .iter()
             .filter(|(_, node)| node.role() == Role::Button && node.label() == Some("Back to where you left off"))
             .count(),
         1,
-        "{reason} Back at {height}"
+        "Back at {width} × {height}"
     );
     let back = control_bounds(view, win, "request-back").unwrap();
     assert!(
-        back.top() >= px(0.) && back.bottom() <= px(height) && back.left() >= px(0.) && back.right() <= px(420.),
-        "{reason} Back at {height}: {back:?}"
+        back.top() >= px(0.)
+            && back.bottom() <= px(height)
+            && back.left() >= px(0.)
+            && back.right() <= px(width)
+            && back.size.height >= px(24.),
+        "Back at {width} × {height}: {back:?}"
     );
 }
 
@@ -595,6 +604,7 @@ fn short_question_visits_keep_the_prompt_options_and_submission_in_reach(cx: &mu
         for (width, height) in [(340., 342.), (340., 240.), (320., 180.), (213., 133.), (360., 544.)] {
             win.simulate_resize(size(px(width), px(height)));
             let bottom = refused_details(win, width, height);
+            visit_back(&view, win, width, height);
             let submit = control_bounds(&view, win, "submit-answer").unwrap();
             assert!(submit.bottom() <= px(height) && f64::from(f32::from(submit.top())) >= bottom - 1.);
             let pending = model.read_with(win, |m, _| m.agent.pending_question().unwrap().clone());
@@ -627,6 +637,7 @@ fn short_question_visits_keep_the_prompt_options_and_submission_in_reach(cx: &mu
             && n.label().is_some_and(|label| label.contains("Books")
                 && label.contains(owner)
                 && label.contains("Your answer goes to this thread."))));
+        visit_back(&view, win, 213., 133.);
         model.update(win, |m, _| m.agent.handle_intent(AgentIntent::AskToggleCollapsed));
         win.run_until_parked();
         win.simulate_keystrokes("enter");
@@ -639,6 +650,16 @@ fn short_question_visits_keep_the_prompt_options_and_submission_in_reach(cx: &mu
             matches!(retries.as_slice(), [AgentCommand::AnswerQuestion { thread, request, responses }]
             if thread == owner && request == "same" && responses["part"] == "Notes")
         );
+        win.simulate_resize(size(px(320.), px(180.)));
+        refuse_answer(&view, win);
+        refused_details(win, 320., 180.);
+        click_drawer_control(&view, win, "request-back");
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.render_snapshot().decision.is_none()));
+        assert!(!commands.try_iter().any(|cmd| matches!(
+            cmd,
+            AgentCommand::AnswerQuestion { .. } | AgentCommand::Answer { .. } | AgentCommand::Send { .. }
+        )));
     }
 }
 
@@ -733,6 +754,7 @@ fn the_shortest_decision_visits_leave_room_to_answer(cx: &mut TestAppContext) {
         );
         refuse_answer(&view, win);
         let bottom = refused_details(win, width, height);
+        visit_back(&view, win, width, height);
         for key in ["answer:ask:once", "answer:ask:always", "answer:ask:no", "stop"] {
             let b = control_bounds(&view, win, key).unwrap();
             assert!(
@@ -752,6 +774,15 @@ fn the_shortest_decision_visits_leave_room_to_answer(cx: &mut TestAppContext) {
             if thread == "parent" && request == "ask" && answer == "no")),
             "{width} × {height}"
         );
+        refuse_answer(&view, win);
+        refused_details(win, width, height);
+        click_drawer_control(&view, win, "request-back");
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.render_snapshot().decision.is_none()));
+        assert!(!commands.try_iter().any(|cmd| matches!(
+            cmd,
+            AgentCommand::AnswerQuestion { .. } | AgentCommand::Answer { .. } | AgentCommand::Send { .. }
+        )));
     }
 }
 

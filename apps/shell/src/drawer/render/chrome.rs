@@ -3117,6 +3117,10 @@ impl AgentSurface {
                             } else {
                                 152.
                             };
+                            let back = back_in_panel.then(|| {
+                                self.thread_back_button(ThreadAction::BackFromVisit, false, p, cx)
+                                    .ml(px(0.))
+                            });
                             d.min_h_0()
                                 .when(!tight, |d| {
                                     d.max_h(
@@ -3124,7 +3128,7 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(
-                                    self.pending_ask_panel(controller, ask, back_in_panel, p, window, cx)
+                                    self.pending_ask_panel(controller, ask, back, p, window, cx)
                                         .when_some(decisions::panel_context(controller, window, p), |panel, label| {
                                             panel
                                                 .when(
