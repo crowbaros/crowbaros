@@ -9,6 +9,7 @@ use super::{
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::project::copies::version::StartingPaths;
+use crate::store::{NoteInput, NoteReplay};
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
@@ -184,6 +185,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite
     let done_when = row.get::<_, Option<String>>("done_when")?;
     let stop_when = row.get::<_, Option<String>>("stop_when")?;
     Ok(TaskResult {
+        note_input: None,
         task,
         untrusted_evidence: true,
         note: None,
@@ -677,11 +679,18 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn record_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
+    pub(crate) fn record_delegate_source(
+        &self,
+        thread: &str,
+        turn: u64,
+        source: &Observation,
+        inputs: &[NoteInput],
+    ) -> Result<(), String> {
         self.all_or_none("record what the task started from", || {
             self.check_goal_turn(thread, turn)?;
             self.check_assignment_project(thread, turn)?;
-            self.save_delegate_source(thread, turn, source)
+            self.save_delegate_source(thread, turn, source)?;
+            self.bind_note_inputs(thread, turn, inputs.iter().copied())
         })
     }
 
@@ -1413,9 +1422,11 @@ impl Store {
             .query_map(
                 params![group, parent, RESULT_EXCERPT_BYTES as i64 + 1, task, offset],
                 |row| {
-                    let withhold = self.withhold_task_answer(row, Some(parent), unavailable)?;
-                    let mut result = read_result(row, offset, withhold)?;
-                    if withhold {
+                    let replay = self.task_answer_replay(row, Some(parent), unavailable)?;
+                    let mut result = read_result(row, offset, replay == NoteReplay::Withheld)?;
+                    let text = result.answer.as_deref().or(result.partial.as_deref());
+                    result.note_input = replay.delivered(text.is_some_and(|text| !text.is_empty()));
+                    if replay == NoteReplay::Withheld {
                         result.note = Some(super::goal_notes::WITHHELD.into());
                     }
                     Ok(result)
@@ -1528,7 +1539,7 @@ impl Store {
         target: &TaskReturn,
         message: &str,
         now: i64,
-        unavailable: &[&str],
+        inputs: &[NoteInput],
     ) -> Result<u64, String> {
         self.all_or_none("return the results", || {
             self.check_goal_wake(&target.parent, crate::store::GoalWake::Report(&target.group))?;
@@ -1564,9 +1575,7 @@ impl Store {
                 params![target.group, target.parent, turn as i64],
             ).map_err(|e| format!("could not keep the report’s origin: {e}"))?;
             self.check_goal_turn(&target.parent, turn)?;
-            for task in &target.tasks {
-                self.inherit_task_notes(task, &target.parent, turn, unavailable)?;
-            }
+            self.bind_note_inputs(&target.parent, turn, inputs.iter().copied())?;
             self.conn.execute("UPDATE goal_wakes SET failures=0,held=NULL WHERE group_id=?1", [&target.group])
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
             Ok(turn)

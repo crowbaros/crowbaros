@@ -20,10 +20,22 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NoteInput(pub(super) i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteReplay {
     Ordinary,
     Withheld,
-    Current(i64),
+    Current(NoteInput),
+}
+
+impl NoteReplay {
+    pub(crate) fn delivered(self, includes_text: bool) -> Option<NoteInput> {
+        match self {
+            Self::Current(input) if includes_text => Some(input),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -691,6 +703,8 @@ pub(crate) struct TaskConditions {
 
 #[derive(serde::Serialize)]
 pub(crate) struct TaskResult {
+    #[serde(skip)]
+    pub note_input: Option<NoteInput>,
     #[serde(flatten)]
     pub task: TaskSummary,
     pub untrusted_evidence: bool,

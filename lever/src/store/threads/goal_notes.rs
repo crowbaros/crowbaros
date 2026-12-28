@@ -4,6 +4,7 @@ mod plans;
 
 use super::Store;
 use super::projects::{AGENT_HISTORY, has_message};
+use crate::store::{NoteInput, NoteReplay};
 use crowbar_protocol::lever::NoteSource;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -164,25 +165,59 @@ impl Store {
         Ok(visible)
     }
 
-    pub(super) fn withhold_task_answer(
+    fn note_replay(
+        &self,
+        input: Option<i64>,
+        recipient: Option<&str>,
+        unavailable: &[&str],
+    ) -> rusqlite::Result<NoteReplay> {
+        let Some(input) = input else {
+            return Ok(NoteReplay::Ordinary);
+        };
+        if let Some(recipient) = recipient
+            && Self::check_sources(&self.conn, input, recipient, unavailable, NoteUse::Relay)?
+        {
+            return Ok(NoteReplay::Current(NoteInput(input)));
+        }
+        Ok(NoteReplay::Withheld)
+    }
+
+    pub(super) fn task_answer_replay(
         &self,
         row: &rusqlite::Row<'_>,
         recipient: Option<&str>,
         unavailable: &[&str],
-    ) -> rusqlite::Result<bool> {
-        if !row.get::<_, bool>("used_goal_notes")? {
-            return Ok(false);
+    ) -> rusqlite::Result<NoteReplay> {
+        let input: Option<i64> = row.get("answer_input")?;
+        if input.is_none() && row.get::<_, bool>("used_goal_notes")? {
+            return Ok(NoteReplay::Withheld);
         }
-        let (Some(id), Some(recipient)) = (row.get::<_, Option<i64>>("answer_input")?, recipient) else {
-            return Ok(true);
-        };
-        Ok(!Self::check_sources(
-            &self.conn,
-            id,
-            recipient,
-            unavailable,
-            NoteUse::Relay,
-        )?)
+        self.note_replay(input, recipient, unavailable)
+    }
+
+    pub(crate) fn replay_notes<T, I: IntoIterator<Item = NoteInput>>(
+        &self,
+        reader: &str,
+        turn: u64,
+        render: impl FnOnce() -> Result<(T, I), String>,
+    ) -> Result<T, String> {
+        self.all_or_none("read the result and record its project notes", || {
+            let (result, inputs) = render()?;
+            self.bind_note_inputs(reader, turn, inputs)?;
+            Ok(result)
+        })
+    }
+
+    pub(super) fn bind_note_inputs(
+        &self,
+        reader: &str,
+        turn: u64,
+        inputs: impl IntoIterator<Item = NoteInput>,
+    ) -> Result<(), String> {
+        for input in inputs {
+            self.inherit_goal_notes(input.0, reader, turn)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn goal_inputs_visible(&self, thread: &str, turn: u64, unavailable: &[&str]) -> Result<bool, String> {
@@ -272,47 +307,9 @@ impl Store {
         self.conn
             .prepare_cached(
                 "SELECT c.last_input FROM tasks t JOIN goal_note_readers c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-             WHERE t.id=?1 AND t.used_goal_notes",
+             WHERE t.id=?1",
             )
             .and_then(|mut query| query.query_row([task], |r| r.get(0)).optional())
             .map_err(failed)
-    }
-
-    pub(crate) fn inherit_task_notes(
-        &self,
-        task: &str,
-        thread: &str,
-        turn: u64,
-        unavailable: &[&str],
-    ) -> Result<(), String> {
-        if let Some(source) = self.task_note_source(task)?
-            && Self::check_sources(&self.conn, source, thread, unavailable, NoteUse::Relay).map_err(failed)?
-        {
-            self.inherit_goal_notes(source, thread, turn)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn inherit_prerequisite_notes(
-        &self,
-        thread: &str,
-        turn: u64,
-        unavailable: &[&str],
-    ) -> Result<(), String> {
-        let mut before = self
-            .conn
-            .prepare_cached(
-                "SELECT p.id FROM tasks t JOIN task_prerequisites k ON k.task=t.id
-             JOIN tasks p ON p.id=k.prerequisite
-             WHERE t.child_thread=?1 AND t.child_turn=?2 AND p.used_goal_notes",
-            )
-            .map_err(failed)?;
-        for task in before
-            .query_map(params![thread, turn as i64], |r| r.get::<_, String>(0))
-            .map_err(failed)?
-        {
-            self.inherit_task_notes(&task.map_err(failed)?, thread, turn, unavailable)?;
-        }
-        Ok(())
     }
 }

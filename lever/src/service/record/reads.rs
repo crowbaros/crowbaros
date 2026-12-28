@@ -79,23 +79,6 @@ impl Recorded<'_> {
             })
     }
 
-    pub(in crate::service) fn read_thread_mcp(
-        &self,
-        caller: &str,
-        turn: u64,
-        arguments: &serde_json::Value,
-    ) -> Result<String, String> {
-        crate::thread_read::read_thread(
-            self.store,
-            caller,
-            turn,
-            &self.turns.unavailable_history(),
-            arguments,
-            crate::thread_read::MAX_THREAD_READ_BYTES,
-            |from, to| self.agent_history_access(from, to).is_some() || self.chose_to_read(from, turn, to),
-        )
-    }
-
     pub(in crate::service) fn request_readable(&self, thread: &str, turn: u64, request: &str) -> bool {
         self.turns
             .working_turn(thread)
@@ -125,6 +108,24 @@ impl Recorded<'_> {
 }
 
 impl Recorder<'_> {
+    pub(in crate::service) fn read_thread_mcp(
+        &self,
+        caller: &str,
+        turn: u64,
+        arguments: &serde_json::Value,
+    ) -> Result<String, String> {
+        let record = Recorded::new(self.store, self.journal, self.turns);
+        crate::thread_read::read_thread(
+            self.store,
+            caller,
+            turn,
+            &self.turns.unavailable_history(),
+            arguments,
+            crate::thread_read::MAX_THREAD_READ_BYTES,
+            |from, to| record.agent_history_access(from, to).is_some() || record.chose_to_read(from, turn, to),
+        )
+    }
+
     pub(in crate::service) fn choose_thread(&mut self, request: &str, choice: ThreadChoice, log: &mut Log) -> bool {
         if let Err(err) = self.store.set_thread_choice(request, &choice) {
             store_failed(log, &err);

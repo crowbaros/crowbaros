@@ -2,7 +2,7 @@ use super::{
     CheckedFolder, ChosenCopy, DelegatePlan, FinishedTask, Store, TASK_COLUMNS, TaskReturn, assignment_prompt,
     from_json, task_summary,
 };
-use crate::store::CopyRoot;
+use crate::store::{CopyRoot, NoteInput, NoteReplay};
 use crowbar_protocol::lever::{Assignment, LaunchWorkspace, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 use std::borrow::Cow;
@@ -64,6 +64,7 @@ impl WaitingTask {
 }
 
 pub(crate) struct PrerequisiteResult {
+    pub note_input: Option<NoteInput>,
     pub task: TaskSummary,
     pub answer: Option<String>,
     pub note: Option<&'static str>,
@@ -466,18 +467,20 @@ impl Store {
             .map_err(failed)?
             .query_map(params![task, PREREQUISITE_ANSWER_BYTES as i64 + 1], |row| {
                 let recipient: Option<String> = row.get("recipient")?;
-                let withhold = self.withhold_task_answer(row, recipient.as_deref(), unavailable)?;
-                let answer: Option<Vec<u8>> = if withhold { None } else { row.get("answer_start")? };
+                let replay = self.task_answer_replay(row, recipient.as_deref(), unavailable)?;
+                let withhold = replay == NoteReplay::Withheld;
+                let bytes: Option<Vec<u8>> = if withhold { None } else { row.get("answer_start")? };
+                let truncated = bytes.as_ref().is_some_and(|text| text.len() > PREREQUISITE_ANSWER_BYTES);
+                let answer = bytes.map(|mut text| {
+                    text.truncate(PREREQUISITE_ANSWER_BYTES);
+                    text.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
+                });
                 Ok(PrerequisiteResult {
+                    note_input: replay.delivered(answer.as_ref().is_some_and(|text| !text.is_empty())),
                     task: super::delegates::task_for_agent(row)?,
                     note: withhold.then_some(super::goal_notes::WITHHELD),
-                    truncated: answer
-                        .as_ref()
-                        .is_some_and(|text| text.len() > PREREQUISITE_ANSWER_BYTES),
-                    answer: answer.map(|mut text| {
-                        text.truncate(PREREQUISITE_ANSWER_BYTES);
-                        text.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
-                    }),
+                    truncated,
+                    answer,
                 })
             })
             .map_err(failed)?

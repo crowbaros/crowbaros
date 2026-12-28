@@ -96,7 +96,7 @@ fn a_result_turn_keeps_the_conditions_and_the_folder_the_work_began_with() {
         .begin_group(&request, &folder(), &[plan], admission(false, 12))
         .unwrap();
     let source = Observation::take(std::path::Path::new("/"), None, 12);
-    tree.store.record_delegate_source("m", 1, &source).unwrap();
+    tree.store.record_delegate_source("m", 1, &source, &[]).unwrap();
     tree.give("m", &["one"]);
     tree.give("m", &["two"]);
     answer(&tree, "m", "Waiting.");
@@ -147,7 +147,7 @@ fn a_restricted_child_checks_its_folder_again_for_a_result_turn() {
     tree.limited = true;
     tree.give("top", &["m"]);
     let source = Observation::take(std::path::Path::new("/"), None, 12);
-    tree.store.record_delegate_source("m", 1, &source).unwrap();
+    tree.store.record_delegate_source("m", 1, &source, &[]).unwrap();
     tree.give("m", &["one"]);
     answer(&tree, "m", "Waiting.");
     tree.end("one", &TurnState::Done);
@@ -160,7 +160,7 @@ fn a_restricted_child_checks_its_folder_again_for_a_result_turn() {
             .unwrap()
     };
     assert!(!saved(&tree));
-    tree.store.record_delegate_source("m", 2, &source).unwrap();
+    tree.store.record_delegate_source("m", 2, &source, &[]).unwrap();
     assert!(saved(&tree));
     tree.close();
 }

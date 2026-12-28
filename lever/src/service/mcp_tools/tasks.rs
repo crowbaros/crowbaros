@@ -336,9 +336,11 @@ impl Service {
     }
 
     fn lookup_task_result(&self, thread: &str, page: &TaskResultPage) -> Result<TaskResult, RequestOutcome> {
-        self.recorded()
-            .task_result(thread, page)
-            .map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
+        Self::task_page(self.recorded().task_result(thread, page))
+    }
+
+    fn task_page(page: Result<Option<TaskResult>, String>) -> Result<TaskResult, RequestOutcome> {
+        page.map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
             .ok_or_else(|| bad_request("There is no such task in this thread and folder."))
     }
 
@@ -400,18 +402,14 @@ impl Service {
             .as_ref()
             .is_some_and(|child| self.recorded().comparing_turn(&child.thread, child.turn));
         let arrives = result.task.ended.is_some() && !comparing;
-        let includes_answer = result.answer.is_some() || result.partial.is_some();
-        let ended = match self
-            .record()
-            .result_read(thread, &page.task, turn, arrives, includes_answer)
-        {
+        let ended = match self.record().result_read(thread, &page.task, turn, arrives) {
             Ok(ended) => ended,
             Err(err) => {
                 crate::service::wire::store_failed(log, &err);
                 return task_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
             }
         };
-        match self.lookup_task_result(thread, page) {
+        match Self::task_page(self.record().receive_result_page(thread, turn, page)) {
             Ok(mut now) => {
                 now.files = result.files;
                 result = now;

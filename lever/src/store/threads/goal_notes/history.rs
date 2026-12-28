@@ -1,4 +1,4 @@
-use super::{NoteUse, Store, failed};
+use super::{Store, failed};
 use crate::store::{NoteReplay, ThreadRecord, TurnRecord};
 use std::collections::BTreeSet;
 
@@ -29,29 +29,12 @@ impl Store {
         reader: &str,
         unavailable: &[&str],
     ) -> Result<NoteReplay, String> {
-        let Some(input) = self.note_reader(source, turn.turn)? else {
-            return Ok(NoteReplay::Ordinary);
-        };
-        if Self::check_sources(&self.conn, input, reader, unavailable, NoteUse::Relay).map_err(failed)? {
-            return Ok(NoteReplay::Current(input));
+        let input = self.note_reader(source, turn.turn)?;
+        let replay = self.note_replay(input, Some(reader), unavailable).map_err(failed)?;
+        if replay == NoteReplay::Withheld {
+            omit_model_text(turn);
         }
-        omit_model_text(turn);
-        Ok(NoteReplay::Withheld)
-    }
-
-    pub(crate) fn replay_history<T>(
-        &self,
-        reader: &str,
-        turn: u64,
-        page: impl FnOnce() -> Result<(T, Vec<i64>), String>,
-    ) -> Result<T, String> {
-        self.all_or_none("read the thread and record its project notes", || {
-            let (result, inputs) = page()?;
-            for input in inputs {
-                self.inherit_goal_notes(input, reader, turn)?;
-            }
-            Ok(result)
-        })
+        Ok(replay)
     }
 
     pub(crate) fn history_for_handoff(&self, thread: &str) -> Result<Option<ThreadRecord>, String> {

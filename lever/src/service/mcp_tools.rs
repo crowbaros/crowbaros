@@ -919,11 +919,10 @@ impl Service {
                 if tool == mcp::TOOL_FIND_NOTES {
                     return self.find_notes(&thread_id, turn, &call);
                 }
-                let record = self.recorded();
                 let result = if tool == mcp::TOOL_READ_THREAD {
-                    record.read_thread_mcp(&thread_id, turn, arguments)
+                    self.record().read_thread_mcp(&thread_id, turn, arguments)
                 } else {
-                    record.list_threads_mcp(&thread_id, arguments)
+                    self.recorded().list_threads_mcp(&thread_id, arguments)
                 };
                 match result {
                     Ok(text) => RequestOutcome {

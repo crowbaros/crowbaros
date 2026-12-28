@@ -36,8 +36,8 @@ use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    Admission, CheckedFolder, DelegatePlan, GoalTurn, HandoffKind, NewThread, QueuedFolder, QueuedRecord, SavedAccess,
-    TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
+    Admission, CheckedFolder, DelegatePlan, GoalTurn, HandoffKind, NewThread, NoteInput, QueuedFolder, QueuedRecord,
+    SavedAccess, TaskEvidence, TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -116,7 +116,7 @@ enum SendOrigin<'a> {
         person_retry: bool,
     },
     Wait(&'a WaitRecord),
-    TaskResult(&'a TaskReturn),
+    TaskResult(&'a TaskReturn, &'a [NoteInput]),
     Assignment(DelegateAccess),
     Launch {
         record: &'a crate::store::LaunchRecord<'a>,
@@ -130,7 +130,7 @@ impl SendOrigin<'_> {
             Self::Client(client) => client.from_surface,
             Self::Side => false,
             Self::Queued { from_surface, .. } => from_surface,
-            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Assignment(_) => {
+            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(..) | Self::Assignment(_) => {
                 false
             }
         }
@@ -142,7 +142,7 @@ impl SendOrigin<'_> {
             Self::Side => true,
             Self::Queued { from_person, .. } => from_person,
             Self::Launch { record, .. } => record.source.is_none(),
-            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Assignment(_) => false,
+            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(..) | Self::Assignment(_) => false,
         }
     }
 
@@ -1241,9 +1241,9 @@ impl Service {
             } else {
                 self.task_delivery(&target)
             } {
-                Ok(TaskDelivery::Send(text, tasks)) => {
+                Ok(TaskDelivery::Send { text, tasks, inputs }) => {
                     match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
-                        StartFolder::Ready(folder) => Some((text, tasks, folder)),
+                        StartFolder::Ready(folder) => Some((text, tasks, inputs, folder)),
                         StartFolder::Changed => {
                             hold = Some("goal-folder");
                             None
@@ -1281,7 +1281,7 @@ impl Service {
                     continue;
                 }
             };
-            let Some((text, tasks, folder)) = delivery else {
+            let Some((text, tasks, inputs, folder)) = delivery else {
                 if let Err(err) = self.record().hold_group(&target, hold.unwrap_or("goal-access")) {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
@@ -1292,7 +1292,7 @@ impl Service {
             let outcome = match SendRequest::to_thread(&target.parent, &text) {
                 Ok(mut request) => {
                     request.catalog_folder = folder;
-                    self.send_message(SendOrigin::TaskResult(&target), &request, None, None, log)
+                    self.send_message(SendOrigin::TaskResult(&target, &inputs), &request, None, None, log)
                 }
                 Err(outcome) => outcome,
             };
@@ -4034,9 +4034,10 @@ impl Service {
         };
         let written = match prepared.origin {
             SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
-            SendOrigin::TaskResult(group) => self
-                .record()
-                .result_turn_begun(group, &request.text, prepared.started_at),
+            SendOrigin::TaskResult(group, inputs) => {
+                self.record()
+                    .result_turn_begun(group, &request.text, prepared.started_at, inputs)
+            }
             _ => self.record().turn_begun(
                 &target.thread_id,
                 thread,
@@ -4540,7 +4541,7 @@ impl Service {
             }
         };
         let mut message = active.message.clone();
-        let guide = match self.delegate_guide(child, turn) {
+        let (guide, inputs) = match self.delegate_guide(child, turn) {
             Ok(guide) => guide,
             Err(err) => return self.fail_turn(child, turn, &err, log),
         };
@@ -4564,7 +4565,7 @@ impl Service {
             let Some(source) = result.observation.as_ref() else {
                 return self.fail_turn(child, turn, "Could not check the read-only session’s folder.", log);
             };
-            if let Err(err) = self.record().record_delegate_source(child, turn, source) {
+            if let Err(err) = self.record().record_delegate_source(child, turn, source, &inputs) {
                 return self.fail_turn(child, turn, &err, log);
             }
             if let Err(error) = self.check_goal_inputs(child, turn) {
@@ -4634,13 +4635,14 @@ impl Service {
         let Some(source) = result.observation.as_ref() else {
             return self.fail_turn(child, turn, "Could not check the folder for this work.", log);
         };
-        if let Err(err) = self.record().record_delegate_source(child, turn, source) {
+        let (guide, inputs) = match self.delegate_guide(child, turn) {
+            Ok(guide) => guide,
+            Err(err) => return self.fail_turn(child, turn, &err, log),
+        };
+        if let Err(err) = self.record().record_delegate_source(child, turn, source, &inputs) {
             return self.fail_turn(child, turn, &err, log);
         }
-        match self.delegate_guide(child, turn) {
-            Ok(guide) => self.send_ready_prompt(child, session, guide, log),
-            Err(err) => self.fail_turn(child, turn, &err, log),
-        }
+        self.send_ready_prompt(child, session, guide, log)
     }
 
     pub(super) fn launch_side(
@@ -5001,7 +5003,7 @@ impl Service {
                 origin: match origin {
                     SendOrigin::Assignment(_) => Some(TurnOrigin::Assignment),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
-                    SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
+                    SendOrigin::TaskResult(..) => Some(TurnOrigin::TaskResult),
                     _ => request.origin.clone(),
                 },
                 images: files.images.clone(),
@@ -5034,7 +5036,7 @@ impl Service {
         if !matches!(
             origin,
             SendOrigin::Assignment(_)
-                | SendOrigin::TaskResult(_)
+                | SendOrigin::TaskResult(..)
                 | SendOrigin::Launch { .. }
                 | SendOrigin::Action { .. }
         ) {
@@ -5109,7 +5111,7 @@ impl Service {
             && self.recorded().needs_parent_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
-        } else if matches!(origin, SendOrigin::TaskResult(_))
+        } else if matches!(origin, SendOrigin::TaskResult(..))
             && !matches!(self.recorded().read_only_thread(&target.thread_id), Ok(Some(_)))
         {
             Some(TaskContext::Report)

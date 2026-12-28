@@ -1,4 +1,4 @@
-use super::{NoteUse, Store, failed};
+use super::{NoteReplay, Store, failed};
 use crate::store::DiscussionScope;
 use crowbar_protocol::lever::TaskMessage;
 use rusqlite::params;
@@ -29,16 +29,19 @@ impl Store {
         message: &mut TaskMessage,
         unavailable: &[&str],
     ) -> Result<(), String> {
-        let Some(input) = self.message_input(scope, message.id)? else {
-            return Ok(());
-        };
+        let input = self.message_input(scope, message.id)?;
         let reader = &scope.sender;
-        if !Self::check_sources(&self.conn, input, &reader.thread, unavailable, NoteUse::Relay).map_err(failed)? {
+        let replay = self
+            .note_replay(input, Some(&reader.thread), unavailable)
+            .map_err(failed)?;
+        if replay == NoteReplay::Withheld {
             message.text =
                 "Lever withheld this message because it could not verify all the project notes it used.".into();
-        } else if *reader != message.sender {
-            self.inherit_goal_notes(input, &reader.thread, reader.turn)?;
         }
-        Ok(())
+        self.bind_note_inputs(
+            &reader.thread,
+            reader.turn,
+            replay.delivered(*reader != message.sender && !message.text.is_empty()),
+        )
     }
 }

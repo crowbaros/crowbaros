@@ -25,8 +25,8 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
     CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
-    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult,
-    LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask,
+    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult, LeftAct,
+    NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, NoteInput, OutgoingTask,
     PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord,
     RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice,
     Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult,
@@ -2708,10 +2708,9 @@ impl<'a> Recorder<'a> {
         thread: &str,
         turn: u64,
         source: &crate::observation::Observation,
+        inputs: &[NoteInput],
     ) -> Result<(), String> {
-        self.store.record_delegate_source(thread, turn, source)?;
-        self.store
-            .inherit_prerequisite_notes(thread, turn, &self.turns.unavailable_history())
+        self.store.record_delegate_source(thread, turn, source, inputs)
     }
 
     pub(super) fn begin_group(
@@ -3276,12 +3275,16 @@ impl<'a> Recorder<'a> {
         self.store.close_heard_group(&target.group)
     }
 
-    pub(super) fn result_turn_begun(&mut self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
+    pub(super) fn result_turn_begun(
+        &mut self,
+        target: &TaskReturn,
+        message: &str,
+        now: i64,
+        inputs: &[NoteInput],
+    ) -> Result<u64, String> {
         self.turns
             .remember_parent(&target.parent, self.store.task_for_child(&target.parent)?.as_ref());
-        let turn = self
-            .store
-            .begin_result_turn(target, message, now, &self.turns.unavailable_history())?;
+        let turn = self.store.begin_result_turn(target, message, now, inputs)?;
         self.journal.group_changed(&target.parent, &target.group);
         Ok(turn)
     }
@@ -3290,18 +3293,28 @@ impl<'a> Recorder<'a> {
         self.store.heard_of(parent, turn, work)
     }
 
+    pub(super) fn receive_result_page(
+        &self,
+        parent: &str,
+        turn: u64,
+        page: &TaskResultPage,
+    ) -> Result<Option<TaskResult>, String> {
+        self.store.replay_notes(parent, turn, || {
+            let result = self
+                .store
+                .task_result(parent, page, &self.turns.unavailable_history())?;
+            let input = result.as_ref().and_then(|result| result.note_input);
+            Ok((result, input))
+        })
+    }
+
     pub(super) fn result_read(
         &mut self,
         parent: &str,
         task: &str,
         turn: u64,
         arrives: bool,
-        includes_answer: bool,
     ) -> Result<Vec<Broadcast>, String> {
-        if includes_answer {
-            self.store
-                .inherit_task_notes(task, parent, turn, &self.turns.unavailable_history())?;
-        }
         let read = self.store.result_read(parent, task, turn, arrives, unix_now())?;
         let Some(ResultRead { group, report, ended }) = read else {
             return Ok(Vec::new());

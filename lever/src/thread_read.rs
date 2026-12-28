@@ -6,7 +6,7 @@
 
 use crate::mcp;
 use crate::store::{
-    ActRecord, NoteRecord, NoteReplay, RequestRecord, SteerRecord, Store, SubagentRecord, ThreadMoveRecord,
+    ActRecord, NoteInput, NoteRecord, NoteReplay, RequestRecord, SteerRecord, Store, SubagentRecord, ThreadMoveRecord,
     ThreadRecord, ThreadSummary, TurnRecord,
 };
 use crowbar_protocol::lever::{
@@ -305,7 +305,7 @@ pub(crate) fn read_thread(
     if !access(caller, &req.thread_id) {
         return Err(CANNOT_READ.into());
     }
-    store.replay_history(caller, turn, || {
+    store.replay_notes(caller, turn, || {
         thread_page(store, caller, unavailable, &req, max_bytes)
     })
 }
@@ -316,7 +316,7 @@ fn thread_page(
     unavailable: &[&str],
     req: &ReadThreadRequest,
     max_bytes: usize,
-) -> Result<(String, Vec<i64>), String> {
+) -> Result<(String, Vec<NoteInput>), String> {
     let meta = store.thread_meta(&req.thread_id)?.ok_or(CANNOT_READ)?;
     let mut record = store.get_thread(&req.thread_id)?.ok_or(CANNOT_READ)?;
 
@@ -427,10 +427,7 @@ fn thread_page(
         .turns
         .iter()
         .zip(checked)
-        .filter_map(|(view, notes)| match notes {
-            NoteReplay::Current(input) if view.includes_model_text() => Some(input),
-            _ => None,
-        })
+        .filter_map(|(view, notes)| notes.delivered(view.includes_model_text()))
         .collect();
     Ok((encoded, inputs))
 }
