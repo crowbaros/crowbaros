@@ -13,7 +13,13 @@ enum Task {
     Start(Box<Start>),
     End(String, Box<Ending>),
     Prune(BTreeSet<String>),
+    CheckLinks(Vec<String>),
     Settled(SyncSender<()>),
+}
+
+pub(crate) enum KeeperNotice {
+    Failed(String),
+    Expired(Vec<String>),
 }
 
 /// Saves recovery points in their own database, in the order they came, away
@@ -21,6 +27,7 @@ enum Task {
 #[derive(Clone)]
 pub(crate) struct Keeper {
     tasks: SyncSender<Task>,
+    notices: mpsc::Sender<KeeperNotice>,
     path: Arc<PathBuf>,
     pub(super) restoring: Arc<Mutex<()>>,
 }
@@ -30,10 +37,11 @@ impl Keeper {
         state.join("recovery.db")
     }
 
-    pub(crate) fn start(state: &Path) -> Option<(Self, Receiver<String>)> {
+    pub(crate) fn start(state: &Path) -> Option<(Self, Receiver<KeeperNotice>)> {
         let path = Arc::new(Self::file(state));
         let (tasks, work) = mpsc::sync_channel(MAX_WAITING);
-        let (failed, failures) = mpsc::channel();
+        let (notices, incoming) = mpsc::channel();
+        let send = notices.clone();
         let restoring = Arc::new(Mutex::new(()));
         let (at, lock) = (path.clone(), restoring.clone());
         std::thread::Builder::new()
@@ -56,12 +64,19 @@ impl Keeper {
                             let _restoring = lock.lock();
                             book.prune(&live)
                         }
+                        Task::CheckLinks(points) => {
+                            let expired = book.expired_links(&points)?;
+                            if !expired.is_empty() {
+                                let _ = send.send(KeeperNotice::Expired(expired));
+                            }
+                            Ok(())
+                        }
                         Task::Settled(_) => Ok(()),
                     }
                 };
                 let report = |result: Result<(), ProjectError>| {
                     if let Err(error) = result {
-                        let _ = failed.send(error.message().to_owned());
+                        let _ = send.send(KeeperNotice::Failed(error.message().to_owned()));
                     }
                 };
                 while let Ok(task) = work.recv() {
@@ -72,8 +87,13 @@ impl Keeper {
                 }
             })
             .ok()?;
-        let keeper = Self { tasks, path, restoring };
-        Some((keeper, failures))
+        let keeper = Self {
+            tasks,
+            notices,
+            path,
+            restoring,
+        };
+        Some((keeper, incoming))
     }
 
     fn send(&self, task: Task) -> bool {
@@ -91,6 +111,18 @@ impl Keeper {
     /// Forgets every point whose turn is gone.
     pub(crate) fn prune(&self, live: BTreeSet<String>) -> bool {
         self.send(Task::Prune(live))
+    }
+
+    pub(crate) fn check_links(&self, points: Vec<String>) {
+        if !points.is_empty() {
+            self.send(Task::CheckLinks(points));
+        }
+    }
+
+    pub(super) fn expired(&self, points: Vec<String>) {
+        if !points.is_empty() {
+            let _ = self.notices.send(KeeperNotice::Expired(points));
+        }
     }
 
     /// Waits until everything sent so far is saved.

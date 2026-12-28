@@ -11,7 +11,7 @@ mod restore;
 mod tests;
 
 pub(crate) use keep::{Ending, Start};
-pub(crate) use keeper::Keeper;
+pub(crate) use keeper::{Keeper, KeeperNotice};
 
 use super::ProjectError;
 use super::history::{self, Scope, TimeLimits};

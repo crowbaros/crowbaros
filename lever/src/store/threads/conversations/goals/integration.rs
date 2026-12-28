@@ -42,6 +42,14 @@ impl Store {
             .unwrap_or(true)
     }
 
+    pub(crate) fn goal_application_points(&self) -> Result<Vec<String>, ProjectError> {
+        Ok(self
+            .conn
+            .prepare("SELECT point FROM goal_integrations")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn expire_goal_applications(&self, points: &[String]) -> Result<(), ProjectError> {
         let ids = serde_json::to_string(points).map_err(|error| ProjectError::Storage(error.to_string()))?;
         self.conn.execute(

@@ -164,7 +164,7 @@ pub(super) fn prepare(
 
 enum Update {
     Authorize(Option<String>, mpsc::Sender<bool>),
-    Finished(Box<Result<IntegrationResult, ProjectError>>, Vec<String>),
+    Finished(Box<Result<IntegrationResult, ProjectError>>),
 }
 
 struct Running {
@@ -461,14 +461,13 @@ impl Service {
         let worker = std::thread::Builder::new()
             .name("copy-integration".into())
             .spawn(move || {
-                let mut expired = Vec::new();
-                let result = job.perform(&mut expired, |point| {
+                let result = job.perform(|point| {
                     let (send, answer) = mpsc::channel();
                     tx.send(Update::Authorize(point.map(str::to_owned), send)).is_ok()
                         && signal.write_all(&[1]).is_ok()
                         && answer.recv_timeout(Duration::from_secs(10)).unwrap_or(false)
                 });
-                let _ = tx.send(Update::Finished(Box::new(result), expired));
+                let _ = tx.send(Update::Finished(Box::new(result)));
             })
             .map_err(|_| refused(BUSY))?;
         let broadcasts = pending
@@ -503,7 +502,7 @@ impl Service {
         self.mcp.integrations.running.iter().map(|job| job.wake.as_raw_fd())
     }
 
-    pub(in crate::service) fn advance_integrations(&mut self, log: &mut crate::log::Log) -> Vec<(u64, RequestOutcome)> {
+    pub(in crate::service) fn advance_integrations(&mut self) -> Vec<(u64, RequestOutcome)> {
         let mut replies = Vec::new();
         for mut job in std::mem::take(&mut self.mcp.integrations.running) {
             let _ = job.wake.read(&mut [0; 64]);
@@ -517,12 +516,7 @@ impl Service {
                     self.mcp.integrations.running.push(job);
                     continue;
                 }
-                Ok(Update::Finished(result, expired)) => {
-                    if !expired.is_empty() {
-                        self.record().expire_goal_applications(&expired, log);
-                    }
-                    job.answer(self, *result)
-                }
+                Ok(Update::Finished(result)) => job.answer(self, *result),
                 Err(mpsc::TryRecvError::Disconnected) => respond(refused(BUSY), job.pending.caller.thread().is_some()),
             };
             if let (Operation::Integrate(request, _), Plan::Integrate(plan)) =

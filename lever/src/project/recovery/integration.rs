@@ -320,11 +320,7 @@ impl Job {
             })
     }
 
-    pub(crate) fn perform(
-        mut self,
-        expired: &mut Vec<String>,
-        mut permit: impl FnMut(Option<&str>) -> bool,
-    ) -> Result<IntegrationResult> {
+    pub(crate) fn perform(mut self, mut permit: impl FnMut(Option<&str>) -> bool) -> Result<IntegrationResult> {
         self.read_reports()?;
         if !self.keeper.settled() {
             return Err(lost("Lever is still saving the files. Try again shortly."));
@@ -358,7 +354,7 @@ impl Job {
             }
             IntegrationAction::Check { .. } => Err(missing()),
         };
-        expired.append(&mut book.expired_integrations);
+        self.keeper.expired(book.expired_integrations);
         result
     }
 }

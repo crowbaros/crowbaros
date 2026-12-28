@@ -244,6 +244,10 @@ impl<'a> Recorded<'a> {
         self.store.recovery_points()
     }
 
+    pub(super) fn goal_application_points(&self) -> Result<Vec<String>, ProjectError> {
+        self.store.goal_application_points()
+    }
+
     pub(super) fn recovery_point(&self, target: &crate::store::ChangeTarget) -> Result<Option<String>, ProjectError> {
         self.store.recovery_point(target)
     }

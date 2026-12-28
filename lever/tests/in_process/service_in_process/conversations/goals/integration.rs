@@ -183,6 +183,56 @@ fn goal_integration_recovery_retention_drops_only_expired_goal_links() {
 }
 
 #[test]
+fn goal_integration_restart_reconciles_only_links_lost_after_journal_retention() {
+    let mut work = Selection::new();
+    let first = work.first.clone();
+    let other = work.other.clone();
+    let expired = work.apply(&first);
+    work.recover(&expired);
+    let retained = work.apply(&other);
+    drop(work.book.svc);
+
+    let journal = rusqlite::Connection::open(work.book.state.0.join("recovery.db")).unwrap();
+    journal.pragma_update(None, "foreign_keys", "ON").unwrap();
+    assert_eq!(
+        journal
+            .execute("DELETE FROM points WHERE id=?1", [expired.as_str().unwrap()])
+            .unwrap(),
+        1
+    );
+    drop(journal);
+    let links: i64 = work
+        .book
+        .db
+        .query_row("SELECT count(*) FROM goal_integrations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(links, 2);
+
+    let (svc, harness, log, _) = build_service(&work.book.state, full_capabilities(), None);
+    work.book.svc = svc;
+    work.book.harness = harness;
+    work.book.log = log;
+    let review = work.review(&retained);
+    assert_eq!(review["receipt"]["point"], retained, "{review}");
+    assert_eq!(review["current"], true, "{review}");
+    let page = work.page();
+    let status = &page["status"];
+    assert!(
+        status[first["goal"].as_str().unwrap()]["integration"].is_null(),
+        "{page}"
+    );
+    assert_eq!(
+        status[other["goal"].as_str().unwrap()]["integration"]["point"],
+        retained,
+        "{page}"
+    );
+    assert_eq!(
+        fs::read(work.book.folder.join("map")).unwrap(),
+        b"South\nMiddle\nWest\n"
+    );
+}
+
+#[test]
 fn goal_integration_a_changed_destination_refuses_the_command_without_recording_a_run() {
     let mut work = Selection::new();
     let point = work.apply(&work.first.clone());

@@ -472,20 +472,20 @@ impl Service {
             self.stop_integration_checks(thread, None);
         }
         self.withdraw_project_actions(|action| {
-                if matches!(action.operation, Operation::List(_)) {
-                    return false;
+            if matches!(action.operation, Operation::List(_)) {
+                return false;
+            }
+            let Some(thread) = thread else { return true };
+            match &action.caller {
+                Caller::Main(main) => main.thread == thread && turn.is_none_or(|n| main.caller.turn == n),
+                Caller::Person | Caller::Shell => {
+                    turn.is_none()
+                        && (matches!(&action.plan, Plan::Run(run) if run.thread.as_deref() == Some(thread))
+                            || action_goal(action).is_some_and(|goal| goal.thread == thread))
                 }
-                let Some(thread) = thread else { return true };
-                match &action.caller {
-                    Caller::Main(main) => main.thread == thread && turn.is_none_or(|n| main.caller.turn == n),
-                    Caller::Person | Caller::Shell => {
-                        turn.is_none()
-                            && (matches!(&action.plan, Plan::Run(run) if run.thread.as_deref() == Some(thread) || run.goal.as_ref().is_some_and(|goal| goal.thread == thread))
-                                || action.writing_goal().is_some_and(|goal| goal.thread == thread))
-                    }
-                    Caller::Reader(_) => false,
-                }
-            });
+                Caller::Reader(_) => false,
+            }
+        });
     }
 
     fn withdraw_project_actions(&mut self, withdraw: impl Fn(&PendingProjectAction) -> bool) {

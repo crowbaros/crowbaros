@@ -3263,6 +3263,9 @@ from what [Lever supports today](../lever/README.md#delegate).
 - **Verify a goal at its destination.** Bind the preview to the goal
   and revision. After the recovery store reserves the point, link it to
   that revision in the conversation before allowing the first write.
+  Use SQLite's `FULL` synchronization for the revision and its link.
+  The recovery worker reports expired receipts and checks the links
+  again on restart so the conversation can drop any it missed.
   Keep the instructions in the conversation. An interruption can leave
   a point with no writes. A status read inspects the saved result without
   applying it or settling recovery. Only the latest completed check can

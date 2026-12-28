@@ -7090,7 +7090,9 @@ leave the saved state and revision history unchanged.
 - `integration` gives the latest [recovery point](#integrate-copies)
   and the goal revision selected for it. Read `point` with `inspect`
   for the current destination and check. A point can exist before
-  any files change. The open goal's Stop scope includes its running
+  any files change. A later failed, stopped or interrupted turn takes
+  priority in `next` while the point stays available for review.
+  The open goal's Stop scope includes its running
   project actions in `project_actions`.
 - `wait` gives an event and its source. `tasks` holds up to eight
   assignments, active ones first, with group and parent IDs, a child
@@ -7208,6 +7210,10 @@ their keys. Project watchers receive one notice per accepted change.
 ```json
 {"event":"goals-changed","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6"}
 ```
+
+When a project check starts or ends for a goal, the notice includes
+`check_run` with the command's run ID. Read the result again to see
+what passed. A notice alone says nothing about the outcome.
 
 To start work for a goal, the person includes `goal` on a
 [`send`](#send) to its existing project conversation. Name the current
@@ -8239,7 +8245,10 @@ a file for the first time, connections that sent `projects` with `watch` get:
 {"event":"files-edited","thread":"t-01a2b3c4d5e6"}
 ```
 
-Ask again if the answer is still on screen.
+While Lever has goal results on record, another reported edit to the
+same file in the same turn also sends this notice. Ask again if the
+answer is still on screen. Edits outside the harness can go unreported.
+Review a saved result again to check the files currently in the project.
 
 #### `launch-thread`
 
@@ -9349,7 +9358,8 @@ still be recovered, even after deleting the thread or removing the copy.
 Those backups have no automatic expiry and can take more than 1 GiB.
 After recovery Lever releases the backups, keeping contents that other
 points still need. Each project keeps its 32 newest receipts for recovered
-applications and attempts that changed no files.
+applications and attempts that changed no files. When a receipt expires,
+Lever removes its link from goal status.
 
 #### `read-text`
 

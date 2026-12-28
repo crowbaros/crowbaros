@@ -1,5 +1,5 @@
 use crate::project::history::{self, Comparison, Large, Snapshot, TIME_LIMITS};
-use crate::project::recovery::{Ending, Keeper, Start};
+use crate::project::recovery::{Ending, Keeper, KeeperNotice, Start};
 use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
 use std::collections::{BTreeSet, HashMap};
@@ -92,7 +92,7 @@ impl Capture {
 
 struct Keeping {
     keeper: Keeper,
-    failures: Receiver<String>,
+    notices: Receiver<KeeperNotice>,
 }
 
 #[derive(Default)]
@@ -115,8 +115,8 @@ impl History {
     /// Starts keeping recovery points in Lever's state folder.
     pub(super) fn keeper(&mut self, state: &Path) -> Option<&Keeper> {
         if self.keeping.is_none() {
-            let (keeper, failures) = Keeper::start(state)?;
-            self.keeping = Some(Keeping { keeper, failures });
+            let (keeper, notices) = Keeper::start(state)?;
+            self.keeping = Some(Keeping { keeper, notices });
         }
         self.keeping.as_ref().map(|keeping| &keeping.keeper)
     }
@@ -125,10 +125,10 @@ impl History {
         self.keeping.is_some()
     }
 
-    pub(super) fn keeping_failures(&self) -> Vec<String> {
+    pub(super) fn keeping_notices(&self) -> Vec<KeeperNotice> {
         self.keeping
             .as_ref()
-            .map_or_default(|keeping| keeping.failures.try_iter().collect())
+            .map_or_default(|keeping| keeping.notices.try_iter().collect())
     }
 
     pub(super) fn prune(&self, live: BTreeSet<String>) {

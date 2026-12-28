@@ -397,6 +397,15 @@ impl Book {
         save(&mut self.conn).map_err(|error| storage(&error))
     }
 
+    pub(super) fn expired_links(&self, points: &[String]) -> Result<Vec<String>, ProjectError> {
+        let mut query = self.conn.prepare(
+            "SELECT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM integrations WHERE point=value)",
+        )?;
+        Ok(query
+            .query_map([serde_json::json!(points).to_string()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(super) fn prune(&self, live: &BTreeSet<String>) -> Result<(), ProjectError> {
         let mut obsolete = Vec::new();
         let mut query = self
