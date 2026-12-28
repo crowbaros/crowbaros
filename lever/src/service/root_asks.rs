@@ -511,6 +511,9 @@ impl Service {
             subscribe: None,
             broadcasts: Vec::new(),
         };
+        if self.recorded().finding_desktop_asks(thread_id) {
+            return mcp_error("Lever is still saving a Stop. Try again when it finishes.");
+        }
         if self.root_asks.count_for_thread(thread_id) >= MAX_ROOT_ASKS_PER_THREAD {
             return mcp_error(&format!(
                 "This thread already has {MAX_ROOT_ASKS_PER_THREAD} acts as root waiting for the person. Wait for their answers first."
@@ -660,7 +663,10 @@ impl Service {
             }
         };
         for record in records {
-            if self.root_asks.asks.contains_key(&record.id) || self.recorded().desktop_ask_ended(&record.id) {
+            if self.root_asks.asks.contains_key(&record.id)
+                || self.recorded().finding_desktop_asks(&record.thread_id)
+                || self.recorded().desktop_ask_ended(&record.id)
+            {
                 continue;
             }
             let id = record.id.clone();

@@ -89,9 +89,6 @@ impl Store {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        if ids.is_empty() {
-            return Ok(());
-        }
         self.retire_root_asks(thread_id, &ids)
     }
 
@@ -99,35 +96,23 @@ impl Store {
     /// Returns whether this call deleted the persisted ask.
     pub fn forget_root_ask(&self, id: &str) -> Result<bool, String> {
         let result = self.delete_root_asks("id=?1", [id]);
-        self.desktop_ends.set(id, result.is_err());
+        self.desktop_end_pending(id, result.is_err());
         result
             .map(|removed| removed != 0)
             .map_err(|error| format!("could not forget the act as root: {error}"))
     }
 
     pub(crate) fn retire_root_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
-        let retired;
-        let targets = if ids.is_empty() {
-            retired = self
-                .root_asks_to_stop(thread)
-                .map_err(|err| err.to_string())?
-                .into_iter()
-                .filter_map(|(id, turn)| turn.is_none().then_some(id))
-                .collect::<Vec<_>>();
-            &retired[..]
-        } else {
-            ids
-        };
-        if targets.is_empty() {
+        if ids.is_empty() {
             return Ok(());
         }
-        let encoded = serde_json::to_string(targets).map_err(|err| err.to_string())?;
+        let encoded = serde_json::to_string(ids).map_err(|err| err.to_string())?;
         let result = self.delete_root_asks(
             "thread_id=?1 AND id IN (SELECT value FROM json_each(?2))",
             [thread, encoded.as_str()],
         );
-        for id in targets {
-            self.desktop_ends.set(id, result.is_err());
+        for id in ids {
+            self.desktop_end_pending(id, result.is_err());
         }
         result
             .map(drop)

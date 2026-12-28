@@ -550,6 +550,18 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn request_end_pending(&self, id: &str) {
+        self.request_ends.set(id, true);
+    }
+
+    fn request_end_saved(&self, id: &str) {
+        self.request_ends.set(id, false);
+    }
+
+    fn desktop_end_pending(&self, id: &str, pending: bool) {
+        self.desktop_ends.set(id, pending);
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn count_queries_for_test(&self) -> usize {
         use rusqlite::trace::TraceEventCodes;

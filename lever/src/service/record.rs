@@ -809,6 +809,10 @@ impl<'a> Recorded<'a> {
         self.journal.stop_pending(thread)
     }
 
+    pub(super) fn finding_desktop_asks(&self, thread: &str) -> bool {
+        self.journal.finding_desktop_asks(thread)
+    }
+
     pub(super) fn desktop_ask_ended(&self, id: &str) -> bool {
         self.journal.desktop_ask_ended(id)
     }
@@ -2566,11 +2570,7 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn stop_desktop_asks(&self, thread: &str, ids: &[String]) -> Result<(), String> {
-        if ids.is_empty() {
-            self.store.forget_root_asks_of(thread)
-        } else {
-            self.store.retire_root_asks(thread, ids)
-        }
+        self.store.retire_root_asks(thread, ids)
     }
 
     pub(super) fn retry_desktop_asks(&self, thread: &str, ids: &[String]) -> Result<Vec<Broadcast>, String> {

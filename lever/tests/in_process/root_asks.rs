@@ -766,9 +766,23 @@ fn unreadable_parked_question(all: bool) {
         json!({"op":"stop","thread":thread})
     };
     let stopped = svc.handle_request(1, true, false, &request, &mut log);
-    db.execute_batch("ALTER TABLE parked RENAME TO root_asks").unwrap();
     let helper = UnixListener::bind(&later).unwrap();
     helper.set_nonblocking(true).unwrap();
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(&mut log);
+    db.execute_batch(
+        "ALTER TABLE parked RENAME TO root_asks;
+                      CREATE TRIGGER deny_delete BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(&mut log);
+    let list = svc
+        .handle_request(1, true, false, &json!({"op":"decisions","version":1}), &mut log)
+        .reply
+        .unwrap();
+    assert!(list["decisions"].as_array().unwrap().is_empty(), "{list}");
+    db.execute_batch("DROP TRIGGER deny_delete").unwrap();
     svc.retry_parked_questions_for_test();
     svc.on_wake(&mut log);
     let stored: i64 = db

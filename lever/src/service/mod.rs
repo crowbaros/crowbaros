@@ -988,11 +988,13 @@ impl Service {
 
     /// The threads that have an act as root waiting on the person, on its
     /// way or kept for a root helper that is not there yet.
-    fn root_ask_thread_ids(&self) -> Vec<String> {
-        self.root_asks
-            .thread_ids()
-            .chain(self.store.stored_root_ask_threads().unwrap_or_default())
-            .collect()
+    fn root_ask_thread_ids(&mut self, log: &mut Log) -> Vec<String> {
+        let stored = self.store.stored_root_ask_threads().unwrap_or_else(|err| {
+            let _ = log.write(Event::Error, &format!("could not find the pending desktop asks: {err}"));
+            self.record().retry_stop(journal::PendingStop::FindDesktopAsks(None));
+            Vec::new()
+        });
+        self.root_asks.thread_ids().chain(stored).collect()
     }
 
     /// Withdraws every act as root of `thread_id`: the root helper cancels
@@ -1015,6 +1017,9 @@ impl Service {
                     Event::Error,
                     &format!("could not find the thread's pending desktop asks: {err}"),
                 );
+                self.record()
+                    .retry_stop(journal::PendingStop::FindDesktopAsks(Some(thread_id.into())));
+                return;
             }
         }
         if let Err(err) = self.record().stop_desktop_asks(thread_id, &ids) {

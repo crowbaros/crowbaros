@@ -70,7 +70,7 @@ impl Service {
             self.record().retry_stop(PendingStop::AllQueues);
             Vec::new()
         });
-        let threads = self.threads_to_stop(queued);
+        let threads = self.threads_to_stop(queued, log);
         broadcasts.extend(self.stop_action_steers(log));
         broadcasts.extend(self.cancel_suggestions(None));
         for tid in &threads {
@@ -520,6 +520,16 @@ impl Service {
                     .collect()
             }),
             PendingStop::Queue(thread) => self.drop_queued(thread),
+            PendingStop::FindDesktopAsks(scope) => {
+                let threads = match scope {
+                    Some(thread) => vec![thread.clone()],
+                    None => self.root_ask_thread_ids(log),
+                };
+                for thread in threads {
+                    self.withdraw_root_asks(&thread, "The person stopped the thread.", log);
+                }
+                Ok(Vec::new())
+            }
             PendingStop::DesktopAsks { thread, ids } => self.record().retry_desktop_asks(thread, ids),
             PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
             PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),

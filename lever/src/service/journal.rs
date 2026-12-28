@@ -43,6 +43,7 @@ struct RequestEnd {
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
+    FindDesktopAsks(Option<String>),
     DesktopAsks {
         thread: String,
         ids: Vec<String>,
@@ -68,7 +69,9 @@ impl PendingStop {
             Self::Group(stop) => {
                 stop.children.iter().any(|child| child.thread == id) || stop.attached.iter().any(|thread| thread == id)
             }
-            Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
+            Self::FindDesktopAsks(thread) | Self::Waits(thread) | Self::NewWaits(thread) => {
+                thread.as_deref().is_none_or(|t| t == id)
+            }
             Self::Tasks { thread, children, .. } => {
                 thread.as_deref().is_none_or(|t| t == id) || children.iter().any(|c| c == id)
             }
@@ -224,6 +227,12 @@ impl WriteBehindJournal {
 
     pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
         self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
+    }
+
+    pub(super) fn finding_desktop_asks(&self, thread: &str) -> bool {
+        self.stops
+            .iter()
+            .any(|stop| matches!(stop, PendingStop::FindDesktopAsks(_)) && stop.covers(thread))
     }
 
     pub(super) fn desktop_ask_ended(&self, id: &str) -> bool {
