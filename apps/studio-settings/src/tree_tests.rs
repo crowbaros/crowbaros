@@ -13,6 +13,7 @@ mod device_pages;
 mod displays;
 mod icons;
 mod network;
+mod remote_access;
 mod sound;
 mod storage;
 mod style_lists;
@@ -378,6 +379,7 @@ pub(crate) mod tests {
                 ..Default::default()
             }),
             network: Arc::new(FakeNetwork::default()),
+            remote: Arc::new(super::remote_access::Remote::default()),
             bluetooth: Arc::new(FakeBluetooth::default()),
             audio: Arc::new(FakeAudio),
             clock: Arc::new(super::date_time::Clock::default()),
@@ -801,6 +803,7 @@ pub(crate) mod tests {
             "Displays",
             "Windows",
             "Network",
+            "Remote Access",
             "Sound",
             "Bluetooth",
             "Input",
