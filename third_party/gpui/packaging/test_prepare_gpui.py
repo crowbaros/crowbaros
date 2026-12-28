@@ -91,6 +91,13 @@ class Prepare(unittest.TestCase):
         self.assertTrue(self.prepare())
         self.assertEqual(self.source.read_text(), "pub fn frames() -> u32 { 1 }\n")
 
+    def test_refresh_drops_a_crate_removed_from_the_recipe(self):
+        self.prepare()
+        self.crates.pop()
+        self.assertTrue(self.prepare())
+        self.assertFalse((self.root / "gpui-source/gpui_linux").exists())
+        self.assertEqual(self.source.read_text(), "pub fn frames() -> u32 { 0 }\n")
+
     def test_makes_it_again_when_the_source_was_edited(self):
         self.prepare()
         self.source.write_text("pub fn frames() -> u32 { 7 }\n")

@@ -42,13 +42,15 @@ fn field_code_zero_remains_invalid() {
 }
 
 #[test]
-fn unknown_flags_survive_the_wire_round_trip_and_leave_known_flags_intact() {
+fn unknown_flags_are_ignored_and_known_flags_survive_the_wire_round_trip() {
     let context = Context::new_dbus(LE, 0);
     for flags in 0..=u8::MAX {
         let bytes = [b'l', 1, flags, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
         let data = Data::new(&bytes[..], context);
         let (header, _) = data.deserialize::<Header<'_>>().unwrap();
-        assert_eq!(header.primary().flags().bits(), flags & 0x07);
-        assert_eq!(to_bytes(context, &header).unwrap().bytes(), bytes);
+        let mut expected = bytes;
+        expected[2] = flags & 0x07;
+        assert_eq!(header.primary().flags().bits(), expected[2]);
+        assert_eq!(to_bytes(context, &header).unwrap().bytes(), expected);
     }
 }

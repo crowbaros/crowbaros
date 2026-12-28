@@ -220,7 +220,6 @@ def load_workspace_graph(repo_root):
 
     rev_deps = {pkg: set() for pkg in pkg_to_dir}
     rev_deps["fulcrum-wire"] = set()
-    rev_deps["zbus"] = set()
     direct_gpui = set()
 
     for pkg, data in raw_manifests.items():
@@ -359,8 +358,6 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
 
         if path.startswith(("third_party/gpui/patches/", "third_party/gpui/packaging/")):
             seed_pkgs |= gpui_pkgs
-            if path == "third_party/gpui/packaging/prepare-gpui.py" or path.startswith("third_party/gpui/patches/zbus-"):
-                seed_pkgs.update(rev_deps["zbus"])
             continue
 
         if path.startswith("compositor/"):
