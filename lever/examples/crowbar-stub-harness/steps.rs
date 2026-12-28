@@ -238,6 +238,24 @@ pub(super) fn emit_step(
                 }
             }
         }
+        Step::SendToThread { socket, text, reply } => {
+            use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FramedStream, VERSION_1};
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut peer = FramedStream::connect_before(Path::new(socket), DEFAULT_MAX_FRAME, deadline).unwrap();
+            peer.handshake_before(VERSION_1, deadline).unwrap();
+            let thread = std::env::var(super::ENV_THREAD_ID).unwrap();
+            peer.write_frame_before(&json!({"op":"send","thread":thread,"text":text}), deadline)
+                .unwrap();
+            loop {
+                let message: Value = peer.read_frame_before(deadline).unwrap();
+                if message.get("reply").is_some() {
+                    let temp = Path::new(reply).with_extension("part");
+                    std::fs::write(&temp, message.to_string()).unwrap();
+                    std::fs::rename(temp, reply).unwrap();
+                    break;
+                }
+            }
+        }
         Step::UserText { text } => {
             writer.send_update(
                 session_id,

@@ -357,6 +357,11 @@ pub(super) enum Step {
     AwaitFile {
         path: String,
     },
+    SendToThread {
+        socket: String,
+        text: String,
+        reply: String,
+    },
     Act {
         id: String,
         #[serde(default = "default_tool_kind")]

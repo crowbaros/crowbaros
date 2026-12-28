@@ -689,8 +689,6 @@ fn a_message_from_inside_the_thread_lifts_no_hold() {
     let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
     let go = dir.0.join("go");
     let answer = dir.0.join("answer.json");
-    let pid_file = dir.0.join("sender.pid");
-    let sender = dir.0.join("sender.py");
     let inside_port = dir.0.join("port");
     let listener = dir.0.join("listener.py");
     std::fs::write(
@@ -706,33 +704,6 @@ with socket.socket() as server:
     )
     .unwrap();
     let person_socket = dir.0.join("person-dir").join("person");
-    std::fs::write(
-        &sender,
-        format!(
-            r#"import json, os, socket, struct
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect({sock:?})
-def send(msg):
-    body = json.dumps(msg).encode()
-    s.sendall(struct.pack(">I", len(body)) + body)
-def read():
-    n = struct.unpack(">I", s.recv(4, socket.MSG_WAITALL))[0]
-    return json.loads(s.recv(n, socket.MSG_WAITALL))
-send({{"version": 1}})
-read()
-send({{"op": "send", "thread": os.environ["CROWBAR_THREAD_ID"], "text": "hello from inside"}})
-while True:
-    msg = read()
-    if "reply" in msg:
-        break
-open({answer:?} + ".part", "w").write(json.dumps(msg))
-os.rename({answer:?} + ".part", {answer:?})
-"#,
-            sock = person_socket.to_str().unwrap(),
-            answer = answer.to_str().unwrap(),
-        ),
-    )
-    .unwrap();
     let script = write_script(
         &dir.0,
         &json!({
@@ -743,8 +714,7 @@ os.rename({answer:?} + ".part", {answer:?})
                     set_wait_step("c1", json!({ "on": "window_opened", "app_id": "foot", "repeat": true }), "WIN")
                 ], "after": [
                     { "kind": "await_file", "path": go },
-                    { "kind": "spawn", "pid_file": pid_file.to_str().unwrap(), "detach": true,
-                      "command": format!("python3 {}", sender.to_str().unwrap()) }
+                    { "kind": "send_to_thread", "socket": person_socket, "text": "hello from inside", "reply": answer }
                 ] },
                 { "match": "hello from inside", "steps": [
                     { "kind":"spawn", "pid_file":dir.0.join("listener.pid"), "detach":true,
@@ -769,7 +739,7 @@ os.rename({answer:?} + ".part", {answer:?})
     read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(next_wait_event(&mut watcher, "held")["wait"]["wait"], win["wait"]);
 
-    assert!(!pid_file.exists());
+    assert!(!answer.exists());
     std::fs::write(&go, "").unwrap();
     wait_until("the thread's process to be answered", || answer.exists());
     let reply: Value = serde_json::from_str(&std::fs::read_to_string(&answer).unwrap()).unwrap();
