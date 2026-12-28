@@ -392,13 +392,16 @@ impl Desk {
         (theme, backdrop, keep, adjustments, fields(preferences), lock)
     }
 
-    fn is_own(&self) -> bool {
-        let own = match (&self.backdrop, &self.background) {
-            (Backdrop::Picture(picture), Some(name)) => *picture == format!("{}/{name}", self.theme),
-            (Backdrop::Builtin, _) => true,
-            _ => false,
+    fn theme_picture(&self) -> Option<&str> {
+        let Backdrop::Picture(picture) = &self.backdrop else {
+            return None;
         };
-        own && !self.keep
+        let (theme, name) = picture.split_once('/')?;
+        (theme == self.theme).then_some(name)
+    }
+
+    fn is_own(&self) -> bool {
+        !self.keep && (self.backdrop == Backdrop::Builtin || self.theme_picture().is_some())
     }
 }
 
@@ -461,19 +464,27 @@ impl Model {
             Some(name) => Backdrop::Picture(format!("{}/{name}", self.shown.theme)),
             None => Backdrop::Builtin,
         };
-        let back_home = self.shown.theme == self.before().theme && self.before().is_own();
-        self.chose_wallpaper = !back_home;
+        self.chose_wallpaper = self.shown.theme != self.before().theme
+            || self.shown.background != self.before().background
+            || self.shown.backdrop != self.before().backdrop;
     }
 
     fn choose_theme(&mut self, theme: &str) -> bool {
+        if self.shown.keep && self.shown.backdrop == Backdrop::Builtin {
+            if self.before().backdrop == Backdrop::Builtin {
+                self.chose_wallpaper = false;
+            } else {
+                self.start_another();
+            }
+        }
         let stays = self.shown.keep || matches!(self.shown.backdrop, Backdrop::Plain(..));
         let new_ground = self.chose_wallpaper && matches!(self.shown.backdrop, Backdrop::Plain(..)) && self.shown.keep;
         self.shown.theme = theme.to_owned();
         self.shown.background = self.remembered(theme);
         if !stays {
             self.show_own();
-        } else if let Backdrop::Picture(picture) = &self.shown.backdrop
-            && let Some(name) = picture.strip_prefix(&format!("{theme}/"))
+        } else if (theme != self.before().theme || self.chose_wallpaper)
+            && let Some(name) = self.shown.theme_picture()
         {
             self.shown.background = Some(name.to_owned());
         }
@@ -487,14 +498,13 @@ impl Model {
         self.chose_wallpaper = true;
     }
 
-    fn choose_picture(&mut self, source: &Source) {
-        self.shown.background = self.remembered(&self.shown.theme);
-        if let Source::Theme { id, file } = source
-            && *id == self.shown.theme
-        {
-            self.shown.background = Some(file.clone());
-        }
-        self.shown.backdrop = Backdrop::Picture(source.to_string());
+    fn choose_picture(&mut self, picture: String) {
+        self.shown.backdrop = Backdrop::Picture(picture);
+        self.shown.background = self
+            .shown
+            .theme_picture()
+            .map(str::to_owned)
+            .or_else(|| self.remembered(&self.shown.theme));
         self.chose_wallpaper = true;
     }
 
@@ -507,19 +517,16 @@ impl Model {
     }
 
     fn keep(&mut self, on: bool) -> bool {
-        let unlisted = match &self.shown.backdrop {
-            Backdrop::Picture(picture) => self.gone.contains(picture),
-            Backdrop::Pixels(_) | Backdrop::Builtin => true,
-            Backdrop::Plain(..) => false,
-        };
-        let lost = self.shown.keep
-            && !self.before().keep
-            && !self.chose_wallpaper
-            && self.shown.theme != self.before().theme
-            && unlisted;
         self.shown.keep = on;
+        if !on && !self.before().keep && !self.chose_wallpaper && self.shown.theme != self.before().theme {
+            match &self.shown.backdrop {
+                Backdrop::Picture(picture) if !self.gone.contains(picture) => self.choose_picture(picture.clone()),
+                Backdrop::Plain(..) => {}
+                _ => return false,
+            }
+        }
         let Backdrop::Plain(kind, _) = self.shown.backdrop else {
-            return !lost;
+            return true;
         };
         let stayed = !self.chose_wallpaper && self.shown.theme == self.before().theme;
         let earlier = match self.before().backdrop {
@@ -780,7 +787,7 @@ impl Window {
             }
             Act::Follow => {
                 let taken = self.state.follow_theme(&shown);
-                prop_assert!(taken || ignores || self.model.shown.is_own());
+                prop_assert_eq!(taken, !ignores && !self.model.shown.is_own());
                 self.change_desktop(taken);
                 if taken {
                     self.model.show_own();
@@ -798,7 +805,7 @@ impl Window {
                 prop_assert!(taken != ignores);
                 self.change_desktop(taken);
                 if taken {
-                    self.model.choose_picture(&source);
+                    self.model.choose_picture(source.to_string());
                 }
                 self.chose(taken)
             }
@@ -1300,6 +1307,287 @@ impl Window {
     }
 }
 
+#[test]
+fn a_released_builtin_belongs_to_a_theme_that_lists_it() -> Checked {
+    for (saved_first, remembered) in [(false, "signal-feather.png"), (true, "hoarfrost.png")] {
+        let mut window = Window::new(false);
+        window.act(&Act::Theme(4))?;
+        window.act(&Act::Keep)?;
+        window.act(&Act::Theme(1))?;
+        if saved_first {
+            window.settle()?;
+        }
+        window.act(&Act::Keep)?;
+        window.act(&Act::Follow)?;
+        let selected = Some("signal-feather.png");
+        assert_eq!(window.state.selected_background().as_deref(), selected);
+        assert!(!window.state.setup().keep);
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.state.latest().unwrap().selected_background(), selected);
+        assert_eq!(window.state.saved().background(), Some(remembered));
+
+        window.act(&Act::Theme(2))?;
+        window.act(&Act::Theme(1))?;
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.state.latest().unwrap().selected_background(), Some(remembered));
+    }
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_kept_theme_switch_leaves_the_remembered_background_alone() -> Checked {
+    use Act::{Keep, Theme, Write};
+    for fresh in [false, true] {
+        let mut window = Window::new(fresh);
+        for act in [Theme(4), Keep, Theme(1), Write, Theme(3), Theme(1)] {
+            assert!(!window.act(&act)?);
+        }
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.state.saved().background(), Some("hoarfrost.png"));
+        assert_eq!(
+            window.state.latest().unwrap().selected_background(),
+            Some("signal-feather.png")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn following_a_kept_builtin_after_release_agrees_with_the_finished_switch() -> Checked {
+    use Act::{Follow, Keep, LockFollows, Theme, Write};
+    for (theme, lock) in [(1, true), (1, false), (3, true), (3, false)] {
+        let mut window = Window::new(false);
+        for act in [Theme(4), Keep, Write, Write, Theme(theme), Keep] {
+            assert!(!window.act(&act)?);
+        }
+        if lock {
+            window.act(&LockFollows)?;
+        }
+        let shown = window.face();
+        window.act(&Follow)?;
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.face(), shown);
+        assert!(!window.state.setup().keep);
+    }
+    Ok(())
+}
+
+#[test]
+fn returning_to_the_theme_with_a_keep_release_in_flight_saves_the_preview() -> Checked {
+    use Act::{Follow, Keep, Theme, Write};
+    for tail in [
+        [Write, Write, Keep, Theme(2), Theme(1)],
+        [Write, Keep, Write, Theme(2), Theme(1)],
+        [Write, Keep, Write, Keep, Follow],
+    ] {
+        let mut window = Window::new(false);
+        for act in [Theme(4), Keep, Theme(1)].iter().chain(&tail) {
+            assert!(!window.act(act)?);
+        }
+        let shown = window.face();
+        assert_eq!(window.state.selected_background().as_deref(), Some("hoarfrost.png"));
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.face(), shown);
+        assert!(!window.state.setup().keep);
+        assert_eq!(
+            window.state.latest().unwrap().selected_background(),
+            Some("hoarfrost.png")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn choosing_the_picture_on_show_also_remembers_it_for_the_next_visit() -> Checked {
+    use Act::{Background, Keep, Theme, Write};
+    for release in [[Keep, Write], [Write, Keep]] {
+        let mut window = Window::new(false);
+        for act in [Theme(4), Keep, Theme(1), Write]
+            .iter()
+            .chain(&release)
+            .chain(&[Background(0), Background(1)])
+        {
+            assert!(!window.act(act)?);
+        }
+        let selected = Some("signal-feather.png");
+        assert_eq!(window.state.selected_background().as_deref(), selected);
+        window.settle()?;
+        assert_eq!(window.state.saved().background(), selected);
+        window.act(&Theme(2))?;
+        window.settle()?;
+        window.act(&Theme(1))?;
+        window.settle()?;
+        assert_eq!(window.state.latest().unwrap().selected_background(), selected);
+    }
+    Ok(())
+}
+
+#[test]
+fn keeping_the_builtin_survives_replacing_a_queued_theme() -> Checked {
+    use Act::{Keep, Theme, Write};
+    let mut window = Window::new(false);
+    for act in [Theme(4), Keep, Theme(1), Write, Write, Keep, Theme(4), Keep] {
+        assert!(!window.act(&act)?);
+    }
+    let builtin = window.builtin().unwrap().background_filename();
+    assert_eq!(builtin, "signal-feather.png");
+    window.act(&Theme(1))?;
+    assert_eq!(window.state.selected_background().as_deref(), Some(builtin));
+    window.settle()?;
+    assert!(window.state.setup().keep);
+    assert_eq!(window.state.latest().unwrap().selected_background(), Some(builtin));
+    Ok(())
+}
+
+#[test]
+fn returning_with_a_kept_picture_previews_the_background_that_will_be_saved() -> Checked {
+    use Act::{Follow, Keep, LockFollows, Theme, Write};
+    for after in [&[Follow][..], &[Keep, Theme(2), Theme(1)][..]] {
+        let mut window = Window::new(false);
+        for act in [Theme(4), Keep, Theme(1), Write, Write, Theme(3), Theme(1), LockFollows]
+            .iter()
+            .chain(after)
+        {
+            assert!(!window.act(act)?);
+        }
+        let preview = window.face();
+        window.settle()?;
+        assert_eq!(window.face(), preview);
+        assert_eq!(
+            window.state.latest().unwrap().selected_background(),
+            Some("signal-feather.png")
+        );
+        assert!(!window.state.setup().keep);
+    }
+    Ok(())
+}
+
+#[test]
+fn staying_on_the_same_unlisted_builtin_does_not_create_an_undo_step() -> Checked {
+    use Act::{Keep, Theme, Write};
+    for theme in [0, 1] {
+        let mut window = Window::new(false);
+        for act in [
+            Theme(4),
+            Keep,
+            Theme(3),
+            Write,
+            Write,
+            Keep,
+            Theme(4),
+            Keep,
+            Theme(theme),
+        ] {
+            assert!(!window.act(&act)?);
+        }
+        assert!(window.state.queue.ahead.is_empty());
+        let selected = Some("signal-feather.png");
+        assert_eq!(window.state.selected_background().as_deref(), selected);
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.state.latest().unwrap().selected_background(), selected);
+        assert!(window.state.setup().keep);
+        window.act(&Act::Undo)?;
+        window.settle()?;
+        assert_eq!(window.state.saved().theme_id(), "harbor");
+    }
+    Ok(())
+}
+
+#[test]
+fn releasing_a_builtin_unlisted_by_the_destination_follows_its_own_background() -> Checked {
+    use Act::{Background, Keep, Theme, Write};
+    let mut window = Window::new(false);
+    for act in [
+        Background(1),
+        Theme(4),
+        Keep,
+        Theme(3),
+        Write,
+        Write,
+        Write,
+        Keep,
+        Theme(4),
+        Keep,
+        Theme(2),
+        Keep,
+    ] {
+        assert!(!window.act(&act)?);
+    }
+    let preview = window.face();
+    window.settle()?;
+    assert_eq!(window.state.error, None);
+    assert_eq!(window.face(), preview);
+    assert!(!window.state.setup().keep);
+    assert_eq!(window.state.saved().theme_id(), "nord");
+    assert_eq!(window.state.saved().background(), Some("signal-feather.png"));
+    Ok(())
+}
+
+#[test]
+fn releasing_a_builtin_listed_by_the_destination_remembers_its_name() -> Checked {
+    use Act::{Follow, Keep, Theme, Write};
+    for tail in [[Keep, Follow], [Theme(2), Theme(1)]] {
+        let mut window = Window::new(false);
+        for act in [
+            Theme(4),
+            Keep,
+            Theme(3),
+            Write,
+            Write,
+            Keep,
+            Theme(4),
+            Keep,
+            Theme(1),
+            Keep,
+            Write,
+        ]
+        .iter()
+        .chain(&tail)
+        {
+            assert!(!window.act(act)?);
+        }
+        let preview = window.face();
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!(window.face(), preview);
+        assert!(!window.state.setup().keep);
+        assert_eq!(window.state.saved().theme_id(), "nullkeel-light");
+        assert_eq!(window.state.saved().background(), Some("signal-feather.png"));
+    }
+    Ok(())
+}
+
+#[test]
+fn keeping_a_builtin_only_records_changes_to_the_picture() -> Checked {
+    use Act::{Background, Follow, Keep, LockFollows, Theme, Undo, Write};
+    for (tail, intermediate) in [
+        (&[Follow, Theme(4), Write, Keep, Follow, Keep][..], 0),
+        (&[Theme(3), Write, Background(0), Theme(4), Keep][..], 0),
+        (
+            &[Keep, Write, Theme(4), LockFollows, Keep, Undo, LockFollows, Keep][..],
+            1,
+        ),
+    ] {
+        let mut window = Window::new(false);
+        for act in [Theme(4), Keep, Theme(1)].iter().chain(tail).chain(&[Theme(0)]) {
+            assert!(!window.act(act)?);
+        }
+        assert_eq!(window.state.queue.ahead.len(), intermediate);
+        let promised = (window.face(), window.builtin());
+        window.settle()?;
+        assert_eq!(window.state.error, None);
+        assert_eq!((window.face(), window.builtin()), promised);
+        assert!(window.state.setup().keep);
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -1310,6 +1598,35 @@ proptest! {
     ) {
         let mut window = Window::new(fresh);
         for act in &acts {
+            if window.act(act)? {
+                break;
+            }
+        }
+        let promised = (window.face(), window.builtin());
+        window.settle()?;
+        prop_assert_eq!(&window.state.error, &None);
+        prop_assert_eq!((window.face(), window.builtin()), promised);
+    }
+
+    #[test]
+    fn a_kept_builtin_survives_choices_at_each_stage_of_the_switch(
+        destination in prop_oneof![Just(1_usize), Just(3_usize)],
+        writes in 0_usize..=2,
+        acts in proptest::collection::vec(prop_oneof![
+            6 => (0_usize..THEMES.len()).prop_map(Act::Theme),
+            3 => (0_usize..3).prop_map(Act::Background),
+            4 => Just(Act::Keep),
+            4 => Just(Act::Write),
+            3 => Just(Act::Follow),
+            2 => Just(Act::LockFollows),
+            1 => Just(Act::Release),
+            2 => Just(Act::Undo),
+            3 => quiet_act(),
+        ], 1..16),
+    ) {
+        use Act::{Keep, Theme, Write};
+        let mut window = Window::new(false);
+        for act in [Theme(4), Keep, Theme(destination)].iter().chain(std::iter::repeat_n(&Write, writes)).chain(&acts) {
             if window.act(act)? {
                 break;
             }
