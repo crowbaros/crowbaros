@@ -72,6 +72,11 @@ impl Store {
                 .into_iter()
                 .filter(|wait| wait.held.is_none())
                 .collect();
+            let pending_asks = if asks.is_empty() {
+                0
+            } else {
+                self.pending_root_ask_turns(&id)?.len()
+            };
             threads.push(ArchiveThread {
                 id,
                 title: row.get(4)?,
@@ -80,6 +85,7 @@ impl Store {
                 working: row.get(3)?,
                 queued,
                 asks,
+                pending_asks,
                 reports,
                 waits,
             });

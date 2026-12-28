@@ -104,8 +104,8 @@ impl Service {
             preview.threads += usize::from(thread.member);
             preview.attached += usize::from(!thread.member);
             preview.working += usize::from(working);
-            let asking = thread.asks.is_empty() && self.fulcrum.waiting_on_person(&thread.id);
-            preview.requests += requests.len() + thread.asks.len() + usize::from(asking);
+            let asking = thread.pending_asks == 0 && self.fulcrum.waiting_on_person(&thread.id);
+            preview.requests += requests.len() + thread.pending_asks + usize::from(asking);
             preview.queued += thread.queued.len();
             preview.reports += thread.reports.len();
             if !thread.member {

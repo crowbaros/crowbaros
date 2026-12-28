@@ -62,6 +62,7 @@ pub(crate) struct ArchiveThread {
     pub working: bool,
     pub queued: Vec<String>,
     pub asks: Vec<String>,
+    pub pending_asks: usize,
     pub reports: Vec<String>,
     pub waits: Vec<super::WaitRecord>,
 }

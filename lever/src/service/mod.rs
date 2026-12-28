@@ -999,6 +999,19 @@ impl Service {
     /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
     fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
         self.withdraw_root_asks_for(thread_id, None, why, log);
+        match self.store.pending_root_ask_turns(thread_id) {
+            Ok(turns) => {
+                for turn in turns {
+                    self.desktop_ask_changed(thread_id, turn);
+                }
+            }
+            Err(err) => {
+                let _ = log.write(
+                    Event::Error,
+                    &format!("could not find the thread's pending desktop asks: {err}"),
+                );
+            }
+        }
         if let Err(err) = self.store.forget_root_asks_of(thread_id) {
             let _ = log.write(
                 Event::Error,
