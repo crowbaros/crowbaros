@@ -1605,6 +1605,8 @@ impl Render for AgentSurface {
                 if this.model.read(cx).agent.folder_picker_open() {
                     if key == "escape" {
                         this.dispatch_intent(AgentIntent::Dismiss, w, cx);
+                    } else if !modifiers.modified() && matches!(key, "pageup" | "pagedown") {
+                        this.scroll_project_review(key, cx);
                     }
                     cx.stop_propagation();
                     return;

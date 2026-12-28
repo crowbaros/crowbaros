@@ -2003,7 +2003,8 @@ exercise the choices and verify which prompts reach the harness.
   choose edits and review the combined proposal. **Apply selection**
   saves a recovery point and brings back just those changes. Press
   `V` on the goal for **Review result** to return to that point,
-  including after a restart. Escape returns to the same goal.
+  including after a restart. Page Up and Page Down scroll the review
+  without changing the selection. Escape returns to the same goal.
   **Run check** runs the named project command separately.
   **Verified in project** applies to that command, the current files
   and the current goal revision. A test in a copy describes that copy.

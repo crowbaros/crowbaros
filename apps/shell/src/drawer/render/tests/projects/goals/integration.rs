@@ -133,6 +133,16 @@ fn goal_integration_opens_the_saved_project_result_by_keyboard_and_restores_the_
         let key = expect_request(commands.try_iter(), Action::Review { point: "i-map".into() });
         deliver_event(&view, win, response(key, "review", true));
         assert!(has(win, Role::Status, "Verified in project"));
+        win.simulate_resize(size(px(360.), px(390.)));
+        win.run_until_parked();
+        let scroll = view.read_with(win, |v, _| v.project_review_scroll().clone());
+        assert!(scroll.max_offset().y > px(0.));
+        win.simulate_keystrokes("pagedown");
+        assert!(scroll.offset().y < px(0.));
+        win.simulate_keystrokes("pageup");
+        assert_eq!(scroll.offset().y, px(0.));
+        win.simulate_resize(size(px(360.), px(720.)));
+        win.run_until_parked();
         deliver_event(&view, win, AgentEvent::FilesEdited(None));
         assert!(!has(win, Role::Status, "Verified in project"));
         assert!(has(win, Role::Button, "Review again"));
