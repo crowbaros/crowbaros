@@ -19,7 +19,12 @@ impl Render for Preview {
 
 fn preview(layout: LockScreenLayout, by: f32) -> Face {
     let geometry = Geometry::new(layout, (1920., 1080.), TimeFormat::TwelveHour);
-    let mut face = Face::plain(geometry, UiPalette::default(), SurfaceStyle::default());
+    let mut face = Face::plain(
+        geometry,
+        UiPalette::default(),
+        SurfaceStyle::default(),
+        ClockDim::default(),
+    );
     face.scale = by;
     face
 }

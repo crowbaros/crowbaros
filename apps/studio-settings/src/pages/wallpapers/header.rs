@@ -17,6 +17,7 @@ use crate::{
 use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_theme::{
     accessibility::ContrastMode,
+    lock_screen::ClockDim,
     typography::TextSize,
     wallpaper::{Dim, Fit, Origin, SetupEdits},
 };
@@ -61,13 +62,40 @@ pub(super) struct Controls {
 }
 
 pub(super) struct Dimming {
+    dimmer: Dimmer,
     rail: Option<Bounds<Pixels>>,
     _settle: Option<Task<()>>,
 }
 
-fn dim_at(rail: Bounds<Pixels>, x: Pixels) -> Dim {
-    let along = ((x - rail.left()) / rail.size.width).clamp(0., 1.);
-    Dim::new((along * f32::from(Dim::MOST.percent())).round() as u8).unwrap_or(Dim::MOST)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dimmer {
+    Wallpaper,
+    Clock,
+}
+
+impl Dimmer {
+    fn enabled(self, page: &WallpapersPage) -> bool {
+        page.appearance.state.editable() && (self == Self::Clock || !page.follows_desktop())
+    }
+
+    fn focus(self, page: &WallpapersPage) -> &FocusHandle {
+        match self {
+            Self::Wallpaper => &page.controls.dim,
+            Self::Clock => &page.lock_screen.clock_dim,
+        }
+    }
+
+    fn most(self) -> u8 {
+        match self {
+            Self::Wallpaper => Dim::MOST.percent(),
+            Self::Clock => ClockDim::MAX,
+        }
+    }
+
+    fn at(self, rail: Bounds<Pixels>, x: Pixels) -> u8 {
+        let along = ((x - rail.left()) / rail.size.width).clamp(0., 1.);
+        (along * f32::from(self.most())).round() as u8
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -104,21 +132,35 @@ impl Controls {
 }
 
 impl WallpapersPage {
-    pub(super) fn hold_dim(&mut self, dim: Dim, rail: Option<Bounds<Pixels>>, cx: &mut Context<Settings>) {
+    pub(super) fn hold_dim(
+        &mut self,
+        dimmer: Dimmer,
+        level: u8,
+        rail: Option<Bounds<Pixels>>,
+        cx: &mut Context<Settings>,
+    ) {
+        if self.controls.dimming.as_ref().is_some_and(|held| held.dimmer != dimmer) {
+            self.release_dim(cx);
+        }
         self.move_on();
-        self.appearance.state.hold_dim(self.target(), dim);
+        match dimmer {
+            Dimmer::Wallpaper => self
+                .appearance
+                .state
+                .hold_dim(self.target(), Dim::new(level).unwrap_or(Dim::MOST)),
+            Dimmer::Clock => self
+                .appearance
+                .state
+                .hold_clock_dim(ClockDim::new(level).unwrap_or_default()),
+        }
         let _settle = rail.is_none().then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DIM_SETTLES).await;
                 let _ = this.update(cx, |this, cx| this.pages.wallpapers.release_dim(cx));
             })
         });
-        self.controls.dimming = Some(Dimming { rail, _settle });
+        self.controls.dimming = Some(Dimming { dimmer, rail, _settle });
         cx.notify();
-    }
-
-    fn dims(&self) -> bool {
-        self.appearance.state.editable() && !self.follows_desktop()
     }
 }
 
@@ -423,7 +465,13 @@ fn adjustment_rows(page: &WallpapersPage, tools: &Tools<'_, '_>) -> (Div, Div, S
     let fit = segments(page, fits, Fit::ALL, setup.adjustments.fit, tools);
     (
         field("Fit", fit, label, enabled, tools),
-        field("Dim", dim_slider(page, tools), label, page.dims(), tools),
+        field(
+            "Dim",
+            dim_slider(page, Dimmer::Wallpaper, tools),
+            label,
+            Dimmer::Wallpaper.enabled(page),
+            tools,
+        ),
         switch_row(page, Switch::Tint, setup.adjustments.tint, pictured, tools),
     )
 }
@@ -438,6 +486,7 @@ pub(super) fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .flex_wrap()
         .gap_x(px(COLUMN_GAP))
         .gap_y(px(8.))
+        .child(track_drag(tools.cx))
         .child(column().child(fit).child(dim))
         .child(match target {
             WallpaperTarget::Desktop => {
@@ -616,11 +665,20 @@ fn switch_row(page: &WallpapersPage, switch: Switch, on: bool, enabled: bool, to
     })
 }
 
-fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
+pub(super) fn dim_slider(page: &WallpapersPage, dimmer: Dimmer, tools: &Tools<'_, '_>) -> Div {
     let Tools { palette: p, window, cx } = *tools;
-    let enabled = page.dims();
-    let level = page.appearance.state.setup_on(page.target()).adjustments.dim.percent();
-    let focus = &page.controls.dim;
+    let enabled = dimmer.enabled(page);
+    let state = &page.appearance.state;
+    let (id, label, level) = match dimmer {
+        Dimmer::Wallpaper => (
+            "dim-wallpaper",
+            "Dim",
+            state.setup_on(page.target()).adjustments.dim.percent(),
+        ),
+        Dimmer::Clock => ("dim-clock", "Dim clock", state.preferences().lock_clock_dim.percent()),
+    };
+    let most = dimmer.most();
+    let focus = dimmer.focus(page);
     let focused = focus.is_focused(window);
     let place = Rc::new(Cell::new(None));
     let area = place.clone();
@@ -635,7 +693,7 @@ fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
             rail
         },
         move |_, rail, window, _| {
-            let along = rail.size.width * (f32::from(level) / f32::from(Dim::MOST.percent()));
+            let along = rail.size.width * (f32::from(level) / f32::from(most));
             window.paint_quad(fill(rail, rgb(p.line)).corner_radii(px(2.)));
             let filled = Bounds::new(rail.origin, size(along, rail.size.height));
             window.paint_quad(fill(filled, rgb(color)).corner_radii(px(2.)));
@@ -648,13 +706,13 @@ fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
     )
     .size_full();
     let slider = div()
-        .id("dim-wallpaper")
+        .id(id)
         .role(Role::Slider)
-        .aria_label("Dim")
+        .aria_label(label)
         .aria_value(format!("{level}%"))
         .aria_numeric_value(f64::from(level))
         .aria_min_numeric_value(0.)
-        .aria_max_numeric_value(f64::from(Dim::MOST.percent()))
+        .aria_max_numeric_value(f64::from(most))
         .aria_numeric_value_step(f64::from(DIM_STEP))
         .aria_disabled(!enabled)
         .track_focus(focus)
@@ -671,18 +729,17 @@ fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 let page = &mut this.pages.wallpapers;
-                if !page.dims() {
+                if !dimmer.enabled(page) {
                     return;
                 }
-                window.focus(&page.controls.dim, cx);
+                window.focus(dimmer.focus(page), cx);
                 cx.stop_propagation();
                 if let Some(rail) = place.get() {
-                    page.hold_dim(dim_at(rail, event.position.x), Some(rail), cx);
+                    page.hold_dim(dimmer, dimmer.at(rail, event.position.x), Some(rail), cx);
                 }
             }),
         )
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-            let most = Dim::MOST.percent();
             let next = match event.keystroke.key.as_str() {
                 _ if event.keystroke.modifiers.modified() => return,
                 "left" | "down" => level.saturating_sub(DIM_STEP),
@@ -692,31 +749,22 @@ fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
                 _ => return,
             };
             cx.stop_propagation();
-            if this.pages.wallpapers.dims() {
-                let dim = Dim::new(next).unwrap_or(Dim::MOST);
-                this.pages.wallpapers.hold_dim(dim, None, cx);
+            if dimmer.enabled(&this.pages.wallpapers) {
+                this.pages.wallpapers.hold_dim(dimmer, next, None, cx);
             }
         }));
-    div()
-        .flex()
-        .items_center()
-        .gap(px(DIM_GAP))
-        .child(slider)
-        .child(
-            div()
-                .w(p.grow(DIM_VALUE))
-                .text_size(p.interface.px(13.))
-                .text_color(rgb(p.muted))
-                .child(format!("{level}%")),
-        )
-        .when(dragging(page), |row| row.child(track_drag(cx)))
+    div().flex().items_center().gap(px(DIM_GAP)).child(slider).child(
+        div()
+            .w(p.grow(DIM_VALUE))
+            .text_size(p.interface.px(13.))
+            .text_color(rgb(p.muted))
+            .child(format!("{level}%")),
+    )
 }
 
-fn dragging(page: &WallpapersPage) -> bool {
-    page.controls
-        .dimming
-        .as_ref()
-        .is_some_and(|dimming| dimming.rail.is_some())
+fn dragging(page: &WallpapersPage) -> Option<(Dimmer, Bounds<Pixels>)> {
+    let held = page.controls.dimming.as_ref()?;
+    Some((held.dimmer, held.rail?))
 }
 
 fn rgba_over(color: u32, opacity: u8) -> gpui::Rgba {
@@ -726,11 +774,11 @@ fn rgba_over(color: u32, opacity: u8) -> gpui::Rgba {
 fn track_drag(cx: &Context<Settings>) -> impl IntoElement {
     let follow = cx.listener(|this, event: &MouseMoveEvent, _, cx| {
         let page = &mut this.pages.wallpapers;
-        let Some(rail) = page.controls.dimming.as_ref().and_then(|dimming| dimming.rail) else {
+        let Some((dimmer, rail)) = dragging(page) else {
             return;
         };
         if event.dragging() {
-            page.hold_dim(dim_at(rail, event.position.x), Some(rail), cx);
+            page.hold_dim(dimmer, dimmer.at(rail, event.position.x), Some(rail), cx);
         } else {
             page.release_dim(cx);
         }
@@ -738,8 +786,8 @@ fn track_drag(cx: &Context<Settings>) -> impl IntoElement {
     });
     let release = cx.listener(|this, event: &MouseUpEvent, _, cx| {
         let page = &mut this.pages.wallpapers;
-        if let Some(rail) = page.controls.dimming.as_ref().and_then(|dimming| dimming.rail) {
-            page.hold_dim(dim_at(rail, event.position.x), Some(rail), cx);
+        if let Some((dimmer, rail)) = dragging(page) {
+            page.hold_dim(dimmer, dimmer.at(rail, event.position.x), Some(rail), cx);
             page.release_dim(cx);
             cx.stop_propagation();
         }

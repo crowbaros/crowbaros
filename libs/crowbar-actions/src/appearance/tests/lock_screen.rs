@@ -44,6 +44,9 @@ impl Fixture {
 fn desktop(shown: &Appearance) -> LockScreenAppearance {
     LockScreenAppearance {
         layout: shown.lock_screen.layout,
+        card_timeout: shown.lock_screen.card_timeout,
+        card_reveal: shown.lock_screen.card_reveal,
+        clock_dim: shown.lock_screen.clock_dim,
         follows_desktop: true,
         wallpaper: shown.wallpaper,
         wallpaper_origin: shown.wallpaper_origin,
@@ -82,7 +85,8 @@ fn one_change_sets_the_desktop_and_the_lock_screen_and_one_undo_takes_both_back(
     assert_eq!(
         set["lock_screen"],
         json!({
-            "layout": "split", "follows_desktop": false, "wallpaper": "signal-feather",
+            "layout": "split", "card_timeout": "never", "card_reveal": "both", "clock_dim": 0,
+            "follows_desktop": false, "wallpaper": "signal-feather",
             "wallpaper_origin": "bundled", "wallpaper_revision": revision,
             "wallpaper_choice": "fixture/first.png",
             "wallpaper_adjustments": {"fit": "center", "dim": 25, "tint": true}
@@ -130,6 +134,30 @@ fn one_change_sets_the_desktop_and_the_lock_screen_and_one_undo_takes_both_back(
         reset["lock_screen_change"],
         "The lock screen follows the desktop wallpaper again. The lock screen layout is Centered now."
     );
+}
+
+#[test]
+fn card_and_clock_settings_leave_the_wallpaper_alone_and_undo_together() {
+    for wallpaper in ["@desktop", "@solid"] {
+        let fx = Fixture::new();
+        apply(&fx.paths, &own(wallpaper)).unwrap();
+        let before = fx.lock_screen();
+        let args = json!({"lock_card_timeout": "10s", "lock_card_reveal": "mouse", "lock_clock_dim": 50});
+        let answer = fx.run("appearance", "set", args.clone()).unwrap();
+        let mut expected = serde_json::to_value(&before).unwrap();
+        expected["card_timeout"] = json!("10s");
+        expected["card_reveal"] = json!("mouse");
+        expected["clock_dim"] = json!(50);
+        assert_eq!(answer["lock_screen"], expected);
+        assert_eq!(serde_json::to_value(fx.lock_screen()).unwrap(), expected);
+        let change = answer["lock_screen_change"].as_str().unwrap();
+        for phrase in ["10 seconds", "mouse", "50%"] {
+            assert!(change.contains(phrase), "{change}");
+        }
+        let repeated = fx.run("appearance", "set", args).unwrap();
+        assert!(repeated.get("lock_screen_change").is_none());
+        assert_eq!(undo(&fx.paths, None).unwrap().appearance.lock_screen, before);
+    }
 }
 
 #[test]
@@ -226,6 +254,12 @@ fn a_lock_screen_change_that_makes_no_sense_is_refused_and_saves_nothing() {
     for (thing, act, args) in [
         ("appearance", "set", json!({"lock_layout": "right"})),
         ("appearance", "set", json!({"lock_layout": null})),
+        ("appearance", "set", json!({"lock_card_timeout": "0s"})),
+        ("appearance", "set", json!({"lock_card_timeout": null})),
+        ("appearance", "set", json!({"lock_card_reveal": "neither"})),
+        ("appearance", "set", json!({"lock_card_reveal": null})),
+        ("appearance", "set", json!({"lock_clock_dim": 51})),
+        ("appearance", "set", json!({"lock_clock_dim": null})),
         ("appearance", "set", json!({"lock_wallpaper": "@pattern"})),
         ("appearance", "set", json!({"lock_wallpaper": "none.png"})),
         ("appearance", "set", json!({"lock_wallpaper": "../first.png"})),

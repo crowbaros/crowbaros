@@ -5,7 +5,7 @@ use crowbar_theme::{
     ThemeStore, builtin,
     cursor::CursorEdits,
     icons::{FolderColor, IconEdits, Treatment},
-    lock_screen::{LockScreenLayout, LockWallpaper},
+    lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreenLayout, LockWallpaper},
     preferences::{AppearancePreferences, PreferenceEdits},
     store::{AppearanceLock, DesktopChange, LockEdit, SavedAppearance, WallpaperEdit},
     style::{Density, Style, StyleEdits},
@@ -76,6 +76,12 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
         ])),
         proptest::option::of(prop::sample::select(vec![Density::Compact, Density::Spacious])),
     );
+    let lock = (
+        proptest::option::of(prop::sample::select(LockScreenLayout::ALL.to_vec())),
+        proptest::option::of(prop::sample::select(CardTimeout::ALL.to_vec())),
+        proptest::option::of(prop::sample::select(CardReveal::ALL.to_vec())),
+        proptest::option::of((0..=ClockDim::MAX).prop_map(|dim| ClockDim::new(dim).unwrap())),
+    );
     (
         style,
         proptest::option::of(prop::sample::select(vec!["Manrope", "Inter", "Noto Sans CJK JP"])),
@@ -83,10 +89,18 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
         proptest::option::of(prop::sample::select(FolderColor::ALL.to_vec())),
         proptest::option::of(prop::sample::select(TextSize::STOPS.to_vec())),
         proptest::option::of(any::<bool>()),
-        proptest::option::of(prop::sample::select(LockScreenLayout::ALL.to_vec())),
+        lock,
     )
         .prop_map(
-            |((style, density), font, treatment, folder, text_size, reduced_motion, lock_layout)| PreferenceEdits {
+            |(
+                (style, density),
+                font,
+                treatment,
+                folder,
+                text_size,
+                reduced_motion,
+                (lock_layout, lock_card_timeout, lock_card_reveal, lock_clock_dim),
+            )| PreferenceEdits {
                 visuals: StyleEdits {
                     style,
                     density,
@@ -108,6 +122,9 @@ fn edits() -> impl Strategy<Value = PreferenceEdits> {
                 text_size,
                 reduced_motion,
                 lock_layout,
+                lock_card_timeout,
+                lock_card_reveal,
+                lock_clock_dim,
             },
         )
 }

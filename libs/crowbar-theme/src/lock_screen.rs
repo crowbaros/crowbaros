@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use crate::lock_layout::LockScreenLayout;
+pub use crate::lock_layout::{CardReveal, CardTimeout, ClockDim, LockScreenLayout};
 
 /// The lock screen's own wallpaper, which stays when the theme or the desktop's wallpaper changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +45,9 @@ impl LockWallpaper {
 #[serde(default)]
 pub struct LockScreen {
     pub layout: LockScreenLayout,
+    pub card_timeout: CardTimeout,
+    pub card_reveal: CardReveal,
+    pub clock_dim: ClockDim,
     /// None while the lock screen follows the desktop's wallpaper and its adjustments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wallpaper: Option<LockWallpaper>,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use crate::names::InvalidName;
-use serde::{Deserialize, Serialize};
-use std::{fmt, str::FromStr};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::{fmt, str::FromStr, time::Duration};
 
 /// Where the lock screen places the clock and the sign-in controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -60,5 +60,89 @@ impl FromStr for LockScreenLayout {
                     text.escape_debug()
                 ))
             })
+    }
+}
+
+/// How long an idle lock screen keeps the sign-in card visible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CardTimeout {
+    #[default]
+    #[serde(rename = "never")]
+    Never,
+    #[serde(rename = "10s")]
+    Seconds10,
+    #[serde(rename = "30s")]
+    Seconds30,
+    #[serde(rename = "1m")]
+    Minute,
+}
+
+impl CardTimeout {
+    pub const ALL: [Self; 4] = [Self::Never, Self::Seconds10, Self::Seconds30, Self::Minute];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::Seconds10 => "10 sec",
+            Self::Seconds30 => "30 sec",
+            Self::Minute => "1 min",
+        }
+    }
+
+    pub const fn duration(self) -> Option<Duration> {
+        let seconds = match self {
+            Self::Never => return None,
+            Self::Seconds10 => 10,
+            Self::Seconds30 => 30,
+            Self::Minute => 60,
+        };
+        Some(Duration::from_secs(seconds))
+    }
+}
+
+/// Which activity brings the sign-in card back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CardReveal {
+    Keyboard,
+    Mouse,
+    #[default]
+    Both,
+}
+
+impl CardReveal {
+    pub const ALL: [Self; 3] = [Self::Keyboard, Self::Mouse, Self::Both];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Keyboard => "Keyboard",
+            Self::Mouse => "Mouse",
+            Self::Both => "Both",
+        }
+    }
+}
+
+/// How much to dim the clock, in percent, subject to its contrast requirements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct ClockDim(u8);
+
+impl ClockDim {
+    pub const MAX: u8 = 50;
+
+    pub fn new(percent: u8) -> Result<Self, &'static str> {
+        (percent <= Self::MAX)
+            .then_some(Self(percent))
+            .ok_or("Choose a clock dimming percentage from 0 to 50.")
+    }
+
+    pub const fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ClockDim {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(u8::deserialize(deserializer)?).map_err(de::Error::custom)
     }
 }

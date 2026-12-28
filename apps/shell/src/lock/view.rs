@@ -4,10 +4,7 @@ use super::{
     clicked,
     look::{self, follow_window, plain},
 };
-use crate::{
-    model::{Model, lock::Session},
-    ui::Unlock,
-};
+use crate::model::{Model, lock::Session};
 use crowbar_ui::lock_screen::{Entry, Face, Message, Words};
 use gpui::{prelude::*, *};
 
@@ -131,6 +128,9 @@ impl LockScreen {
         };
         let asks = model.unlock_client.unlocks_with_password();
         let session = self.session.read(cx);
+        if session.hidden() {
+            return face.clock_only(words);
+        }
         let entry = Entry {
             typed: session.typed(),
             busy: session.busy(),
@@ -175,15 +175,21 @@ impl Render for LockScreen {
             .bg(rgb(face.palette.canvas))
             .track_focus(&self.focus)
             .key_context("Lock")
-            .on_action(cx.listener(|this, _: &Unlock, _, cx| this.submit(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.session.update(cx, |session, cx| session.key(event, cx));
+                cx.stop_propagation();
             }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                let on = event.capslock.on;
-                this.session.update(cx, |session, cx| session.caps_lock_is(on, cx));
+                this.session.update(cx, |session, cx| session.modifiers(event, cx));
             }))
-            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                this.session.update(cx, Session::mouse);
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.session.read(cx).hidden() {
+                    cx.stop_propagation();
+                }
+                this.session.update(cx, Session::mouse);
                 let (model, display) = (this.model.clone(), this.display);
                 cx.defer(move |cx| clicked(&model, display, cx));
             }))

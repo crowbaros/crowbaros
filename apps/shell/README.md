@@ -2683,6 +2683,15 @@ exercise the choices and verify which prompts reach the harness.
   clears the field. While Caps Lock is on, the field has a sign for it and
   the line below says so. Progress and errors use that same line, and
   nothing moves.
+- The sign-in card starts visible. In Studio Settings under Wallpapers
+  → Lock Screen, choose to keep it visible or hide it after 10 seconds,
+  30 seconds or a minute of inactivity. A partial password or a pending
+  check keeps it visible. The clock and date stay in place and have their
+  own dimming slider, independent of the wallpaper.
+  Choose keyboard, mouse movement or clicks, or both to bring the card back.
+  Typing to reveal the card starts the password with that first character.
+  Enter always reveals a hidden card, even with Mouse selected. Press it
+  again to submit.
 - While locked, [every display](src/lock.rs) shows the lock screen's
   wallpaper, also one plugged in later. The clock and the sign-in controls
   start on the primary display, the one with the bar. A click anywhere on

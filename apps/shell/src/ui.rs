@@ -9,10 +9,7 @@ use std::borrow::Cow;
 
 use crate::theme;
 
-actions!(
-    shell,
-    [Next, Previous, Close, Unlock, SendMessage, PrevMonth, NextMonth]
-);
+actions!(shell, [Next, Previous, Close, SendMessage, PrevMonth, NextMonth]);
 
 pub(crate) const BAR_HEIGHT: f32 = 24.;
 pub(crate) const DOCK_WIDTH: f32 = 260.;
@@ -363,7 +360,6 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, Some("RecordingMenu")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
-        KeyBinding::new("enter", Unlock, Some("Lock")),
         KeyBinding::new("enter", SendMessage, Some("AgentSurface && !Composer && !WritingInput")),
         KeyBinding::new("tab", Next, Some("AgentSurface")),
         KeyBinding::new("shift-tab", Previous, Some("AgentSurface")),

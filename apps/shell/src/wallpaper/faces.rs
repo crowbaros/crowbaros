@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::theme::Wallpaper;
-use crowbar_theme::{style::SurfaceStyle, wallpaper::Info};
+use crowbar_theme::{lock_screen::ClockDim, style::SurfaceStyle, wallpaper::Info};
 use crowbar_ui::{
     SampleWallpaper, UiPalette,
     lock_screen::{Face, Geometry},
@@ -35,6 +35,7 @@ pub(crate) struct Wanted {
     pub(crate) geometry: Geometry,
     pub(crate) palette: UiPalette,
     pub(crate) style: SurfaceStyle,
+    pub(crate) clock_dim: ClockDim,
     pub(crate) wallpaper: SampleWallpaper,
 }
 
@@ -42,7 +43,7 @@ impl Wanted {
     pub(crate) fn finished(self) -> Finished {
         Finished {
             pictures: self.pictures,
-            face: Face::new(self.geometry, self.palette, self.style, self.wallpaper),
+            face: Face::new(self.geometry, self.palette, self.style, self.wallpaper, self.clock_dim),
         }
     }
 
@@ -59,6 +60,7 @@ impl Wanted {
             && self.geometry == face.geometry
             && self.palette == face.palette
             && self.style == face.style
+            && self.clock_dim == face.clock_dim
             && self.wallpaper == face.wallpaper
     }
 }
@@ -192,6 +194,7 @@ mod tests {
             geometry: Geometry::new(LockScreenLayout::Centered, display, TimeFormat::TwelveHour),
             palette: UiPalette::from_active(&active),
             style: active.contrast.surface_style(active.visuals),
+            clock_dim: active.lock_screen.clock_dim,
             wallpaper: SampleWallpaper {
                 image: Some((image.clone(), (32, 18))),
                 display: Some(display.0),

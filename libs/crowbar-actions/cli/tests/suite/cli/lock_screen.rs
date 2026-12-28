@@ -25,6 +25,11 @@ fn flags_and_json_set_the_same_lock_screen() {
         "--theme",
         "nord",
         "--lock-layout=split",
+        "--lock-card-timeout=1m",
+        "--lock-card-reveal",
+        "keyboard",
+        "--lock-clock-dim",
+        "40%",
         "--lock-wallpaper",
         "nullkeel-black/black.png",
         "--lock-fit",
@@ -46,9 +51,13 @@ fn flags_and_json_set_the_same_lock_screen() {
             &json!({"fit": "center", "dim": 20, "tint": true})
         )
     );
+    assert_eq!(shown["card_timeout"], "1m");
+    assert_eq!(shown["card_reveal"], "keyboard");
+    assert_eq!(shown["clock_dim"], 40);
     let input = TempHome::new("lock-json");
     let change = json!({
         "theme": "nord", "lock_layout": "split", "lock_wallpaper": "nullkeel-black/black.png",
+        "lock_card_timeout": "1m", "lock_card_reveal": "keyboard", "lock_clock_dim": 40,
         "lock_adjustments": {"fit": "center", "dim": 20, "tint": true}
     });
     let mut other = read(&input, &["appearance", "set", "--input", &change.to_string()])["lock_screen"].clone();
@@ -57,6 +66,9 @@ fn flags_and_json_set_the_same_lock_screen() {
     assert_eq!(other, shown);
     let followed = read(&flags, &["appearance", "set", "--lock-wallpaper", "@desktop"]);
     assert_eq!(followed["lock_screen"]["follows_desktop"], true);
+    for key in ["card_timeout", "card_reveal", "clock_dim"] {
+        assert_eq!(followed["lock_screen"][key], shown[key]);
+    }
 }
 
 #[test]
@@ -147,6 +159,10 @@ fn a_lock_screen_flag_with_a_bad_value_shows_what_it_takes() {
         (
             vec!["appearance", "set", "--lock-layout", "left", "--lock-layout", "split"],
             "only once",
+        ),
+        (
+            vec!["appearance", "set", "--lock-clock-dim", "dark"],
+            "--lock-clock-dim <0-50>",
         ),
         (vec!["appearance", "set", "--lock-dim", "dark"], "--lock-dim <0-80>"),
         (vec!["appearance", "set", "--lock-tint", "true"], "--lock-tint on|off"),

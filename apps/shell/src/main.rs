@@ -582,6 +582,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     let info = |picture: &Option<wallpaper::RenderedWallpaper>| picture.as_ref().map(|p| p.info.clone());
     let picture_changed = info(&current.wallpaper) != info(&image);
     let preferences_changed = current.preferences != saved.preferences;
+    let timeout_changed = current.preferences.lock_card_timeout != saved.preferences.lock_card_timeout;
     let catalog_changed = current.themes.as_ref() != Some(&saved.catalog);
     if !preferences_changed
         && !catalog_changed
@@ -627,6 +628,9 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
             }
         }
     });
+    if timeout_changed && let Some(session) = model.read(cx).lock.clone() {
+        session.update(cx, model::lock::Session::timeout_changed);
+    }
     chrome::sync_native(model, cx);
     if cards.is_some_and(|look| look != card_look(model.read(cx).palette())) {
         notification_cards::sync(model, cx);

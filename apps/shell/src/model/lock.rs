@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
 
 use super::Model;
-use gpui::{Context, DisplayId, Entity, KeyDownEvent, Subscription, Task};
+use crowbar_theme::lock_screen::CardReveal;
+use gpui::{Context, DisplayId, Entity, KeyDownEvent, ModifiersChangedEvent, Subscription, Task};
+use std::time::Instant;
 
 const MAX_PASSWORD: usize = 1024;
 
 pub(crate) struct Session {
     model: Entity<Model>,
     display: Option<DisplayId>,
+    hidden: bool,
+    idle: Option<(Instant, Task<()>)>,
     password: String,
     caps_lock: bool,
     error: Option<String>,
@@ -22,6 +26,8 @@ impl Session {
         Self {
             model,
             display: None,
+            hidden: false,
+            idle: None,
             password: String::new(),
             caps_lock: false,
             error: None,
@@ -36,8 +42,86 @@ impl Session {
         self.display
     }
 
-    pub(crate) fn show_on(&mut self, display: Option<DisplayId>) {
+    pub(crate) fn show_on(&mut self, display: Option<DisplayId>, cx: &mut Context<Self>) {
+        let first = self.display.is_none();
         self.display = display;
+        if first || display.is_none() {
+            self.restart(cx);
+        }
+    }
+
+    pub(crate) fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    pub(crate) fn timeout_changed(&mut self, cx: &mut Context<Self>) {
+        self.idle = None;
+        self.reveal(cx);
+    }
+
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        if self.hidden {
+            self.hidden = false;
+            cx.notify();
+        }
+        self.restart(cx);
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        let Some(delay) = self.model.read(cx).preferences.lock_card_timeout.duration() else {
+            return;
+        };
+        if self.display.is_none() || self.hidden || self.busy || !self.password.is_empty() {
+            self.idle = None;
+            return;
+        }
+        let deadline = cx.background_executor().now() + delay;
+        if let Some((expires, _)) = &mut self.idle {
+            *expires = deadline;
+            return;
+        }
+        let task = cx.spawn(async move |session, cx| {
+            let mut wait = delay;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let Ok(Some(remaining)) = session.update(cx, Self::expire) else {
+                    break;
+                };
+                wait = remaining;
+            }
+        });
+        self.idle = Some((deadline, task));
+    }
+
+    fn expire(&mut self, cx: &mut Context<Self>) -> Option<std::time::Duration> {
+        let (deadline, _) = self.idle.as_ref()?;
+        let now = cx.background_executor().now();
+        if *deadline > now {
+            return Some(*deadline - now);
+        }
+        self.idle = None;
+        self.hidden = true;
+        cx.notify();
+        None
+    }
+
+    pub(crate) fn mouse(&mut self, cx: &mut Context<Self>) {
+        if !self.hidden || self.model.read(cx).preferences.lock_card_reveal != CardReveal::Keyboard {
+            self.reveal(cx);
+        }
+    }
+
+    pub(crate) fn modifiers(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
+        if event.modifiers.modified() || event.capslock.on != self.caps_lock {
+            self.keyboard(false, cx);
+        }
+        self.caps_lock_is(event.capslock.on, cx);
+    }
+
+    fn keyboard(&mut self, enter: bool, cx: &mut Context<Self>) {
+        if !self.hidden || enter || self.model.read(cx).preferences.lock_card_reveal != CardReveal::Mouse {
+            self.reveal(cx);
+        }
     }
 
     pub(crate) fn leave(&mut self) {
@@ -85,7 +169,7 @@ impl Session {
     }
 
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.hidden || self.busy {
             return;
         }
         let m = self.model.read(cx);
@@ -98,6 +182,7 @@ impl Session {
         }
         let tx = m.tx.carrying();
         let unlock = m.unlock_client.clone();
+        self.idle = None;
         self.busy = true;
         self.error = None;
         unlock.unlock_with_password(std::mem::take(&mut self.password), cx.entity_id(), tx);
@@ -105,10 +190,19 @@ impl Session {
     }
 
     pub(crate) fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if self.busy || !self.model.read(cx).unlock_client.unlocks_with_password() {
+        let k = &event.keystroke;
+        let enter = k.key == "enter" && !k.modifiers.modified();
+        let hidden = self.hidden;
+        self.keyboard(enter, cx);
+        if enter {
+            if !hidden && !event.is_held {
+                self.submit(cx);
+            }
             return;
         }
-        let k = &event.keystroke;
+        if self.hidden || self.busy || !self.model.read(cx).unlock_client.unlocks_with_password() {
+            return;
+        }
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || k.modifiers.function {
             return;
         }
@@ -125,12 +219,14 @@ impl Session {
             },
         }
         self.error = None;
+        self.restart(cx);
         cx.notify();
     }
 
     pub(crate) fn answered(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.busy = false;
         self.error = result.err();
+        self.restart(cx);
         cx.notify();
     }
 }

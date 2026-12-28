@@ -349,6 +349,16 @@ Screen Layout** to open it directly.
 | **Split** | The clock at the top left and the controls at the bottom right |
 | **Minimal** | A small clock at the top and small controls at the bottom |
 
+**Hide sign-in card** starts at **Never**. Choose 10 seconds, 30 seconds or
+1 minute to leave just the clock and wallpaper after that much idle time.
+**Show card with** lets you choose a keypress, moving or clicking the mouse,
+or both. If you choose **Mouse**, Enter still brings the card back.
+
+Set **Dim clock** from 0% to 50%. The clock keeps enough contrast to stay
+readable. It works with any wallpaper, even when the sign-in card stays
+visible. The preview shows the result as you drag. In a small window, choose
+**Adjust** to see these controls.
+
 **Follow desktop wallpaper** is on at first. The lock screen then shows what
 the desktop shows, with the same Fit, Dim and Tint, whenever that changes.
 Turn it off and the lock screen keeps the wallpaper it has now. Its own
@@ -949,12 +959,13 @@ these rules:
   chosen with it. So is every choice about the lock screen's wallpaper, its
   **Fit**, **Dim** and **Tint to theme** included: each is sent with the
   revision that the window shows. A theme alone, the desktop's **Fit**, **Dim** and
-  **Tint to theme**, the lock screen's **Layout** and the settings in **Style &
-  Text** merge with that change.
+  **Tint to theme**, the lock screen's layout, clock and sign-in choices,
+  and the settings in **Style & Text** merge with that change.
 - One Undo takes back one change, whichever of Themes, Style & Text and
   Wallpapers made it. If it is refused, a second one behind it is dropped too.
-- A step of **Dim** waits until it settles. The next choice, leaving the page
-  and closing the window save it first, and Undo drops it.
+- A step of **Dim** or **Dim clock** waits until it settles. The next
+  choice, leaving the page and closing the window save it first, and Undo
+  drops it.
 - A refused choice goes back and later choices still count. The reason stays
   until the next choice.
 - Installing, adding or removing a font or an icon pack is no such choice. It

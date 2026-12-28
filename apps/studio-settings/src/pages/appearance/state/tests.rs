@@ -16,7 +16,7 @@ use crowbar_theme::{
     accessibility::ContrastMode,
     cursor,
     icons::{AppIcons, FolderColor, IconStyle, PackName, Treatment},
-    lock_screen::LockScreenLayout,
+    lock_screen::{CardReveal, CardTimeout, ClockDim, LockScreenLayout},
     style::{Border, Corners, Density, Size, Style, StyleSettings},
     typography::{FontName, TextSize, Typography},
     wallpaper::{Dim, SetupEdits},
@@ -159,6 +159,9 @@ fn an_edit_names_exactly_the_settings_that_differ() {
         },
         reduced_motion: false,
         lock_layout: LockScreenLayout::Split,
+        lock_card_timeout: CardTimeout::Seconds30,
+        lock_card_reveal: CardReveal::Keyboard,
+        lock_clock_dim: ClockDim::new(25).unwrap(),
     };
     let all = serde_json::to_value(PreferenceEdits::between(&saved, &wanted)).unwrap();
     let mut single = Vec::new();
@@ -172,7 +175,7 @@ fn an_edit_names_exactly_the_settings_that_differ() {
             None => single.push(serde_json::json!({ group: value })),
         }
     }
-    assert_eq!(single.len(), 15);
+    assert_eq!(single.len(), 18);
     for from in [saved, wanted] {
         assert!(PreferenceEdits::between(&from, &from).is_empty());
     }
