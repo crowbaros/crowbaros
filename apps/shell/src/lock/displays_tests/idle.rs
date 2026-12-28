@@ -87,6 +87,13 @@ fn the_default_wakes_both_ways_and_consumes_the_whole_wake_key(cx: &mut TestAppC
     desk.lock(true);
     desk.card(FIRST, false);
     desk.plug(7);
+    desk.on(FIRST).simulate_event(gpui::ModifiersChangedEvent {
+        modifiers: Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        },
+        capslock: gpui::Capslock { on: true },
+    });
     desk.card(FIRST, false);
     desk.keys("a");
     desk.card(FIRST, true);

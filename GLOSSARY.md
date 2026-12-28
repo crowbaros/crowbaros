@@ -158,7 +158,7 @@ style instead.
 **Personalization**:
 The person's own choices that hold for every theme: style, density, fonts,
 text size, icons, cursor, reduced motion, the lock screen's layout, wallpaper,
-clock dimming and sign-in card settings, and a kept wallpaper.
+clock and sign-in card settings, and a kept wallpaper.
 
 **Display scale**:
 How large one display draws everything on it, as a percentage. Each

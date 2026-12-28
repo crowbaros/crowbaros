@@ -119,8 +119,8 @@ impl Session {
     }
 
     pub(crate) fn modifiers(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
-        if event.modifiers.modified() || event.capslock.on != self.caps_lock {
-            self.keyboard(false, cx);
+        if !self.hidden && (event.modifiers.modified() || event.capslock.on != self.caps_lock) {
+            self.restart(cx);
         }
         self.caps_lock_is(event.capslock.on, cx);
     }
