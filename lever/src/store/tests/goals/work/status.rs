@@ -807,6 +807,112 @@ fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_vi
 }
 
 #[test]
+fn project_capacity_retry_remembers_which_questions_stopped_if_the_temporary_table_was_full() {
+    let (tree, _, [first, _]) = setup("goal-status-marker");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let ask = |id: &str| RootAskRecord {
+        id: id.into(),
+        thread_id: "book".into(),
+        turn,
+        request: "Question".into(),
+        title: "Check the map".into(),
+    };
+    store.insert_root_ask(&ask("ra-1"), 11).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER deny_delete BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;
+         CREATE TEMP TRIGGER deny_marker BEFORE INSERT ON retired_root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let targets = store.root_asks().unwrap();
+    assert_eq!(targets, [ask("ra-1")]);
+    assert!(store.forget_root_asks_of("book").is_err());
+    store.insert_root_ask(&ask("ra-2"), 12).unwrap();
+    store
+        .conn
+        .execute_batch("DROP TRIGGER deny_delete; DROP TRIGGER deny_marker;")
+        .unwrap();
+    store.retry_retired_root_asks("book").unwrap();
+    assert_eq!(store.root_asks().unwrap(), [ask("ra-2")]);
+    tree.close();
+}
+
+#[test]
+fn project_capacity_a_skipped_desktop_delete_cannot_stop_a_goal() {
+    skipped_goal_delete("stop");
+}
+
+#[test]
+fn project_capacity_a_skipped_desktop_delete_cannot_correct_a_goal() {
+    skipped_goal_delete("correct");
+}
+
+#[test]
+fn project_capacity_a_skipped_desktop_delete_cannot_finish_a_goal() {
+    skipped_goal_delete("finish");
+}
+
+fn skipped_goal_delete(action: &str) {
+    let (mut tree, query, [first, other]) = setup(&format!("goal-skip-{action}"));
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let ask = RootAskRecord {
+        id: "ra-await".into(),
+        thread_id: "book".into(),
+        turn,
+        request: "Question".into(),
+        title: "Check the chapter".into(),
+    };
+    store.insert_root_ask(&ask, 11).unwrap();
+    tree.end("book", &TurnState::Done);
+    store
+        .conn
+        .execute_batch("CREATE TRIGGER skip_question BEFORE DELETE ON root_asks BEGIN SELECT RAISE(IGNORE); END;")
+        .unwrap();
+    let change = match action {
+        "stop" => GoalChange::Stop {
+            goal: first.clone(),
+            expected_revision: 1,
+        },
+        "correct" => GoalChange::Correct {
+            goal: first.clone(),
+            expected_revision: 1,
+            text: "Check the index".to_owned(),
+            done_when: None,
+            stop_when: None,
+        },
+        _ => {
+            assert!(store.forget_root_ask(&ask.id).is_err());
+            assert!(store.root_asks().unwrap().is_empty());
+            GoalChange::Finish {
+                goal: first.clone(),
+                expected_revision: 1,
+            }
+        }
+    };
+    let command = request(&query, 12, change);
+    let before = store.project_goals(&query, true).unwrap();
+    assert!(
+        store.change_goal(&command, true, GoalActor::Terminal, 14).is_err(),
+        "{action}"
+    );
+    let after = store.project_goals(&query, true).unwrap();
+    assert_eq!(after, before, "{action}");
+    assert_eq!(store.stored_root_ask_threads().unwrap(), ["book"]);
+    assert!(after.goals.iter().any(|goal| goal.goal == other && goal.revision == 1));
+    store.conn.execute_batch("DROP TRIGGER skip_question").unwrap();
+    let (saved, _) = store.change_goal(&command, true, GoalActor::Terminal, 16).unwrap();
+    assert_eq!(saved.goal.revision, 2);
+    assert!(!saved.replayed);
+    assert!(store.stored_root_ask_threads().unwrap().is_empty());
+    tree.reopen();
+    assert!(tree.store.root_asks().unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
 fn project_capacity_a_failed_archive_keeps_unanswered_desktop_questions() {
     let (mut tree, query, [first, _]) = setup("goal-archive-rollback");
     tree.store

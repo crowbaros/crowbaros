@@ -196,6 +196,62 @@ fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unav
 }
 
 #[test]
+fn project_capacity_finishing_is_available_when_an_attached_side_saves_its_stop() {
+    use crate::common::fake_root_helper::{Answer, FakeRootHelper};
+    use std::sync::mpsc;
+    let mut book = Book::open();
+    let parent = book.idle();
+    let [first, _] = book.two_goals(&parent);
+    let side = book.working_side(&parent);
+    let (_send, hold) = mpsc::channel();
+    let mut replies = Some(hold);
+    let root = FakeRootHelper::spawn(&book.dir.0.join("side.sock"), move |_| {
+        Answer::Hold(replies.take().unwrap())
+    });
+    book.svc.set_root_helper_socket(root.path.clone());
+    let (auth, session) = mcp_credentials(&book.harness, &side);
+    let ask = json!({"op":"mcp-call","tool":"run_as_root","auth":auth,"session":session,"arguments":{"argv":["true"]}});
+    let asked = book.svc.handle_request(81, false, true, &ask, &mut book.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    root.wait_for_requests(1);
+    book.db
+        .execute_batch(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let stopped = book.call_as(TERMINAL, &json!({"op":"stop","thread":side}));
+    assert_eq!(stopped["code"], "storage-error", "{stopped}");
+    root.wait_for_withdrawn(1);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &side, 1);
+    let query = book.goals(&parent);
+    let before = book.call(query.clone());
+    assert_eq!(before["idle"], false, "{before}");
+    let change = json!({"event":"goals-changed","version":1,"project":book.project,"thread":parent});
+    book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    let saved = book.svc.on_wake(&mut book.log);
+    let after = book.call(query);
+    assert_eq!(after["idle"], true, "{after}");
+    assert_eq!(
+        saved.broadcasts.iter().filter(|event| event.message == change).count(),
+        1
+    );
+    assert!(
+        saved
+            .broadcasts
+            .iter()
+            .filter(|event| event.message["event"] == "goals-changed")
+            .all(|event| event.message == change)
+    );
+    let finish = book.change(
+        &parent,
+        3,
+        json!({"kind":"finish","goal":first["goal"],"expected_revision":1}),
+    );
+    let finished = book.call(finish);
+    assert_eq!(finished["goal"]["state"], "finished", "{finished}");
+}
+
+#[test]
 fn project_capacity_an_unanswered_desktop_request_holds_one_place_until_execution() {
     desktop_execution(false);
 }
