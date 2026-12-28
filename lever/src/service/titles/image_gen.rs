@@ -893,6 +893,7 @@ impl Service {
                     }
                 }
                 HarnessEvent::SubagentUpdated { .. }
+                | HarnessEvent::Launch { .. }
                 | HarnessEvent::SubagentOwner { .. }
                 | HarnessEvent::LaunchedPrompt { .. }
                 | HarnessEvent::LauncherRefused { .. }

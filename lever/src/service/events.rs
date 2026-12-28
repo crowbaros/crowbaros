@@ -289,6 +289,15 @@ impl Service {
                 },
                 log,
             ),
+            HarnessEvent::Launch { thread_id, event } => {
+                if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
+                    return Effects::default();
+                }
+                let Some((pending, owner)) = self.turns.launch_event(&thread_id, event) else {
+                    return Effects::default();
+                };
+                self.identify_launch(&thread_id, pending, owner.pending(), Some(owner.turn()), log)
+            }
             HarnessEvent::SubagentOwner {
                 thread_id,
                 pending,
@@ -324,14 +333,47 @@ impl Service {
             }
             HarnessEvent::LauncherRefused {
                 thread_id,
-                turn,
+                call,
                 run,
                 parent,
+                refused,
                 harness_call_id,
                 detail,
             } => {
                 if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
                     return Effects::default();
+                }
+                let Some(source) = self.turns.call_owner(&thread_id, call) else {
+                    return Effects::default();
+                };
+                let turn = source.turn();
+                if let Some((session, title)) = refused
+                    && self
+                        .recorded()
+                        .working_subagent_of_session(&thread_id, &session)
+                        .is_none()
+                    && self
+                        .recorded()
+                        .subagent_turn(&thread_id, &session)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|prior| prior != turn)
+                {
+                    return self.handle_subagent_updated(
+                        &thread_id,
+                        &session,
+                        super::subagents::SubagentUpdate {
+                            title: title.as_deref(),
+                            state: Some(SubagentState::Failed),
+                            error: detail.as_deref(),
+                            launch: Some(crate::harness::SubagentLaunch {
+                                turn: Some(turn),
+                                pending: source.pending(),
+                                ..Default::default()
+                            }),
+                        },
+                        log,
+                    );
                 }
                 let fields = super::shares::ShareActFields {
                     kind: Some("other"),

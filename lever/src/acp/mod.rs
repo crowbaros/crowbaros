@@ -270,9 +270,7 @@ pub(super) enum PendingRpc {
 struct ChildLauncher {
     run: Option<u64>,
     parent: Option<String>,
-    turn: Option<u64>,
     status: ChildStatus,
-    pending: Option<u64>,
     runs: Vec<ObservedRun>,
 }
 
@@ -283,7 +281,7 @@ struct ObservedRun {
     calls: Vec<LauncherKey>,
     ended: bool,
     replaced: bool,
-    waiting: Option<u64>,
+    waiting: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -296,11 +294,10 @@ enum ChildStatus {
 
 pub(super) struct PendingSubagentCall {
     pub(super) thread_id: String,
+    id: u64,
     sender_run: Option<u64>,
-    turn: Option<u64>,
     assigned: bool,
     observed: bool,
-    pending: Option<u64>,
     pub(super) title: Option<String>,
     pub(super) prompt: Option<String>,
     pub(super) child_session_id: Option<String>,
@@ -1002,46 +999,8 @@ impl Harness for AcpHarness {
         ids
     }
 
-    fn needs_launch_turn(&self, thread: &str) -> bool {
-        self.thread_to_session.get(thread).is_some_and(|root| {
-            self.pending_subagent_calls
-                .iter()
-                .any(|((sender, _), call)| sender == root && call.thread_id == thread && call.turn.is_none())
-        })
-    }
-
-    fn record_launch_turn(&mut self, thread: &str, turn: u64) {
-        let Some(root) = self.thread_to_session.get(thread) else {
-            return;
-        };
-        for ((sender, _), call) in &mut self.pending_subagent_calls {
-            if sender == root && call.thread_id == thread {
-                call.turn.get_or_insert(turn);
-            }
-        }
-    }
-
-    fn record_helper_turn(&mut self, session: &str, run: u64, turn: u64) {
-        if let Some(helper) = self.child_launchers.get_mut(session)
-            && helper.run == Some(run)
-        {
-            helper.turn.get_or_insert(turn);
-        }
-        for call in self
-            .pending_subagent_calls
-            .values_mut()
-            .filter(|call| call.sender_run == Some(run))
-        {
-            call.turn.get_or_insert(turn);
-        }
-    }
-
     fn launcher_of(&self, child_session_id: &str) -> Option<&str> {
         self.child_launchers.get(child_session_id)?.parent.as_deref()
-    }
-
-    fn launch_turn_of(&self, session: &str) -> Option<u64> {
-        self.child_launchers.get(session)?.turn
     }
 
     fn retired_turn_of(&self, child_session_id: &str) -> Option<u64> {

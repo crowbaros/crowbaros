@@ -3329,8 +3329,12 @@ fn observed_run(events: &[HarnessEvent], session: &str) -> u64 {
 }
 
 fn assert_launched_prompt(events: &[HarnessEvent], id: u64, child: &str, prompt: &str) {
+    let visible: Vec<_> = events
+        .iter()
+        .filter(|event| !matches!(event, HarnessEvent::Launch { .. }))
+        .collect();
     assert!(
-        matches!(events, [HarnessEvent::LaunchedPrompt { run, harness_subagent_id, text, .. }]
+        matches!(visible.as_slice(), [HarnessEvent::LaunchedPrompt { run, harness_subagent_id, text, .. }]
             if *run == id && harness_subagent_id == child && text == prompt),
         "{events:?}"
     );
@@ -3431,9 +3435,7 @@ fn goal_shutdown_an_unidentified_call_cannot_take_over_the_run_that_started_besi
         }
         if refused {
             assert!(
-                events
-                    .iter()
-                    .any(|e| matches!(e,HarnessEvent::Act{state:Some(s),..} if s=="failed")),
+                events.iter().any(|e| matches!(e, HarnessEvent::LauncherRefused { .. })),
                 "{events:?}"
             );
             assert!(
@@ -3520,7 +3522,7 @@ fn goal_shutdown_only_the_failed_launcher_ends_its_own_helper() {
         assert!(
             !events
                 .iter()
-                .any(|event| matches!(event,HarnessEvent::Act{state:Some(s),..} if s=="failed")),
+                .any(|event| matches!(event, HarnessEvent::LauncherRefused { .. })),
             "{events:?}"
         );
         launches.end();
@@ -3603,9 +3605,7 @@ fn goal_shutdown_parallel_anonymous_launchers_only_fail_the_named_helper() {
             .collect();
         assert_eq!(failures, ["Index"], "{events:?}");
         assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e,HarnessEvent::Act{state:Some(s),..} if s=="failed")),
+            !events.iter().any(|e| matches!(e, HarnessEvent::LauncherRefused { .. })),
             "{events:?}"
         );
         launches.end();
@@ -3724,9 +3724,6 @@ fn goal_shutdown_a_helper_that_finishes_before_its_launcher_replies_stays_done()
     let mut call = launch("dates", "Check dates", None, "completed");
     let reply = call.pop().unwrap();
     launches.told(call);
-    assert!(launches.harness.needs_launch_turn("t1"));
-    launches.harness.record_launch_turn("t1", 2);
-    assert!(!launches.harness.needs_launch_turn("t1"));
     let mut events = Vec::new();
     for state in ["created", "completed"] {
         let status = json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
@@ -3746,28 +3743,50 @@ fn goal_shutdown_a_helper_that_finishes_before_its_launcher_replies_stays_done()
 }
 
 #[test]
-fn goal_shutdown_only_unowned_root_calls_take_their_harness_turn() {
+fn goal_shutdown_late_replies_keep_the_identity_given_when_the_call_began() {
+    use crate::harness::{LaunchEvent, LaunchSender};
     let mut launches = Launches::new();
     let mut replies = Vec::new();
-    for (id, turn) in [("Dates", 2), ("Names", 3)] {
+    for id in ["Dates", "Names"] {
         let mut call = launch(id, id, None, "completed");
         let mut reply = call.pop().unwrap();
         reply["rawOutput"]["metadata"]["sessionID"] = json!(id);
-        launches.told(call);
-        launches.harness.record_launch_turn("t1", turn);
-        replies.push((reply, id, turn));
+        let mut events = Vec::new();
+        for update in call {
+            handle_message(
+                &mut launches.harness,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                &mut events,
+            );
+        }
+        let [
+            HarnessEvent::Launch {
+                event:
+                    LaunchEvent::Sent {
+                        call,
+                        sender: LaunchSender::Session,
+                    },
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("expected one launch from the session: {events:?}");
+        };
+        replies.push((reply, id, *call));
     }
-    for (reply, id, turn) in replies.into_iter().rev() {
+    assert_ne!(replies[0].2, replies[1].2);
+    for (reply, id, call) in replies.into_iter().rev() {
         let mut events = Vec::new();
         handle_message(
             &mut launches.harness,
             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":reply}}),
             &mut events,
         );
+        let run = observed_run(&events, id);
         assert!(
-            events.iter().any(|e| matches!(e, HarnessEvent::SubagentUpdated {
-                harness_subagent_id, launch: Some(launch), ..
-            } if harness_subagent_id == id && launch.turn == Some(turn))),
+            events.iter().any(|e| matches!(e, HarnessEvent::Launch {
+            event: LaunchEvent::Started {run:r, calls}, ..
+        } if *r==run && calls==&[call])),
             "{events:?}"
         );
     }

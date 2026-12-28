@@ -195,6 +195,17 @@ impl Service {
             error,
             launch,
         } = update;
+        let launch = match launch {
+            Some(mut launch) if launch.run.is_some() => {
+                let Some(owner) = launch.run.and_then(|run| self.turns.run_owner(thread_id, run)) else {
+                    return Effects::default();
+                };
+                launch.turn = Some(owner.turn());
+                launch.pending = owner.pending();
+                Some(launch)
+            }
+            other => other,
+        };
         let from_launcher = launch.is_some();
         if self.recorded().being_deleted(thread_id)
             || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
@@ -384,11 +395,6 @@ impl Service {
         if let Some(run) = launch.and_then(|launch| launch.run) {
             self.record()
                 .remember_launch(thread_id, harness_subagent_id, &record.id, run);
-            if launch.is_some_and(|launch| launch.turn.is_none())
-                && let Some(harness) = self.thread_harness_mut(thread_id)
-            {
-                harness.record_helper_turn(harness_subagent_id, run, recorded_turn);
-            }
         }
         let unchanged = before.is_some_and(|prior| {
             prior.id == record.id
@@ -454,6 +460,7 @@ impl Service {
                 self.thread_harness(thread_id)
                     .and_then(|h| h.retired_turn_of(harness_subagent_id))
             })
-            .or_else(|| self.turn_for_launch(thread_id))
+            .or_else(|| self.turns.session_turn(thread_id))
+            .or_else(|| self.turn_for_update(thread_id))
     }
 }

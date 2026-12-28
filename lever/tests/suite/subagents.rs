@@ -4376,6 +4376,141 @@ fn a_prompt_whose_mode_comes_with_a_subagents_request_waits_on_it() {
 }
 
 #[test]
+fn goal_shutdown_an_unsent_message_never_owns_the_session_callback() {
+    for spoken in [true, false] {
+        for stopped in [false, true] {
+            check_unsent_launch(spoken, stopped, false);
+        }
+        check_unsent_launch(spoken, true, true);
+    }
+}
+
+fn check_unsent_launch(spoken: bool, stopped: bool, another: bool) {
+    let dir = TempDir::new();
+    let release = dir.0.join("release");
+    let mode = dir.0.join("mode");
+    let mut after = vec![json!({"kind":"await_file","path":release})];
+    if !another {
+        after.extend([
+            json!({"kind":"subagent_ask","subagent":"ses_asker","id":"ask","tool_kind":"read",
+              "title":"Read the index","raw_input":{"path":"/tmp/index"},"output":"index","wait_for_answer":false}),
+            json!({"kind":"await_file","path":dir.0.join("continue")}),
+        ]);
+    }
+    after.push(json!({"kind":"subagent_end","subagent":"ses_teller","status":"completed"}));
+    if spoken {
+        after.push(json!({"kind":"text","text":"Checking dates."}));
+    }
+    after.extend([
+        json!({"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Check dates"}),
+        json!({"kind":"subagent_stall","subagent":"ses_check"}),
+    ]);
+    let script = write_script(
+        &dir.0,
+        &json!({"modes":true,"set_config_waits_for":mode,"turns":[
+            {"match":"Plan","steps":[{"kind":"text","text":"Ready."}]},
+            {"match":"Dates","steps":[
+                {"kind":"subagent_start","id":"ses_asker","title":"Asker","prompt":"Ask"},
+                {"kind":"subagent_start","id":"ses_teller","title":"Teller","prompt":"Tell"},
+                {"kind":"text","text":"Handed off."}
+            ],"after":after},
+            {"steps":[{"kind":"text","text":"Unexpected prompt."}]}
+        ]}),
+    );
+    let log = dir.0.join("stub.log");
+    let mut lever = Stub::opencode(&script)
+        .log(&log)
+        .lever_args(&["--wake-quiet-ms", "60000"])
+        .start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut control = handshake(&lever.person);
+    let folder = dir.0.join("book");
+    std::fs::create_dir(&folder).unwrap();
+    let project = ask_lever(&mut control, json!({"op":"open-project","path":folder}))["project"].clone();
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","conversation":project,"project":project,
+        "draft_key":"start","instance":"opencode","mode":"ask-first","cwd":folder,"text":"Plan"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    turn_events(&mut peer, thread, 1);
+    let mut change = |key: u8, action: Value| {
+        let result = ask_lever(
+            &mut control,
+            json!({"op":"change-goal","project":project,"thread":thread,
+          "version":1,"key":format!("{key:032x}"),"change":action}),
+        );
+        assert_eq!(result["reply"], "goal-changed", "{result}");
+        result["goal"]["goal"].clone()
+    };
+    let [dates, names] =
+        [(1, "Dates"), (2, "Names")].map(|(key, title)| change(key, json!({"kind":"add","turn":1,"text":title})));
+    let stop = |goal: &Value| json!({"kind":"stop","goal":goal,"expected_revision":1});
+    let send = |peer: &mut UnixStream, goal: &Value, text: &str, mode: &str| {
+        let sent = ask_lever(
+            peer,
+            json!({"op":"send","thread":thread,"conversation":project,
+            "draft_key":text,"workspace":{"type":"root","folder":folder},"mode":mode,"expected_mode":mode,
+            "text":text,"goal":{"goal":goal,"expected_revision":1}}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+    };
+    send(&mut peer, &dates, "Dates", "ask-first");
+    turn_events(&mut peer, thread, 2);
+    send(&mut peer, &names, "Names", "full-access");
+    wait_until("a pending mode change", || stub_modes_set(&log) == ["build"]);
+    if !another {
+        std::fs::write(&release, b"").unwrap();
+        read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
+    }
+    if stopped {
+        change(3, stop(&names));
+        read_until(&mut peer, |v| v["event"] == "stopped" && v["turn"] == 3);
+    }
+    if another {
+        std::fs::write(&mode, b"").unwrap();
+        wait_until("the first mode change to settle", || {
+            ask_lever(&mut peer, json!({"op":"set-mode","thread":thread,"mode":"full-access"}))["reply"] == "mode-set"
+        });
+        std::fs::rename(&mode, dir.0.join("settled")).unwrap();
+        send(&mut peer, &dates, "Continue", "ask-first");
+        wait_until("the second mode change", || stub_modes_set(&log).len() == 2);
+        std::fs::write(&release, b"").unwrap();
+    } else {
+        std::fs::write(dir.0.join("continue"), b"").unwrap();
+    }
+    let helper = read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["title"] == "Reader" && v["state"] == "working"
+    });
+    assert_eq!(stub_prompts(&log).len(), 2, "the waiting message went out");
+    let owner = if spoken { 4 + u64::from(another) } else { 2 };
+    let record = resume(&mut peer, thread);
+    assert_eq!(
+        helper["turn"], owner,
+        "spoken {spoken} stopped {stopped} another {another}: {record}"
+    );
+    if !stopped {
+        change(3, stop(&names));
+    }
+    let page = ask_lever(
+        &mut peer,
+        json!({"op":"project-goals","project":project,"thread":thread,"version":1}),
+    );
+    assert_eq!(
+        page["goals"][0]["scope"]["background"], 2,
+        "spoken {spoken} stopped {stopped} another {another}: {page}"
+    );
+    change(4, stop(&dates));
+    read_until(&mut peer, |v| {
+        v["event"] == "subagent" && v["subagent"] == helper["subagent"] && v["state"] == "stopped"
+    });
+    std::fs::write(&mode, b"").unwrap();
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn goal_shutdown_a_held_prompt_does_not_own_helpers_started_while_it_waits() {
     let dir = TempDir::new();
     let gate = dir.0.join("ready");

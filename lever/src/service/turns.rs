@@ -2,6 +2,8 @@
 
 mod changes;
 mod instructions;
+mod launches;
+use launches::SessionLaunches;
 mod recovery;
 mod retries;
 mod rows;
@@ -482,6 +484,7 @@ pub(super) struct TurnTracker {
     /// Threads that had a subagent in the harness now running: what their
     /// session says after their turn ended is a turn the harness began.
     subagent_threads: HashSet<String>,
+    launches: HashMap<String, SessionLaunches>,
     held_stops: HashMap<String, StopUntil>,
     current_turn_stops: HashMap<String, HashSet<u64>>,
     task_parents: HashMap<String, (String, Option<u64>)>,
@@ -812,6 +815,9 @@ impl TurnTracker {
         self.child_thought_bytes.remove(thread_id);
         let mut active = self.working_turns.remove(thread_id);
         if let Some(waiting) = active.as_mut().and_then(|turn| turn.take_waiting_prompt(None)) {
+            if matches!(waiting.dispatch, TurnDispatch::PromptInFlight { .. }) {
+                self.session_ran(thread_id, waiting.turn);
+            }
             self.working_turns.insert(thread_id.to_owned(), *waiting);
         }
         if let Some(delivery) = active.as_mut().and_then(|turn| turn.delivery.as_mut()) {
@@ -822,6 +828,12 @@ impl TurnTracker {
 
     /// Tracks the turn a thread begins.
     pub(super) fn begin_working_turn(&mut self, thread_id: String, turn: WorkingTurn) -> Option<WorkingTurn> {
+        if matches!(
+            turn.dispatch,
+            TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+        ) {
+            self.session_ran(&thread_id, turn.turn);
+        }
         if turn.from_person {
             self.lift_held_stop(&thread_id);
             if let Some(children) = self.harness_children.get_mut(&thread_id) {
@@ -1503,6 +1515,14 @@ impl TurnTracker {
         self.drain_stuck.contains(thread_id)
     }
 
+    pub(super) fn session_ran(&mut self, thread: &str, turn: u64) {
+        self.launches.entry(thread.into()).or_default().root = Some(turn);
+    }
+
+    pub(super) fn session_turn(&self, thread: &str) -> Option<u64> {
+        self.launches.get(thread)?.root
+    }
+
     /// Notes that a thread has had a subagent in the harness now running.
     pub(super) fn note_subagent_thread(&mut self, thread_id: String) -> bool {
         self.subagent_threads.insert(thread_id)
@@ -1513,6 +1533,7 @@ impl TurnTracker {
     }
 
     pub(super) fn forget_subagent_thread(&mut self, thread_id: &str) -> bool {
+        self.launches.remove(thread_id);
         self.pending_helpers.remove(thread_id);
         self.harness_children.remove(thread_id);
         self.subagent_threads.remove(thread_id)
@@ -1838,6 +1859,7 @@ impl TurnTracker {
     }
 
     pub(super) fn clear_thread_harness_ephemeral(&mut self, thread_id: &str) {
+        self.launches.remove(thread_id);
         self.pending_session_resets.remove(thread_id);
         self.subagent_threads.remove(thread_id);
         self.held_stops.remove(thread_id);
@@ -3665,6 +3687,7 @@ impl Service {
             if let Some(request) = background {
                 harness.begin_background_request(request);
             }
+            self.turns.session_ran(thread_id, turn);
         }
         self.hurry_message(thread_id, from_person);
         if let Some(active) = self.turns.working_turn_mut(thread_id) {
@@ -3960,7 +3983,15 @@ impl Service {
             OwnTurnSource::Report { turn, reference } => {
                 !reference.is_empty() && *turn < active.turn && (in_flight || scoped(*turn) || scoped(active.turn))
             }
-            OwnTurnSource::Callback => false,
+            OwnTurnSource::Callback => {
+                !in_flight
+                    && self.turns.had_subagent(thread)
+                    && !self.subagent_request_holds_prompt(thread)
+                    && self
+                        .turns
+                        .session_turn(thread)
+                        .is_some_and(|source| scoped(source) || scoped(active.turn))
+            }
         }
     }
 
@@ -4062,7 +4093,7 @@ impl Service {
                 self.request_kill_for_thread(thread_id, "could not verify the source of a report");
                 return None;
             }
-            OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (meta.current_turn, None),
+            OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (self.turns.session_turn(thread_id), None),
         };
         let thread_stopped = self.turns.stop_held(thread_id);
         let held = thread_stopped || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
@@ -4212,6 +4243,7 @@ impl Service {
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);
         }
+        self.turns.launches.remove(thread_id);
         self.catalog.forget_session_folder(thread_id);
         self.drop_thread_capture_sessions(thread_id);
         self.mcp.forget_thread(thread_id);
@@ -4226,7 +4258,7 @@ impl Service {
         latest_turn: Option<u64>,
         from_active_turn: bool,
     ) {
-        let retired_turn = self.turns.working_turn_number(thread_id).or(latest_turn);
+        let retired_turn = self.turns.session_turn(thread_id).or(latest_turn);
         if from_active_turn && self.turns.has_live_session_work(thread_id) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.retiring_after_move();
@@ -4236,20 +4268,6 @@ impl Service {
             self.turns.take_session_reset(thread_id);
             self.detach_session_for_move(thread_id, retired_turn);
         }
-    }
-
-    pub(super) fn turn_for_launch(&self, thread: &str) -> Option<u64> {
-        if let Some(active) = self.turns.working_turn(thread)
-            && !active.heard_before_prompt
-            && !matches!(
-                active.dispatch,
-                TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
-            )
-            && self.turns.had_subagent(thread)
-        {
-            return self.recorded().turn_before(thread, active.turn).ok().flatten();
-        }
-        self.turn_for_update(thread)
     }
 
     pub(super) fn turn_for_update(&self, thread_id: &str) -> Option<u64> {

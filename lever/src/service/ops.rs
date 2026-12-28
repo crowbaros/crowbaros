@@ -4312,6 +4312,7 @@ impl Service {
                 },
                 &message,
             );
+            self.turns.session_ran(child, turn);
         }
         if let Some(active) = self.turns.working_turn_mut(child) {
             active.dispatch = TurnDispatch::PromptInFlight { session_id };

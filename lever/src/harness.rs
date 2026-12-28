@@ -733,6 +733,24 @@ pub enum OwnTurnSource {
     Report { turn: u64, reference: String },
 }
 
+/// The sender identified by the harness at the start of a native call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchSender {
+    Session,
+    Turn(u64),
+    Helper(u64),
+    Unknown,
+}
+
+/// A call can precede the helper's first update or name it after the run ends.
+#[derive(Clone, Debug)]
+pub enum LaunchEvent {
+    Sent { call: u64, sender: LaunchSender },
+    Started { run: u64, calls: Vec<u64> },
+    Matched { run: u64, call: u64 },
+    Finished { call: u64 },
+}
+
 /// Ownership captured when a harness reports a launch or explicit resumption.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SubagentLaunch {
@@ -929,6 +947,10 @@ pub enum HarnessEvent {
         error: Option<String>,
         launch: Option<SubagentLaunch>,
     },
+    Launch {
+        thread_id: String,
+        event: LaunchEvent,
+    },
     SubagentOwner {
         thread_id: String,
         pending: u64,
@@ -943,9 +965,10 @@ pub enum HarnessEvent {
     },
     LauncherRefused {
         thread_id: String,
-        turn: u64,
+        call: u64,
         run: Option<u64>,
         parent: Option<String>,
+        refused: Option<(String, Option<String>)>,
         harness_call_id: String,
         detail: Option<String>,
     },
@@ -1413,17 +1436,6 @@ pub trait Harness {
 
     /// Supplies the recorded turn number for work launched in a report or scheduled run.
     fn own_turn_recorded(&mut self, _turn: u64) {}
-
-    /// Whether a call from the root session still needs its turn after this batch.
-    fn needs_launch_turn(&self, _thread: &str) -> bool {
-        false
-    }
-
-    /// Supplies the turn that owns the root session's outstanding launches.
-    fn record_launch_turn(&mut self, _thread: &str, _turn: u64) {}
-
-    /// Associates work the helper started with the recorded run that sent it.
-    fn record_helper_turn(&mut self, _session: &str, _run: u64, _turn: u64) {}
 
     /// Whether a session report or scheduled run is arriving before the harness begins its turn.
     fn starting_own_turn(&self) -> bool {
