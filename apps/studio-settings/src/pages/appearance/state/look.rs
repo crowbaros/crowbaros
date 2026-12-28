@@ -243,9 +243,9 @@ impl AppearanceState {
         look.kept = plain.map(|kind| look.kept.unwrap_or_else(|| kind.ground(&self.colors_of(look).colors)));
     }
 
-    fn joined(&self, look: &Look<'_>) -> Option<&str> {
+    fn joined(&self, look: &Look<'_>, recorded: Option<&Source>) -> Option<&str> {
         let source = match &look.picture {
-            Picture::Saved => look.record().wallpaper().source.as_ref()?,
+            Picture::Saved => recorded.or(look.record().wallpaper().source.as_ref())?,
             Picture::Picked(source) => source.as_ref(),
             Picture::SavedLock | Picture::Builtin | Picture::Theme(_) | Picture::Plain(_) => return None,
         };
@@ -288,7 +288,7 @@ impl AppearanceState {
                 look.picture = follow.clone();
             }
             if choice.wallpaper.is_none()
-                && let Some(name) = self.joined(&look)
+                && let Some(name) = self.joined(&look, recorded.as_ref().filter(|_| another))
             {
                 look.background = Some(name);
                 look.picture = Picture::Theme(name);

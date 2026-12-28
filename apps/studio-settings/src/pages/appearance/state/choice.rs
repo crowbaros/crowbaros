@@ -55,8 +55,10 @@ impl AppearanceState {
             ..AppearanceChange::default()
         };
         let follows = asked.wallpaper == Some(WallpaperChange::Follow) && !wanted.keep;
-        let keeps_wallpaper =
-            (asked.theme.is_none() || follows) && self.after(&looks, &by_itself).shows_same_wallpaper(&wanted);
+        let automatic = self.after(&looks, &by_itself);
+        let keeps_wallpaper = (asked.theme.is_none() || follows)
+            && automatic.shows_same_wallpaper(&wanted)
+            && automatic.background == wanted.background;
         let wallpaper = match (&asked.wallpaper, &wanted.picture) {
             _ if keeps_wallpaper => None,
             (Some(WallpaperChange::Follow), Picture::Theme(name)) if asked.theme.is_none() && before.is_own() => {
@@ -139,6 +141,9 @@ impl AppearanceState {
             }),
             _ => None,
         };
+        if another && stays && look.picture == Picture::Builtin && is_of_theme(self.queue.choice.wallpaper.as_ref()) {
+            self.queue.start_another();
+        }
         self.choose_for_desktop(|choice| {
             choice.theme = Some(id.to_owned());
             if another && !stays {
