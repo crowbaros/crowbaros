@@ -62,6 +62,13 @@ impl Store {
             .map_err(|e| format!("could not read an act as root: {e}"))
     }
 
+    pub(crate) fn stored_root_ask_threads(&self) -> rusqlite::Result<Vec<String>> {
+        self.conn
+            .prepare_cached("SELECT DISTINCT thread_id FROM root_asks")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    }
+
     /// Forgets every act as root of a thread: it was stopped or archived.
     pub fn forget_root_asks_of(&self, thread_id: &str) -> Result<(), String> {
         self.retire_asks("thread_id", thread_id, "the thread's acts as root")

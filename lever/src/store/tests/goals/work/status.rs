@@ -708,7 +708,7 @@ fn goal_status_identifies_each_desktop_ask_without_its_title_or_content() {
 
 #[test]
 fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_visible() {
-    let (tree, query, [first, _]) = setup("goal-status-retired");
+    let (mut tree, query, [first, _]) = setup("goal-status-retired");
     let turn = start(&tree, &message(&first, 1, "one")).unwrap();
     let store = &tree.store;
     for id in ["ra-a", "ra-b"] {
@@ -749,9 +749,47 @@ fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_vi
     assert_eq!(after.status[&first].request_count(), 0);
     assert!(after.goals.iter().find(|g| g.goal == first).unwrap().scope.is_none());
     assert!(store.root_asks().unwrap().is_empty());
+    let finish = request(
+        &query,
+        3,
+        GoalChange::Finish {
+            goal: first.clone(),
+            expected_revision: 1,
+        },
+    );
+    assert!(store.change_goal(&finish, true, GoalActor::Drawer, 21).is_err());
     store.conn.execute_batch("DROP TRIGGER deny_retirement").unwrap();
-    store.forget_root_asks_of("book").unwrap();
-    assert!(store.root_asks().unwrap().is_empty());
+    store.change_goal(&finish, true, GoalActor::Drawer, 22).unwrap();
+    tree.reopen();
+    assert!(tree.store.root_asks().unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
+fn project_capacity_finishing_a_thread_requires_durable_retirement() {
+    let (tree, _, [first, _]) = setup("goal-thread-retired");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let store = &tree.store;
+    let ask = RootAskRecord {
+        id: "ra-a".into(),
+        thread_id: "book".into(),
+        turn,
+        request: "Private content".into(),
+        title: "Private title".into(),
+    };
+    store.insert_root_ask(&ask, 11).unwrap();
+    tree.end("book", &TurnState::Done);
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(store.forget_root_ask("ra-a").is_err());
+    assert!(!store.finish_thread("book", turn, true).unwrap());
+    store.conn.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    store.forget_root_ask("ra-a").unwrap();
+    assert!(store.finish_thread("book", turn, true).unwrap());
     tree.close();
 }
 

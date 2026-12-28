@@ -705,6 +705,15 @@ fn an_act_that_has_begun_is_kept_no_more_and_is_never_asked_for_again_after_a_re
 
 #[test]
 fn a_stop_withdraws_a_kept_act_that_waits_for_the_root_helper_to_come_back() {
+    stop_without_helper(false);
+}
+
+#[test]
+fn project_capacity_stop_all_retries_retired_asks_after_storage_recovers() {
+    stop_without_helper(true);
+}
+
+fn stop_without_helper(delayed: bool) {
     let dir = TempDir::new();
     let first_root = dir.0.join("root-1.sock");
     let (_hold_tx, hold_rx) = mpsc::channel();
@@ -722,6 +731,16 @@ fn a_stop_withdraws_a_kept_act_that_waits_for_the_root_helper_to_come_back() {
     let (mut svc, _handle, mut log) = service(&dir.0, &later);
     svc.on_wake(&mut log);
     assert_eq!(kept_root_asks(&dir.0), 1);
+    if delayed {
+        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        let _ = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
+        assert_eq!(kept_root_asks(&dir.0), 1);
+        db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+    }
     let stopped = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
     assert_eq!(stopped.reply.unwrap()["stopped"].as_array().unwrap().len(), 1);
     assert_eq!(kept_root_asks(&dir.0), 0, "the Stop left the kept act to be sent later");

@@ -100,6 +100,14 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub(super) fn clear_goal_asks(&self, goal: &str, revision: u64) -> Result<(), ProjectError> {
+        self.conn.execute(
+            &format!("{WORK} DELETE FROM root_asks WHERE (thread_id,turn_number) IN (SELECT thread,turn FROM work)"),
+            params![goal, revision as i64],
+        )?;
+        Ok(())
+    }
+
     pub(super) fn stop_goal_work(&self, goal: &str, revision: u64, now: i64) -> Result<GoalStop, ProjectError> {
         let turns = self
             .conn
@@ -145,10 +153,7 @@ impl Store {
                 waits.push(wait);
             }
         }
-        self.conn.execute(
-            &format!("{WORK} DELETE FROM root_asks WHERE (thread_id,turn_number) IN (SELECT thread,turn FROM work)"),
-            params![goal, revision as i64],
-        )?;
+        self.clear_goal_asks(goal, revision)?;
         let mut queued = Vec::new();
         let mut query = self
             .conn

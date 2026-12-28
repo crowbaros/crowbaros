@@ -929,8 +929,8 @@ impl Service {
     /// cannot be read.
     fn may_have_root_ask(&self, thread: &str) -> bool {
         self.store
-            .root_asks()
-            .map_or(true, |asks| asks.iter().any(|ask| ask.thread_id == thread))
+            .stored_root_ask_threads()
+            .map_or(true, |owners| owners.iter().any(|owner| owner == thread))
     }
 
     fn remote_status(&self) -> crowbar_protocol::lever::RemoteStatus {
@@ -990,13 +990,7 @@ impl Service {
     fn root_ask_thread_ids(&self) -> Vec<String> {
         self.root_asks
             .thread_ids()
-            .chain(
-                self.store
-                    .root_asks()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|r| r.thread_id),
-            )
+            .chain(self.store.stored_root_ask_threads().unwrap_or_default())
             .collect()
     }
 

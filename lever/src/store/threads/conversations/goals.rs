@@ -249,7 +249,7 @@ impl Store {
             Ok(ConversationTarget::Bound(id)) if id == thread => Ok(idle
                 && self
                     .conn
-                    .prepare_cached(&idle_branch())?
+                    .prepare_cached(&idle_branch("pending_root_asks"))?
                     .query_row([thread], |row| row.get(0))?),
             Err(e @ ProjectError::Storage(_)) => Err(e),
             _ => Err(UNAVAILABLE),
@@ -483,10 +483,13 @@ impl Store {
                 .ok_or(KEY_USED)?
         } else {
             let mut entry = change(&tx, request, idle, actor, now)?;
-            if entry.change == GoalChangeKind::Finish && self.goal_scope(&entry.goal, entry.revision)?.is_some() {
-                return Err(ProjectError::Refused(
-                    "This goal still has work attached. Check its tasks, waits and reports first.",
-                ));
+            if entry.change == GoalChangeKind::Finish {
+                if self.goal_scope(&entry.goal, entry.revision)?.is_some() {
+                    return Err(ProjectError::Refused(
+                        "This goal still has work attached. Check its tasks, waits and reports first.",
+                    ));
+                }
+                self.clear_goal_asks(&entry.goal, entry.revision)?;
             }
             tx.execute(
                 "INSERT INTO goal_revisions(goal,revision,text,done_when,stop_when,state,actor,action,changed,key_hash,digest)
