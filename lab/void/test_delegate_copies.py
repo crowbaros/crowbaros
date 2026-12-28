@@ -92,6 +92,18 @@ class DelegateCopies(unittest.TestCase):
                       dict(selected=[first, alternate]), dict(selected=[first, second, alternate]), dict(sources=[])]:
             self.assertFalse(saved(**wrong))
 
+    def test_the_handout_uses_the_latest_edit_from_each_chosen_copy(self):
+        chapter = dict(copy='words', path='chapter.txt', id='chapter')
+        other = dict(copy='words', path='map.ppm', id='other')
+        image = dict(copy='picture', path='map.ppm', id='chosen')
+        copies = ['words', 'picture']
+        self.assertEqual(goal_integration.handout_selection([image, other, chapter], copies), ['chapter', 'chosen'])
+        edited = dict(chapter, id='new')
+        self.assertEqual(goal_integration.handout_selection([other, edited, image], copies), ['new', 'chosen'])
+        for rows in ([chapter, other], [chapter, edited, image], [chapter, dict(image, blocked='hold')]):
+            with self.assertRaises(AssertionError):
+                goal_integration.handout_selection(rows, copies)
+
     def test_verification_requires_the_matching_goal_destination_and_saved_command(self):
         work = dict(goal='g', expected_revision=2)
         link = dict(goal='g', state='open', current_revision=2)

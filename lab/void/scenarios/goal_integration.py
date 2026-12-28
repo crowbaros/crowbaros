@@ -26,6 +26,19 @@ def verified(view, work, point, folder, script):
             and check.get('exit_code') == 0 and not check.get('changed') and bool(check.get('files')))
 
 
+def handout_selection(changes, copies):
+    chosen = []
+    for copy, path in zip(copies, ('chapter.txt', 'map.ppm'), strict=True):
+        matches = [edit for edit in changes if edit['copy'] == copy and edit['path'] == path]
+        if len(matches) != 1:
+            raise AssertionError(f'Expected one edit to {path} in its chosen copy, found {len(matches)}')
+        if matches[0].get('blocked') or not matches[0].get('id'):
+            reason = matches[0].get('blocked') or 'Missing change ID'
+            raise AssertionError(f'Cannot select {path}. {reason}')
+        chosen.append(matches[0]['id'])
+    return chosen
+
+
 def plain_folder(stub, files):
     session = stub.session
     root = stub.tmp + '/Handout'
@@ -70,21 +83,35 @@ from pathlib import Path
     def terminal(*args):
         return stub.crowbar_agent(shlex.join(args))
 
-    changes = act('compare', copies=copies)['changes']
+    def compare():
+        view = act('compare', copies=copies)
+        if view.get('type') != 'compared':
+            raise AssertionError(view.get('message', 'No handout comparison'))
+        return view['changes']
+
+    changes = compare()
     competing = [edit['id'] for edit in changes if edit['path'] == 'map.ppm']
     conflict = act('preview', copies=copies, selected=competing)
     session.check('competing images leave no application choice',
-                  len(competing) == 2 and not conflict.get('digest') and bool(conflict['files'][0].get('conflict')))
-    chosen = [edit['id'] for edit in changes if edit['path'] == 'chapter.txt' or edit['copy'] == copies[1]]
-    args = ['integrate', project, *copies, '--for-goal', work['goal'], '--expect', '1',
-            '--keep', chosen[0], '--keep', chosen[1]]
-    old = act('preview', copies=copies, selected=chosen)
+                  len(competing) == 2 and conflict.get('type') == 'preview' and not conflict.get('digest')
+                  and any(row['path'] == 'map.ppm' and row.get('conflict') for row in conflict.get('files', [])),
+                  conflict.get('message', ''))
+    initial = handout_selection(changes, copies)
+    old = act('preview', copies=copies, selected=initial)
+    session.check('the chosen chapter and map have a preview', bool(old.get('digest')), old.get('message', ''))
     session.python(f"from pathlib import Path\nPath({root!r}, 'chapter.txt').write_text({mine!r})", stub.person)
     before = files(stub, root)
-    stale = act('apply', copies=copies, selected=chosen, preview=old['digest'])
+    stale = act('apply', copies=copies, selected=initial, preview=old['digest'])
     session.check('an intervening edit invalidates the preview without changing the folder',
-                  stale['reply'] == 'error' and files(stub, root) == before)
+                  stale['reply'] == 'error' and stale.get('code') == 'project-changed'
+                  and bool(stale.get('message')) and files(stub, root) == before, stale.get('message', ''))
+    chosen = handout_selection(compare(), copies)
+    session.check('the edited chapter needs a fresh selection and the image keeps its identity',
+                  chosen[0] != initial[0] and chosen[1] == initial[1])
+    args = ['integrate', project, *copies, '--for-goal', work['goal'], '--expect', '1',
+            '--keep', chosen[0], '--keep', chosen[1]]
     preview = terminal(*args)
+    session.check('the new selection has a fresh preview', '--apply ' in preview and old['digest'] not in preview)
     digest = preview.split('--apply ')[1].strip()
     applied = terminal(*args, '--apply', digest)
     history = dict(op='integrate-copies', project=project, action=dict(type='history'))
@@ -97,7 +124,8 @@ print((folder / 'chapter.txt').read_text() == {combined!r} and (folder / 'map.pp
 """, stub.person)
     session.check('only the selected text and image reached the ordinary folder',
                   'Proposed in copies' in preview and 'Applied · no project check' in applied and matches.strip() == 'True'
-                  and set(saved['written']) == {'chapter.txt', 'map.ppm'} and not saved.get('check'))
+                  and set(saved['written']) == {'chapter.txt', 'map.ppm'} and not saved.get('check')
+                  and {edit['id'] for edit in saved['selected']} == set(chosen))
     failed = act('check', point=point, script='earlier', revision=revision)
     review = act('review', point=point)
     session.check('the failed project check leaves the goal open and the point available',

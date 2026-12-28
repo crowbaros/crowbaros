@@ -2,12 +2,12 @@ mod drafts;
 mod inspection;
 pub(crate) use drafts::GoalDrafts;
 
-use super::ProjectFormState;
+use super::{ProjectFormState, ProjectPanel};
 use crate::agent::controller::{
     AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalPlace, GoalTarget, GoalWords,
 };
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, GoalsEvent, next_history_request};
+use crate::agent::types::{AgentCommand, CopyResponse, GoalsEvent, next_history_request};
 use crowbar_protocol::lever::{
     ChangeGoal, GOAL_VERSION, GoalChange, GoalPage, GoalRevision, GoalSource, GoalState, GoalStatus, MAX_GOAL_BYTES,
     OpenGoalSource, ProjectGoals, order_goals,
@@ -181,6 +181,38 @@ pub(crate) struct GoalsPanel {
 fn show(effects: &mut Vec<AgentEffect>) {
     effects.push(AgentEffect::ProjectFormOpened);
     effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+}
+
+impl ProjectFormState {
+    pub(in crate::agent::controller) fn goal_files_edited(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let ProjectPanel::Goals(panel) = &mut self.panel
+            && panel.destination.is_some()
+        {
+            panel.cancel_inspection(effects);
+            panel.destination = Some("Review the result to check the current files.".into());
+            effects.push(AgentEffect::NotifyDrawer);
+        }
+    }
+
+    pub(in crate::agent::controller) fn goal_inspected(
+        &mut self,
+        key: &str,
+        result: Result<CopyResponse, String>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if let ProjectPanel::Goals(panel) = &mut self.panel
+            && panel.inspection.as_deref() == Some(key)
+        {
+            panel.inspection = None;
+            panel.destination = Some(
+                result
+                    .ok()
+                    .and_then(|result| panel.application()?.summary(&result))
+                    .unwrap_or_else(|| "Couldn’t verify the destination. Review the saved result.".into()),
+            );
+            effects.push(AgentEffect::NotifyDrawer);
+        }
+    }
 }
 
 impl GoalsPanel {
@@ -375,6 +407,39 @@ impl GoalsPanel {
             self.error = None;
             self.selected = if up { self.rows.last() } else { self.rows.first() }.map(GoalTarget::from);
         }
+    }
+
+    fn application(&self) -> Option<inspection::Application<'_>> {
+        let goal = self.current()?;
+        Some(inspection::Application {
+            project: &self.project,
+            thread: &self.thread,
+            goal,
+            saved: self.status.get(&goal.goal)?.integration.as_ref()?,
+        })
+    }
+
+    fn cancel_inspection(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let Some(key) = self.inspection.take() {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::CancelIntegration(key)));
+        }
+        self.destination = None;
+    }
+
+    fn inspect(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.cancel_inspection(effects);
+        let Some(application) = self.application().filter(|_| self.can_change() && self.edit.is_none()) else {
+            return;
+        };
+        let request = application.request();
+        self.serial = self.serial.wrapping_add(1);
+        let key = format!("goal-result-{}-{}", self.session, self.serial);
+        self.inspection = Some(key.clone());
+        self.destination = Some("Checking the destination…".into());
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Integrate {
+            key,
+            request: Box::new(request),
+        }));
     }
 
     fn clear_rows(&mut self) {

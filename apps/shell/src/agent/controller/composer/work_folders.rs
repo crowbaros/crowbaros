@@ -6,8 +6,8 @@ use crate::agent::controller::child::own_copy;
 use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState, UnsentThreadDraft};
 use crate::agent::types::{AgentCommand, AgentEvent, CopyResponse, ThreadSummary};
 use crowbar_protocol::lever::{
-    CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyReview, CopyStart, CreateProjectCopy, ProjectCopies,
-    ProjectCopy, ProjectCopyStatus, ReviewCopies, VersionReview, VersionsRequest, WorkFolder,
+    CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyReview, CopyStart, CreateProjectCopy, IntegrationAction,
+    ProjectCopies, ProjectCopy, ProjectCopyStatus, ReviewCopies, VersionReview, VersionsRequest, WorkFolder,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -227,16 +227,38 @@ impl FolderPicker {
     }
 
     fn hear(&mut self, event: &AgentEvent) -> bool {
-        if matches!(self.pending, Some(AgentCommand::Integrate { .. })) {
-            return match self.hear_integration(event) {
-                Ok(heard) => heard,
-                Err(reason) => {
-                    self.failed(reason);
-                    true
-                }
-            };
-        }
         match (event, &self.pending) {
+            (AgentEvent::Disconnected, Some(AgentCommand::Integrate { .. })) => {
+                self.review = None;
+                self.integration = Default::default();
+                self.failed("Connection lost. Check saved results when Lever reconnects.".into());
+            }
+            (AgentEvent::CopiesChecked { key, result }, Some(AgentCommand::Integrate { key: pending, request }))
+                if key == pending =>
+            {
+                if let Ok(CopyResponse::Integration { view, check }) = result {
+                    self.review = None;
+                    if self.project == request.project && self.integration.accept(request, view, check.as_deref()) {
+                        self.pending = None;
+                    } else {
+                        self.integration = Default::default();
+                        self.failed("Lever’s result didn’t match this request. Review saved results.".into());
+                    }
+                } else {
+                    if request.action.changes_files() || matches!(request.action, IntegrationAction::Preview { .. }) {
+                        self.review = None;
+                        self.integration = Default::default();
+                    }
+                    self.failed(
+                        result
+                            .as_ref()
+                            .err()
+                            .cloned()
+                            .unwrap_or_else(|| "Check the copies again.".into()),
+                    );
+                }
+            }
+            (_, Some(AgentCommand::Integrate { .. })) => return false,
             (AgentEvent::Disconnected, Some(AgentCommand::Versions { .. })) => {
                 self.failed("Connection lost. Compare the versions again to check your choice.".into());
             }
