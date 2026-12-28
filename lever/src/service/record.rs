@@ -25,13 +25,13 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
     CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
-    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult, LeftAct,
-    NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, NoteInput, OutgoingTask,
-    PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord,
-    RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice,
-    Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult,
-    TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
-    TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult,
+    LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, NoteInput,
+    OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
+    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
+    StandingChoice, Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence,
+    TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary,
+    TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -632,8 +632,15 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store
-            .goal_page_with_capacity(query, false, None, &self.turns.unavailable_history(), None, |_, _| None, None)
+        self.store.goal_page_with_capacity(
+            query,
+            false,
+            None,
+            &self.turns.unavailable_history(),
+            None,
+            |_, _| None,
+            None,
+        )
     }
 
     pub(super) fn goal_handoff(

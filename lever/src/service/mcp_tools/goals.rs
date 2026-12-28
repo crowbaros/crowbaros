@@ -109,7 +109,10 @@ impl Service {
                 after,
                 request: None,
             };
-            let mut page = match self.recorded().project_goals(&query, false, self.goal_confirmations()) {
+            let mut page = match self
+                .recorded()
+                .project_goals(&query, false, self.goal_confirmations(), self.delegation_settings())
+            {
                 Ok(page) => page,
                 Err(error) => return task_reply(failed(error)),
             };

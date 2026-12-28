@@ -10,12 +10,7 @@ fn location(thread: &str, turn: u64, reply: bool) -> String {
     message_link(thread, ForkPoint { turn, message }).unwrap_or_else(|| format!("{} · Turn {turn}", plain(thread)))
 }
 
-pub(super) fn show(
-    thread: &str,
-    status: &GoalStatus,
-    queue: Option<&super::ProjectQueue>,
-    goal: &str,
-) {
+pub(super) fn show(thread: &str, status: &GoalStatus, queue: Option<&super::ProjectQueue>, goal: &str) {
     println!("{}  {}", status.kind.label(), plain(&status.next));
     if let Some(turn) = status.instruction_turn {
         println!("Your latest message  {}", location(thread, turn, false));

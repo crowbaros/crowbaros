@@ -286,7 +286,15 @@ impl Store {
         unavailable: &[&str],
         handoff_limit: Option<usize>,
     ) -> Result<GoalPage, ProjectError> {
-        self.goal_page_with_capacity(query, idle, Some(pending), unavailable, None, |_, _| None, handoff_limit)
+        self.goal_page_with_capacity(
+            query,
+            idle,
+            Some(pending),
+            unavailable,
+            None,
+            |_, _| None,
+            handoff_limit,
+        )
     }
 
     pub(crate) fn goal_page_with_capacity(
@@ -341,7 +349,8 @@ impl Store {
         rows.truncate(limit);
         let mut status = std::collections::BTreeMap::new();
         if !rows.is_empty() {
-            let mut activity = status::Activity::new(&tx, &query.project, &query.thread, pending, unavailable)?;
+            let mut activity =
+                status::Activity::new(&tx, &query.project, &query.thread, pending.unwrap_or_default(), unavailable)?;
             let mut work = tx.prepare_cached(
                 "SELECT 1 FROM goal_turns WHERE goal=?1
                  UNION ALL SELECT 1 FROM goal_routes WHERE goal=?1
