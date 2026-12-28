@@ -88,6 +88,68 @@ fn goal_integration_inspections_bound_recent_selections_without_truncating_reten
 }
 
 #[test]
+fn goal_integration_only_revisions_with_recovery_links_require_full_sync() {
+    let (store, query, linked, normal) = linked_store();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER record_unlinked BEFORE INSERT ON goal_revisions
+         WHEN NOT EXISTS (SELECT 1 FROM goal_integrations WHERE goal=NEW.goal)
+         BEGIN
+            INSERT INTO commits SELECT NEW.action,synchronous FROM pragma_synchronous;
+         END;",
+        )
+        .unwrap();
+    let another = request(&query, 2, add("Read the index"));
+    let goal = store
+        .change_goal(&another, true, GoalActor::Terminal, 4)
+        .unwrap()
+        .0
+        .goal
+        .goal;
+    let change = |key, op| {
+        store
+            .change_goal(&request(&query, key, op), true, GoalActor::Drawer, 5)
+            .unwrap()
+    };
+    change(
+        3,
+        GoalChange::Stop {
+            goal: goal.clone(),
+            expected_revision: 1,
+        },
+    );
+    change(
+        4,
+        GoalChange::Resume {
+            goal,
+            expected_revision: 2,
+        },
+    );
+    change(
+        5,
+        GoalChange::Stop {
+            goal: linked,
+            expected_revision: 1,
+        },
+    );
+    let levels = store
+        .conn
+        .prepare("SELECT kind,level FROM commits WHERE kind NOT IN ('revision','link') ORDER BY rowid")
+        .unwrap()
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        levels,
+        ["add", "stop", "resume"].map(|action| (action.to_owned(), normal))
+    );
+    require_full(&store, "revision");
+    assert_eq!(durability(&store), normal);
+}
+
+#[test]
 fn goal_integration_a_linked_revision_is_durable_before_a_check_can_record_it() {
     let (store, query, goal, normal) = linked_store();
     let edit = request(
