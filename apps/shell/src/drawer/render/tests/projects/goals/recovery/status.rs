@@ -338,6 +338,36 @@ fn return_from_result(d: &mut Drawer<'_>, visit: &OpenGoalSource) {
 }
 
 #[gpui::test]
+fn goal_status_a_withdrawn_link_keeps_the_escape_key_and_the_next_draft_character(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    deliver_event(&d.view, d.win, changed());
+    deliver_current(&mut d);
+    d.keys("o");
+    let AgentCommand::OpenGoalSource(visit) = command(&d.commands) else {
+        panic!("expected result")
+    };
+    return_from_result(&mut d, &visit);
+    deliver_event(&d.view, d.win, changed());
+    let AgentCommand::ProjectGoals(query) = command(&d.commands) else {
+        panic!("expected refresh")
+    };
+    let mut refreshed = current(&query, false);
+    refreshed["status"]["g-map"] = json!({"kind":"waiting","next":"Wait for a message."});
+    deliver(&d.view, d.win, refreshed);
+    d.win.update(Window::simulate_next_frame);
+    d.win.run_until_parked();
+    assert!(!has(d.win, Role::Button, "Result · Turn 1 · Revision 1"));
+    d.keys("escape");
+    d.view
+        .read_with(d.win, |view, cx| assert!(view.goals_panel(cx).is_none()));
+    d.win.simulate_input(" next");
+    d.win.run_until_parked();
+    d.view.read_with(d.win, |view, cx| {
+        assert_eq!(view.input.read(cx).text(), "Conversation draft next");
+    });
+}
+
+#[gpui::test]
 fn goal_status_keyboard_visit_back_restores_the_link_scroll_and_draft_and_a_late_link_stays_put(
     cx: &mut TestAppContext,
 ) {

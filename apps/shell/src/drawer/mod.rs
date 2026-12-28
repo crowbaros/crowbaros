@@ -619,7 +619,10 @@ impl AgentSurface {
 
     fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.model.read(cx).agent;
-        if matches!(agent.project().panel, agent::controller::ProjectPanel::Run(_)) {
+        if matches!(
+            agent.project().panel,
+            agent::controller::ProjectPanel::Run(_) | agent::controller::ProjectPanel::Goals(_)
+        ) {
             self.focus_composer(window, cx);
             cx.defer_in(window, |_, _, cx| cx.notify());
         } else if self.project_folder_input.work_place_focused {
