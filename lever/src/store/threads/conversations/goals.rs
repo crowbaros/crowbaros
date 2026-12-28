@@ -270,6 +270,16 @@ impl Store {
         pending: &[GoalRequest<'_>],
         unavailable: &[&str],
     ) -> Result<GoalPage, ProjectError> {
+        self.goal_page(query, idle, Some(pending), unavailable)
+    }
+
+    pub(crate) fn goal_page(
+        &self,
+        query: &ProjectGoals,
+        idle: bool,
+        pending: Option<&[GoalRequest<'_>]>,
+        unavailable: &[&str],
+    ) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
         let filter = if query.goal.is_some() {
@@ -297,11 +307,13 @@ impl Store {
         rows.truncate(PAGE);
         let mut status = std::collections::BTreeMap::new();
         if !rows.is_empty() {
-            let mut activity = query
-                .goal
-                .is_none()
-                .then(|| status::Activity::new(&tx, &query.project, &query.thread, pending, unavailable))
-                .transpose()?;
+            let mut activity = status::Activity::new(
+                &tx,
+                &query.project,
+                &query.thread,
+                pending.unwrap_or_default(),
+                unavailable,
+            )?;
             let mut work = tx.prepare_cached(
                 "SELECT 1 FROM goal_turns WHERE goal=?1
                  UNION ALL SELECT 1 FROM goal_routes WHERE goal=?1
@@ -311,6 +323,7 @@ impl Store {
                 if work.exists([&goal.goal])? {
                     let first = if query.goal.is_some() { goal.revision } else { 1 };
                     self.goal_destinations(&query.thread, goal, first, goal.revision)?;
+                    activity.check_destinations(goal)?;
                     if query.goal.is_none() {
                         goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
                         if goal.state == GoalState::Open {
@@ -318,7 +331,7 @@ impl Store {
                         }
                     }
                 }
-                if let Some(activity) = &mut activity {
+                if query.goal.is_none() && pending.is_some() {
                     status.insert(goal.goal.clone(), activity.read(goal)?);
                 }
             }

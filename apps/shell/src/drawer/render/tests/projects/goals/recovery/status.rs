@@ -221,6 +221,59 @@ fn goal_status_search_from_a_result_keeps_the_return_to_its_goal() {
 }
 
 #[gpui::test]
+fn goal_status_a_result_inside_search_returns_to_the_same_hit_and_draft_selection(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("escape home shift-right shift-right ctrl-k");
+    d.win.simulate_input("Ready");
+    d.win.run_until_parked();
+    let search = d
+        .commands
+        .try_iter()
+        .filter_map(|c| match c {
+            AgentCommand::SearchHistory(query) => Some(query.request),
+            _ => None,
+        })
+        .last()
+        .unwrap();
+    deliver(
+        &d.view,
+        d.win,
+        json!({"reply":"history-results","request":search,"page":{"matches":[{
+            "link":{"thread":"t-1","project":"one","point":{"turn":2,"message":"reply"},"position":{"offset":0,"text":"Ready"}},
+            "excerpt":"Ready."
+        }]}}),
+    );
+    d.keys("enter");
+    let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+        panic!("open search result")
+    };
+    let mut reply = history(request, original());
+    reply["passage"] = json!({"text":"Ready.", "offset":0,"bytes":6});
+    deliver(&d.view, d.win, reply);
+    assert!(has(d.win, Role::Button, "Back to results"));
+    d.keys("ctrl-shift-g");
+    deliver_current(&mut d);
+    d.keys("o");
+    let AgentCommand::OpenGoalSource(visit) = command(&d.commands) else {
+        panic!("visit result")
+    };
+    return_from_result(&mut d, &visit);
+    d.keys("escape");
+    assert!(has(d.win, Role::Button, "Back to results"));
+    d.keys("alt-left");
+    let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+        panic!("return to search")
+    };
+    deliver(&d.view, d.win, history(request, original()));
+    focus_is(d.win, "Find work or a command");
+    d.keys("escape");
+    d.view.read_with(d.win, |v, cx| {
+        assert_eq!(v.input.read(cx).text(), "Conversation draft");
+        assert_eq!(v.input.read(cx).selection(), (0, 2));
+    });
+}
+
+#[gpui::test]
 fn goal_status_back_keeps_the_draft_in_front_and_the_partial_answer_with_its_question(cx: &mut TestAppContext) {
     let mut d = Drawer::open(cx);
     d.keys("escape");
@@ -263,6 +316,41 @@ fn goal_status_back_keeps_the_draft_in_front_and_the_partial_answer_with_its_que
     let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
         panic!("return to goal")
     };
+    deliver(&d.view, d.win, history(request, source.clone()));
+    let AgentCommand::ProjectGoals(query) = command(&d.commands) else {
+        panic!("reread goals")
+    };
+    page["request"] = json!(query.request);
+    deliver(&d.view, d.win, page.clone());
+    d.keys("escape");
+    d.win.simulate_input(" here");
+    d.win.run_until_parked();
+    assert_eq!(input(&mut d), "Conversation draft here");
+    d.keys("enter enter");
+    assert_eq!(input(&mut d), "Chapter two");
+    let collapsed = |d: &mut Drawer<'_>| {
+        d.view.read_with(d.win, |v, cx| {
+            v.model.read(cx).agent.pending_question().unwrap().collapsed
+        })
+    };
+    d.intent(AgentIntent::AskToggleCollapsed);
+    assert!(collapsed(&mut d));
+    d.keys("ctrl-shift-g");
+    let AgentCommand::ProjectGoals(query) = command(&d.commands) else {
+        panic!("read goals")
+    };
+    page["request"] = json!(query.request);
+    deliver(&d.view, d.win, page.clone());
+    d.keys("o");
+    let AgentCommand::OpenGoalSource(visit) = command(&d.commands) else {
+        panic!("visit collapsed question")
+    };
+    deliver(&d.view, d.win, history(visit.request, source.clone()));
+    assert!(!collapsed(&mut d));
+    d.keys("alt-left");
+    let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+        panic!("back")
+    };
     deliver(&d.view, d.win, history(request, source));
     let AgentCommand::ProjectGoals(query) = command(&d.commands) else {
         panic!("reread goals")
@@ -270,10 +358,7 @@ fn goal_status_back_keeps_the_draft_in_front_and_the_partial_answer_with_its_que
     page["request"] = json!(query.request);
     deliver(&d.view, d.win, page);
     d.keys("escape");
-    d.win.simulate_input(" here");
-    d.win.run_until_parked();
-    assert_eq!(input(&mut d), "Conversation draft here");
-    d.keys("enter enter");
+    assert!(collapsed(&mut d));
     assert_eq!(input(&mut d), "Chapter two");
     d.no_save();
 }
@@ -335,6 +420,26 @@ fn return_from_result(d: &mut Drawer<'_>, visit: &OpenGoalSource) {
     deliver(&d.view, d.win, history(request, original()));
     deliver_current(d);
     focus_is(d.win, "Result · Turn 1 · Revision 1");
+}
+
+#[gpui::test]
+fn goal_status_an_unavailable_assignment_keeps_its_receipt_without_a_dead_link(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    deliver_event(&d.view, d.win, changed());
+    let AgentCommand::ProjectGoals(query) = command(&d.commands) else {
+        panic!("read goals")
+    };
+    let mut data = current(&query, false);
+    data["goals"][0]["routes"] = json!([{"revision":1,"source_turn":2,"task":"k-1","destination":{"thread":"t-2","turn":3},
+        "instance":"reviewer","mode":"read-only","state":"done","sent":true,"unavailable":true}]);
+    deliver(&d.view, d.win, data);
+    assert!(!has(d.win, Role::Link, "Open assignment 1 · Turn 3"));
+    let tree = crowbar_ui::capture_window_tree(d.win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, n)| {
+        n.role() == Role::Label
+            && n.label()
+                .is_some_and(|s| s.contains("Sent · reviewer") && s.contains("Unavailable"))
+    }));
 }
 
 #[gpui::test]
@@ -411,7 +516,13 @@ fn goal_status_keyboard_visit_back_restores_the_link_scroll_and_draft_and_a_late
         Role::Alert,
         "This link is no longer available. Check the current goal."
     ));
-    d.keys("i");
+    d.keys("down");
+    assert!(!has(
+        d.win,
+        Role::Alert,
+        "This link is no longer available. Check the current goal."
+    ));
+    d.keys("up i");
     let AgentCommand::OpenGoalSource(source) = command(&d.commands) else {
         panic!("expected original message")
     };

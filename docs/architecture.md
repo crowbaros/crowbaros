@@ -2396,10 +2396,12 @@ today from the deliveries that establish these guarantees.
   for a goal and a draft receipt have separate lifetimes.
   Tell project watchers which conversation to reread on first acceptance.
 - **Project status is a read of the current goals.** Use the stored
-  turn and assignment links to find the work behind each goal. Read
-  evidence with the current revision and Stop scope. Match a pending
-  request by thread, turn, kind and request ID. Keep its question in
-  the owning thread. A closed generation cannot supply live requests
+  turn and assignment links to find the work behind each goal.
+  Record completion order when a turn ends and index recognized test
+  commands when Lever saves them. Read evidence with the current
+  revision and Stop scope. Match a pending request by thread, turn,
+  kind and request ID. Keep its question in the owning thread.
+  A closed generation cannot supply live requests
   after Resume or Reopen. Group the complete listing by attention in
   both clients, preserving creation order among peers. The drawer
   rereads on change and reconnect, outside rendering. Opening a goal

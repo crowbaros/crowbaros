@@ -346,6 +346,7 @@ fn row(
         );
         if let Some(child) = &route.destination
             && !route.independent
+            && !route.unavailable
         {
             let label = if route.task.is_some() {
                 format!("Open assignment {} · Turn {}", at + 1, child.turn)

@@ -90,6 +90,7 @@ impl GoalLink {
             GoalDestination::Instruction => goal.changed_turn.is_some_and(|turn| at(thread, turn)),
             GoalDestination::Route { index, .. } => goal.routes.get(*index).is_some_and(|route| {
                 !route.independent
+                    && !route.unavailable
                     && route
                         .destination
                         .as_ref()

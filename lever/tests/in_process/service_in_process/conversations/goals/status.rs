@@ -72,8 +72,7 @@ fn goal_status_the_project_hears_about_both_desktop_asks_and_each_answer_on_one_
     assert_eq!(notices, [true; 4]);
 }
 
-#[test]
-fn goal_status_a_check_in_an_unvisited_child_updates_the_parent_before_the_turn_ends() {
+fn working_child() -> (Book, String, Value, String) {
     let (mut book, thread, goal) = working_goal();
     catalog::read_catalog(
         &mut book.svc,
@@ -111,23 +110,70 @@ fn goal_status_a_check_in_an_unvisited_child_updates_the_parent_before_the_turn_
         "ask-first",
     );
     composer_delegate::drive_turn_prompt(&mut book.svc, &book.harness, &mut book.log, &child, 1);
+    (book, thread, goal, child)
+}
+
+#[test]
+fn goal_status_a_late_file_comparison_notifies_the_owning_conversation() {
+    let (mut book, thread, goal, child) = working_child();
+    let changed = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});
+    std::fs::write(book.folder.join("index.txt"), "River · 4\n").unwrap();
+    book.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: child.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut events = book.svc.on_harness_readable(&mut book.log);
+    loop {
+        if let Some(comparison) = events
+            .broadcasts
+            .iter()
+            .find(|b| b.thread_id == child && b.message["event"] == "turn-changes")
+        {
+            assert_eq!(comparison.message["changes"]["files"], 1);
+            assert!(
+                events.broadcasts.iter().any(|b| b.message == changed),
+                "missing goal update"
+            );
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "missing comparison");
+        std::thread::sleep(Duration::from_millis(1));
+        events = book.svc.on_wake(&mut book.log);
+    }
+    let page = book.call(book.goals(&thread));
+    let diff = &page["status"][goal["goal"].as_str().unwrap()]["changes"];
+    assert_eq!(diff["thread"], child, "{page}");
+    assert_eq!(diff["files"], 1);
+}
+
+#[test]
+fn goal_status_a_check_in_an_unvisited_child_updates_the_parent_before_the_turn_ends() {
+    let (mut book, thread, goal, child) = working_child();
     let query = book.goals(&thread);
     let changed = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});
     let mut notices = Vec::new();
     for (call, kind, title, state) in [
         ("read", "read", "Read the draft", "done"),
+        ("look", "command", "ls", "working"),
+        ("look", "command", "ls", "done"),
         ("copy", "command", "cp draft backup", "background"),
         ("copy", "command", "cp draft backup", "done"),
         ("check", "command", "cargo test", "working"),
         ("check", "command", "cargo test", "failed"),
+        ("check", "command", "git status", "done"),
+        ("check", "command", "git diff", "done"),
+        ("check", "command", "pytest", "done"),
+        ("check", "read", "pytest", "done"),
     ] {
         let start = call == "read" || matches!(state, "background" | "working");
         book.harness.push_event(HarnessEvent::Act {
             thread_id: child.clone(),
             harness_call_id: call.into(),
             is_new: start,
-            kind: start.then(|| kind.into()),
-            title: start.then(|| title.into()),
+            kind: Some(kind.into()),
+            title: Some(title.into()),
             state: Some(state.into()),
             detail: None,
         });
@@ -135,14 +181,17 @@ fn goal_status_a_check_in_an_unvisited_child_updates_the_parent_before_the_turn_
         notices.push(events.broadcasts.iter().any(|b| b.message == changed));
         let page = book.call(query.clone());
         let row = &page["status"][goal["goal"].as_str().unwrap()];
-        if call == "check" {
+        if kind == "command" && matches!(title, "cargo test" | "pytest") {
             assert_eq!(row["check"]["thread"], child, "{row}");
             assert_eq!(row["check"]["state"], state);
         } else {
             assert!(row.get("check").is_none());
         }
     }
-    assert_eq!(notices, [false, true, true, true, true]);
+    assert_eq!(
+        notices,
+        [false, false, false, true, true, true, true, true, false, true, true]
+    );
 }
 
 fn open(book: &Book, thread: &str, goal: &Value, turn: u64, target: Value) -> Value {

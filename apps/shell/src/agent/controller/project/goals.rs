@@ -364,6 +364,9 @@ impl GoalsPanel {
             } else {
                 (at + 1).min(self.rows.len() - 1)
             };
+            if at != next && self.pending.is_none() {
+                self.error = None;
+            }
             self.selected = self.rows.get(next).map(GoalTarget::from);
         } else if !self.rows.is_empty() && self.opening_goal.take().is_some() {
             self.error = None;
@@ -566,7 +569,9 @@ impl GoalsPanel {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             GoalAction::Select(target) if self.edit.is_none() && self.rows.iter().any(|r| target.matches(r)) => {
-                if self.opening_goal.take().is_some() {
+                if self.opening_goal.take().is_some()
+                    || (self.pending.is_none() && self.selected.as_ref() != Some(&target))
+                {
                     self.error = None;
                 }
                 self.selected = Some(target);

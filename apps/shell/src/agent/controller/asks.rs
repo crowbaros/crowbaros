@@ -14,6 +14,7 @@ pub(super) struct RequestPlace {
     link: RequestLink,
     chosen: bool,
     collapsed: bool,
+    question_collapsed: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -250,10 +251,16 @@ impl Asks {
         let link = self.queue(state).first()?.link(state);
         let chosen = self.chosen.as_ref() == Some(&link);
         let collapsed = self.collapsed.as_ref() == Some(&link);
-        (chosen || collapsed).then_some(RequestPlace {
+        let question_collapsed = self
+            .pending_question
+            .as_ref()
+            .filter(|q| q.link == link)
+            .map(|q| q.collapsed);
+        (chosen || collapsed || question_collapsed.is_some()).then_some(RequestPlace {
             link,
             chosen,
             collapsed,
+            question_collapsed,
         })
     }
 
@@ -268,11 +275,14 @@ impl Asks {
         };
         self.chosen = place.chosen.then(|| place.link.clone());
         self.collapsed = place.collapsed.then(|| place.link.clone());
-        if place.collapsed
-            && let Some(saved) = self.saved_question_progress.get_mut(&place.link)
-        {
-            saved.resume_answer = false;
-            saved.collapsed = true;
+        if let Some(saved) = self.saved_question_progress.get_mut(&place.link) {
+            if place.collapsed {
+                saved.resume_answer = false;
+                saved.collapsed = true;
+            } else if let Some(collapsed) = place.question_collapsed {
+                saved.resume_answer = true;
+                saved.collapsed = collapsed;
+            }
         }
     }
 

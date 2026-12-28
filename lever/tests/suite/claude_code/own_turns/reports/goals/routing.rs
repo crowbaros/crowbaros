@@ -345,6 +345,12 @@ fn named_reader(mode: &str, in_copy: bool) {
 
 #[test]
 fn project_routing_scripted_calls_cannot_turn_private_input_helpers_or_stale_authority_into_work() {
+    for action in ["correct", "edit"] {
+        revise_proposed_assignment(action);
+    }
+}
+
+fn revise_proposed_assignment(action: &str) {
     let dir = TempDir::new();
     let mut positional = give("positional", "verified");
     positional["arguments"]["goal"]["positional"] = json!(true);
@@ -381,13 +387,13 @@ fn project_routing_scripted_calls_cannot_turn_private_input_helpers_or_stale_aut
         &mut project.person,
         json!({
             "op":"change-goal","version":1,"key":format!("{:032x}",1),"thread":project.thread,"project":project.project,
-            "change":{"kind":"correct","goal":goals[0]["goal"],"expected_revision":1,"text":"Read the introduction only"}
+            "change":{"kind":action,"goal":goals[0]["goal"],"expected_revision":1,"text":"Read the introduction only"}
         }),
     );
     assert_eq!(correction["goal"]["revision"], 2, "{correction}");
     let late = call(
         &mut project.person,
-        json!({"op":"answer","thread":project.thread,"request":card["request"],"answer":"yes"}),
+        json!({"op":"answer","thread":project.thread,"request":card["request"],"answer":"once"}),
     );
     assert_ne!(late["reply"], "ok");
     assert_eq!(project.answer(turn), "Nothing started.");
@@ -405,6 +411,62 @@ fn project_routing_scripted_calls_cannot_turn_private_input_helpers_or_stale_aut
             ["pending", false]
         ])
     );
+}
+
+#[test]
+fn project_routing_scripted_edit_keeps_the_proposal_inherited_from_the_persons_message() {
+    let dir = TempDir::new();
+    let rules = vec![json!({"contains":"Review the book","steps":[
+        delegation("inherited"), {"step":"text","text":"Checked the request."}
+    ]})];
+    let mut project = Project::open(&dir.0, rules);
+    let policy = call(
+        &mut project.person,
+        json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}}),
+    );
+    assert_eq!(policy["reply"], "ok");
+    let change = |kind: Value, key: u32| {
+        json!({"op":"change-goal","version":1,"key":format!("{key:032x}"),
+        "project":project.project,"thread":project.thread,"change":kind})
+    };
+    let goal = call(
+        &mut project.person,
+        change(json!({"kind":"add","turn":1,"text":"Read the book"}), 1),
+    )["goal"]["goal"]
+        .clone();
+    assert!(goal.is_string());
+    let sent = call(
+        &mut project.peer,
+        json!({"op":"send","thread":project.thread,"conversation":project.project,
+        "draft_key":"review","workspace":{"type":"root","folder":project.folder},
+        "expected_mode":"full-access","text":"Review the book","goal":{"goal":goal,"expected_revision":1}}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let turn = sent["turn"].as_u64().unwrap();
+    let card = approval(&mut project.peer, turn);
+    let edited = call(
+        &mut project.person,
+        change(
+            json!({"kind":"edit","goal":goal,"expected_revision":1,"text":"Read the whole book"}),
+            2,
+        ),
+    );
+    assert_eq!(edited["goal"]["revision"], 2, "{edited}");
+    let page = call(
+        &mut project.person,
+        json!({"op":"project-goals","version":1,"project":project.project,"thread":project.thread}),
+    );
+    assert_eq!(
+        page["status"][goal.as_str().unwrap()]["requests"],
+        json!([{"thread":project.thread,"turn":turn,"request":card["request"]}])
+    );
+    let decline = call(
+        &mut project.person,
+        json!({"op":"answer","thread":project.thread,"request":card["request"],"answer":"no"}),
+    );
+    assert_eq!(decline["reply"], "ok");
+    assert_eq!(project.answer(turn), "Checked the request.");
+    assert_eq!(project.tasks(), json!([]));
 }
 
 #[test]

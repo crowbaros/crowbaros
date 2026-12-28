@@ -3454,6 +3454,12 @@ impl Service {
             store_failed(log, error.message());
             Vec::new()
         });
+        if summary
+            .as_ref()
+            .is_some_and(|change| change.files > 0 || change.incomplete)
+        {
+            self.turns.goal_work_changed(&thread, turn);
+        }
         let overlaps = self.record().file_events(&thread, turn, summary.is_some(), log);
         std::iter::once(changes_event(&thread, turn, summary))
             .chain(

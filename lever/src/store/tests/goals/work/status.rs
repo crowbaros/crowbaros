@@ -352,6 +352,28 @@ fn goal_status_unfinished_foreground_checks_follow_their_ended_turn_after_restar
 }
 
 #[test]
+fn goal_status_returns_the_last_answer_when_two_children_finish_in_the_same_second() {
+    for [first, last] in [["atlas", "index"], ["index", "atlas"]] {
+        let (mut tree, query, [goal, _]) = setup("goal-result-order");
+        start(&tree, &message(&goal, 1, "check")).unwrap();
+        tree.give("book", &["atlas", "index"]);
+        tree.end("book", &TurnState::Done);
+        for child in [first, last] {
+            tree.store.append_answer(child, 1, child, 20).unwrap();
+            tree.end(child, &TurnState::Done);
+            let page = tree.store.project_goals(&query, false).unwrap();
+            let result = page.status[&goal].result.as_ref().unwrap();
+            assert_eq!(result.thread, child);
+            assert_eq!(result.excerpt.as_deref(), Some(child));
+        }
+        tree.reopen();
+        let page = tree.store.project_goals(&query, true).unwrap();
+        assert_eq!(page.status[&goal].result.as_ref().unwrap().thread, last);
+        tree.close();
+    }
+}
+
+#[test]
 fn goal_status_the_latest_test_is_the_last_command_across_children_in_either_order() {
     for order in [["left", "right"], ["right", "left"]] {
         let (mut tree, query, [goal, _]) = setup("goal-check-order");
@@ -359,6 +381,9 @@ fn goal_status_the_latest_test_is_the_last_command_across_children_in_either_ord
         tree.give("book", &["left", "right"]);
         command(&tree, order[0], 1, "cargo test", ActState::Done, "");
         let last = command(&tree, order[1], 1, "cargo test", ActState::Failed, "");
+        for number in 0..80 {
+            command(&tree, order[0], 1, &format!("echo {number}"), ActState::Done, "");
+        }
         let shown = tree.store.project_goals(&query, false).unwrap();
         assert_eq!(shown.status[&goal].check.as_ref().unwrap().id, last);
         tree.reopen();
@@ -444,6 +469,56 @@ fn goal_status_an_answer_outside_the_preview_still_opens_the_reply() {
         },
     );
     assert!(tree.store.goal_source_available(&visit, &[], &[]).unwrap());
+    tree.close();
+}
+
+#[test]
+fn goal_status_keeps_the_receipt_without_offering_unavailable_assignment_links() {
+    let (tree, mut query, [goal, _]) = setup("goal-route-access");
+    start(&tree, &message(&goal, 1, "check")).unwrap();
+    let task = tree.give("book", &["t-index"]).remove(0);
+    tree.store.prompt_sent("t-index", 1).unwrap();
+    tree.end("t-index", &TurnState::Done);
+    tree.end("book", &TurnState::Done);
+    for history in [false, true] {
+        query.goal = history.then(|| goal.clone());
+        for (archived, state, excluded, available) in [
+            (false, "chosen", false, true),
+            (false, "pending", false, false),
+            (false, "unavailable", false, false),
+            (true, "chosen", false, false),
+            (false, "chosen", true, false),
+            (false, "matched", false, true),
+        ] {
+            tree.store
+                .conn
+                .execute(
+                    "UPDATE threads SET archived=?1,project_state=?2 WHERE id='t-index'",
+                    rusqlite::params![archived, state],
+                )
+                .unwrap();
+            let unavailable = if excluded { &["t-index"][..] } else { &[] };
+            let page = tree.store.read_project_goals(&query, true, &[], unavailable).unwrap();
+            let record = page.goals.iter().find(|g| g.goal == goal).unwrap();
+            let route = &record.routes[0];
+            assert!(route.sent);
+            assert_eq!(route.task.as_deref(), Some(task.as_str()));
+            assert_eq!(route.link().is_some(), available);
+            assert_eq!(route.label().contains("Unavailable"), !available);
+            let link = GoalLink {
+                thread: "t-index".into(),
+                turn: 1,
+                target: GoalDestination::Route { index: 0, history },
+            };
+            assert_eq!(link.available("book", record, None), available);
+            assert_eq!(
+                tree.store
+                    .goal_source_available(&source(&query, &goal, link), &[], unavailable)
+                    .unwrap(),
+                available
+            );
+        }
+    }
     tree.close();
 }
 

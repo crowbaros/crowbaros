@@ -7014,7 +7014,9 @@ last possible handoff before a failed start. Deleting the child removes
 the link but keeps the delivery record. Check `sent` and `uncertain`
 before acting. `review` flags sent or possibly sent work
 that a correction superseded. `independent` puts the child outside
-the goal's control. Reread the list for current destinations.
+the goal's control. On the list and in history, `unavailable` keeps
+the receipt visible without offering a link to a thread Lever can
+no longer open. Reread the list for current destinations.
 
 For current goals, `status` maps the IDs on the page to the next step
 in `next` and a `kind`. Collect all pages before sorting by `decision`,
@@ -7025,16 +7027,20 @@ leave the saved state and revision history unchanged.
 - Each entry in `requests` identifies one pending request by thread,
   turn, request ID and `share` (false when omitted). An assignment
   waiting for approval can name its goal even before a child starts.
+  Editing the wording withdraws a proposal made for a specific
+  revision. A proposal that inherits its goal from the person's
+  message stays with that message until a correction or Stop.
   Open the owner for the question. `desktop_asks` gives only an ID
   and the turn that asked. Check each ask on the desktop, where only
   the person can answer.
 - `result` names the turn, state and goal revision, with a task ID
-  and short answer excerpt when available. `answered` keeps the link
+  and short answer excerpt when available. Lever records completion order
+  even when several turns end in the same second. `answered` keeps the link
   to a saved answer even when the preview is empty. `changes` gives a
   saved file count and whether the comparison was incomplete. `check`
-  names the most recently started test command Lever recognizes among
-  the last 64 command records across the goal. A foreground check with
-  no final report has an unknown outcome when the turn ends. A stopped
+  names the most recently started test command Lever recognizes across
+  the goal. A foreground check with no final report has an unknown
+  outcome when the turn ends. A stopped
   turn shows that check as stopped. The command’s state makes no claim
   about coverage or integration.
 - `wait` gives an event and its source. `tasks` holds up to eight

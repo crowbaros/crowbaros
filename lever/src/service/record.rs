@@ -527,6 +527,12 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
+        self.check_goal_owner(&query.project, &query.thread)?;
+        self.store
+            .goal_page(query, false, None, &self.turns.unavailable_history())
+    }
+
     fn goal_requests(
         &self,
         confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
@@ -4274,8 +4280,8 @@ impl<'a> Recorder<'a> {
             detail: detail.as_deref(),
             ..*patch
         };
-        match self.store.upsert_act(&patch, unix_now()) {
-            Ok((turn, act)) => {
+        match self.store.record_act(&patch, unix_now()) {
+            Ok((turn, act, check_changed)) => {
                 if crate::mcp::private_tool_detail(&act.kind, &act.title) {
                     self.discard_live_act_output_for_call(patch.thread_id, turn, patch.harness_call_id);
                 }
@@ -4284,11 +4290,7 @@ impl<'a> Recorder<'a> {
                         .bind_command(patch.thread_id, turn, None, patch.harness_call_id, &act.id);
                 }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
-                if matches!(act.kind.as_str(), "command" | "execute")
-                    && (patch.is_new
-                        || patch.title.is_some()
-                        || patch.state.is_some() && crowbar_protocol::lever::is_test_command(&act.title))
-                {
+                if check_changed {
                     self.turns.goal_work_changed(patch.thread_id, turn);
                 }
                 let event = Broadcast {
@@ -4743,8 +4745,12 @@ impl<'a> Recorder<'a> {
             detail,
             replace_detail: true,
         };
-        let saved = self.store.upsert_act(&patch, unix_now());
-        let (actual_turn, record) = saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
+        let saved = self.store.record_act(&patch, unix_now());
+        let (actual_turn, record, check_changed) =
+            saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
+        if check_changed {
+            self.turns.goal_work_changed(thread_id, actual_turn);
+        }
         let event = Broadcast {
             thread_id: thread_id.to_string(),
             message: act_event(thread_id, actual_turn, &record),

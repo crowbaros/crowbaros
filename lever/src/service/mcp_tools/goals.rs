@@ -47,23 +47,29 @@ fn details(thread: &str, goal: &GoalRevision) -> Value {
 
 impl Service {
     pub(in crate::service) fn goal_confirmations(&self) -> impl Iterator<Item = (u64, &GoalWork)> {
+        self.proposed_assignments().map(|(peer, goal, _)| (peer, goal))
+    }
+
+    fn proposed_assignments(&self) -> impl Iterator<Item = (u64, &GoalWork, bool)> {
         self.mcp.confirmations.iter().filter_map(|(&peer, held)| {
             let super::Confirmation::Action(held) = held else {
                 return None;
             };
-            held.approval.work.as_ref()?.goal.as_ref().map(|goal| (peer, goal))
+            let work = held.approval.work.as_ref()?;
+            Some((peer, work.goal.as_ref()?, work.inherited_goal))
         })
     }
 
     pub(in crate::service) fn withdraw_goal_assignments(
         &mut self,
         thread: &str,
-        goal: &str,
+        goal: &GoalRevision,
         log: &mut Log,
     ) -> Vec<super::Broadcast> {
+        let edit = goal.change == crowbar_protocol::lever::GoalChangeKind::Edit;
         let peers: Vec<_> = self
-            .goal_confirmations()
-            .filter_map(|(peer, work)| (work.goal == goal).then_some(peer))
+            .proposed_assignments()
+            .filter_map(|(peer, work, inherited)| (work.goal == goal.goal && !(edit && inherited)).then_some(peer))
             .collect();
         self.withdraw_requests(
             |waiting| waiting.thread_id == thread &&
@@ -121,7 +127,7 @@ impl Service {
                 after,
                 request: None,
             };
-            let page = match self.recorded().project_goals(&query, false, self.goal_confirmations()) {
+            let page = match self.recorded().goal_instructions(&query) {
                 Ok(page) => page,
                 Err(error) => return task_reply(failed(error)),
             };

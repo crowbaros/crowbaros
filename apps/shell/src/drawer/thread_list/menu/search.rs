@@ -72,6 +72,7 @@ impl SearchHit {
 }
 
 struct Visit {
+    active: bool,
     menu: ThreadMenu,
     link: HistoryLink,
     draft: String,
@@ -81,10 +82,11 @@ struct Visit {
 
 impl Visit {
     fn is_current(&self, state: &agent::AgentState) -> bool {
-        match state.thread() {
-            Some(thread) => thread == self.link.thread,
-            None => state.list_view(),
-        }
+        self.active
+            && match state.thread() {
+                Some(thread) => thread == self.link.thread,
+                None => state.list_view(),
+            }
     }
 }
 
@@ -713,9 +715,15 @@ impl Navigation {
         let state = agent.state();
         let open = self.search_open();
         let Some(search) = &mut self.search else { return };
-        if !open && (!agent.visiting_history() || search.visit.is_none()) {
-            self.search = None;
-            return;
+        if !open {
+            let active = agent.visiting_history();
+            if search.visit.is_none() || (!active && !agent.history_behind_goals()) {
+                self.search = None;
+                return;
+            }
+            if let Some(visit) = &mut search.visit {
+                visit.active = active;
+            }
         }
         if search
             .project
@@ -878,8 +886,11 @@ impl Navigation {
                     return None;
                 }
                 let menu = self.thread_menu.take()?;
-                search.suspended = None;
+                if !agent.history_behind_goals() {
+                    search.suspended = None;
+                }
                 search.visit = Some(Visit {
+                    active: true,
                     hit,
                     menu,
                     link: link.clone(),
@@ -902,12 +913,12 @@ impl Navigation {
         visit
             .hit
             .as_ref()
-            .filter(|_| state.thread() == Some(&visit.link.thread))
+            .filter(|_| visit.active && state.thread() == Some(&visit.link.thread))
     }
 
     pub(in crate::drawer) fn history_to_load(&self, state: &agent::AgentState) -> Option<&HistoryLink> {
-        let link = &self.search.as_ref()?.visit.as_ref()?.link;
-        state.needs_history(link).then_some(link)
+        let visit = self.search.as_ref()?.visit.as_ref()?;
+        (visit.active && state.needs_history(&visit.link)).then_some(&visit.link)
     }
 
     pub(in crate::drawer) fn visiting_search(&self, state: &agent::AgentState) -> bool {

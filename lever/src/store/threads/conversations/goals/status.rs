@@ -2,14 +2,14 @@ use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
 use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
 use crowbar_protocol::lever::{
     ActState, GoalAttention, GoalChanges, GoalCheck, GoalDesktopAsk, GoalResult, GoalStatus, GoalTask, GoalWait,
-    RequestLink, StartNeed, TaskChild, TaskState, TurnState, is_test_command, note_hides_text, task_start_status,
+    RequestLink, StartNeed, TaskChild, TaskState, TurnState, note_hides_text, task_start_status,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 
 const TASKS: usize = 8;
 const VISIBLE: &str = "WITH visible AS (
-    SELECT w.id,w.goal,w.revision,w.thread,w.turn,w.assignment
+    SELECT w.id,w.goal,w.revision,w.thread,w.turn,w.assignment,w.completed
     FROM goal_turns w JOIN threads h ON h.id=w.thread
     WHERE w.goal=?1 AND NOT h.archived AND h.project_choices IS NULL
       AND (h.project_id=?2 AND h.project_state IN ('chosen','matched') OR h.project_id IS NULL AND EXISTS (
@@ -111,6 +111,17 @@ impl<'a> Activity<'a> {
             .exists(params![goal, self.project, self.unavailable, thread, turn as i64])
     }
 
+    pub(super) fn check_destinations(&self, goal: &mut GoalRevision) -> rusqlite::Result<()> {
+        for route in &mut goal.routes {
+            if !route.independent
+                && let Some(target) = &route.destination
+            {
+                route.unavailable = !self.visible_turn(&goal.goal, &target.thread, target.turn)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn read(&mut self, goal: &GoalRevision) -> Result<GoalStatus, ProjectError> {
         let mut status = GoalStatus {
             kind: GoalAttention::Unknown,
@@ -183,7 +194,7 @@ impl<'a> Activity<'a> {
                 SELECT w.thread,w.turn,w.revision,w.assignment,t.state,t.id FROM visible w
                 JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
                 WHERE t.state<>'working' AND NOT t.import_pending
-                ORDER BY w.revision>?4 DESC,(w.revision<=?4 AND t.state='stopped'),t.ended_at DESC,t.id DESC LIMIT 1)
+                ORDER BY w.revision>?4 DESC,(w.revision<=?4 AND t.state='stopped'),w.completed DESC,t.ended_at DESC,t.id DESC LIMIT 1)
              SELECT l.thread,l.turn,l.revision,l.assignment,l.state,
                     CASE WHEN l.state='done' THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>''
              FROM latest l JOIN turns t ON t.id=l.id"
@@ -228,7 +239,7 @@ impl<'a> Activity<'a> {
              JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
              JOIN turn_changes c ON c.turn_id=t.id AND c.project=?2
              WHERE t.state<>'working' AND c.files IS NOT NULL AND (c.file_count>0 OR c.incomplete)
-             ORDER BY c.compared_at DESC,t.id DESC LIMIT 1"
+             ORDER BY c.compared_at DESC,w.completed DESC,t.id DESC LIMIT 1"
             ))?
             .query_row(params![goal, self.project, self.unavailable], |row| {
                 Ok(GoalChanges {
@@ -242,32 +253,30 @@ impl<'a> Activity<'a> {
     }
 
     fn check(&self, goal: &str) -> rusqlite::Result<Option<GoalCheck>> {
-        let mut query = self.db.prepare_cached(&format!(
-            "{VISIBLE} SELECT w.thread,w.turn,a.id,a.state,substr(a.title,1,128),t.state
+        self.db
+            .prepare_cached(&format!(
+                "{VISIBLE} SELECT w.thread,w.turn,a.id,a.state,t.state
              FROM visible w JOIN acts a ON a.thread_id=w.thread AND a.turn_number=w.turn
              JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
-             WHERE a.kind IN ('execute','command') ORDER BY a.rowid DESC LIMIT 64"
-        ))?;
-        let mut rows = query.query(params![goal, self.project, self.unavailable])?;
-        while let Some(row) = rows.next()? {
-            if is_test_command(row.get_ref(4)?.as_str()?) {
+             WHERE a.test_command ORDER BY a.rowid DESC LIMIT 1"
+            ))?
+            .query_row(params![goal, self.project, self.unavailable], |row| {
                 let mut state = ActState::from(row.get::<_, String>(3)?);
                 if matches!(state, ActState::Working | ActState::Pending) {
-                    state = match TurnState::from(row.get::<_, String>(5)?) {
+                    state = match TurnState::from(row.get::<_, String>(4)?) {
                         TurnState::Working => state,
                         TurnState::Stopped => ActState::Stopped,
                         _ => ActState::Other("interrupted".into()),
                     };
                 }
-                return Ok(Some(GoalCheck {
+                Ok(GoalCheck {
                     thread: row.get(0)?,
                     turn: row.get::<_, i64>(1)? as u64,
                     id: row.get(2)?,
                     state,
-                }));
-            }
-        }
-        Ok(None)
+                })
+            })
+            .optional()
     }
 
     fn tasks(&self, goal: &str, closed: u64) -> rusqlite::Result<Vec<GoalTask>> {

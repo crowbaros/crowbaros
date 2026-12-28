@@ -116,11 +116,16 @@ pub struct GoalRoute {
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub unavailable: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub review: bool,
 }
 
 impl GoalRoute {
     pub fn link(&self) -> Option<String> {
+        if self.unavailable {
+            return None;
+        }
         let target = self.destination.as_ref()?;
         super::message_link(
             &target.thread,
@@ -160,6 +165,9 @@ impl GoalRoute {
         }
         if self.independent {
             line.push_str(" · Independent");
+        }
+        if self.unavailable {
+            line.push_str(" · Unavailable");
         }
         if self.review {
             line.push_str(" · Review before relying on this work");
