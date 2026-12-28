@@ -430,6 +430,27 @@ fn goal_continuation_rechecks_authority_at_claim_and_immediately_before_dispatch
 }
 
 #[test]
+fn goal_continuation_a_claimed_group_rechecks_the_harness_before_dispatch() {
+    let (tree, query, [goal, _]) = setup("goal-claimed-access");
+    tree.store.set_report_harnesses(&["desk".into()]).unwrap();
+    start(&tree, &message(&goal, 1, "check")).unwrap();
+    tree.try_give("book", &["one"], &TaskReport::Group).unwrap();
+    tree.end("book", &TurnState::Done);
+    tree.end("one", &TurnState::Done);
+    let (turn, _) = tree.deliver("book").unwrap();
+    tree.store.set_report_harnesses(&[]).unwrap();
+    assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+    tree.end("book", &TurnState::Failed);
+    tree.store.set_report_harnesses(&["desk".into()]).unwrap();
+    let entry = work(&tree, &query, 0).remove(0);
+    assert_eq!(entry.return_turn, Some(turn));
+    assert_eq!(entry.state, State::Held);
+    assert!(entry.reason.contains("harness changed"), "{}", entry.reason);
+    assert!(tree.deliver("book").is_none());
+    tree.close();
+}
+
+#[test]
 fn goal_continuation_keeps_a_newer_message_ahead_of_a_claimed_return() {
     let (mut tree, query, [goal, _]) = setup("goal-message-after-claim");
     start(&tree, &message(&goal, 1, "check")).unwrap();
@@ -614,6 +635,8 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
         IndependentThenDeleted,
         IndependentWhileWorking,
         IndependentWhileWorkingThenDeleted,
+        IndependentWithDelegates,
+        IndependentWithDelegatesThenDeleted,
     }
     use Child::*;
     for child in ["check", "index"] {
@@ -624,11 +647,17 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
             IndependentThenDeleted,
             IndependentWhileWorking,
             IndependentWhileWorkingThenDeleted,
+            IndependentWithDelegates,
+            IndependentWithDelegatesThenDeleted,
         ] {
-            let running = matches!(state, IndependentWhileWorking | IndependentWhileWorkingThenDeleted);
+            let nested = matches!(state, IndependentWithDelegates | IndependentWithDelegatesThenDeleted);
+            let running = nested || matches!(state, IndependentWhileWorking | IndependentWhileWorkingThenDeleted);
             let remove = matches!(
                 state,
-                Deleted | IndependentThenDeleted | IndependentWhileWorkingThenDeleted
+                Deleted
+                    | IndependentThenDeleted
+                    | IndependentWhileWorkingThenDeleted
+                    | IndependentWithDelegatesThenDeleted
             );
             let promote = !matches!(state, Attached | Deleted);
             let (mut tree, query, [goal, _]) = setup("goal-declined-prerequisite");
@@ -642,10 +671,17 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
                 )
                 .unwrap();
             let declined = tasks[usize::from(child == "index")].clone();
+            let delegated = nested.then(|| tree.give(child, &["helper"]));
             if running {
                 assert!(!tree.store.promote(child, &declined).unwrap().is_empty());
             }
             decline(&tree, child, tree.last_turn(child), "request_secret", "declined");
+            if let Some(delegated) = delegated {
+                tree.end(child, &TurnState::Done);
+                tree.end("helper", &TurnState::Done);
+                assert_eq!(tree.deliver(child), Some((2, delegated)));
+                assert_eq!(tree.child(&declined).turn, 2);
+            }
             tree.end("book", &TurnState::Done);
             tree.end("check", &TurnState::Done);
             let retire = |now| {

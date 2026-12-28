@@ -5,6 +5,13 @@ use super::Store;
 use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, Row, params};
 
+pub(crate) struct ReportFolder {
+    pub(crate) thread: String,
+    pub(crate) group: String,
+    pub(crate) revision: u64,
+    pub(crate) cwd: String,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum GoalWake<'a> {
     Wait(&'a str),

@@ -297,6 +297,10 @@ pub(in super::super) enum ProjectCheck {
         person_retry: bool,
         folders: FolderRules,
     },
+    ReportFolder {
+        report: crate::store::ReportFolder,
+        reserved: Vec<Folder>,
+    },
     Automatic {
         start: AutomaticStart,
         reserved: Option<Vec<Folder>>,
@@ -361,6 +365,7 @@ pub(in super::super) enum ProjectCheck {
         turn: u64,
         session: String,
         cwd: String,
+        continuation: bool,
     },
     Result {
         caller: Box<MainCaller>,
@@ -448,6 +453,12 @@ impl ProjectCheck {
             },
             Self::DrainDelegate { thread, .. } => Some(thread),
             Self::Automatic { start, .. } => Some(&start.thread),
+            Self::ReportFolder { report, .. } => Some(&report.thread),
+            Self::Parent {
+                thread,
+                continuation: true,
+                ..
+            } => Some(thread),
             Self::Capture { thread, .. } => thread.as_deref(),
             Self::Capability(check)
             | Self::ThreadImage { folders: check, .. }
@@ -469,6 +480,7 @@ impl ProjectCheck {
         match self {
             Self::Destination { .. }
             | Self::Automatic { .. }
+            | Self::ReportFolder { .. }
             | Self::Capture { .. }
             | Self::Catalog { .. }
             | Self::Probe { .. }
@@ -991,6 +1003,32 @@ impl PendingProject {
 }
 
 impl Service {
+    pub(in super::super) fn check_held_report_folder(&mut self, owner: Option<&str>, log: &mut crate::log::Log) {
+        if !self.has_project_check_room()
+            || self
+                .instances
+                .projects
+                .iter()
+                .any(|pending| matches!(pending.request, Some((_, ProjectCheck::ReportFolder { .. }))))
+        {
+            return;
+        }
+        let report = match self
+            .recorded()
+            .held_report_folder(&self.instances.last_report_folder, owner)
+        {
+            Ok(Some(report)) => report,
+            Ok(None) => return,
+            Err(error) => return super::super::wire::store_failed(log, error.message()),
+        };
+        let reserved = match self.recorded().reserved_project_folders() {
+            Ok(roots) => roots,
+            Err(error) => return super::super::wire::store_failed(log, error.message()),
+        };
+        self.instances.last_report_folder.clone_from(&report.group);
+        self.start_project_check(None, ProjectCheck::ReportFolder { report, reserved });
+    }
+
     pub(in super::super) fn watch_projects(&mut self, peer: u64) {
         self.instances.project_watchers.insert(peer);
         self.instances.next_project_scan.get_or_insert_with(Instant::now);
@@ -1552,6 +1590,15 @@ impl Service {
         }
         let destination = match &mut check {
             ProjectCheck::Automatic { start, reserved } => reserved.take().map(|roots| (start.cwd.clone(), roots)),
+            ProjectCheck::ReportFolder { report, reserved } => Some((report.cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::Parent {
+                cwd,
+                continuation: true,
+                ..
+            } => match self.recorded().reserved_project_folders() {
+                Ok(roots) => Some((cwd.clone(), roots)),
+                Err(_) => return failed(),
+            },
             ProjectCheck::Destination { cwd, reserved, .. }
             | ProjectCheck::Capture { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }

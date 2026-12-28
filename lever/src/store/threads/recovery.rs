@@ -146,6 +146,52 @@ impl Store {
             .map_err(|e| format!("could not check the assignment: {e}"))
     }
 
+    pub(crate) fn held_report_folder(
+        &self,
+        after: &str,
+        owner: Option<&str>,
+    ) -> Result<Option<crate::store::ReportFolder>, crate::project::ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT g.parent_thread,g.id,g.recovery_version,w.cwd FROM goal_wakes w
+             JOIN task_groups g ON g.id=w.group_id JOIN threads t ON t.id=g.parent_thread
+             JOIN goal_group_origins a ON a.group_id=g.id JOIN project_goals p ON p.id=a.goal
+             WHERE w.group_id IS NOT NULL AND w.held='goal-folder' AND g.delivery='held'
+               AND t.cwd=w.cwd AND t.copy_id IS w.copy_id AND NOT t.archived
+               AND (?1 IS NULL OR p.thread=?1)
+             ORDER BY w.group_id<=?2,w.group_id LIMIT 1",
+            )?
+            .query_row(params![owner, after], |r| {
+                Ok(crate::store::ReportFolder {
+                    thread: r.get(0)?,
+                    group: r.get(1)?,
+                    revision: r.get::<_, i64>(2)? as u64,
+                    cwd: r.get(3)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub(crate) fn confirm_report_folder(
+        &self,
+        thread: &str,
+        group: &str,
+        revision: u64,
+        folder: &crate::project::Folder,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE goal_wakes SET held=NULL WHERE group_id=?1 AND held='goal-folder' AND cwd=?2
+             AND EXISTS (SELECT 1 FROM task_groups g JOIN threads t ON t.id=g.parent_thread
+               WHERE g.id=?1 AND g.parent_thread=?3 AND g.delivery='held' AND g.recovery_version=?4
+                 AND g.folder_id=?5 AND t.cwd=?2 AND t.copy_id IS goal_wakes.copy_id AND NOT t.archived)",
+                params![group, folder.path, thread, revision as i64, folder.identity],
+            )
+            .map_err(|e| format!("Could not confirm the folder for these results. {e}"))?;
+        Ok(())
+    }
+
     pub(super) fn goal_report_hold(&self, group: &str) -> Result<Option<GoalHold>, String> {
         let parent: Option<String> = self
             .conn

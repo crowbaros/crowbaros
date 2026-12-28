@@ -292,6 +292,7 @@ impl Service {
                 }
                 Err(error) => store_failed(log, error.message()),
             }
+            self.check_held_report_folder(None, log);
         }
         let Some(deferred) = self.take_project_matches() else {
             return;

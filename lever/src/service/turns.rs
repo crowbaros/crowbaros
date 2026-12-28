@@ -3347,7 +3347,7 @@ impl Service {
         }
         self.catalog.forget_pending_effort(thread_id);
         if let Some(active) = self.turns.working_turn(thread_id)
-            && (active.task_context.is_some() || active.launch.is_some())
+            && (active.task_context.is_some() || active.launch.is_some() || active.wait_spec.is_some())
         {
             let check = crate::harness::PromptCheck { turn };
             let Some(harness) = self.thread_harness_mut(thread_id) else {
@@ -3734,7 +3734,14 @@ impl Service {
                     .as_deref()
                     .is_none_or(|spec| self.matches_wait_target(thread_id, spec, active.folder))
             });
-            if let Err(error) = self.record().begin_goal_dispatch(thread_id, turn, valid) {
+            let dispatch = if !valid {
+                Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-folder"))
+            } else if continuation.is_some() && !self.is_thread_instance_runnable(thread_id) {
+                Err(self.record().hold_goal_dispatch(thread_id, turn, "goal-access"))
+            } else {
+                self.record().begin_goal_dispatch(thread_id, turn)
+            };
+            if let Err(error) = dispatch {
                 return self.fail_turn(thread_id, turn, error, log);
             }
         }

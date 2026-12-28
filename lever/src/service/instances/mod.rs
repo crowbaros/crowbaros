@@ -59,6 +59,7 @@ pub(super) struct InstanceCoordinator {
     match_projects: bool,
     project_watchers: HashSet<u64>,
     next_project_scan: Option<std::time::Instant>,
+    last_report_folder: String,
     /// Most recent probe generation completed.
     completed_gen: u64,
     /// Latest probe generation requested.
@@ -181,6 +182,7 @@ impl InstanceCoordinator {
             match_projects: true,
             project_watchers: HashSet::new(),
             next_project_scan: None,
+            last_report_folder: String::new(),
             completed_gen: 0,
             requested_gen,
             settings_probe_gen,

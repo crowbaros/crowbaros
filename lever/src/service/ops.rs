@@ -4134,11 +4134,17 @@ impl Service {
                     active.cwd.clone(),
                     active.task_context,
                     active.launch.is_some(),
+                    active.wait_spec.is_some()
+                        || active.task_context == Some(TaskContext::Report)
+                            && !matches!(
+                                self.recorded().goal_turn(thread, active.turn),
+                                Ok(crate::store::GoalTurn::Unscoped)
+                            ),
                 )
             })
             .collect();
         let mut events = Vec::new();
-        for (child, turn, cwd, context, launch) in ready {
+        for (child, turn, cwd, context, launch, continuation) in ready {
             let project = if launch && context != Some(TaskContext::Delegate) {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(
@@ -4155,7 +4161,7 @@ impl Service {
                     session: session.to_owned(),
                     folders: self.folder_rules(cwd),
                 }
-            } else if context.is_some_and(|context| context != TaskContext::Delegate) {
+            } else if continuation || context.is_some_and(|context| context != TaskContext::Delegate) {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(&child, turn, "The parent session ended before the handoff.", log));
                     continue;
@@ -4165,6 +4171,7 @@ impl Service {
                     turn,
                     cwd,
                     session: session.to_owned(),
+                    continuation,
                 }
             } else {
                 if !self.has_project_check_room() && self.recovery_parent_instance(&child, turn).is_none() {
@@ -4194,6 +4201,59 @@ impl Service {
             }
         }
         events
+    }
+
+    pub(super) fn checked_goal_prompt(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        session: String,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn(thread).filter(|active| {
+            active.turn == turn
+                && matches!(active.dispatch, TurnDispatch::CheckingFolder)
+                && active.stop_asked.is_none()
+        }) else {
+            return Vec::new();
+        };
+        let checked = result.launch_folders().and_then(|folders| {
+            let current = result.folder()?;
+            if !folders.first()?.is(&current.cwd, &current.identity)
+                || active.folder != Some(FolderFingerprint::checked(folders))
+                || !self.session_matches_folders(thread, folders)
+            {
+                return None;
+            }
+            self.checked_thread_folder(thread, &active.cwd, folders, result.checked_copy.as_ref())
+                .ok()
+        });
+        let hold = match checked {
+            None => "goal-folder",
+            Some(meta)
+                if meta.working_turn == Some(turn)
+                    && meta.harness_session_id.as_ref() == Some(&session)
+                    && meta.session_instance.as_ref() == Some(&meta.harness_instance)
+                    && meta.mode == active.mode
+                    && !self.recorded().being_deleted(thread)
+                    && !self.recorded().stop_pending(Some(thread))
+                    && self.is_thread_instance_runnable(thread)
+                    && self.thread_harness(thread).is_some_and(|h| {
+                        h.session_for_thread(thread) == Some(session.as_str())
+                            && h.thread_for_session(&session) == Some(thread)
+                            && !h.is_subagent_session(&session)
+                    }) =>
+            {
+                if active.task_context.is_some() {
+                    return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
+                }
+                return self.send_ready_prompt(thread, session, None, log);
+            }
+            Some(_) => "goal-access",
+        };
+        let error = self.record().hold_goal_dispatch(thread, turn, hold);
+        self.fail_turn(thread, turn, error, log)
     }
 
     pub(super) fn checked_parent_prompt(
@@ -4966,7 +5026,14 @@ impl Service {
                 from_person: origin.is_person_message(),
                 given_by_person,
                 wait_spec: match origin {
-                    SendOrigin::Wait(wait) if wait.kind == "file_changed" => Some(wait.spec.clone()),
+                    SendOrigin::Wait(wait)
+                        if !matches!(
+                            self.recorded().goal_turn(&target.thread_id, turn),
+                            Ok(crate::store::GoalTurn::Unscoped)
+                        ) =>
+                    {
+                        Some(wait.spec.clone())
+                    }
                     _ => None,
                 },
                 recovery: target.recovery,

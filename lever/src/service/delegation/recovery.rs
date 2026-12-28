@@ -287,7 +287,7 @@ impl Service {
     }
 
     pub(in crate::service) fn plan_recovery(
-        &self,
+        &mut self,
         check: &RecoveryCheck,
         result: &ProjectResult,
         folder: &CheckedFolder,
@@ -306,6 +306,15 @@ impl Service {
             result.matches(),
         )?;
         let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
+        if matches!(request.action, RecoveryAction::ReturnResults {})
+            && let Some(folders) = result.launch_folders()
+            && self.session_matches_folders(&request.thread, folders)
+            && let Some(first) = folders.first()
+        {
+            self.record()
+                .confirm_report_folder(&request.thread, &request.group, request.revision, first)
+                .map_err(storage)?;
+        }
         let Some(plan) = self.recorded().recovery_plan(request, folder).map_err(storage)? else {
             if matches!(request.action, RecoveryAction::ReturnResults {})
                 && let Some(reason) = self

@@ -3801,6 +3801,12 @@ and checks the goal again when it receives a choice. If the parent's
 harness is unavailable, the report stays on hold. Lever checks again
 when the harness or its sign-in changes.
 
+If Lever cannot verify the working folder, a second folder in the same
+project cannot take its place. Opening the goals, watching projects or
+asking for the results checks the original folder again. Restoring that
+folder lets the person choose whether to return the results. The check
+alone sends nothing.
+
 Making a child independent or deleting it keeps the fact that a request
 was declined on the assignment. Deleting the child discards the request
 itself. The dependent work and the report stay on hold. A refusal on a

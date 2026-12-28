@@ -37,12 +37,15 @@ impl Store {
              WHERE w.thread=?1 AND w.turn=?4 AND w.wake_turn IS NOT NULL)
              SELECT
                 p.visibility<>'visible' OR p.archive_id IS NOT NULL OR owner.archived OR owner.project_id IS NOT p.id
-                  OR t.archived OR t.cwd IS NOT s.cwd OR t.copy_id IS NOT s.copy_id,
+                  OR t.archived OR t.cwd IS NOT s.cwd OR t.copy_id IS NOT s.copy_id
+                  OR (?5 IS NULL AND EXISTS (SELECT 1 FROM goal_wakes d JOIN task_groups h ON h.id=d.group_id
+                       WHERE d.group_id=?3 AND h.delivery='held' AND d.held='goal-folder')),
                 t.waits_stopped OR t.harness_instance IS NOT s.instance OR t.mode IS NOT s.mode
                   OR t.model IS NOT s.model OR t.pending_task_move OR t.needs_history
-                  OR (?3 IS NOT NULL AND ?5 IS NULL AND EXISTS (
-                      SELECT 1 FROM task_groups h CROSS JOIN report_harnesses a
-                      WHERE h.id=?3 AND h.delivery='held' AND s.instance NOT IN (SELECT value FROM json_each(a.runnable)))),
+                  OR ((?4 IS NOT NULL OR (?5 IS NULL AND EXISTS (
+                        SELECT 1 FROM task_groups h WHERE h.id=?3 AND h.delivery='held')))
+                      AND EXISTS (SELECT 1 FROM report_harnesses a
+                        WHERE s.instance NOT IN (SELECT value FROM json_each(a.runnable)))),
                 EXISTS(SELECT 1 FROM goal_denials r
                     WHERE r.thread_id=?1
                     AND (r.turn_number=s.source OR r.turn_number>s.source AND EXISTS (
@@ -154,16 +157,17 @@ impl Store {
         let Some(reason) = self.goal_wake_hold(thread, GoalWake::Turn(turn))? else {
             return Ok(());
         };
-        self.hold_goal_dispatch(thread, turn, reason)
+        Err(self.hold_goal_dispatch(thread, turn, reason))
     }
 
-    pub(crate) fn hold_goal_dispatch(&self, thread: &str, turn: u64, reason: &str) -> Result<(), String> {
-        self.conn.execute(
+    pub(crate) fn hold_goal_dispatch(&self, thread: &str, turn: u64, reason: &str) -> String {
+        match self.conn.execute(
             "UPDATE goal_turns SET wake_hold=?3 WHERE thread=?1 AND turn=?2 AND wake_hold IS NULL AND NOT dispatch_attempted",
             params![thread,turn as i64,reason],
-        ).map_err(failed)?;
-        Err(crowbar_protocol::lever::goal_hold_reason(reason)
-            .unwrap_or("The goal changed. Review this return.")
-            .into())
+        ) {
+            Ok(_) => crowbar_protocol::lever::goal_hold_reason(reason)
+                .unwrap_or("The goal changed. Review this return.").into(),
+            Err(error) => failed(error),
+        }
     }
 }

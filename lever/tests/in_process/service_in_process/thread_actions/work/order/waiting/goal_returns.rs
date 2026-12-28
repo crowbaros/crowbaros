@@ -79,6 +79,10 @@ fn done_once(work: &mut Working, thread: &str) {
 }
 
 fn locked_event(keyring: &std::sync::Arc<MemoryKeyring>) -> (Working, String) {
+    event_after_restart(keyring, false)
+}
+
+fn event_after_restart(keyring: &std::sync::Arc<MemoryKeyring>, process: bool) -> (Working, String) {
     let (mut work, thread) = linked(keyring);
     let reply = work.calls_tool(
         &thread,
@@ -88,6 +92,20 @@ fn locked_event(keyring: &std::sync::Arc<MemoryKeyring>) -> (Working, String) {
     assert_eq!(reply["ok"], true, "{reply}");
     work.finishes(&thread, 2);
     keyring.set_locked(true);
+    if process {
+        assert_eq!(
+            work.pair
+                .db
+                .execute(
+                    "UPDATE waits SET kind='process_exited',what='Printer exits',
+             spec=json_object('note','Check the print job','pid',?1,'start_time',0,'goal_folder',spec->'$.goal_folder')
+             WHERE kind='file_changed' AND json_type(spec,'$.goal_folder')='array'",
+                    [std::process::id()],
+                )
+                .unwrap(),
+            1
+        );
+    }
     let path = work.pair.project.join("proof.txt");
     let mut work = work.restart_as(|store, harness, fulcrum, dir, log| {
         std::fs::write(path, "Printed.").unwrap();
@@ -102,6 +120,9 @@ fn locked_event(keyring: &std::sync::Arc<MemoryKeyring>) -> (Working, String) {
         catalog::settle_instances(&mut service, log);
         service
     });
+    if process {
+        work.rows_until(|w| w.pair.count("waits WHERE pending IS NOT NULL") == 1);
+    }
     let watch = by_person(&mut work.pair, &json!({"op":"waits","watch":true}));
     assert_eq!(watch["waits"][0]["came"], true, "{watch}");
     pending(&mut work, &thread);
@@ -217,6 +238,43 @@ fn goal_continuation_a_live_file_hold_survives_a_failed_write() {
 }
 
 #[test]
+fn goal_continuation_a_keyring_lock_after_claim_stops_the_prompt() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread) = locked_event(&keyring);
+    set_lock(&mut work, &keyring, false);
+    work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+    set_lock(&mut work, &keyring, true);
+    open_on(&mut work, &thread, &thread, FULL, MODEL);
+    assert!(work.prompt_in(&thread, 3).is_none());
+    assert_eq!(work.pair.count("goal_turns WHERE wake_hold='goal-access' AND NOT dispatch_attempted AND wake_event->>'$.file.observed.bytes'=8"), 1);
+}
+
+fn replace_project(work: &Working) -> std::path::PathBuf {
+    let path = &work.pair.project;
+    let moved = path.with_file_name("saved-proof-project");
+    std::fs::rename(path, &moved).unwrap();
+    std::fs::create_dir(path).unwrap();
+    moved
+}
+
+#[test]
+fn goal_continuation_a_process_exit_keeps_the_working_folder_through_dispatch() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread) = event_after_restart(&keyring, true);
+    set_lock(&mut work, &keyring, false);
+    work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE wake_event->>'$.event'='process_exited'"),
+        1
+    );
+    replace_project(&work);
+    open_on(&mut work, &thread, &thread, FULL, MODEL);
+    assert!(work.prompt_in(&thread, 3).is_none());
+    assert_eq!(work.pair.count("goal_turns WHERE wake_hold='goal-folder' AND NOT dispatch_attempted AND wake_event->>'$.event'='process_exited'"), 1);
+}
+
+#[test]
 fn goal_continuation_a_link_after_claim_stops_the_prompt() {
     let keyring = MemoryKeyring::unlocked();
     let (mut work, thread) = locked_event(&keyring);
@@ -277,6 +335,77 @@ fn goal_continuation_a_group_report_waits_for_the_keyring() {
     done_once(&mut work, &thread);
 }
 
+fn report_hold(work: &mut Working, thread: &str, child: &str) -> (Value, String) {
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", thread);
+    let goals = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    let row = work.row_of(thread, child);
+    let page = person(&mut work.pair, &goals);
+    let entry = &page["goals"][0]["continuations"][0];
+    assert_eq!(entry["state"], "held", "{page}");
+    (
+        row["recovery"]["return_hold"].clone(),
+        entry["reason"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn goal_continuation_a_replaced_folder_holds_a_report_even_with_another_project_folder() {
+    enum Check {
+        Watch,
+        OpenGoals,
+        Return,
+    }
+    for check in [Check::Watch, Check::OpenGoals, Check::Return] {
+        let keyring = MemoryKeyring::unlocked();
+        let (mut work, thread, child) = group(&keyring);
+        let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+        let other = work.pair.project.with_file_name("proof-archive");
+        std::fs::create_dir(&other).unwrap();
+        let add = json!({"op":"add-project-folder","project":project,"path":other});
+        let reply = by_person(&mut work.pair, &add);
+        assert_eq!(reply["reply"], "project-saved", "{reply}");
+        let original = replace_project(&work);
+        work.finishes(&child, 1);
+        work.rows_until(|w| w.pair.count("goal_wakes WHERE held IS NOT NULL") == 1);
+        assert_eq!(work.pair.count("goal_wakes WHERE held='goal-folder'"), 1);
+        let hold = |work: &mut Working| report_hold(work, &thread, &child);
+        let (reason, explanation) = hold(&mut work);
+        assert_eq!(reason, "folder", "{explanation}");
+        assert!(explanation.contains("original folder"), "{explanation}");
+        let denied = work.brings_up(&thread, &child);
+        assert_eq!(denied["reply"], "error", "{denied}");
+        let path = &work.pair.project;
+        std::fs::remove_dir(path).unwrap();
+        std::fs::rename(original, path).unwrap();
+        if !matches!(check, Check::Return) {
+            if matches!(check, Check::Watch) {
+                let watch = by_person(&mut work.pair, &json!({"op":"projects","watch":true}));
+                assert_eq!(watch["reply"], "projects", "{watch}");
+            } else {
+                hold(&mut work);
+            }
+            let rows = work.rows_until(|w| w.pair.count("goal_wakes WHERE held='goal-folder'") == 0);
+            assert!(
+                rows.iter().any(|r| r["child"]["thread"] == child
+                    && r["recovery"]["state"] == "held"
+                    && r["recovery"]["return_hold"].is_null()),
+                "{rows:?}"
+            );
+            let (reason, explanation) = hold(&mut work);
+            assert_eq!(reason, Value::Null, "{explanation}");
+            assert!(!explanation.contains("original folder"), "{explanation}");
+        }
+        assert_eq!(
+            work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
+            "2"
+        );
+        let sent = work.brings_up(&thread, &child);
+        assert_ne!(sent["reply"], "error", "{sent}");
+        assert!(work.prompt_in(&thread, 3).unwrap().contains("Answer 1"));
+        done_once(&mut work, &thread);
+    }
+}
+
 #[test]
 fn goal_continuation_a_group_report_names_a_removed_instance() {
     let keyring = MemoryKeyring::unlocked();
@@ -292,18 +421,7 @@ fn goal_continuation_a_group_report_names_a_removed_instance() {
     work.pair.service.on_wake(&mut work.pair.log);
     assert_eq!(work.task_of(&child), "done");
     assert_eq!(work.pair.count("goal_wakes WHERE held='goal-access'"), 1);
-    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
-    let goals = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
-    let hold = |work: &mut Working| {
-        let row = work.row_of(&thread, &child);
-        let page = person(&mut work.pair, &goals);
-        let entry = &page["goals"][0]["continuations"][0];
-        assert_eq!(entry["state"], "held", "{page}");
-        (
-            row["recovery"]["return_hold"].clone(),
-            entry["reason"].as_str().unwrap().to_owned(),
-        )
-    };
+    let hold = |work: &mut Working| report_hold(work, &thread, &child);
     let (reason, explanation) = hold(&mut work);
     assert_eq!(reason, "access", "{explanation}");
     assert!(explanation.contains("harness changed"), "{explanation}");

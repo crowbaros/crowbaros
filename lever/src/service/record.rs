@@ -723,6 +723,14 @@ impl<'a> Recorded<'a> {
         Ok(prior)
     }
 
+    pub(super) fn held_report_folder(
+        &self,
+        after: &str,
+        owner: Option<&str>,
+    ) -> Result<Option<crate::store::ReportFolder>, ProjectError> {
+        self.store.held_report_folder(after, owner)
+    }
+
     pub(super) fn project_paths(&self) -> Result<BTreeMap<String, ProjectPaths>, ProjectError> {
         self.store.project_paths()
     }
@@ -2837,6 +2845,16 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn confirm_report_folder(
+        &mut self,
+        thread: &str,
+        group: &str,
+        revision: u64,
+        folder: &Folder,
+    ) -> Result<(), String> {
+        self.store.confirm_report_folder(thread, group, revision, folder)
+    }
+
     pub(super) fn set_report_harnesses(&mut self, runnable: &[String]) -> Result<(), String> {
         self.store.set_report_harnesses(runnable)
     }
@@ -2905,10 +2923,11 @@ impl<'a> Recorder<'a> {
         self.store.set_side_mode(side, mode, own, unix_now())
     }
 
-    pub(super) fn begin_goal_dispatch(&mut self, thread: &str, turn: u64, target_valid: bool) -> Result<(), String> {
-        if !target_valid {
-            return self.store.hold_goal_dispatch(thread, turn, "goal-folder");
-        }
+    pub(super) fn hold_goal_dispatch(&mut self, thread: &str, turn: u64, reason: &str) -> String {
+        self.store.hold_goal_dispatch(thread, turn, reason)
+    }
+
+    pub(super) fn begin_goal_dispatch(&mut self, thread: &str, turn: u64) -> Result<(), String> {
         self.store.begin_goal_dispatch(thread, turn)
     }
 

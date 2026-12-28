@@ -255,6 +255,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          UNION ALL
          SELECT w.assignment,r.thread_id,r.turn_number FROM main.goal_turns w
          JOIN goal_denials r ON r.thread_id=w.thread AND r.turn_number=w.turn WHERE w.assignment IS NOT NULL;
+         CREATE TEMP TRIGGER retain_assignment_denial AFTER UPDATE OF child_turn ON main.tasks
+         WHEN OLD.child_turn IS NOT NULL AND NEW.child_turn IS NOT OLD.child_turn AND NOT NEW.retained_goal_denial
+           AND EXISTS (SELECT 1 FROM goal_denials WHERE thread_id=OLD.child_thread AND turn_number=OLD.child_turn)
+         BEGIN
+             UPDATE tasks SET retained_goal_denial=1 WHERE id=NEW.id;
+         END;
          CREATE TEMP VIEW held_goal_reports AS
          SELECT g.id,g.parent_thread,g.parent_turn,coalesce(r.goal,w.goal) AS goal
          FROM main.task_groups g
@@ -262,6 +268,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          LEFT JOIN main.goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
          WHERE g.delivery='held' AND (r.goal IS NOT NULL OR w.goal IS NOT NULL);
          CREATE TEMP TABLE report_harnesses (runnable TEXT NOT NULL);
+         CREATE TEMP TRIGGER recovery_folder AFTER UPDATE OF held ON main.goal_wakes
+         WHEN OLD.group_id IS NOT NULL AND OLD.held='goal-folder' AND NEW.held IS NULL
+         BEGIN
+             INSERT INTO changed_recoveries VALUES(OLD.group_id) ON CONFLICT DO NOTHING;
+         END;
          CREATE TEMP TRIGGER recovery_harnesses AFTER UPDATE ON report_harnesses
          BEGIN
              INSERT INTO changed_recoveries SELECT g.id FROM held_goal_reports g JOIN main.goal_wakes w ON w.group_id=g.id
@@ -1201,6 +1212,7 @@ CREATE TABLE goal_wakes (
     receipt TEXT,
     CHECK((wait_id IS NULL) <> (group_id IS NULL))
 );
+CREATE INDEX held_report_folders ON goal_wakes(group_id) WHERE group_id IS NOT NULL AND held='goal-folder';
 CREATE TRIGGER goal_wait AFTER INSERT ON waits WHEN NEW.goal_source IS NOT NULL
 BEGIN
     INSERT INTO goal_wakes(wait_id,instance,mode,model,cwd,copy_id)
