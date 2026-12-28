@@ -943,6 +943,14 @@ impl Store {
                 self.check_goal_turn(&request.thread, request.turn)?;
             }
             let note_input = self.note_reader(&request.thread, request.turn)?;
+            if let Some(input) = note_input {
+                if !Self::goal_notes_visible(&self.conn, input, &request.thread, &[]).map_err(|e| e.to_string())? {
+                    return Err(crowbar_protocol::lever::GoalHold::Note.reason().into());
+                }
+                if plans.iter().any(|plan| !matches!(plan, DelegatePlan::Refused { .. }) && plan.access().limited()) {
+                    return Err("Read-only delegates cannot receive work based on project notes.".into());
+                }
+            }
             let within = self.open_task(&request.thread, request.turn)?;
             let taken = self.places_taken(&request.thread)?;
             let below_last_level = taken.level + 1 < limits.levels;

@@ -314,6 +314,15 @@ impl Service {
         {
             return self.fail_turn(thread, turn, INDEPENDENT, log);
         }
+        if !matches!(
+            self.recorded().goal_turn(thread, turn),
+            Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
+        ) {
+            return self.stop_turn_work(thread, Some(turn), false, false, log);
+        }
+        if let Err(reason) = self.check_goal_inputs(thread, turn) {
+            return self.fail_turn(thread, turn, reason, log);
+        }
         match self.record().start_again(thread, turn) {
             Ok(true) => {}
             Ok(false) => return self.end_turn_as_stopped(thread, turn, log),

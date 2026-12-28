@@ -24,7 +24,7 @@ fn interrupted_move(after_command: bool, state: TurnState, prompted: bool, incom
     } else {
         command
     };
-    assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), Poll::Pending);
+    assert_eq!(tree.store.poll_goal_wake("book", wake, &[]).unwrap(), Poll::Pending);
     if prompted {
         tree.store.prompt_sent("book", turn).unwrap();
     }
@@ -36,7 +36,7 @@ fn interrupted_move(after_command: bool, state: TurnState, prompted: bool, incom
     }
     tree.reopen();
     assert_eq!(
-        tree.store.poll_goal_wake("book", wake).unwrap(),
+        tree.store.poll_goal_wake("book", wake, &[]).unwrap(),
         Poll::Ready(Some("goal-access"))
     );
     assert!(tree.store.thread_meta("book").unwrap().unwrap().needs_handoff);

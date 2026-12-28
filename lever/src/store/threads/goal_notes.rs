@@ -233,6 +233,16 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn brief_notes_visible(&self, parent: &str, group: &str, unavailable: &[&str]) -> Result<bool, String> {
+        let input = self
+            .conn
+            .prepare_cached("SELECT note_input FROM task_groups WHERE parent_thread=?1 AND id=?2")
+            .and_then(|mut q| q.query_row([parent, group], |row| row.get::<_, Option<i64>>(0)))
+            .map_err(failed)?;
+        let Some(input) = input else { return Ok(true) };
+        Self::goal_notes_visible(&self.conn, input, parent, unavailable).map_err(failed)
+    }
+
     pub(super) fn inherit_brief_notes(&self, task: &str) -> Result<(), String> {
         let input = self
             .conn

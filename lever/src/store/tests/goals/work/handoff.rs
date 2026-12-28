@@ -145,7 +145,7 @@ fn goal_handoff_deferred_waits_survive_restart_but_no_drift_or_interruption() {
         tree.store.prompt_sent("book", command).unwrap();
         tree.end("book", &TurnState::Done);
         tree.reopen();
-        assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), Poll::Pending);
+        assert_eq!(tree.store.poll_goal_wake("book", wake, &[]).unwrap(), Poll::Pending);
         assert_eq!(tree.store.deferred_goal_move_matches("book").unwrap(), Some(true));
         if drift {
             let set = |values| {
@@ -159,7 +159,7 @@ fn goal_handoff_deferred_waits_survive_restart_but_no_drift_or_interruption() {
             };
             set([mode, model, session]);
             assert_eq!(
-                tree.store.poll_goal_wake("book", wake).unwrap(),
+                tree.store.poll_goal_wake("book", wake, &[]).unwrap(),
                 Poll::Ready(Some("goal-access"))
             );
             assert_eq!(
@@ -222,7 +222,7 @@ fn goal_handoff_only_defers_the_return_and_next_assignment_of_a_selected_goal_mo
             .execute("UPDATE threads SET harness_instance='other' WHERE id='book'", [])
             .unwrap();
         for wake in wakes {
-            assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), Poll::Ready(hold));
+            assert_eq!(tree.store.poll_goal_wake("book", wake, &[]).unwrap(), Poll::Ready(hold));
         }
         tree.store
             .conn
@@ -232,7 +232,7 @@ fn goal_handoff_only_defers_the_return_and_next_assignment_of_a_selected_goal_mo
         for wake in wakes {
             assert_eq!(tree.store.goal_wake_hold("book", wake).unwrap(), hold);
             let expected = if linked { Poll::Pending } else { Poll::Ready(None) };
-            assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), expected);
+            assert_eq!(tree.store.poll_goal_wake("book", wake, &[]).unwrap(), expected);
         }
         tree.close();
     }
@@ -267,12 +267,14 @@ fn goal_handoff_only_a_verified_successful_message_can_redirect_a_live_wait() {
         let turn = begin_move(&tree, &first, "second", verified);
         let wake = GoalWake::Wait(&ready.id);
         assert_eq!(
-            tree.store.poll_goal_wake("book", wake).unwrap().is_pending(),
+            tree.store.poll_goal_wake("book", wake, &[]).unwrap().is_pending(),
             verified && !drift
         );
         assert_eq!(tree.store.goal_wake_hold("book", wake).unwrap(), Some("goal-access"));
         assert_eq!(
-            tree.store.poll_goal_wake("book", GoalWake::Wait(&held.id)).unwrap(),
+            tree.store
+                .poll_goal_wake("book", GoalWake::Wait(&held.id), &[])
+                .unwrap(),
             Poll::Ready(Some("goal-access"))
         );
         if prompted {
@@ -283,7 +285,7 @@ fn goal_handoff_only_a_verified_successful_message_can_redirect_a_live_wait() {
         } else {
             tree.end("book", &end);
         }
-        assert!(tree.store.poll_goal_wake("book", wake).unwrap().is_ready());
+        assert!(tree.store.poll_goal_wake("book", wake, &[]).unwrap().is_ready());
         let recipient = |id| tree.text("SELECT instance FROM goal_recipients WHERE wait_id=?1", id);
         assert_eq!(recipient("check"), if expected { "second" } else { "desk" });
         assert_eq!(recipient("held"), "desk");

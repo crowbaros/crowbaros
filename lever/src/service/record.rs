@@ -546,12 +546,8 @@ impl<'a> Recorded<'a> {
         thread: &str,
         wake: crate::store::GoalWake<'_>,
     ) -> Result<std::task::Poll<Option<&'static str>>, String> {
-        if let crate::store::GoalWake::Wait(id) = wake
-            && !self.wait_plan_visible(thread, id)?
-        {
-            return Ok(std::task::Poll::Ready(Some("goal-note")));
-        }
-        self.store.poll_goal_wake(thread, wake)
+        self.store
+            .poll_goal_wake(thread, wake, &self.turns.unavailable_history())
     }
 
     pub(super) fn wait_plan_visible(&self, thread: &str, id: &str) -> Result<bool, String> {

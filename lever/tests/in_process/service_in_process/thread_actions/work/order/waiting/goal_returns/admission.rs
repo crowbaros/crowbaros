@@ -18,6 +18,27 @@ fn read_note() -> (Working, String, Value) {
 }
 
 #[test]
+fn goal_handoff_admission_a_new_brief_cannot_open_a_group_after_forget() {
+    let (mut work, thread, forget) = read_note();
+    let threads = work.pair.count("threads");
+    let groups = work.pair.count("task_groups");
+    let spawned = work.pair.harness.spawns();
+    assert_eq!(person(&mut work.pair, &forget)["reply"], "note-forgotten");
+    let assignment = with("fake", &json!({"access":"parent","brief":ENTRY}));
+    let refused = work.passes_on(&thread, "lost", &assignment);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("note") && !s.contains(ENTRY)),
+        "{refused}"
+    );
+    assert_eq!(work.pair.count("threads"), threads);
+    assert_eq!(work.pair.count("task_groups"), groups);
+    assert_eq!(work.pair.harness.spawns(), spawned);
+}
+
+#[test]
 fn goal_handoff_admission_a_lost_brief_cannot_start_a_copy_or_a_child_when_its_prerequisite_finishes() {
     let (mut work, thread, forget) = read_note();
     let first = asks("fake", "parent");

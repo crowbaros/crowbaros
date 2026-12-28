@@ -177,7 +177,11 @@ fn goal_handoff_admission_a_brief_lost_after_planning_cannot_allocate_the_waitin
         group: &waiting.task.group,
         task: &waiting.task.id,
     };
-    assert_eq!(tree.store.poll_goal_wake("book", wake).unwrap(), Poll::Ready(None));
+    assert_eq!(
+        tree.store.poll_goal_wake("book", wake, &["book"]).unwrap(),
+        Poll::Ready(Some("goal-note"))
+    );
+    assert_eq!(tree.store.poll_goal_wake("book", wake, &[]).unwrap(), Poll::Ready(None));
     tree.store.forget_note("p-book", &note.0, note.1).unwrap();
     let result = tree
         .store

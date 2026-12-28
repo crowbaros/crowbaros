@@ -671,6 +671,12 @@ impl Service {
                 broadcasts: Vec::new(),
             });
         }
+        if !record
+            .goal_inputs_visible(&request.thread, request.turn)
+            .map_err(storage)?
+        {
+            return Err(refused(crowbar_protocol::lever::GoalHold::Note.reason()));
+        }
         record
             .check_goal_route(request)
             .map_err(|e| error_outcome(e.code(), e.message()))?;

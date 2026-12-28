@@ -81,8 +81,9 @@ impl Store {
         &self,
         thread: &str,
         wake: GoalWake<'_>,
+        unavailable: &[&str],
     ) -> Result<Poll<Option<&'static str>>, String> {
-        let hold = self.goal_wake_hold(thread, wake)?;
+        let hold = self.goal_wake_hold_with_history(thread, wake, unavailable)?;
         if hold != Some("goal-access") {
             return Ok(Poll::Ready(hold));
         }
@@ -103,10 +104,23 @@ impl Store {
     }
 
     pub(crate) fn goal_wake_hold(&self, thread: &str, wake: GoalWake<'_>) -> Result<Option<&'static str>, String> {
-        match wake {
-            GoalWake::Wait(id) if !self.wait_plan_visible(thread, id, &[])? => return Ok(Some("goal-note")),
-            GoalWake::Turn(turn) if !self.goal_inputs_visible(thread, turn, &[])? => return Ok(Some("goal-note")),
-            _ => {}
+        self.goal_wake_hold_with_history(thread, wake, &[])
+    }
+
+    fn goal_wake_hold_with_history(
+        &self,
+        thread: &str,
+        wake: GoalWake<'_>,
+        unavailable: &[&str],
+    ) -> Result<Option<&'static str>, String> {
+        let visible = match wake {
+            GoalWake::Wait(id) => self.wait_plan_visible(thread, id, unavailable)?,
+            GoalWake::Turn(turn) => self.goal_inputs_visible(thread, turn, unavailable)?,
+            GoalWake::Assignment { group, .. } => self.brief_notes_visible(thread, group, unavailable)?,
+            GoalWake::Group(_) | GoalWake::Report(_) => true,
+        };
+        if !visible {
+            return Ok(Some("goal-note"));
         }
         Self::goal_wake_hold_on(&self.conn, thread, wake).map_err(failed)
     }
