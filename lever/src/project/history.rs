@@ -130,6 +130,7 @@ pub(crate) struct Snapshot {
     pub(crate) folders: BTreeMap<PathBuf, u32>,
     pub(super) groups: BTreeMap<PathBuf, u32>,
     pub(crate) skipped: BTreeSet<PathBuf>,
+    pub(crate) ignored: BTreeSet<PathBuf>,
     excluded_inputs: bool,
     incomplete: bool,
     stopped: bool,
@@ -466,7 +467,11 @@ impl Scan<'_> {
         }
         let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let kind = FileType::from_raw_mode(stat.st_mode);
-        if stat.st_dev != device || self.ignores.matched(full, kind == FileType::Directory) {
+        if stat.st_dev != device {
+            return Ok(false);
+        }
+        if self.ignores.matched(full, kind == FileType::Directory) {
+            self.snapshot.ignored.insert(self.relative(full));
             return Ok(false);
         }
         match kind {

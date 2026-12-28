@@ -54,7 +54,7 @@ pub(super) fn inspect(book: &Book, plan: &Plan, receipt: &mut IntegrationReceipt
         let Some(edits) = edits else {
             continue;
         };
-        let applied = open && !interrupted && task.is_some();
+        let applied = open && !interrupted;
         for version in &edits.contributed {
             written.entry(version.clone()).or_insert(applied);
         }

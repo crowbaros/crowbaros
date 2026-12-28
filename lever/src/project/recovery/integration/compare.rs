@@ -293,7 +293,7 @@ impl Comparison {
             revision: revision.clone(),
         });
         let source_incomplete =
-            current.is_partial() || !current.skipped.is_empty() || saved.partial || !saved.missing.is_empty();
+            current.is_partial() || current.skipped.iter().any(|path| !current.ignored.contains(path)) || saved.partial;
         if source_incomplete {
             self.incomplete.insert(copy.id.clone());
             self.shown.incomplete = true;
@@ -316,6 +316,7 @@ impl Comparison {
             }
             if self.shown.changes.len() >= MAX_CHANGES || self.remaining == 0 || Instant::now() >= deadline {
                 self.shown.incomplete = true;
+                self.incomplete.insert(copy.id.clone());
                 break;
             }
             if !current.covers(name)
@@ -329,6 +330,7 @@ impl Comparison {
                     .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b".crowbar-restore-"))
             {
                 self.shown.incomplete = true;
+                self.incomplete.insert(copy.id.clone());
                 continue;
             }
             let new = original.look(path);
@@ -378,7 +380,6 @@ impl Comparison {
                 if self.record_edits
                     && !self.incomplete.contains(&copy.id)
                     && !self.unrecordable.contains(&copy.id)
-                    && source.assignment.is_some()
                     && blocked.is_none()
                     && !destination_now.holds(before)
                     && !destination_now.holds(after)
@@ -458,8 +459,7 @@ impl Comparison {
         }
         for file in &self.files {
             let source = &self.shown.sources[file.source];
-            if source.task.is_none()
-                || self.incomplete.contains(&source.copy)
+            if self.incomplete.contains(&source.copy)
                 || self.unrecordable.contains(&source.copy)
                 || !self.shown.changes.iter().any(|change| change.copy == source.copy)
             {
