@@ -326,7 +326,7 @@ fn helper_leaves_copy(edits: bool, delete: bool) {
             .db
             .execute(
                 "INSERT INTO goal_turns (id,thread,turn,goal,revision,assignment)
-                 SELECT coalesce(max(id),0)+1,thread,2,goal,revision,?2
+                 SELECT (SELECT coalesce(max(id),0)+1 FROM goal_turns),thread,2,goal,revision,?2
                  FROM goal_turns WHERE thread=?1 AND turn=1",
                 [&helper, helper_task.as_str()],
             )
