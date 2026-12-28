@@ -6372,9 +6372,14 @@ Reply:
   and can take you to it even when its row is folded into another thread.
 - `pending` on the surface socket lists the requests waiting for a person,
   including Share cards. Each entry has a short `title` and a `link` for
-  [`open-request`](#open-request). The title is the first line, up to 80
-  characters. The list omits answers, details and captured content. An
-  empty list is omitted.
+  [`open-request`](#open-request). Private input and Share cards have fixed
+  titles. Other titles use the first line, up to 80 characters. The list
+  omits answers, details and captured content. An empty list is omitted.
+- `decisions` on the surface socket gives the [safe context](#decisions)
+  for each waiting request and each task or group the person needs to
+  decide about. A held group can be listed even when `waiting` is false.
+  Fulcrum reports its own asks to the shell separately. An empty list
+  is omitted.
 - `queued` is true while a sent message waits behind a turn. Omitted when
   false. A draft still in the drawer has no effect on this field.
 - `subagents`: how many subagents this thread has.
@@ -8836,6 +8841,54 @@ Reply:
 A `queued` event with `"state":"removed"` follows. Errors: `no-thread`,
 `no-queued` (no such message, or it no longer waits), `invalid-request`,
 `storage-error`.
+
+#### `decisions`
+
+The person can send `{"op":"decisions","version":1}` on the person or
+surface socket. The reply groups decisions by project and goal. For example,
+
+```json
+{"reply":"decisions","version":1,"decisions":[{"link":{"thread":"t-01a2b3c4d5e6","turn":3,"target":{"kind":"request","id":"r-01a2b3c4d5e6"}},"origin":"delegate","reason":"command","project":"p-book","project_name":"Book","goal":{"thread":"t-abcdef123456","goal":"g-01a2b3c4d5e6","revision":2,"text":"Check references"}}]}
+```
+
+Each entry names the thread and turn where the decision belongs.
+`origin` distinguishes a thread, delegate, Side or subagent. The clients
+use `reason` and the target kind to explain the choice and what it
+allows. Command text, request titles, private fields, window labels,
+answers, assignment briefs and results stay out of this reply. A
+project ID can remain when its name and goal are unavailable. A goal
+appears only with a current link to that work. A thread can need a
+decision without belonging to any goal or project.
+
+The target identifies one choice. A `request` or `share` names the
+request `id` to visit with [`open-request`](#open-request). A
+`desktop-ask` names an ask that only Fulcrum can show and accept.
+A `start` names a `group`, `task` and the [`need`](#tasks) that prevents
+it from starting. A `recovery` or `review` names a `group` and its
+recovery `revision`. A group with interrupted or unstarted work needs
+recovery. A group with only results left is ready for review. Each
+group appears once even when it holds several results.
+
+This read starts no harness, answers nothing and adds no subscription.
+The drawer follows changes through [`list`](#list). Threads and tools
+cannot request the person's decision list.
+
+#### `open-decision`
+
+On the surface socket, send the entire `start`, `recovery` or `review`
+link the person chose. For example,
+
+```json
+{"op":"open-decision","version":1,"link":{"thread":"t-01a2b3c4d5e6","turn":3,"target":{"kind":"review","group":"group-1","revision":4}}}
+```
+
+Lever checks the thread, turn, group, kind and current revision or
+task and need. The `decision-source` reply echoes the link. On a match,
+the connection subscribes to the owner and `source` holds its record
+with the selected group, even on an earlier turn. If the decision has
+gone or changed, the reply omits `source` and adds no subscription.
+Opening the group neither resumes work nor delivers results. The
+person still decides in the owning thread.
 
 #### `open-request`
 

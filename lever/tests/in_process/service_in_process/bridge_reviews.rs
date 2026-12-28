@@ -1008,6 +1008,19 @@ fn check_launch_card(workspace: &str, title: &str) {
             assert_eq!(row["pending"], json!([{"link":link,"title":card["title"]}]));
         }
     }
+    let read = json!({"op":"decisions","version":1});
+    for person in [true, false] {
+        let outcome = svc.handle_request(5, person, false, &read, &mut log);
+        assert!(outcome.broadcasts.is_empty() && outcome.subscribe.is_none());
+        let list = outcome.reply.unwrap();
+        assert_eq!(list["decisions"][0]["link"]["target"]["id"], card["request"]);
+        assert_eq!(
+            list["decisions"][0]["reason"],
+            if workspace == "copy" { "prepare-copy" } else { "launch" }
+        );
+        assert!(!list.to_string().contains("Private first message"));
+        assert!(!list.to_string().contains(title));
+    }
     let open_card = json!({"op":"open-request","link":link});
     let opened = svc.handle_request(5, false, false, &open_card, &mut log);
     assert_eq!(opened.subscribe.as_deref(), Some(thread));

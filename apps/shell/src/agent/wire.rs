@@ -226,6 +226,10 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             passage,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),
         })),
+        WireReply::DecisionSource { link, source } => Some(AgentEvent::DecisionSource {
+            link,
+            source: source.map(|s| Box::new(resumed_from_wire(*s))),
+        }),
         WireReply::RequestSource { link, source } => Some(AgentEvent::RequestSource {
             link,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),
@@ -351,6 +355,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ForkFolder { thread, cwd, copy } => Some(AgentEvent::ForkFolder { thread, cwd, copy }),
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
         WireReply::DelegateTargets { .. }
+        | WireReply::Decisions { .. }
         | WireReply::Delegated(_)
         | WireReply::CopyIntegration(_)
         | WireReply::CopyReview(_)

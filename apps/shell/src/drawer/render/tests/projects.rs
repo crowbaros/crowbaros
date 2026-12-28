@@ -2,6 +2,7 @@
 mod actions;
 mod archive;
 mod clone;
+mod decisions;
 mod goals;
 mod launch;
 mod linked;

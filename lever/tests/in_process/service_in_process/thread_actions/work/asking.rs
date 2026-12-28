@@ -385,6 +385,26 @@ fn the_card_holds_all_that_the_delegate_will_be_told_and_no_harness_asks_a_secon
     let mut arguments = request("told", &[told]);
     arguments["messages"] = json!(true);
     let shown = card(&mut pair, arguments);
+    let read = json!({"op":"decisions","version":1});
+    let list = pair
+        .service
+        .handle_request(8, true, false, &read, &mut pair.log)
+        .reply
+        .unwrap();
+    let [item] = list["decisions"].as_array().unwrap().as_slice() else {
+        panic!("one assignment card")
+    };
+    assert_eq!(item["link"]["target"]["id"], shown["request"]);
+    assert_eq!(item["reason"], "assignment");
+    for detail in [
+        "Check with fake.",
+        "twelve pears",
+        "count matches",
+        "before pushing",
+        "src/count.rs",
+    ] {
+        assert!(!list.to_string().contains(detail));
+    }
     let detail = shown["detail"].as_str().unwrap();
     for part in [
         "Fake · example · high",

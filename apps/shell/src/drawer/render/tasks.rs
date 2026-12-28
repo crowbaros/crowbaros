@@ -1147,7 +1147,14 @@ impl AgentSurface {
                 .aria_label(format!("Stop group {label}")),
             );
         }
-        let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(heading);
+        let mut col = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(self.task_decision(rows, first, true))
+            .child(heading);
         if let Some(thread) = parent.thread().filter(|thread| Some(*thread) == state.thread())
             && first.alternative().is_some()
             && !state.in_side()
@@ -1218,7 +1225,9 @@ impl AgentSurface {
                 .children(discussion(parent, tasks, p));
         }
         for task in tasks {
-            col = col.child(self.inline_task_row(rows, task, window, cx));
+            col = col
+                .children(self.task_decision(rows, task, false))
+                .child(self.inline_task_row(rows, task, window, cx));
         }
         let incomplete = tasks.len() > 1
             && !tasks.iter().any(|t| t.state.is_active())
@@ -1304,7 +1313,9 @@ impl AgentSurface {
             .text_color(rgb(p.muted));
         let status = TaskSummary::group_recovery(tasks);
         for task in tasks {
-            column = column.child(self.inline_task_row(rows, task, window, cx));
+            column = column
+                .children(self.task_decision(rows, task, false))
+                .child(self.inline_task_row(rows, task, window, cx));
             let Some(recovery) = task.recovery else { continue };
             let request = RecoveryAction::for_task(task)
                 .and_then(|action| action.request(thread, tasks))

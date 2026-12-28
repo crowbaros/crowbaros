@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crowbar_actions::{ActionError, git::CloneField};
-use crowbar_protocol::lever::{CONTINUE_MESSAGE, LaunchWorkspace, RequestLink, SendRetry, TaskSummary};
+use crowbar_protocol::lever::{CONTINUE_MESSAGE, DecisionLink, LaunchWorkspace, RequestLink, SendRetry, TaskSummary};
 
 use super::super::types::{AgentCommand, RequestView, SendWorkspace, ThreadSource, request_view};
 use super::composer::work_folders::Desk;
@@ -156,6 +156,7 @@ impl AgentController {
                         | ThreadAction::Open(_)
                         | ThreadAction::OpenDraft(_)
                         | ThreadAction::OpenRequest(_)
+                        | ThreadAction::OpenDecision(_)
                         | ThreadAction::VisitActivity(_)
                         | ThreadAction::BackFromSide
                         | ThreadAction::FocusProject(_)
@@ -192,7 +193,7 @@ impl AgentController {
                 }) else {
                     return false;
                 };
-                self.open_thread(parent, None, effects);
+                self.open_thread(parent, effects);
                 self.stage_side_quote(*quote, effects);
             }
             ThreadAction::FocusProject(Some(id)) => {
@@ -697,7 +698,7 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                     return false;
                 }
-                self.open_source(ThreadSource::Project { thread, project }, None, effects);
+                self.open_source(ThreadSource::Project { thread, project }, effects);
             }
             ThreadAction::ProjectConversation(id) => {
                 if self.project.saving {
@@ -719,7 +720,6 @@ impl AgentController {
                             thread: row.thread.clone(),
                             project: id,
                         },
-                        None,
                         effects,
                     );
                 } else {
@@ -772,28 +772,24 @@ impl AgentController {
                 if !self.state.connected() {
                     return false;
                 }
-                self.open_thread(thread, None, effects);
+                self.open_thread(thread, effects);
             }
             ThreadAction::VisitActivity(thread) => {
                 if !self.state.connected() || !self.can_open_desktop_target() {
                     return false;
                 }
                 let previous = self.visit_origin();
-                self.open_thread(thread, None, effects);
+                self.open_thread(thread, effects);
                 self.in_hand.before_visit = Some(Visit::Activity(previous));
             }
             ThreadAction::OpenRequest(link) => {
-                if !self.state.connected()
-                    || self.project.saving
-                    || self.confirm_delete()
-                    || self.confirm_promotion()
-                    || self.stopping_threads().contains(&link.thread)
-                    || !self.state.request_waits(&link)
-                {
-                    return false;
+                self.begin_decision(link.into(), effects);
+                return false;
+            }
+            ThreadAction::OpenDecision(link) => {
+                if link.target.group().is_some() {
+                    self.begin_decision(link, effects);
                 }
-                self.in_hand.opening_request = Some(link.clone());
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenRequest(link)));
                 return false;
             }
             ThreadAction::BackFromList => {
@@ -857,7 +853,9 @@ impl AgentController {
                     return listed;
                 }
                 let input = match &self.in_hand.before_visit {
-                    Some(Visit::Search { unsaved_input, .. }) => unsaved_input.clone(),
+                    Some(Visit::Search { unsaved_input, .. } | Visit::Decision { unsaved_input, .. }) => {
+                        unsaved_input.clone()
+                    }
                     _ => None,
                 };
                 if self.project.saving && input.is_some() {
@@ -1431,7 +1429,7 @@ impl AgentController {
                     }
                     effects.push(AgentEffect::Focus(FocusTarget::Surface));
                 } else {
-                    self.open_thread(parent.clone(), None, effects);
+                    self.open_thread(parent.clone(), effects);
                     self.unfolded.pending_subagent = Some(super::unfolded::PendingSubagent {
                         thread: parent,
                         subagent,
@@ -2172,7 +2170,7 @@ impl AgentController {
         })
     }
 
-    fn visit_origin(&self) -> (ThreadAction, Option<ReadingPlace>) {
+    pub(super) fn visit_origin(&self) -> (ThreadAction, Option<ReadingPlace>) {
         self.in_hand
             .before_visit
             .as_ref()
@@ -2201,7 +2199,7 @@ impl AgentController {
             .in_hand
             .before_visit
             .take()
-            .filter(|visit| keep || matches!(visit, Visit::Activity(_)))
+            .filter(|visit| keep || matches!(visit, Visit::Activity(_) | Visit::Decision { .. }))
             .map(Box::new);
         self.project.close();
         self.show_visited_thread(ThreadSource::History(link.clone()), effects);
@@ -2245,35 +2243,36 @@ impl AgentController {
         })
     }
 
-    pub(super) fn open_thread(
-        &mut self,
-        thread: String,
-        request: Option<crowbar_protocol::lever::RequestLink>,
-        effects: &mut Vec<AgentEffect>,
-    ) {
-        self.open_source(ThreadSource::Conversation(thread), request, effects);
+    pub(super) fn can_follow_decision(&self, link: &DecisionLink) -> bool {
+        self.state.connected()
+            && self.can_open_desktop_target()
+            && !self.confirm_delete()
+            && !self.confirm_promotion()
+            && !self.stopping_threads().contains(&link.thread)
+            && self.state.decision_waits(link)
     }
 
-    pub(super) fn open_source(
-        &mut self,
-        source: ThreadSource,
-        request: Option<crowbar_protocol::lever::RequestLink>,
-        effects: &mut Vec<AgentEffect>,
-    ) {
-        let previous = request.as_ref().map(|_| self.visit_origin());
-        self.project.close();
-        self.show_thread(source, request.is_some(), effects);
-        self.in_hand.before_visit = previous.map(Visit::Activity);
-        let focus = if request.is_some() {
-            if self.menu().is_some() {
-                self.slash_menu.dismiss_for(self.composer.current_draft.clone());
-            }
-            FocusTarget::Request
-        } else {
-            self.in_hand.focus(&self.state)
+    fn begin_decision(&mut self, link: DecisionLink, effects: &mut Vec<AgentEffect>) {
+        if !self.can_follow_decision(&link) {
+            return;
+        }
+        self.in_hand.opening_request = Some(link.clone());
+        let command = match link.request() {
+            Some(request) => AgentCommand::OpenRequest(request),
+            None => AgentCommand::OpenDecision(link),
         };
-        self.asks.choose(request);
-        effects.push(AgentEffect::Focus(focus));
+        effects.push(AgentEffect::SendLeverCommand(command));
+    }
+
+    fn open_thread(&mut self, thread: String, effects: &mut Vec<AgentEffect>) {
+        self.open_source(ThreadSource::Conversation(thread), effects);
+    }
+
+    pub(super) fn open_source(&mut self, source: ThreadSource, effects: &mut Vec<AgentEffect>) {
+        self.project.close();
+        self.show_thread(source, false, effects);
+        self.asks.choose(None);
+        effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
     }
 
     fn open_assignment(&self, thread: &str) -> bool {

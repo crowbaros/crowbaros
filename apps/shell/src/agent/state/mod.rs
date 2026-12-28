@@ -1301,7 +1301,7 @@ impl AgentState {
     /// over it: `Waiting` while Fulcrum holds an ask or any thread's request
     /// waits for the person, `Working` while any thread works, and otherwise
     /// the mark of the drawer's own thread.
-    fn base_mark(&self) -> Mark {
+    fn work_mark(&self) -> Mark {
         // Fulcrum-held asks wait on the user regardless of Lever state.
         if !self.ask_threads.is_empty() {
             return Mark::Waiting;
@@ -1382,11 +1382,19 @@ impl AgentState {
     /// turn (even while `Looking` is shown on top for an active capture
     /// stream), or waiting on a request.
     pub(crate) fn mark_shows_stop(&self) -> bool {
-        super::types::mark_shows_stop(self.mark) || matches!(self.base_mark(), Mark::Working | Mark::Waiting)
+        super::types::mark_shows_stop(self.work_mark()) || self.connected && self.any_window_in_use()
+    }
+
+    pub(crate) fn has_held_decisions(&self) -> bool {
+        self.connected && self.threads.iter().any(|row| row.held_decisions().next().is_some())
     }
 
     fn refresh_mark(&mut self) {
-        let base = self.base_mark();
+        let base = if self.has_held_decisions() {
+            Mark::Waiting
+        } else {
+            self.work_mark()
+        };
         // Active Using/Looking outrank Working so the user sees remote activity; Waiting stays first.
         self.mark = match base {
             Mark::Waiting => Mark::Waiting,
@@ -1609,11 +1617,27 @@ impl AgentState {
         !self.loading || self.thread_instance.awaiting_history || self.sends_unanswered()
     }
 
+    pub(crate) fn decision_waits(&self, link: &crowbar_protocol::lever::DecisionLink) -> bool {
+        if let Some(request) = link.request() {
+            return self.request_waits(&request);
+        }
+        link.target.group().is_some()
+            && self.threads.iter().any(|row| {
+                row.thread == link.thread
+                    && !row.archived
+                    && row.closing.is_none()
+                    && (row.result_on_hold && link.target.held()
+                        || row.waiting && (!self.watching || self.waiting_threads.contains(&link.thread)))
+                    && row.decisions.iter().any(|decision| decision.link == *link)
+            })
+    }
+
     pub(crate) fn request_waits(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
         (!self.watching || self.waiting_threads.contains(&link.thread))
             && self.threads.iter().any(|row| {
                 !row.archived
                     && row.thread == link.thread
+                    && row.closing.is_none()
                     && row.waiting
                     && row.pending.iter().any(|request| request.link == *link)
             })

@@ -85,6 +85,7 @@ pub(super) struct ScrollState {
     pub(super) composer_tools: bool,
     pub(super) decision: Option<super::focus::DecisionFocus>,
     pub(super) task_focus: Vec<super::focus::TaskFocus>,
+    pub(super) task_decision: Option<FocusHandle>,
     pub(super) closing: Option<super::focus::ClosingNotice>,
     pub(super) workspace_feedback: super::WorkspaceFeedback,
     pub(super) keyboard: bool,

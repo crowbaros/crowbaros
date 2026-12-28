@@ -867,6 +867,13 @@ fn check_readers(store: &Store, every: &[Standing]) {
             let expected =
                 standing.delivery == "held" && can_return && (interrupted || standing.on_hold && outstanding);
             assert_eq!(summary_of(store, "parent").result_on_hold, expected, "{said}");
+            let links = store.task_decision_links("parent").unwrap();
+            assert_eq!(links.len(), usize::from(expected), "{said}");
+            if let Some(link) = links.first() {
+                assert_eq!((&link.thread, link.turn), (&target.parent, target.turn), "{said}");
+                assert_eq!(link.target.group(), Some(group.as_str()), "{said}");
+                assert!(link.matches_tasks(&[shown, beside]), "{said}");
+            }
             if standing.delivery == "held" && standing.on_hold {
                 store
                     .conn

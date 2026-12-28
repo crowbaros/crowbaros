@@ -124,7 +124,7 @@ fn mark_visit(
         }
         results
     } else if protected || m.agent.has_marked_threads() {
-        rows::Activity::live(m.agent.marked_threads(), m.agent.stopping_threads())
+        rows::Activity::for_mark(&m.agent)
     } else {
         return None;
     };
@@ -644,6 +644,13 @@ impl AgentSurface {
 
     fn decision_focus(&self) -> Option<&focus::DecisionFocus> {
         self.scroll.decision.as_ref()
+    }
+
+    fn task_decision_anchor(&self, turn: u64) -> (Option<&FocusHandle>, Canvas<()>) {
+        (
+            self.scroll.task_decision.as_ref(),
+            self.scroll.active.check_anchor(turn),
+        )
     }
 
     fn composer_focus(&self, cx: &App) -> FocusHandle {
@@ -1638,6 +1645,7 @@ impl AgentSurface {
                 | ThreadAction::Side { .. }
                 | ThreadAction::AddToConversation { .. }
                 | ThreadAction::OpenRequest(_)
+                | ThreadAction::OpenDecision(_)
                 | ThreadAction::Goal(GoalAction::Follow(_))
                 | ThreadAction::BackFromVisit
                 | ThreadAction::BackFromList
@@ -1931,6 +1939,13 @@ impl AgentSurface {
                             cx.notify();
                         }
                         FocusTarget::Request => self.focus_request(window, cx),
+                        FocusTarget::TaskDecision => {
+                            let handle = self
+                                .scroll
+                                .task_decision
+                                .get_or_insert_with(|| cx.focus_handle().tab_stop(true));
+                            window.focus(handle, cx);
+                        }
                         FocusTarget::Composer => self.focus_composer(window, cx),
                         FocusTarget::ProjectRemote => {
                             window.focus(&self.project_folder_input.remote.focus_handle(cx), cx);

@@ -765,7 +765,8 @@ class FocusedDrawer(unittest.TestCase):
         s.click_v1.assert_not_called()
         stub.write_opencode_cfg.assert_called_once_with(include_spare=True, folder=repo)
 
-    def drive_requests(self, *, raised=False, selected='second', replies=1, stale=False, retained=True):
+    def drive_requests(self, *, raised=False, selected='second', replies=1, stale=False, retained=True,
+                       leaked=False, remaining='first'):
         session = self.session
         stub = agent_threads.StubModelSession(session)
         root = stub.tmp + '/Folders'
@@ -776,6 +777,17 @@ class FocusedDrawer(unittest.TestCase):
             dict(reply='sent', thread='gone'), dict(reply='ok'),
         ])
         stub.stub_requests = Mock(return_value=[dict(tool_output='PROJECT_REQUEST_OK')] * replies)
+
+        def decision(thread):
+            project = 'repo' if thread == 'first' else 'book'
+            return (f'{project}\n  Waiting for an answer · Run a command\n'
+                    f'    Thread {thread} · Turn 1 · request same\n    crowbar-agent --resume {thread}\n')
+
+        stub.crowbar_agent = Mock(side_effect=[
+            decision('first') + decision('second') + ('PROJECT_REQUEST_OK' if leaked else ''),
+            decision(remaining), 'No decisions waiting.',
+        ])
+
         def link(thread):
             return dict(thread=thread, turn=1, request='same')
 
@@ -828,6 +840,7 @@ class FocusedDrawer(unittest.TestCase):
             drawer.exercise_project_requests(stub, 'terminal')
         preview.assert_called_once_with(session, 'terminal')
         finish.assert_called_once()
+        self.assertEqual(stub.crowbar_agent.call_args_list, [call('decisions')] * 3)
         self.assertEqual(stub.lever_surface.call_args_list[-1], call({'op': 'stop', 'thread': 'gone', 'turn': 1}))
         self.assertEqual([c.args[1] for c in capture.call_args_list], [
             '19-waiting-away', '20-folded-requests', '21-choose-request', '22-selected-request', '23-one-request',
@@ -843,7 +856,8 @@ class FocusedDrawer(unittest.TestCase):
         self.drive_requests()
 
     def test_the_waiting_walkthrough_rejects_focus_theft_wrong_answers_and_lost_drafts(self):
-        for change in [dict(raised=True), dict(selected='first'), dict(replies=2), dict(stale=True), dict(retained=False)]:
+        for change in [dict(raised=True), dict(selected='first'), dict(replies=2), dict(stale=True), dict(retained=False),
+                       dict(leaked=True), dict(remaining='second')]:
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 self.drive_requests(**change)
 

@@ -1761,8 +1761,8 @@ exercise the choices and verify which prompts reach the harness.
   the turn that asked.
 - **Result on hold** means the person can bring back a result that would
   otherwise stay there, including one for a child whose own task ended.
-  The **on hold** count above the list opens the thread that gave the work
-  or offers a choice of threads. A folded project shows its own count
+  The **on hold** count above the list opens the group in the thread
+  that gave the work or offers a choice of groups. A folded project shows its own count
   when no question, failure or live work takes its place.
   Each count includes a thread once, even when it holds several results.
   A parent row can show a child's hold without adding to that count.
@@ -1774,8 +1774,9 @@ exercise the choices and verify which prompts reach the harness.
   attached work, even between parent turns. **Stop task** (**Stop** in
   a narrow pane) stops just that child. While a child works, the parent’s Send arrow stays beside
   **Stop all** and lights up when a message is ready.
-- The mark covers every thread, from Lever's `activity` and Fulcrum's
-  `shares_changed` and `asks`: `Waiting` while any request waits, or while
+- The mark covers every thread, from Lever's `activity` and watched list
+  and Fulcrum's `shares_changed` and `asks`. It shows `Waiting` while a
+  request or a held group needs a decision, or while
   Fulcrum holds a thread's ask to act as root (it draws that ask over the
   Agent's surface alone, and never brings the surface up, so the mark is how
   the person finds out; Stop refuses it), else `Using` while the
@@ -1785,13 +1786,14 @@ exercise the choices and verify which prompts reach the harness.
   is summoned or put away. It is shown in the bar and, whenever a fullscreen
   window covers the bar while the drawer is put away, in a floating overlay
   surface (`crowbaros-mark`) at the top right. Hover over **Waiting** or
-  **Working** for a count of waiting requests and other working threads.
+  **Working** for a count of decisions and other working threads. Each
+  held group counts once here, including work held by a finished child.
   Move away to dismiss it. Super+Space, then `>agent activity`, shows
   the same counts by keyboard. Neither preview opens the drawer.
-  Click **Waiting** to review a request or **Working** to visit a
+  Click **Waiting** to review a decision or **Working** to visit a
   running thread. If the work changes under the pointer, the first click
-  refreshes the preview. With several requests, the chooser names the
-  project, parent, child and turn. When a turn ends
+  refreshes the preview. With several decisions, the chooser groups
+  them by project and goal. When a turn ends
   with the drawer put away, click **Done**, **Failed**, **Stopped** or
   **Review** (an interrupted turn) to open that thread. **Results** lists
   the threads that finished while the drawer was away, with the outcome
@@ -1806,13 +1808,13 @@ exercise the choices and verify which prompts reach the harness.
   returns you to it. Opening a request leaves the decision to you.
   When Fulcrum has its own question
   waiting, **Waiting** brings up the Agent's surface for that question.
-  Whenever the mark is `Using`,
-  `Working`, or `Waiting`, a compact **Stop** control sits beside the mark in
+  While a window is in use, work is running or a request is waiting,
+  a compact **Stop** control sits beside the mark in
   both the bar and the fullscreen overlay. Clicking **Stop** (or pressing
   `Super+Escape`, which Fulcrum forwards as `stop_agent`) immediately stops the
   Agent's hands across every window in Fulcrum (`stop_agent`) and interrupts
   every active turn in Lever (`stop-all`) without revoking active Shares or
-  Allowances; sending the person's next message calls `resume_agent` in Fulcrum
+  Allowances. A held result alone offers no **Stop**. Sending the person's next message calls `resume_agent` in Fulcrum
   before dispatching so the thread continues without re-sharing. If that
   resume fails, or a Stop comes while a message still waits to be sent, the
   message is not sent, it stays in the message box with the shares picked for
@@ -2245,15 +2247,24 @@ exercise the choices and verify which prompts reach the harness.
   **Stop all** stops work and clears queued messages in every thread,
   including those outside the filter. It stays available when all work
   is queued. Press a project's waiting count to visit requests there,
-  or press `Ctrl+Shift+L` for all projects.
+  or press `Ctrl+Shift+L` for decisions in all projects, including results
+  on hold and requests outside any goal. With one decision the shortcut
+  goes straight to its request or group. With several, use Up and Down
+  to choose one and Enter to open it. The chooser shows the reason,
+  project, goal when known, owning thread, turn and what your decision
+  allows. A hidden project says **Project unavailable**.
+  **Waiting for an answer** opens a request in its own thread.
+  **Recovery needed** takes you to interrupted work or a task that
+  needs help starting. **Ready for review** takes you to the held
+  results. Tab reaches the actions there. Reading the list and visiting
+  the work grant no access. Each request needs its own answer.
   A folded project's working and queued counts open just that project's
   matching threads. Tab moves through the counts and **Stop all** in
   the order they appear. If work ends while a Stop button has the
   keyboard, it stays in place, disabled, until focus moves. Tab can
   also reach **Lever Settings** at the foot of the list. Press Enter or
   Space to open it and keep your draft.
-  The chooser numbers requests from the same thread
-  so you can tell matching titles apart. A request withdrawn while
+  A request ID distinguishes requests on the same turn. A request withdrawn while
   the chooser is open stays in its place as **No longer waiting**.
   It leaves the count and Enter on that row does nothing.
   Escape closes the chooser. **Back** or `Alt+Left` returns

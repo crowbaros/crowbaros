@@ -25,7 +25,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Quote from the full-size view](#review-quote-in-the-full-size-view) | `lab/void/project_gallery.py --quoted-images` | 48 frames of the Quote button, the staged picture, a full message, the reasons Quote is off and a subagent's picture in both themes |
 | [Videos in a reply](#review-videos-in-a-reply) | `lab/void/project_gallery.py --videos` | 36 frames of recordings with and without a still, a long name, keyboard focus and a failed opening in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
-| [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
+| [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Ten `drawer-recovery-*.png` frames, a visit from another project's draft, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
@@ -291,16 +291,16 @@ Open `drawer-*.png` in order in the printed run directory.
 | Click the arrow beside CrowbarOS and the original row's chevron | 15a | Four rows appear. Check the project path and the original thread's full title, state, Model and effort. The details show a folder when it differs from the project path. Stop and details are separate controls. |
 | Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
 | Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
-| Start a request in each of two projects while the drawer is down | 19 | The terminal keeps the keyboard. The mark shows waiting work. |
+| Start a request in each of two projects while the drawer is down. Run `crowbar-agent decisions` | 19 | The terminal keeps the keyboard. The mark shows waiting work. The terminal lists both destinations without the commands. |
 | Hover over **Waiting**, then move away | 19a → 19b | The summary counts two waiting requests and names the keyboard route. It goes when the pointer leaves. The drawer stays down. |
 | Super+Space, type `>agent activity`, Escape | 19c | The launcher shows the same count. The terminal gets the keyboard back. |
 | Super+L, Ctrl+N, type a draft, Ctrl+L | 20 | Both projects are folded. Each shows one waiting request. The count above the list shows two. |
-| Press **2 waiting**, then choose Manuscript | 21 → 22 | Two choices name their sources. The selected thread offers a decision on `echo PROJECT_REQUEST_OK`. |
-| Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The remaining request in CrowbarOS opens directly. |
+| Press **2 waiting**, then choose Manuscript | 21 → 22 | Each choice shows its project, thread, turn, reason and consequence. The selected thread offers a decision on `echo PROJECT_REQUEST_OK`. |
+| Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The terminal lists just the remaining request in CrowbarOS. It opens directly in the drawer. |
 | Alt+Left, start another request, Ctrl+Shift+L, highlight it, withdraw it and press Enter | 24 → 25 | The outline stays on **No longer waiting**. The other request remains available. |
 | Escape, type more, Ctrl+L, unfold CrowbarOS, Stop the waiting row, Close | 26 → 28 | Check the full draft, **Stopped** on the row that was waiting and the return to the terminal. |
 | Start one more request, hover over **Waiting**, stop it from Lever, then move away | 28a → 28b | The summary shows, then goes with the pointer although the work ended under it. |
-| Ctrl+Shift+L, click Open localhost | 29 → 29a | The reason and scope are legible. The sample reading list opens in the person's Chromium. |
+| Run `crowbar-agent decisions`, press Ctrl+Shift+L, click Open localhost | 29 → 29a | The list identifies private input without showing form details. The reason and scope are legible on the card. The sample reading list opens in the person's Chromium. |
 | Click the page, Ctrl+W, click Login, type the sample login, Tab, type the sample passphrase | 30 | Only the login is visible. Submit becomes available. |
 | Tab, Space twice, Tab, Enter | 31 → 32 | The eye reveals only the sample passphrase. Skipping the optional code leaves a compact **Provided** receipt. |
 | Open a pairing request, type a sample code, press Escape | 33 → 34 | The single field is masked. Only the label and **Declined** remain. |
@@ -749,12 +749,15 @@ in the disposable guest. It uses the scripted Codex app server and needs
 no live Model or account. Every assignment asks for `commands`, because
 Lever never sends work again to a delegate that has its parent’s access.
 
-Open the eight `drawer-recovery-*.png` captures in order. Compare the
-choices with `crowbar-agent tasks` in `desktop.log`.
+Open the ten `drawer-recovery-*.png` captures in order. Compare the
+choices with `crowbar-agent decisions` and `crowbar-agent tasks` in
+`desktop.log`.
 
 | Input | Frames | What to check |
 | --- | --- | --- |
-| Interrupt before dispatch. Resume the second assignment. | 01–02 | All three prompts start unsent. The second answer stays visible beside the two remaining Resume controls. |
+| Interrupt before dispatch. Type a draft in Notes. | 00 | The mark stays at **Waiting**. The terminal lists one group needing recovery and no assignment briefs. |
+| Ctrl+Shift+L, Alt+Left, type more | 01–01a | The chosen group has three unsent prompts. Back restores the Notes draft and the keyboard. |
+| Ctrl+Shift+L, resume the second assignment | 02 | The second answer stays visible beside the two remaining Resume controls. |
 | Resume both unsent prompts. Let them finish out of order. | 03–04 | The parent receives one report with all three results in assignment order. |
 | Interrupt a fourth assignment after a partial reply. Choose **Send again…** | 05–06 | The last progress and warning about repeating an action or charge are readable. No prompt repeats. |
 | Cancel, open the warning again and stop that group from the terminal. | 07 | The warning closes and the group offers no retry. The first three answers remain available. |
@@ -766,8 +769,9 @@ Run `lab/void/desktop_check.py --only task-messages` on its own. The
 [scenario](scenarios/task_messages.py) uses a scripted Codex parent and two
 scripted Codex children in the disposable guest. Both children have the
 parent’s access. The scenario needs no account or live Model. It checks
-`crowbar-agent tasks PARENT` before and after the decision and opens the
-question with `crowbar-agent --resume CHILD`. Open
+`crowbar-agent tasks PARENT` before and after the decision. Only the
+person's choice appears in `crowbar-agent decisions`. The scenario opens
+that question with `crowbar-agent --resume CHILD`. Open
 `drawer-messages-*.png` in order.
 
 | Input | Frame | What to look for |

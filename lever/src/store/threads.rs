@@ -2,6 +2,7 @@
 
 mod branches;
 mod conversations;
+mod decisions;
 mod delegates;
 mod discussion;
 mod fleet;
@@ -3254,7 +3255,11 @@ impl Store {
 
     pub(super) fn prepare_thread_summaries(&self, filter: &str) -> Result<rusqlite::Statement<'_>, String> {
         let last_reply = forks::LAST_REPLY;
-        let result_on_hold = returns::RESULT_ON_HOLD;
+        let result_on_hold = format!(
+            "EXISTS (SELECT 1 FROM {} AND {})",
+            returns::HELD_RESULTS,
+            returns::OWNER_ENDED
+        );
         self.conn
             .prepare(&format!(
                 "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \

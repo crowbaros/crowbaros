@@ -38,6 +38,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         ClientRequest::Status
         | ClientRequest::Watch
         | ClientRequest::List { .. }
+        | ClientRequest::Decisions { .. }
         | ClientRequest::Resume { .. }
         | ClientRequest::PromoteSide { .. }
         | ClientRequest::RecoverTasks(_)
@@ -157,6 +158,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::OpenHistory { .. }
         | ClientRequest::OpenGoalSource(_)
         | ClientRequest::OpenRequest { .. }
+        | ClientRequest::OpenDecision { .. }
         | ClientRequest::SideParent { .. }
         | ClientRequest::AskSide(_)
         | ClientRequest::TaskParent { .. }
@@ -227,6 +229,18 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
                 project: None,
                 position: None,
                 point: None,
+            },
+        },
+        ClientRequest::Decisions { version: 1 },
+        ClientRequest::OpenDecision {
+            version: 1,
+            link: crowbar_protocol::lever::DecisionLink {
+                thread: thread(),
+                turn: 1,
+                target: crowbar_protocol::lever::DecisionTarget::Recovery {
+                    group: "g-1".into(),
+                    revision: 2,
+                },
             },
         },
         ClientRequest::OpenRequest {
@@ -890,6 +904,51 @@ fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents
             assert_eq!(reply["code"], "unauthorized", "{reply}");
         }
     }
+}
+
+#[test]
+fn decision_links_are_person_reads_and_never_take_an_answer() {
+    let (_dir, mut service, mut log) = fixture();
+    let list = json!({"op":"decisions","version":1});
+    let open = json!({"op":"open-decision","version":1,"link":{"thread":"t-a","turn":1,
+        "target":{"kind":"review","group":"g-1","revision":1}}});
+    let request = json!({"op":"open-request","link":{"thread":"t-a","turn":1,"request":"r-1"}});
+    for (person, frame) in [(true, &list), (false, &list), (false, &open), (false, &request)] {
+        for outcome in [
+            service.handle_thread_request(1, person, "t-a", frame, &mut log),
+            service.handle_request_from(2, person, false, None, frame, &mut log),
+        ] {
+            assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+            assert_eq!(outcome.reply.unwrap()["code"], "unauthorized");
+        }
+    }
+    let mut answer = open.clone();
+    answer["answer"] = json!("once");
+    let mut stale = open.clone();
+    stale["link"]["target"]["revision"] = json!(0);
+    let mut extra = open.clone();
+    extra["link"]["target"]["answer"] = json!("no");
+    let mut kind = open;
+    kind["link"]["target"] = json!({"kind":"request","id":"r-1"});
+    for bad in [
+        answer,
+        stale,
+        extra,
+        kind,
+        json!({"op":"decisions"}),
+        json!({"op":"decisions","version":2}),
+        json!({"op":"decisions","version":1,"answer":"once"}),
+    ] {
+        let outcome = service.handle_request(3, false, false, &bad, &mut log);
+        assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+        assert_eq!(outcome.reply.unwrap()["reply"], "error", "{bad}");
+    }
+    let outcome = service.handle_request(3, true, false, &list, &mut log);
+    assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+    assert_eq!(
+        outcome.reply.unwrap(),
+        json!({"reply":"decisions","version":1,"decisions":[]})
+    );
 }
 
 #[test]

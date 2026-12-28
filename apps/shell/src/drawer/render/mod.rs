@@ -52,6 +52,7 @@ mod changes;
 mod chrome;
 mod closing;
 mod controls;
+mod decisions;
 mod evidence;
 mod forks;
 mod generated_image;
@@ -351,6 +352,11 @@ impl Render for AgentSurface {
         }
         self.scroll.stops.retain_visible(window);
         if (self.stop_focus().focused(window).is_some()
+            || self
+                .scroll
+                .task_decision
+                .as_ref()
+                .is_some_and(|handle| handle.is_focused(window))
             || self
                 .frame
                 .borrow()
@@ -1259,6 +1265,9 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
+            .when(in_thread && available >= p.grow(400.), |main| {
+                main.children(decisions::request_context(&controller, p).map(in_column))
+            })
             .when(show_thread && view != View::Form && !split, |main| {
                 main.children(self.scope_bar(&controller, p, cx).map(in_column))
             })

@@ -207,6 +207,10 @@ pub(crate) enum AgentEvent {
     Resumed(ResumedThread),
     Recovered(ResumedThread),
     History(HistoryDelivery),
+    DecisionSource {
+        link: crowbar_protocol::lever::DecisionLink,
+        source: Option<Box<ResumedThread>>,
+    },
     RequestSource {
         link: RequestLink,
         source: Option<Box<ResumedThread>>,
@@ -680,6 +684,7 @@ pub(crate) enum AgentCommand {
         link: crowbar_protocol::lever::HistoryLink,
     },
     OpenRequest(RequestLink),
+    OpenDecision(crowbar_protocol::lever::DecisionLink),
     RemoveProject(String),
     PreviewProjectArchive {
         project: String,

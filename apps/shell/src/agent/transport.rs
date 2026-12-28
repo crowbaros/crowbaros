@@ -465,6 +465,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SearchHistory(_) => "search-history",
                 AgentCommand::OpenHistory { .. } => "open-history",
                 AgentCommand::OpenRequest(_) => "open-request",
+                AgentCommand::OpenDecision(_) => "open-decision",
                 AgentCommand::OpenGeneratedImage { .. } => "open-generated-image",
                 AgentCommand::OpenViewedImage { .. } => "open-viewed-image",
                 AgentCommand::OpenVideo { .. } => "open-video",
@@ -740,6 +741,10 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SearchHistory(query) => ClientRequest::SearchHistory(query),
                 AgentCommand::OpenHistory { request, link } => ClientRequest::OpenHistory { request, link },
                 AgentCommand::OpenRequest(link) => ClientRequest::OpenRequest { link },
+                AgentCommand::OpenDecision(link) => ClientRequest::OpenDecision {
+                    version: crowbar_protocol::lever::DECISION_VERSION,
+                    link,
+                },
                 AgentCommand::RememberThread(_) | AgentCommand::Select { thread: None } => continue,
                 AgentCommand::Select { thread: Some(thread) } | AgentCommand::LoadHistory(thread) => {
                     ClientRequest::Resume {

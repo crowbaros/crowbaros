@@ -7,6 +7,7 @@ use crowbar_protocol::lever::{ForkMessage, ForkPoint, UpdateProject};
 use gpui::{prelude::FluentBuilder as _, *};
 pub(super) use menu::search::SearchHit;
 pub(super) use requests::control_id as request_control;
+pub(super) use requests::decision_control;
 pub(super) use requests::visit;
 use std::collections::{HashMap, HashSet};
 
@@ -1134,7 +1135,7 @@ impl AgentSurface {
             }
             if key == "l" && modifiers.shift {
                 let agent = &self.model.read(cx).agent;
-                let activity = rows::Activity::live(agent.state().threads(), agent.stopping_threads());
+                let activity = rows::Activity::for_mark(agent);
                 self.show_requests(&activity.waiting, w, cx);
                 return true;
             }

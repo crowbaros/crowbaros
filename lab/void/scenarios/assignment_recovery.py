@@ -51,6 +51,47 @@ def run(session):
                       and sorted(side.read(stub, 'reviews').splitlines()) == PARTS + ['wait'])
 
 
+def visit_from_draft(stub, parent, task, one, rest):
+    session = stub.session
+    group = task['group']
+    revision = task['recovery']['revision']
+    target = {'kind': 'recovery', 'group': group, 'revision': revision}
+    link = {'thread': parent, 'turn': task['turn'], 'target': target}
+    listed = side.person(stub, op='decisions', version=1)
+    session.check('three interrupted assignments have one decision on their parent turn',
+                  [item['link'] for item in listed['decisions']] == [link])
+    text = stub.crowbar_agent('decisions')
+    session.check('the terminal names the held group without the briefs or the answers',
+                  '1 decision' in text and 'Recovery needed' in text and group in text
+                  and 'crowbar-agent tasks ' + parent in text and not any(part in text for part in PARTS))
+    folder = stub.tmp + '/Notes'
+    project = side.person(stub, op='open-project', path=folder, create=True)['project']
+    session.key('ctrl', 'l')
+    plus = 'new-thread-in:' + project
+    session.wait('the unrelated project has a New thread button', lambda: plus in side.controls(session.agent_view()))
+    stub.click_control(plus, click=session.click)
+    drafts.composer(session, '', folder)
+    session.type('Keep these notes')
+    draft = drafts.composer(session, 'Keep these notes', folder)
+    session.check('the held group stays on the mark while the draft has focus', draft['state']['mark'] == 'waiting')
+    drawer.frame(session, 'recovery-00-draft', min_canvas=0.20)
+
+    def open_group():
+        session.key('ctrl', 'shift', 'l')
+        session.wait('the shortcut reaches that group with Back and its recovery actions',
+                     lambda: (v := session.agent_view()) and side.visible(v, parent)
+                     and {one, rest, 'request-back'} <= side.controls(v))
+
+    open_group()
+    drawer.frame(session, 'recovery-01-held', min_canvas=0.20)
+    session.key('alt', 'left')
+    drafts.composer(session, 'Keep these notes', folder)
+    session.type(' here')
+    drafts.composer(session, 'Keep these notes here', folder)
+    drawer.frame(session, 'recovery-01a-back', min_canvas=0.20)
+    open_group()
+
+
 def resume_unsent(stub, parent):
     session = stub.session
 
@@ -81,7 +122,7 @@ def resume_unsent(stub, parent):
                      f'crowbar-agent recover {parent} --return {group}'])
     session.check('the terminal agrees on three unsent assignments',
                   listed.count('Prompt not sent') == 3 and recovery_commands(listed) == sorted(commands))
-    drawer.frame(session, 'recovery-01-held', min_canvas=0.20)
+    visit_from_draft(stub, parent, held[0], one, rest)
     stub.click_control(one, click=session.click)
     session.wait('only part two starts', lambda: side.read(stub, 'reviews').splitlines() == ['part 2'])
     side.fixture_file(stub, 'release-2', '')
@@ -92,6 +133,8 @@ def resume_unsent(stub, parent):
     drawer.frame(session, 'recovery-02-saved', min_canvas=0.20)
     stub.click_control(rest, click=session.click)
     session.wait('each part starts exactly once', lambda: sorted(side.read(stub, 'reviews').splitlines()) == PARTS)
+    session.check('resuming the last two assignments clears the group decision',
+                  'No decisions waiting.' in stub.crowbar_agent('decisions'))
     drawer.frame(session, 'recovery-03-resumed', min_canvas=0.20)
     for part in [3, 1]:
         side.fixture_file(stub, 'release-' + str(part), '')

@@ -264,6 +264,7 @@ impl AgentState {
             | AgentEvent::ProjectScript(_)
             | AgentEvent::TaskParent { .. } => false,
             AgentEvent::History(_)
+            | AgentEvent::DecisionSource { .. }
             | AgentEvent::RequestSource { .. }
             | AgentEvent::Changes { .. }
             | AgentEvent::TaskEvidence { .. }
@@ -453,6 +454,17 @@ impl AgentState {
                 self.watching = false;
                 self.working_threads.clear();
                 self.waiting_threads.clear();
+                if self.threads.iter().any(|row| !row.decisions.is_empty()) {
+                    for row in Arc::make_mut(&mut self.threads)
+                        .iter_mut()
+                        .filter(|row| !row.decisions.is_empty())
+                    {
+                        row.waiting = false;
+                        row.pending.clear();
+                        row.result_on_hold = false;
+                        row.decisions.clear();
+                    }
+                }
                 self.waits = Default::default();
                 self.modes_loading = false;
                 self.modes_error = None;

@@ -139,6 +139,7 @@ pub fn run() -> ExitCode {
         Command::HarnessesReset { id } => commands::harnesses_reset(&mut lever, id),
         Command::Lifecycle { op, thread } => commands::lifecycle(&mut lever, op, thread),
         Command::List => commands::list(&mut lever),
+        Command::Decisions => commands::decisions(&mut lever),
         Command::Projects => commands::projects(&mut lever),
         Command::Notes(request) => notes::execute(&mut lever, request),
         Command::Copies(request) => places::copies(&mut lever, request),

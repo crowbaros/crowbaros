@@ -1,3 +1,5 @@
+mod decisions;
+
 use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
 use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
 use crowbar_protocol::lever::{
