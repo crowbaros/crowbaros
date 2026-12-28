@@ -61,7 +61,7 @@ fn goal_status_matches_a_pending_proposal_to_one_goal_before_an_assignment_exist
     ];
     let page = tree.store.read_project_goals(&query, false, &entries, &[]).unwrap();
     assert_eq!(page.status[&other].kind, GoalAttention::Decision);
-    assert_eq!(page.status[&other].requests, [request.clone()]);
+    assert_eq!(page.status[&other].requests, std::slice::from_ref(&request));
     assert!(page.status[&first].requests.is_empty());
     let visit = source(&query, &other, GoalLink::for_request(&request));
     assert!(tree.store.goal_source_available(&visit, &entries, &[]).unwrap());
@@ -444,6 +444,83 @@ fn goal_status_an_answer_outside_the_preview_still_opens_the_reply() {
         },
     );
     assert!(tree.store.goal_source_available(&visit, &[], &[]).unwrap());
+    tree.close();
+}
+
+#[test]
+fn goal_status_rechecks_the_destination_of_each_current_and_historical_route() {
+    let (tree, query, [goal, sibling]) = setup("goal-visit-route");
+    let direct = start(&tree, &message(&goal, 1, "first")).unwrap();
+    tree.give("book", &["index"]);
+    tree.store.prompt_sent("index", 1).unwrap();
+    tree.end("index", &TurnState::Done);
+    tree.end("book", &TurnState::Done);
+    let mut sending = message(&goal, 1, "later");
+    sending.goal = None;
+    let later = start(&tree, &sending).unwrap();
+    let change = request(
+        &query,
+        30,
+        GoalChange::Correct {
+            goal: goal.clone(),
+            expected_revision: 1,
+            text: "Read the index only".into(),
+            done_when: None,
+            stop_when: None,
+        },
+    );
+    tree.store.route_goal(&change, later, 25).unwrap();
+    let can_visit = |revision, owner: &str, thread: &str, turn, target, unavailable: &[&str]| {
+        let mut visit = source(
+            &query,
+            owner,
+            GoalLink {
+                thread: thread.into(),
+                turn,
+                target,
+            },
+        );
+        visit.revision = revision;
+        tree.store.goal_source_available(&visit, &[], unavailable).unwrap()
+    };
+    for revision in [1, 2] {
+        for history in [false, true] {
+            for (index, thread, turn) in [(0, "index", 1), (1, "book", direct)] {
+                let route = GoalDestination::Route { index, history };
+                let correct_page = (revision == 1) == history;
+                assert_eq!(
+                    can_visit(revision, &goal, thread, turn, route.clone(), &[]),
+                    correct_page
+                );
+                assert!(!can_visit(revision, &goal, thread, turn, route.clone(), &[thread]));
+                assert!(!can_visit(revision, &sibling, thread, turn, route.clone(), &[]));
+                assert!(!can_visit(revision, &goal, thread, turn + 1, route.clone(), &[]));
+                assert!(!can_visit(
+                    revision,
+                    &goal,
+                    thread,
+                    turn,
+                    GoalDestination::Route {
+                        index: 1 - index,
+                        history
+                    },
+                    &[]
+                ));
+            }
+        }
+        assert_eq!(
+            can_visit(revision, &goal, "book", later, GoalDestination::Instruction, &[]),
+            revision == 2
+        );
+        assert!(!can_visit(
+            revision,
+            &goal,
+            "book",
+            direct,
+            GoalDestination::Instruction,
+            &[]
+        ));
+    }
     tree.close();
 }
 

@@ -7023,9 +7023,11 @@ creation order for ties. Older replies can omit status. These readings
 leave the saved state and revision history unchanged.
 
 - Each entry in `requests` identifies one pending request by thread,
-  turn, request ID and `share` (false when omitted). Open the owner
-  for the question. `desktop_asks` gives only an ID and the turn that
-  asked. Check each ask on the desktop, where only the person can answer.
+  turn, request ID and `share` (false when omitted). An assignment
+  waiting for approval can name its goal even before a child starts.
+  Open the owner for the question. `desktop_asks` gives only an ID
+  and the turn that asked. Check each ask on the desktop, where only
+  the person can answer.
 - `result` names the turn, state and goal revision, with a task ID
   and short answer excerpt when available. `answered` keeps the link
   to a saved answer even when the preview is empty. `changes` gives a
@@ -7047,11 +7049,17 @@ goal ID and revision, and the exact thread, turn and target to visit.
 {"op":"open-goal-source","version":1,"request":7,"project":"p-book","thread":"t-01a2b3c4d5e6","goal":"g-01a2b3c4d5e6","revision":1,"link":{"thread":"t-01a2b3c4d5e6","turn":1,"target":{"kind":"source"}}}
 ```
 
-The target can be `source`, `work`, `changes`, `result` (set the boolean
-`reply` when an excerpt is present), `task`, `request`, `desktop-ask`,
-`check` or `wait`. The last five need the record's `id`. For a request also supply
-`share`. Lever checks the current revision and destination again.
-A historical revision can still link to its original source. The
+- Use `source` for the original message and `instruction` for the
+  request recorded in `changed_turn`. Both can refer to a past revision.
+- For `route`, give the zero-based `index` in `routes` and set `history`
+  to true only for a revision from the history page. Lever checks the
+  destination against that list and the assignment's current owner.
+- Use `work`, `changes` or `result` for current evidence. For a result,
+  set `reply` to true if `answered` is true or an excerpt is present.
+- For `task`, `request`, `desktop-ask`, `check` or `wait`, supply the
+  record's `id`. For a request also supply `share`.
+
+Lever checks the revision and destination on each read. The
 `history-source` reply echoes the numeric `request` and includes a
 saved thread snapshot or a null `source` for an unavailable link.
 Reading neither answers a request nor starts the harness.
