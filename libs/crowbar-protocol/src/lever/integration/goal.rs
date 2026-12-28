@@ -1,7 +1,7 @@
 use super::{IntegrationReceipt, IntegrationState, ProjectScriptStatus};
 use crate::lever::{GoalState, GoalTask, GoalWork, ProjectScriptRun};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 pub const GOAL_INTEGRATION_LIMITS: &str = "A check covers only the named command. It doesn’t finish the goal or authorize a push, pull request, merge, publication or deletion.";
@@ -45,11 +45,31 @@ impl IntegrationGoal {
 
 impl IntegrationReceipt {
     pub fn proposed_copies<'a>(&self, tasks: &'a [GoalTask]) -> BTreeSet<&'a str> {
-        tasks
-            .iter()
-            .filter_map(|task| task.copy.as_deref())
-            .filter(|copy| self.state.resolved() || !self.sources.iter().any(|source| source.copy == *copy))
-            .filter(|copy| self.other_applications.get(*copy).is_none_or(|state| state.resolved()))
+        let mut latest = BTreeMap::new();
+        for task in tasks {
+            if let Some(copy) = task.copy.as_deref() {
+                let turn = task.child.as_ref().map(|child| child.turn);
+                let newest = latest.entry(copy).or_insert((turn, &task.id));
+                if turn > newest.0 {
+                    *newest = (turn, &task.id);
+                }
+            }
+        }
+        latest
+            .into_iter()
+            .filter_map(|(copy, (_, task))| {
+                let here = !self.state.resolved()
+                    && self
+                        .sources
+                        .iter()
+                        .any(|source| source.copy == copy && source.task.as_ref() == Some(task));
+                let elsewhere = self.other_applications.get(copy).is_some_and(|state| !state.resolved())
+                    && self
+                        .other_application_tasks
+                        .get(copy)
+                        .is_none_or(|selected| selected == task);
+                (!here && !elsewhere).then_some(copy)
+            })
             .collect()
     }
 
@@ -121,6 +141,49 @@ impl IntegrationReceipt {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn goal_integration_a_copy_is_proposed_until_a_selection_covers_its_latest_task() {
+        use IntegrationState::{Applied, Interrupted, Recovered, Unchanged};
+        let mut tasks: Vec<GoalTask> = serde_json::from_value(json!([
+            {"id":"k-first","group":"first","thread":"t-book","turn":1,"copy":"c-page","state":"done",
+                "child":{"thread":"t-copy","turn":1}},
+            {"id":"k-next","group":"next","thread":"t-book","turn":1,"copy":"c-page","state":"done",
+                "child":{"thread":"t-copy","turn":2}}
+        ]))
+        .unwrap();
+        let mut receipt: IntegrationReceipt = serde_json::from_value(json!({
+            "point":"i-one","project":"book","state":"applied","at":1,"destination_revision":"selected",
+            "destination":{"path":"/book","identity":"original"},"written":["page"],"left":[],"other_acts":0,
+            "sources":[{"copy":"c-page","folder":{"path":"/copies/page","identity":"copy"},
+                "start":"initial","task":"k-first","revision":"saved"}],"selected":[]
+        }))
+        .unwrap();
+        let states = [Applied, Interrupted, Recovered, Unchanged];
+        let selections = || {
+            states
+                .into_iter()
+                .flat_map(|state| ["k-first", "k-next"].map(|task| (state, task)))
+        };
+        let covers = |(state, task)| matches!(state, Applied | Interrupted) && task == "k-next";
+        for here in selections() {
+            for other in selections() {
+                receipt.state = here.0;
+                receipt.sources[0].task = Some(here.1.into());
+                receipt.other_applications.insert("c-page".into(), other.0);
+                receipt.other_application_tasks.insert("c-page".into(), other.1.into());
+                let expected = if covers(here) || covers(other) {
+                    BTreeSet::new()
+                } else {
+                    BTreeSet::from(["c-page"])
+                };
+                for order in [0, 1] {
+                    assert_eq!(receipt.proposed_copies(&tasks), expected, "{here:?} {other:?} {order}");
+                    tasks.reverse();
+                }
+            }
+        }
+    }
 
     #[test]
     fn verification_requires_every_piece_of_evidence_from_the_latest_check() {

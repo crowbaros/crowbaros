@@ -652,7 +652,7 @@ fn an_edit_elsewhere_checks_the_visible_folder_again_one_look_at_a_time() {
     let mut ctrl = restored();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
     for _ in 0..3 {
-        assert!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).is_empty());
+        assert!(asked(&ctrl.handle_event(AgentEvent::FilesEdited(None))).is_empty());
     }
     let answer = |ctrl: &mut AgentController| {
         ctrl.handle_event(AgentEvent::WorkFolder {
@@ -666,10 +666,10 @@ fn an_edit_elsewhere_checks_the_visible_folder_again_one_look_at_a_time() {
     };
     assert_eq!(asked(&answer(&mut ctrl)).len(), 1);
     assert!(asked(&answer(&mut ctrl)).is_empty());
-    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).len(), 1);
+    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited(None))).len(), 1);
     answer(&mut ctrl);
     ctrl.handle_intent(AgentIntent::DrawerClosed);
-    assert!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).is_empty());
+    assert!(asked(&ctrl.handle_event(AgentEvent::FilesEdited(None))).is_empty());
     assert_eq!(asked(&ctrl.handle_intent(AgentIntent::DrawerOpened)).len(), 1);
 }
 
@@ -684,7 +684,7 @@ fn starts_in_copies(folder: &str) -> WorkFolder {
 fn a_failed_check_keeps_what_lever_said_about_where_the_project_starts() {
     let mut ctrl = several_folders();
     tell(&mut ctrl, starts_in_copies("/work/Books"));
-    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).len(), 1);
+    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited(None))).len(), 1);
     fail_look(&mut ctrl, "Try again shortly.");
     show(&mut ctrl);
     fail_look(&mut ctrl, "Try again shortly.");
@@ -699,7 +699,7 @@ fn a_failed_check_keeps_what_lever_said_about_where_the_project_starts() {
 
     let mut ctrl = draft("Check the ending");
     tell(&mut ctrl, starts_in_copies("/work/Books"));
-    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).len(), 1);
+    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited(None))).len(), 1);
     fail_look(&mut ctrl, "Try again shortly.");
     choose(&mut ctrl, FolderAction::Check);
     tell(&mut ctrl, found("one", "/work/Books"));

@@ -122,9 +122,11 @@ fn settle_one(
     scope: &Scope,
     registered: &[String],
     application: Option<&str>,
+    settlement: &Arc<Settlement>,
 ) -> Result<(), Trouble> {
     let mut places = Places::open(point.base()?, &point.scope, scope, registered)?;
     places.integration = application.is_some();
+    places.settlement = Some(settlement.clone());
     let applying = application == Some(point.id.as_str());
     let (mut done, mut kept, mut ended) = (Done::default(), Vec::new(), Ended::Interrupted);
     for change in book.changes(&point.id)? {
@@ -146,6 +148,10 @@ fn settle_one(
         access::open_created(book, &places, &point.id, &done)?;
     }
     finish(book, &point.id, &done, &kept, ended, places.integration)?;
+    let finished = ended != Ended::NotYet;
+    if places.integration && point.ended != finished {
+        settlement.record_receipt_change();
+    }
     Ok(())
 }
 
@@ -155,6 +161,7 @@ pub(in crate::project::recovery) fn settle(
     scope: &Scope,
     registered: &[String],
     application: Option<&str>,
+    settlement: &Arc<Settlement>,
 ) -> Result<(), ProjectError> {
     let unfinished: Vec<String> = book
         .conn
@@ -171,7 +178,7 @@ pub(in crate::project::recovery) fn settle(
         .map_err(|error| storage(&error))?;
     for id in unfinished {
         if let Some(point) = book.point(&id)? {
-            let _ = settle_one(book, &point, scope, registered, application);
+            let _ = settle_one(book, &point, scope, registered, application, settlement);
         }
     }
     Ok(())

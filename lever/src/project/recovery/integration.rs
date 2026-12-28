@@ -6,7 +6,7 @@ mod tests;
 
 use super::keep::{Book, Entry, NewPoint, lost};
 use super::restore::{self, Found, Now, Places, Restore, Wanted};
-use super::{Keeper, LOOK_LIMITS, MAX_MERGED, ProjectError, Scope, Start, history, merge};
+use super::{Keeper, LOOK_LIMITS, MAX_MERGED, ProjectError, Scope, Settlement, Start, history, merge};
 use crate::project::actions::ActionProject;
 use crate::project::{Folder, copies};
 use crowbar_protocol::lever::{
@@ -67,6 +67,7 @@ pub(crate) struct Plan {
 
 pub(crate) struct Job {
     pub(crate) keeper: Keeper,
+    pub(crate) settlement: Arc<Settlement>,
     pub(crate) plan: Plan,
     pub(crate) action: IntegrationAction,
     pub(crate) reports: Vec<(usize, super::ReadReports)>,

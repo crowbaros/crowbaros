@@ -268,31 +268,37 @@ fn advance_expected(
 }
 
 impl Job {
-    fn other_applications(&self, book: &Book, point: &str) -> Result<BTreeMap<String, IntegrationState>> {
+    fn other_applications(&self, book: &Book, receipt: &mut IntegrationReceipt) -> Result<()> {
         if self.plan.goal_points.len() <= 1 {
-            return Ok(BTreeMap::new());
+            return Ok(());
         }
         let points = serde_json::to_string(&self.plan.goal_points).map_err(|_| missing())?;
-        Ok(book
-            .conn
-            .prepare(
-                "SELECT s.value->>'$.copy',
-                max(i.receipt->>'$.state'='interrupted' OR EXISTS(
-                    SELECT 1 FROM points p WHERE p.parent=i.point AND (p.ended=0 OR p.id<>('apply-'||i.point))))
+        let mut query = book.conn.prepare(
+            "SELECT s.value->>'$.copy',s.value->>'$.task',
+                i.receipt->>'$.state'='interrupted' OR EXISTS(
+                    SELECT 1 FROM points p WHERE p.parent=i.point AND (p.ended=0 OR p.id<>('apply-'||i.point)))
              FROM integrations i, json_each(i.receipt,'$.sources') s
              WHERE i.project=?1 AND i.point<>?2 AND i.point IN (SELECT value FROM json_each(?3))
                AND i.receipt->>'$.state' IN ('applied','interrupted')
-             GROUP BY s.value->>'$.copy'",
-            )?
-            .query_map(params![self.plan.project.id, point, points], |row| {
-                let state = if row.get::<_, bool>(1)? {
-                    IntegrationState::Interrupted
-                } else {
-                    IntegrationState::Applied
-                };
-                Ok((row.get(0)?, state))
-            })?
-            .collect::<rusqlite::Result<_>>()?)
+             ORDER BY i.number DESC",
+        )?;
+        let mut rows = query.query(params![self.plan.project.id, receipt.point, points])?;
+        while let Some(row) = rows.next()? {
+            let copy: String = row.get(0)?;
+            if !receipt.other_applications.contains_key(&copy)
+                && let Some(task) = row.get(1)?
+            {
+                receipt.other_application_tasks.insert(copy.clone(), task);
+            }
+            let state = receipt
+                .other_applications
+                .entry(copy)
+                .or_insert(IntegrationState::Applied);
+            if row.get::<_, bool>(2)? {
+                *state = IntegrationState::Interrupted;
+            }
+        }
+        Ok(())
     }
 
     fn check_current(&self, receipt: &IntegrationReceipt, revision: &str) -> bool {
@@ -323,7 +329,7 @@ impl Job {
                 .is_ok_and(|places| verified_result(book, &receipt, &places));
         let check_current = current && self.check_current(&receipt, &self.plan.project.revision()?);
         receipt.goal.clone_from(&self.plan.goal);
-        receipt.other_applications = self.other_applications(book, point)?;
+        self.other_applications(book, &mut receipt)?;
         for change in &mut receipt.selected {
             change.detail.clear();
         }
@@ -361,6 +367,7 @@ impl Job {
             at: self.at,
             sources: std::mem::take(&mut selection.preview.sources),
             other_applications: BTreeMap::new(),
+            other_application_tasks: BTreeMap::new(),
             selected: std::mem::take(&mut selection.selected),
             parent: self.plan.parent.clone(),
             state: IntegrationState::Interrupted,
@@ -424,10 +431,17 @@ impl Job {
         let mut receipt = get(book, &self.plan.project.id, point)?;
         self.plan.owns(&receipt.destination)?;
         let root = scope(&receipt.destination);
-        restore::settle(book, point, &root, &self.plan.registered, Some(&original(point)))?;
+        restore::settle(
+            book,
+            point,
+            &root,
+            &self.plan.registered,
+            Some(&original(point)),
+            &self.settlement,
+        )?;
         include_kept(book, &mut receipt)?;
         let places = Places::for_integration(&root, &self.plan.registered)?;
-        let mut remaining = resume::remaining(book, &mut receipt, &places)?;
+        let mut remaining = resume::remaining(book, &mut receipt, &places, &self.settlement)?;
         let current = receipt.state == IntegrationState::Applied
             && remaining.held.is_empty()
             && remaining.targets.values().all(restore::Target::can_check)

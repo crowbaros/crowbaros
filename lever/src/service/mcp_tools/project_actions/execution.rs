@@ -5,7 +5,9 @@ use super::{
 use super::{PendingProjectAction, label, selected_project, stale};
 use crate::actions::project::{Printed, Script};
 use crate::service::thread_access::acts_freely;
-use crate::service::wire::{Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, goal_activity, ok_reply};
+use crate::service::wire::{
+    Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, files_edited, goal_activity, ok_reply,
+};
 use crowbar_protocol::lever::{
     CopyFolder, Event, GoalAttention, GoalPage, GoalState, GoalWork, IntegrationGoal, ProjectCopy, ProjectScript,
     ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
@@ -529,6 +531,11 @@ impl Service {
         let mut setup = Vec::new();
         for (peer_id, run, printed) in self.pending_actions.script_updates() {
             effects.broadcasts.push(progress(&run));
+            if run.status.finished() {
+                effects
+                    .broadcasts
+                    .push(files_edited(run.thread_id.clone(), Some(run.run_id.clone())));
+            }
             let Some(active) = self.mcp.project_runs.get(&peer_id) else {
                 if run.setup {
                     setup.push((peer_id, run, printed));

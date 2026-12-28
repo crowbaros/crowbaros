@@ -126,14 +126,14 @@ fn goal_integration_opens_the_saved_project_result_by_keyboard_and_restores_the_
         assert!(has(win, Role::Status, verified));
         assert!(has(win, Role::Button, "Review result"));
         assert!(has(win, Role::Button, "Compare copies"));
-        deliver_event(&view, win, AgentEvent::FilesEdited);
+        deliver_event(&view, win, AgentEvent::FilesEdited(None));
         assert!(!has(win, Role::Status, verified));
         win.simulate_keystrokes("v");
         win.run_until_parked();
         let key = expect_request(commands.try_iter(), Action::Review { point: "i-map".into() });
         deliver_event(&view, win, response(key, "review", true));
         assert!(has(win, Role::Status, "Verified in project"));
-        deliver_event(&view, win, AgentEvent::FilesEdited);
+        deliver_event(&view, win, AgentEvent::FilesEdited(None));
         assert!(!has(win, Role::Status, "Verified in project"));
         assert!(has(win, Role::Button, "Review again"));
         win.simulate_keystrokes("shift-tab enter");

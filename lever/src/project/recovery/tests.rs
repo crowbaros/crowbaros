@@ -151,6 +151,7 @@ impl Kit {
     fn job(&self, restore: Option<&str>, act: Act) -> RecoveryJob {
         RecoveryJob {
             keeper: self.keeper.clone(),
+            settlement: Default::default(),
             thread: "t".into(),
             turn: 1,
             project: "p".into(),

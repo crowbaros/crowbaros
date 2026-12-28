@@ -5,6 +5,7 @@ use super::{
     invalid, label, mcp_result, project_error, refused, respond, selected_project,
 };
 use crate::project::ProjectError;
+use crate::project::recovery::Settlement;
 use crate::project::recovery::integration::{Check, Job, Plan as Selection};
 use crate::service::requests::task_scope;
 use crate::service::thread_access::acts_freely;
@@ -18,7 +19,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 const PERSON: &str =
@@ -178,6 +179,7 @@ struct Running {
     peer: Option<u64>,
     cancelled: bool,
     may_have_written: bool,
+    settlement: Arc<Settlement>,
     pending: PendingProjectAction,
     folders: CheckedActions,
     wake: UnixStream,
@@ -453,6 +455,7 @@ impl Service {
         }
         let job = Job {
             keeper: self.recovery_keeper().ok_or_else(|| refused(BUSY))?,
+            settlement: Default::default(),
             reports: plan
                 .sources
                 .iter()
@@ -466,6 +469,7 @@ impl Service {
             action: request.action.clone(),
             at: unix_now(),
         };
+        let settlement = job.settlement.clone();
         let (wake, mut signal) = UnixStream::pair().map_err(|_| refused(BUSY))?;
         wake.set_nonblocking(true).map_err(|_| refused(BUSY))?;
         let (tx, updates) = mpsc::channel();
@@ -492,6 +496,7 @@ impl Service {
             folders: checked.clone(),
             cancelled: false,
             may_have_written: false,
+            settlement,
             worker,
             wake,
             updates,
@@ -531,13 +536,13 @@ impl Service {
                 Ok(Update::Finished(result)) => job.answer(self, *result),
                 Err(mpsc::TryRecvError::Disconnected) => respond(refused(BUSY), job.pending.caller.thread().is_some()),
             };
-            if job.may_have_written {
+            if job.may_have_written || job.settlement.files_edited() {
                 let thread = job.pending.caller.thread().map(|(thread, _)| thread.to_owned());
-                self.defer_broadcast(crate::service::wire::files_edited(thread));
+                self.defer_broadcast(crate::service::wire::files_edited(thread, None));
             }
             if let (Operation::Integrate(request, _), Plan::Integrate(plan)) =
                 (&job.pending.operation, &job.pending.plan)
-                && request.action.changes_files()
+                && (request.action.changes_files() || job.settlement.receipt_changed())
                 && let Some(goal) = &plan.goal
                 && self.recorded().is_goal_conversation(&goal.thread)
             {

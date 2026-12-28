@@ -64,6 +64,14 @@ fn goal_integration_applying_the_latest_task_does_not_revive_older_proposals() {
     let latest = by_person(pair, &apply);
     assert_eq!(latest["state"], "applied", "{latest}");
     assert_ne!(saved["point"], latest["point"]);
+    assert!(latest.get("other_application_tasks").is_none(), "{latest}");
+    let old_point = inspect(pair, &saved);
+    assert_eq!(
+        old_point["receipt"]["other_application_tasks"],
+        json!({(second): latest["sources"][0]["task"]})
+    );
+    let new_point = inspect(pair, &latest);
+    assert_eq!(new_point["receipt"]["other_application_tasks"], json!({(copy):next}));
     assert!(proposals(pair, &latest, 3).is_empty());
 }
 

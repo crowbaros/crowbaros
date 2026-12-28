@@ -79,8 +79,7 @@ fn goal_integration_review_releasing_a_displaced_file_invalidates_another_goals_
     assert_eq!(fs::read(index).unwrap(), b"revised\n");
 }
 
-#[test]
-fn goal_integration_a_turn_preview_releasing_a_displaced_file_invalidates_another_goals_pass() {
+fn interrupted_turn_restore() -> (Working, Value, Value, PathBuf) {
     let (mut work, _, saved, call) = ready_to_check("grep -qx 'from task' text && test ! -e index");
     let index = add_index_in_another_turn(&mut work);
     let pair = &mut work.pair;
@@ -92,7 +91,48 @@ fn goal_integration_a_turn_preview_releasing_a_displaced_file_invalidates_anothe
     assert!(!index.exists());
     assert_eq!(fs::read(&residual).unwrap(), b"An entry in the index\n");
     verify(pair, &saved, &call);
-    let settled = expect_cleanup(pair, &saved, &residual, &request);
+    (work, saved, request, residual)
+}
+
+#[test]
+fn goal_integration_a_turn_preview_releasing_a_displaced_file_invalidates_another_goals_pass() {
+    let (mut work, saved, request, residual) = interrupted_turn_restore();
+    let settled = expect_cleanup(&mut work.pair, &saved, &residual, &request);
     assert_eq!(settled["reply"], "recovery-preview", "{settled}");
-    assert!(!index.exists());
+    assert!(!work.pair.project.join("index").exists());
+}
+
+#[test]
+fn goal_integration_a_disconnected_turn_preview_still_reports_the_file_it_released() {
+    let (mut work, saved, request, residual) = interrupted_turn_restore();
+    let pair = &mut work.pair;
+    let previewer = 42;
+    let pending = pair
+        .service
+        .handle_request(previewer, true, false, &request, &mut pair.log);
+    assert!(pending.reply.is_none(), "{:?}", pending.reply);
+    pair.service.on_peer_gone(previewer);
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert!(effects.replies.iter().all(|reply| reply.peer_id != previewer));
+        if effects.broadcasts.iter().any(|event| {
+            event.thread_id == "@projects"
+                && event.message["event"] == "files-edited"
+                && event.message["thread"] == pair.target
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "The other client did not hear about the cleanup"
+        );
+        std::thread::yield_now();
+    }
+    assert!(!residual.exists());
+    assert!(!pair.project.join("index").exists());
+    let later = inspect(pair, &saved);
+    assert_eq!(later["current"], true, "{later}");
+    assert_eq!(later["check_current"], false, "{later}");
+    assert_eq!(later["verified"], false, "{later}");
 }

@@ -82,6 +82,7 @@ impl Service {
         let registered = record.registered_identities()?.ok_or_else(not_kept)?;
         Ok(RecoveryJob {
             keeper,
+            settlement: Default::default(),
             thread,
             turn,
             point,

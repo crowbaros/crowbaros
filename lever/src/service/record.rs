@@ -2893,7 +2893,7 @@ impl<'a> Recorder<'a> {
             Ok(saved) => {
                 let mut broadcasts = self.file_events(thread, turn, saved.newer_edit, log);
                 if saved.new_file || !paths.is_empty() && self.store.has_goal_applications() {
-                    broadcasts.push(super::wire::files_edited(Some(thread.to_owned())));
+                    broadcasts.push(super::wire::files_edited(Some(thread.to_owned()), None));
                 }
                 broadcasts
             }

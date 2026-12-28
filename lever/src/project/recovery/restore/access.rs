@@ -320,6 +320,9 @@ pub(super) fn open_created(book: &Book, places: &Places<'_>, id: &str, done: &Do
                     continue;
                 }
                 fchmod(&dir, Mode::from_raw_mode(mode))?;
+                if let Some(settlement) = &places.settlement {
+                    settlement.record_edit();
+                }
             }
             dir.sync_all()?;
             share_created(book, id, &file, &path, &dir)?;

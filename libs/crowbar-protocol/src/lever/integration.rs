@@ -179,6 +179,8 @@ pub struct IntegrationReceipt {
     pub sources: Vec<IntegrationSource>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub other_applications: BTreeMap<String, IntegrationState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub other_application_tasks: BTreeMap<String, String>,
     pub selected: Vec<CopyChange>,
     pub parent: Option<String>,
     pub state: IntegrationState,

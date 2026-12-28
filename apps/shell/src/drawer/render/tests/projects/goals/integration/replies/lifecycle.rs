@@ -145,6 +145,24 @@ fn goal_integration_the_drawer_lists_each_proposal_once_and_omits_already_applie
 }
 
 #[test]
+fn goal_integration_a_completed_command_spares_only_its_own_check_in_the_drawer() {
+    let finished = |id: &str| parse_agent_event(&json!({"event":"files-edited","run_id":id})).unwrap();
+    let mut agent = reviewed();
+    let (key, _) = choose(&mut agent, check()).unwrap();
+    agent.handle_event(finished("a-map"));
+    agent.handle_event(reply(key, review(), Some(passed())));
+    agent.handle_event(finished("a-map"));
+    assert!(!picker(&agent).integration.needs_review);
+    agent.handle_event(finished("a-other"));
+    stale(&mut agent);
+    let mut agent = reviewed();
+    let (key, _) = choose(&mut agent, check()).unwrap();
+    agent.handle_event(finished("a-other"));
+    agent.handle_event(reply(key, review(), Some(passed())));
+    stale(&mut agent);
+}
+
+#[test]
 fn goal_integration_revisiting_a_recovered_or_unchanged_receipt_keeps_the_copy_proposed() {
     for (state, outcome) in [("recovered", "Recovered"), ("unchanged", "No files changed")] {
         let mut agent = conversation();

@@ -313,10 +313,10 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         if let FolderJob::Recovery(job) = job
-            && job.restores()
-            && !matches!(&result, Some(Ok(CheckedFolders::Recovery(Recovery::Preview(_)))))
+            && (job.settlement.files_edited()
+                || job.restores() && !matches!(&result, Some(Ok(CheckedFolders::Recovery(Recovery::Preview(_))))))
         {
-            self.defer_broadcast(super::wire::files_edited(Some(job.thread.clone())));
+            self.defer_broadcast(super::wire::files_edited(Some(job.thread.clone()), None));
         }
         let Some(result) = result else {
             return error_outcome(

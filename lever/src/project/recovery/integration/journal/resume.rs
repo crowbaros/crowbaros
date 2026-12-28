@@ -75,7 +75,12 @@ impl Remaining {
     }
 }
 
-pub(super) fn remaining(book: &mut Book, receipt: &mut IntegrationReceipt, places: &Places<'_>) -> Result<Remaining> {
+pub(super) fn remaining(
+    book: &mut Book,
+    receipt: &mut IntegrationReceipt,
+    places: &Places<'_>,
+    settlement: &Settlement,
+) -> Result<Remaining> {
     let mut remaining = Remaining::default();
     if receipt.state.resolved() {
         return Ok(remaining);
@@ -146,6 +151,7 @@ pub(super) fn remaining(book: &mut Book, receipt: &mut IntegrationReceipt, place
         receipt.left = left;
         receipt.restored = completed.into_iter().collect();
         save(book, receipt)?;
+        settlement.record_receipt_change();
     }
     Ok(remaining)
 }

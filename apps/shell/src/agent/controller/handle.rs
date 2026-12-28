@@ -915,9 +915,9 @@ impl AgentController {
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;
             }
-            AgentEvent::FilesEdited => {
+            AgentEvent::FilesEdited(run_id) => {
                 self.composer.files_edited();
-                self.composer.invalidate_reviews(None, None, &mut effects);
+                self.composer.invalidate_reviews(None, run_id.as_deref(), &mut effects);
                 self.project.goal_files_edited(&mut effects);
                 return effects;
             }

@@ -153,6 +153,7 @@ impl Kit {
             .collect();
         Job {
             keeper: self.keeper.clone(),
+            settlement: Default::default(),
             plan: self.plan.clone(),
             reports,
             action,

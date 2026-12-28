@@ -13,6 +13,7 @@ use super::super::entries::{
     IGNORE_BYTES, Ignores, READ_FILE, excluded_name, git_metadata, git_metadata_after, open_entry, unchanged,
 };
 use super::super::history::Scope;
+use super::Settlement;
 use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
 use progress::Progress;
@@ -27,6 +28,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 const MAX_FILE: u64 = 16 << 20;
 const UNCONFIRMED: &str = "Lever couldn’t confirm the files. Review the saved result before retrying.";
@@ -98,6 +100,7 @@ pub(super) struct Places<'a> {
     scope: &'a Scope,
     others: BTreeSet<&'a str>,
     integration: bool,
+    settlement: Option<Arc<Settlement>>,
     reviewed: Option<BTreeMap<String, Target>>,
 }
 
@@ -105,6 +108,7 @@ pub(super) struct Place {
     folder: File,
     name: OsString,
     integration: bool,
+    settlement: Option<Arc<Settlement>>,
     progress: Progress,
 }
 
@@ -142,6 +146,9 @@ impl Place {
             return Ok(false);
         }
         unlinkat(&self.folder, name, AtFlags::empty())?;
+        if let Some(settlement) = &self.settlement {
+            settlement.record_edit();
+        }
         self.folder.sync_all()?;
         Ok(true)
     }
@@ -256,6 +263,7 @@ impl<'a> Places<'a> {
             roots,
             scope,
             integration: false,
+            settlement: None,
             reviewed: None,
             others: scope
                 .excluded_identities
@@ -380,6 +388,7 @@ impl<'a> Places<'a> {
             folder,
             name,
             integration: self.integration,
+            settlement: self.settlement.clone(),
             progress: Progress::default(),
         }))
     }
@@ -569,7 +578,11 @@ impl Done {
 }
 
 fn move_file(place: &Place, from: &OsStr, to: &OsStr, flags: RenameFlags) -> rustix::io::Result<()> {
-    renameat_with(&place.folder, from, &place.folder, to, flags)
+    renameat_with(&place.folder, from, &place.folder, to, flags)?;
+    if let Some(settlement) = &place.settlement {
+        settlement.record_edit();
+    }
+    Ok(())
 }
 
 /// How a file's swap ended.
@@ -829,6 +842,9 @@ fn remove_empty(places: &Places<'_>, made: &[Made]) {
             && folder.in_place()
             && unlinkat(&folder.parent, &folder.name, AtFlags::REMOVEDIR).is_ok()
         {
+            if let Some(settlement) = &places.settlement {
+                settlement.record_edit();
+            }
             let _ = folder.parent.sync_all();
         }
     }

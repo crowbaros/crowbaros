@@ -418,7 +418,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             check_run,
         })),
         WireEvent::NotesChanged { project } => Some(AgentEvent::Notes(NotesEvent::Stale(project))),
-        WireEvent::FilesEdited { .. } => Some(AgentEvent::FilesEdited),
+        WireEvent::FilesEdited { run_id, .. } => Some(AgentEvent::FilesEdited(run_id)),
         WireEvent::ThreadChanges {
             threads,
             removed,

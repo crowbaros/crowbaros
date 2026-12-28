@@ -43,7 +43,12 @@ fn after_restart(mut work: Selection, state: &str, written: Value) {
     let (review, notices) = observe(&mut work, TERMINAL, point, "review");
     assert_eq!(review["receipt"]["state"], state, "{review}");
     assert_eq!(review["receipt"]["written"], written, "{review}");
-    assert!(review["recovery"]["digest"].is_null(), "{review}");
+    if state == "applied" {
+        assert!(review["recovery"]["digest"].is_string(), "{review}");
+        assert_eq!(review["current"], true, "{review}");
+    } else {
+        assert!(review["recovery"]["digest"].is_null(), "{review}");
+    }
     if state == "recovered" {
         assert_eq!(review["receipt"]["restored"], written, "{review}");
     }
@@ -56,9 +61,14 @@ fn after_restart(mut work: Selection, state: &str, written: Value) {
         updates.is_empty(),
         "A settled review triggered another refresh: {updates:?}"
     );
+    let expected = if state == "applied" { "South" } else { "North" };
     assert_eq!(
-        fs::read(work.book.folder.join("map")).unwrap(),
-        b"North\nMiddle\nWest\n"
+        fs::read_to_string(work.book.folder.join("map")).unwrap(),
+        format!("{expected}\nMiddle\nWest\n")
+    );
+    assert!(
+        notices.iter().all(|event| event["event"] != "files-edited"),
+        "{notices:?}"
     );
     assert!(
         notices.iter().any(|event| event["event"] == "goals-changed"
@@ -124,4 +134,35 @@ fn goal_integration_review_notifies_the_drawer_when_a_completed_recovery_was_not
         b"North\nMiddle\nWest\n"
     );
     after_restart(work, "recovered", json!(["map"]));
+}
+
+#[test]
+fn goal_integration_review_clears_a_recovery_that_stopped_before_its_first_swap() {
+    let mut work = Selection::new();
+    let point = work.apply(&work.first.clone());
+    let review = work.review(&point);
+    let request = work.request(
+        &Value::Null,
+        json!({"type":"recover","point":point,"preview":review["recovery"]["digest"]}),
+    );
+    let journal = rusqlite::Connection::open(work.book.state.0.join("recovery.db")).unwrap();
+    journal
+        .execute_batch(
+            "CREATE TRIGGER refuse_stage BEFORE UPDATE OF staged ON points WHEN NEW.parent IS NOT NULL
+             BEGIN SELECT RAISE(ABORT,'full'); END;
+         CREATE TRIGGER refuse_drop BEFORE DELETE ON points WHEN OLD.parent IS NOT NULL
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let failed = work.book.call_as(TERMINAL, &request);
+    assert_eq!(failed["reply"], "error", "{failed}");
+    journal
+        .execute_batch("DROP TRIGGER refuse_stage; DROP TRIGGER refuse_drop;")
+        .unwrap();
+    drop(journal);
+    assert_eq!(
+        fs::read(work.book.folder.join("map")).unwrap(),
+        b"South\nMiddle\nWest\n"
+    );
+    after_restart(work, "applied", json!(["map"]));
 }

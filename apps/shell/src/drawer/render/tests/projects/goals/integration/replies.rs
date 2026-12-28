@@ -138,7 +138,7 @@ fn goal_integration_an_edit_during_the_first_read_supersedes_its_late_pass() {
 fn goal_integration_an_edit_during_a_check_supersedes_its_late_pass() {
     let mut agent = reviewed();
     let (key, _) = choose(&mut agent, check()).unwrap();
-    agent.handle_event(AgentEvent::FilesEdited);
+    agent.handle_event(AgentEvent::FilesEdited(None));
     agent.handle_event(reply(key, review(), Some(passed())));
     stale(&mut agent);
 }

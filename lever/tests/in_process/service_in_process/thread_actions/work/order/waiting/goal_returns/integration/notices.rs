@@ -38,6 +38,9 @@ fn goal_integration_a_disconnected_check_reports_its_recorded_ending_to_watchers
     assert_eq!(result["verified"], false, "{result}");
     assert_eq!(result["receipt"]["check"]["run"], run, "{result}");
     assert_eq!(result["receipt"]["check"]["status"], "stopped", "{result}");
+    assert!(notices.iter().any(|event| event.thread_id == "@projects"
+        && event.message["event"] == "files-edited"
+        && event.message["run_id"] == run));
     assert!(
         notices.iter().any(|event| event.thread_id == "@projects"
             && event.message["event"] == "goals-changed"
@@ -139,6 +142,28 @@ fn goal_integration_an_ordinary_saved_command_invalidates_a_visible_pass_after_e
 #[test]
 fn goal_integration_a_failed_saved_command_invalidates_a_visible_pass_after_editing_a_dependency() {
     edit_checked_dependency(7, "failed");
+}
+
+#[test]
+fn goal_integration_a_check_that_edits_files_notifies_watchers_outside_its_conversation() {
+    let (mut work, thread, saved, call) = ready_to_check("printf changed > dependency");
+    let pair = &mut work.pair;
+    fs::write(pair.project.join("dependency"), "original").unwrap();
+    assert!(pair.begin(&call).is_none());
+    let (answer, notices) = project_result(&mut pair.service, &mut pair.log, TOOL);
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(fs::read(pair.project.join("dependency")).unwrap(), b"changed");
+    let current = inspect(pair, &saved);
+    let check = &current["receipt"]["check"];
+    assert_eq!(check["changed"], true, "{current}");
+    assert_eq!(current["verified"], false, "{current}");
+    assert!(notices.iter().any(|event| event.thread_id == "@projects"
+        && event.message["event"] == "goals-changed"
+        && event.message["thread"] == thread
+        && event.message["check_run"] == check["run"]));
+    assert!(notices.iter().any(|event| event.thread_id == "@projects"
+        && event.message["event"] == "files-edited"
+        && event.message["run_id"] == check["run"]));
 }
 
 enum Owner {

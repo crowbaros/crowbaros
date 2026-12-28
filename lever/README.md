@@ -7214,9 +7214,10 @@ their keys. Project watchers receive one notice per accepted change.
 When a project check starts or ends for a goal, the notice includes
 `check_run` with the command's run ID. The final notice still arrives
 if the client that started the check disconnects. Watchers also get
-`goals-changed` when a saved result expires, including when Lever finds
-the missing point after a restart. Read the result again to see what
-passed. A notice alone says nothing about the outcome.
+`goals-changed` when reviewing an interrupted application or recovery
+changes the saved result, or when a result expires. That includes a
+missing point Lever finds after a restart. Read the result again to
+see what passed. A notice alone says nothing about the outcome.
 
 To start work for a goal, the person includes `goal` on a
 [`send`](#send) to its existing project conversation. Name the current
@@ -8005,9 +8006,11 @@ A goal can have several selections. An inspection keeps `sources`
 specific to the requested point. When other points for the same goal
 still have work in the project or need review, `other_applications` maps
 their copy IDs to `applied` or `interrupted`. An interruption takes
-precedence if a copy contributed to several selections. The clients
-use this together with the point's state to label the goal's listed
-copies. Recovering one selection leaves the others in place.
+precedence if a copy contributed to several selections. For an assigned
+copy, `other_application_tasks` gives the task ID from its most recent
+such selection. The clients also check the task IDs in `sources`.
+If a later task uses the same copy, its work remains proposed alongside
+the earlier selection. Recovering one selection leaves the others in place.
 
 **What can change.** Lever saves a private starting snapshot before it
 publishes a copy, including the working files of a dirty Git project.
@@ -8259,9 +8262,14 @@ a file for the first time, connections that sent `projects` with `watch` get:
 While Lever has goal results on record, another reported edit to the
 same file in the same turn also sends this notice. Lever sends it after
 applying or recovering files, including when a write may have stopped
-partway. The notice omits `thread` when the person changed files without
-a thread. A folder can belong to several projects. Review any visible
-result again to check the files currently in the project. Edits outside
+partway. A review or recovery preview can also finish an interrupted
+file swap. Lever sends the notice if that changes files or folders.
+
+A saved command can change files even if it fails or stops. When the
+command ends, Lever sends `files-edited` with the command's `run_id`.
+A client waiting for that exact check can use its result. Review other
+visible results again, since a folder can belong to several projects.
+The notice omits `thread` for work outside a thread. Edits outside
 Lever can go unreported.
 
 #### `launch-thread`
