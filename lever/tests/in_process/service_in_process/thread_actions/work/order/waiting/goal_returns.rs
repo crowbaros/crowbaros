@@ -78,10 +78,8 @@ fn done_once(work: &mut Working, thread: &str) {
     assert_eq!(starts.count(), 1);
 }
 
-#[test]
-fn goal_continuation_an_event_after_restart_waits_for_the_keyring() {
-    let keyring = MemoryKeyring::unlocked();
-    let (mut work, thread) = linked(&keyring);
+fn locked_event(keyring: &std::sync::Arc<MemoryKeyring>) -> (Working, String) {
+    let (mut work, thread) = linked(keyring);
     let reply = work.calls_tool(
         &thread,
         "set_wait",
@@ -99,32 +97,167 @@ fn goal_continuation_an_event_after_restart_waits_for_the_keyring() {
             fulcrum.sock.clone(),
             &dir.0,
             configured(&dir.0),
-            &keyring,
+            keyring,
         );
         catalog::settle_instances(&mut service, log);
         service
     });
+    let watch = by_person(&mut work.pair, &json!({"op":"waits","watch":true}));
+    assert_eq!(watch["waits"][0]["came"], true, "{watch}");
     pending(&mut work, &thread);
     assert_eq!(work.pair.count("waits WHERE pending IS NOT NULL AND held IS NULL"), 1);
-    set_lock(&mut work, &keyring, false);
-    assert!(work.opens(&thread, 3, MODEL).contains("proof.txt"));
-    done_once(&mut work, &thread);
+    (work, thread)
 }
 
 #[test]
-fn goal_continuation_a_group_report_waits_for_the_keyring() {
+fn goal_continuation_an_event_after_restart_waits_for_the_keyring() {
     let keyring = MemoryKeyring::unlocked();
-    let (mut work, thread) = linked(&keyring);
+    let (mut work, thread) = locked_event(&keyring);
+    std::fs::write(work.pair.project.join("proof.txt"), "Reprinted.").unwrap();
+    set_lock(&mut work, &keyring, false);
+    assert!(work.opens(&thread, 3, MODEL).contains("proof.txt"));
+    done_once(&mut work, &thread);
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE dispatch_attempted AND wake_event->>'$.file.observed.bytes'=8"),
+        1
+    );
+}
+
+fn replace_proof(work: &Working) -> TempDir {
+    let private = TempDir::new();
+    let outside = private.0.join("draft");
+    std::fs::write(&outside, b"private draft").unwrap();
+    let link = work.pair.project.join("link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    std::fs::rename(link, work.pair.project.join("proof.txt")).unwrap();
+    private
+}
+
+#[test]
+fn goal_continuation_a_link_after_claim_stops_the_prompt() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread) = locked_event(&keyring);
+    set_lock(&mut work, &keyring, false);
+    work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+    let _outside = replace_proof(&work);
+    open_on(&mut work, &thread, &thread, FULL, MODEL);
+    assert!(work.prompt_in(&thread, 3).is_none());
+    assert_eq!(work.pair.count("goal_turns WHERE wake_hold='goal-folder' AND NOT dispatch_attempted AND wake_event->>'$.file.observed.bytes'=8"), 1);
+}
+
+#[test]
+fn goal_continuation_a_saved_event_cannot_reopen_an_unsafe_path_after_unlock() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread) = locked_event(&keyring);
+    let _outside = replace_proof(&work);
+    set_lock(&mut work, &keyring, false);
+    work.rows_until(|w| w.pair.count("waits WHERE pending IS NOT NULL AND held IS NULL") == 0);
+    assert_eq!(work.pair.count("waits WHERE held='goal-folder'"), 1);
+    assert_eq!(
+        work.pair.count("goal_wakes WHERE receipt->>'$.file.observed.bytes'=8"),
+        1
+    );
+    assert_eq!(
+        work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
+        "2"
+    );
+    assert!(
+        !work
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .any(|call| matches!(call,RecordedCall::SendPrompt{thread_id,..} if thread_id==&thread))
+    );
+}
+
+fn group(keyring: &std::sync::Arc<MemoryKeyring>) -> (Working, String, String) {
+    let (mut work, thread) = linked(keyring);
     let reply = work.calls_tool(&thread, "delegate", request("group", &[assign("fake")]));
     let saved = receipt(&reply);
     let child = saved["tasks"][0]["child"].as_str().unwrap_or_else(|| panic!("{saved}"));
     work.opens(child, 1, MODEL);
     work.finishes(&thread, 2);
+    (work, thread, child.to_owned())
+}
+
+#[test]
+fn goal_continuation_a_group_report_waits_for_the_keyring() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread, child) = group(&keyring);
     set_lock(&mut work, &keyring, true);
-    work.finishes(child, 1);
-    work.rows_until(|w| w.task_of(child) == "done");
+    work.finishes(&child, 1);
+    work.rows_until(|w| w.task_of(&child) == "done");
     pending(&mut work, &thread);
     set_lock(&mut work, &keyring, false);
     assert!(work.prompt_in(&thread, 3).unwrap().contains("Answer 1"));
     done_once(&mut work, &thread);
+}
+
+#[test]
+fn goal_continuation_a_group_report_names_a_removed_instance() {
+    let keyring = MemoryKeyring::unlocked();
+    let (mut work, thread, child) = group(&keyring);
+    set_lock(&mut work, &keyring, true);
+    work.finishes(&child, 1);
+    work.rows_until(|w| w.task_of(&child) == "done");
+    pending(&mut work, &thread);
+    keyring.set_locked(false);
+    let removed = by_person(&mut work.pair, &json!({"op":"remove-instance","id":"secret"}));
+    assert_eq!(removed["reply"], "ok", "{removed}");
+    work.pair.service.on_wake(&mut work.pair.log);
+    assert_eq!(work.task_of(&child), "done");
+    assert_eq!(work.pair.count("goal_wakes WHERE held='goal-access'"), 1);
+    assert_eq!(
+        work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
+        "2"
+    );
+}
+
+#[test]
+fn goal_continuation_a_group_report_waits_for_new_model_settings() {
+    let (mut work, thread, child) = group(&MemoryKeyring::unlocked());
+    let send = json!({"op":"send","text":"Another job","cwd":work.pair.project,"mode":FULL,"instance":"secret"});
+    let reply = by_person(&mut work.pair, &send);
+    let other = reply["thread"].as_str().unwrap_or_else(|| panic!("{reply}"));
+    work.opens(other, 1, MODEL);
+    let enable = json!({"op":"set-free-models","instance":"secret","enabled":true});
+    let reply = by_person(&mut work.pair, &enable);
+    assert_eq!(reply["reply"], "free-models", "{reply}");
+    work.finishes(&child, 1);
+    work.rows_until(|w| w.task_of(&child) == "done");
+    pending(&mut work, &thread);
+    work.finishes(other, 1);
+    assert!(work.opens(&thread, 3, MODEL).contains("Answer 1"));
+    done_once(&mut work, &thread);
+}
+
+#[test]
+fn goal_continuation_a_person_cannot_release_a_denied_report() {
+    let (mut work, thread, child) = group(&MemoryKeyring::unlocked());
+    work.pair
+        .db
+        .execute(
+            "INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,answer,seq)
+         VALUES ('decision',?1,1,'request_secret','Publish','[]','answered','declined',1)",
+            [&child],
+        )
+        .unwrap();
+    work.finishes(&child, 1);
+    work.rows_until(|w| w.pair.count("goal_wakes WHERE held='goal-denied'") == 1);
+    let before = work.row_of(&thread, &child);
+    let reply = work.brings_up(&thread, &child);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    assert!(
+        reply["message"].as_str().is_some_and(|m| m.contains("declined")),
+        "{reply}"
+    );
+    work.pair.service.on_wake(&mut work.pair.log);
+    assert_eq!(work.row_of(&thread, &child)["recovery"], before["recovery"]);
+    assert_eq!(work.pair.count("goal_wakes WHERE held='goal-denied'"), 1);
+    assert_eq!(
+        work.text("SELECT max(turn_number)||'' FROM turns WHERE thread_id=?1", &thread),
+        "2"
+    );
 }

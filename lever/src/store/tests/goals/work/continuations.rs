@@ -537,7 +537,7 @@ fn goal_continuation_releases_only_the_goals_wait_checks_when_a_branch_becomes_i
 #[test]
 fn goal_continuation_a_persons_next_instruction_precedes_an_ordered_start_for_that_goal() {
     for next in [None, Some(0), Some(1)] {
-        let (tree, _, goals) = setup("goal-ordered-message");
+        let (tree, query, goals) = setup("goal-ordered-message");
         start(&tree, &message(&goals[0], 1, "order")).unwrap();
         let tasks = tree
             .try_give_in_order("book", &["check", "review"], &[&[], &[1]], &TaskReport::Group)
@@ -546,6 +546,16 @@ fn goal_continuation_a_persons_next_instruction_precedes_an_ordered_start_for_th
         let queued = queue(&tree, next_message.as_ref());
         tree.end("check", &TurnState::Done);
         let review = &tasks[1];
+        let waiting_for_message = || {
+            let entries = work(&tree, &query, 0);
+            let task = entries
+                .iter()
+                .find(|entry| entry.task.as_ref() == Some(review))
+                .unwrap();
+            assert_eq!(task.state, State::Waiting);
+            task.reason.contains("message")
+        };
+        assert_eq!(waiting_for_message(), next != Some(1));
         if next == Some(1) {
             assert_eq!(tree.start(), std::slice::from_ref(review));
         } else {
@@ -561,7 +571,9 @@ fn goal_continuation_a_persons_next_instruction_precedes_an_ordered_start_for_th
         take(&tree, &queued).unwrap();
         if next != Some(1) {
             assert!(tree.store.due_task(review).unwrap().is_none());
+            assert!(waiting_for_message());
             tree.end("book", &TurnState::Done);
+            assert!(!waiting_for_message());
             assert_eq!(tree.start(), std::slice::from_ref(review));
         }
         tree.close();
@@ -641,6 +653,13 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
                 .contains("declined")
         );
         tree.store.hold_goal_return(&report, reason.unwrap()).unwrap();
+        tree.keep_sessions();
+        let request = tree
+            .offered("book", &report.tasks[0], &RecoveryAction::ReturnResults {})
+            .unwrap();
+        assert!(tree.store.recovery_plan(&request, &folder()).unwrap().is_none());
+        assert_eq!(tree.delivery(&report.tasks[0]), "held");
+        assert!(tree.deliver("book").is_none());
         let entries = work(&tree, &query, 0);
         assert_eq!(entries.len(), 3);
         assert!(
@@ -800,24 +819,28 @@ fn goal_continuation_rechecks_the_parent_before_showing_or_opening_an_assignment
 
 #[test]
 fn goal_continuation_lifting_a_thread_hold_discards_its_old_event() {
-    let (tree, query, [goal, _]) = setup("goal-new-hold");
-    start(&tree, &message(&goal, 1, "proof")).unwrap();
-    let ready = receive(&tree, &file_wait(&tree, "file"), 99);
-    tree.end("book", &TurnState::Done);
-    tree.store.hold_wait(&ready.id, "stop", 22).unwrap();
-    assert!(
-        work(&tree, &query, 0)[0]
-            .observed
-            .as_deref()
-            .unwrap()
-            .contains("99 bytes")
-    );
-    assert_eq!(tree.store.lift_waits("book", 23).unwrap().len(), 1);
-    tree.store.hold_wait(&ready.id, "goal-folder", 24).unwrap();
-    let held = work(&tree, &query, 0);
-    assert_eq!(held[0].state, State::Held);
-    assert!(held[0].observed.is_none());
-    tree.close();
+    for lift in [true, false] {
+        let (tree, query, [goal, _]) = setup("goal-new-hold");
+        start(&tree, &message(&goal, 1, "proof")).unwrap();
+        let ready = receive(&tree, &file_wait(&tree, "file"), 99);
+        tree.end("book", &TurnState::Done);
+        tree.store.hold_wait(&ready.id, "stop", 22).unwrap();
+        assert!(
+            work(&tree, &query, 0)[0]
+                .observed
+                .as_deref()
+                .unwrap()
+                .contains("99 bytes")
+        );
+        if lift {
+            assert_eq!(tree.store.lift_waits("book", 23).unwrap().len(), 1);
+        }
+        tree.store.hold_wait(&ready.id, "goal-folder", 24).unwrap();
+        let held = work(&tree, &query, 0);
+        assert_eq!(held[0].state, State::Held);
+        assert!(held[0].observed.is_none());
+        tree.close();
+    }
 }
 
 #[test]

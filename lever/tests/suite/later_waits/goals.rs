@@ -269,6 +269,33 @@ fn goal_continuation_observes_a_live_file_once_and_never_follows_a_replacement_l
 }
 
 #[test]
+fn goal_continuation_a_repeating_named_wait_holds_an_unsafe_file() {
+    let dir = TempDir::new();
+    let mut check = Check::open(
+        &dir.0,
+        vec![set_wait_step(
+            "proof",
+            json!({"on":"file_changed","path":"proof.pdf","repeat":true,"note":"Check the proof."}),
+            "SET",
+        )],
+        vec![came_turn()],
+    );
+    let private = dir.0.join("outside");
+    fs::write(&private, b"private draft").unwrap();
+    std::os::unix::fs::symlink(&private, check.folder.join("proof.pdf")).unwrap();
+    wait_until("the repeated file event to be checked", || {
+        let goal = check.goal();
+        goal["continuations"][0]["state"] != "waiting" || goal["continuations"].as_array().unwrap().len() > 1
+    });
+    let entry = &check.goal()["continuations"][0];
+    assert_eq!(entry["state"], "held", "{entry}");
+    assert!(entry.get("observed").is_none());
+    assert_eq!(list_waits(&check.lever.person)[0]["held"], "goal-folder");
+    assert!(!stub_prompts(&check.log).iter().any(|prompt| prompt.contains(CAME)));
+    check.lever.kill_and_wait();
+}
+
+#[test]
 fn goal_continuation_a_directory_entry_without_safe_metadata_still_matches_the_wait() {
     let dir = TempDir::new();
     let mut check = Check::open(

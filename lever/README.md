@@ -7111,14 +7111,20 @@ result cannot verify the goal.
 | `held` | Delivery stopped or is uncertain. Inspect the turn, files and access before continuing. |
 | `returned` | The result reached the thread. The goal stays open for the person. |
 
-Lever keeps a one-time wait's first match through restart. It creates
-the return turn and consumes the match together. The current instructions
-and stopping point travel with the result. If a process ended while
-Lever was down, read the outcome again. For a pull request, check the
-current head and its checks before deciding what remains. An event
-gives no permission to push, publish or merge. An interrupted return
-stays on record even when Lever cannot confirm delivery. Check what
-took effect before sending more work.
+Lever keeps a one-time wait's first match through restart. It checks a
+named file under its original folder before taking the match and again
+before sending the prompt. A link at that path holds the return. A safe
+later edit leaves the first observation intact. A wait on a folder can
+report an entry changing without following the entry or reading its
+contents.
+
+Lever creates the return turn and consumes the match together. The
+current instructions and stopping point travel with the result. If a
+process ended while Lever was down, read the outcome again. For a pull
+request, check the current head and its checks before deciding what
+remains. An event gives no permission to push, publish or merge.
+An interrupted return stays on record even when Lever cannot confirm
+delivery. Check what took effect before sending more work.
 
 Lever holds a linked dependency after three failed starts. In one
 thread a goal can start twelve automatic returns between messages

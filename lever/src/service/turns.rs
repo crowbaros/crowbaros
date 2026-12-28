@@ -137,6 +137,7 @@ pub(super) struct RecoveryBinding {
 
 pub(super) struct WorkingTurn {
     pub(super) recovery: Option<Box<RecoveryBinding>>,
+    pub(super) wait_spec: Option<String>,
     pub(super) delivery: Option<Box<ThreadDelivery>>,
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
@@ -227,6 +228,7 @@ impl WorkingTurn {
             turn,
             message: String::new(),
             recovery: None,
+            wait_spec: None,
             delivery: None,
             from_person: false,
             given_by_person: false,
@@ -3725,12 +3727,16 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
-        if scoped
-            && (from_person || continuation.is_some())
-            && self.thread_harness(thread_id).is_some()
-            && let Err(error) = self.record().begin_goal_dispatch(thread_id, turn)
-        {
-            return self.fail_turn(thread_id, turn, error, log);
+        if scoped && (from_person || continuation.is_some()) && self.thread_harness(thread_id).is_some() {
+            let valid = self.turns.working_turn(thread_id).is_some_and(|active| {
+                active
+                    .wait_spec
+                    .as_deref()
+                    .is_none_or(|spec| self.matches_wait_target(thread_id, spec, active.folder))
+            });
+            if let Err(error) = self.record().begin_goal_dispatch(thread_id, turn, valid) {
+                return self.fail_turn(thread_id, turn, error, log);
+            }
         }
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);

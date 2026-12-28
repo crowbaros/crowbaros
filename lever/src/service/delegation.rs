@@ -1059,7 +1059,7 @@ impl Service {
         {
             return Ok(TaskDelivery::Hold);
         }
-        if !self.is_thread_instance_runnable(&target.parent) {
+        if !self.instance_ready_for_return(&parent) {
             return Ok(TaskDelivery::Wait);
         }
         if target.recovered && self.check_recovery_owner(&target.parent, &parent).is_err() {

@@ -1320,7 +1320,11 @@ impl Service {
             };
             let mut hold = None;
             let folder = match self.automatic_folder(&start.record.thread_id, None, None, checked) {
-                StartFolder::Ready(folder) if !start.matches_folder(folder) => StartFolder::Changed,
+                StartFolder::Ready(folder)
+                    if !self.matches_wait_target(&start.record.thread_id, &start.record.spec, folder) =>
+                {
+                    StartFolder::Changed
+                }
                 status => status,
             };
             let outcome = match folder {
@@ -4961,6 +4965,10 @@ impl Service {
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
                 given_by_person,
+                wait_spec: match origin {
+                    SendOrigin::Wait(wait) if wait.kind == "file_changed" => Some(wait.spec.clone()),
+                    _ => None,
+                },
                 recovery: target.recovery,
                 delivery: match origin {
                     SendOrigin::Action { permit, peer } => Some(Box::new(ThreadDelivery {

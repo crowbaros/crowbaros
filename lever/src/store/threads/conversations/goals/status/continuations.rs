@@ -1,21 +1,23 @@
 use super::{Activity, GoalRevision, ProjectError, VISIBLE};
+use crate::store::threads::order::HELD_BACK;
 use crowbar_protocol::lever::{GoalContinuation, GoalContinuationState as State, goal_hold_reason};
 use rusqlite::{Row, params};
 use serde_json::Value;
 
 const RECENT: usize = 12;
 
-const DEPENDENCIES: &str = "dependencies AS (
+fn dependencies() -> String {
+    format!("{VISIBLE}, dependencies AS (
     SELECT w.revision,w.thread,w.turn AS source_turn,NULL AS return_turn,
            a.id AS wait,NULL AS task,a.what,CASE WHEN json_valid(a.spec) THEN a.spec->>'$.note' END AS plan,
            a.held,coalesce(a.pending,CASE WHEN a.held IS NOT NULL THEN d.receipt END) AS event,d.cwd,d.copy_id,
            NULL AS task_state,NULL AS arrival,NULL AS prerequisite,NULL AS comparison,NULL AS partial,
-           NULL AS outcome,0 AS attempted,a.created_at AS opened,0 AS position
+           NULL AS outcome,0 AS attempted,a.created_at AS opened,0 AS position,0 AS instruction
     FROM visible v JOIN goal_turns w ON w.id=v.id JOIN waits a ON a.goal_source=w.id JOIN goal_wakes d ON d.wait_id=a.id
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5
     UNION ALL
     SELECT w.revision,w.thread,w.wake_turn,w.turn,w.wake_wait,NULL,w.wake_what,w.wake_note,w.wake_hold,w.wake_event,
-           w.cwd,w.copy_id,NULL,NULL,NULL,NULL,NULL,t.state,w.dispatch_attempted OR t.prompted,t.created_at,0
+           w.cwd,w.copy_id,NULL,NULL,NULL,NULL,NULL,t.state,w.dispatch_attempted OR t.prompted,t.created_at,0,0
     FROM visible v JOIN goal_turns w ON w.id=v.id JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5 AND w.wake_wait IS NOT NULL
     UNION ALL
@@ -28,8 +30,10 @@ const DEPENDENCIES: &str = "dependencies AS (
             ORDER BY CASE WHEN p.state IN ('failed','refused','stopped') THEN 0
                           WHEN p.state='interrupted' THEN 1 ELSE 2 END,p.position LIMIT 1),
            CASE WHEN c.compared_at IS NOT NULL THEN c.file_count END,c.incomplete,
-           r.state,coalesce(b.dispatch_attempted OR r.prompted,0),t.created_at,t.position
+           r.state,coalesce(b.dispatch_attempted OR r.prompted,0),t.created_at,t.position,
+           CASE WHEN t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks) THEN {HELD_BACK}='instruction' ELSE 0 END
     FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id JOIN tasks t ON t.group_id=g.id
+    JOIN threads parent ON parent.id=g.parent_thread
     JOIN task_arrivals a ON a.task=t.id LEFT JOIN goal_wakes d ON d.group_id=g.id
     LEFT JOIN turns r ON r.thread_id=g.parent_thread AND r.turn_number=coalesce(t.return_turn,t.read_turn)
     LEFT JOIN goal_turns b ON b.thread=r.thread_id AND b.turn=r.turn_number
@@ -50,7 +54,8 @@ const DEPENDENCIES: &str = "dependencies AS (
              (outcome IS 'working' OR (return_turn IS NULL AND held IS NULL
                 AND arrival IS NOT 'never' AND arrival IS NOT 'on-hold')) DESC,
              (held IS NOT NULL OR arrival IS 'on-hold') DESC,
-             opened DESC,source_turn DESC,position,wait,task LIMIT ?6";
+             opened DESC,source_turn DESC,position,wait,task LIMIT ?6")
+}
 
 fn observation(raw: &str) -> Option<String> {
     let event: Value = serde_json::from_str(raw).ok()?;
@@ -155,6 +160,8 @@ fn status(r: &Row<'_>, event: Option<&str>) -> rusqlite::Result<(State, String)>
         } else {
             (State::Waiting, format!("Waiting for prerequisite {id} to succeed."))
         });
+    } else if r.get::<_, bool>("instruction")? {
+        (State::Waiting, "Waiting for your latest message to be handled.")
     } else if matches!(task.as_deref(), Some("failed" | "refused" | "stopped")) {
         (
             State::Blocked,
@@ -232,7 +239,7 @@ impl Activity<'_> {
     ) -> Result<(), ProjectError> {
         let mut rows = self
             .db
-            .prepare_cached(&format!("{VISIBLE}, {DEPENDENCIES}"))?
+            .prepare_cached(&dependencies())?
             .query_map(
                 params![
                     goal.goal,

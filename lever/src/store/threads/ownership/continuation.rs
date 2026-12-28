@@ -147,6 +147,10 @@ impl Store {
         let Some(reason) = self.goal_wake_hold(thread, GoalWake::Turn(turn))? else {
             return Ok(());
         };
+        self.hold_goal_dispatch(thread, turn, reason)
+    }
+
+    pub(crate) fn hold_goal_dispatch(&self, thread: &str, turn: u64, reason: &str) -> Result<(), String> {
         self.conn.execute(
             "UPDATE goal_turns SET wake_hold=?3 WHERE thread=?1 AND turn=?2 AND wake_hold IS NULL AND NOT dispatch_attempted",
             params![thread,turn as i64,reason],

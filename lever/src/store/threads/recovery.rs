@@ -182,7 +182,14 @@ impl Store {
             return Ok(None);
         }
         let mut turns = Vec::new();
-        if !matches!(request.action, RecoveryAction::ReturnResults {}) {
+        if matches!(request.action, RecoveryAction::ReturnResults {}) {
+            if self
+                .goal_wake_hold(&request.thread, crate::store::GoalWake::Group(&request.group))?
+                .is_some()
+            {
+                return Ok(None);
+            }
+        } else {
             for task in tasks.iter().filter(|task| request.action.selects(task)) {
                 let Some(child) = &task.child else { return Ok(None) };
                 let turn = self.conn.query_row(

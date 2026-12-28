@@ -2901,7 +2901,10 @@ impl<'a> Recorder<'a> {
         self.store.set_side_mode(side, mode, own, unix_now())
     }
 
-    pub(super) fn begin_goal_dispatch(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+    pub(super) fn begin_goal_dispatch(&mut self, thread: &str, turn: u64, target_valid: bool) -> Result<(), String> {
+        if !target_valid {
+            return self.store.hold_goal_dispatch(thread, turn, "goal-folder");
+        }
         self.store.begin_goal_dispatch(thread, turn)
     }
 

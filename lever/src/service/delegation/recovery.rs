@@ -8,7 +8,7 @@ use super::{
     factory, refused, storage,
 };
 use crate::store::{RecoveryPlan, RecoveryTurn};
-use crowbar_protocol::lever::RecoverTasks;
+use crowbar_protocol::lever::{RecoverTasks, RecoveryAction, goal_hold_reason};
 
 pub(in crate::service) struct CheckedRecovery {
     pub(in crate::service) plan: RecoveryPlan,
@@ -306,8 +306,18 @@ impl Service {
             result.matches(),
         )?;
         let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
-        let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
-            .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
+        let Some(plan) = self.recorded().recovery_plan(request, folder).map_err(storage)? else {
+            if matches!(request.action, RecoveryAction::ReturnResults {})
+                && let Some(reason) = self
+                    .recorded()
+                    .goal_wake_hold(&request.thread, crate::store::GoalWake::Group(&request.group))
+                    .map_err(storage)?
+                    .and_then(goal_hold_reason)
+            {
+                return Err(refused(reason).into());
+            }
+            return Err(refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent.").into());
+        };
         if !plan.turns.is_empty() {
             self.require_places(&request.thread, plan.turns.len())?;
             self.check_recovery_project(&request.thread, plan.project.as_deref())?;

@@ -690,9 +690,16 @@ impl Service {
         vec![wait_event(&came, state_of(&came), None, &self.later.clock)]
     }
 
+    pub(super) fn instance_ready_for_return(&self, meta: &crate::store::ThreadMeta) -> bool {
+        !self.any_free_models_stale_for(&meta.harness_instance)
+            && self
+                .resolve_send_instance(&meta.harness_instance, true, Some(&meta.harness_name))
+                .is_ok()
+    }
+
     fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
         self.free_for_machine_turn(thread_id)
-            && self.is_thread_instance_runnable(thread_id)
+            && matches!(self.recorded().meta(thread_id), Ok(Some(meta)) if self.instance_ready_for_return(&meta))
             && self.recorded().pending_task_move(thread_id) == Ok(false)
     }
 

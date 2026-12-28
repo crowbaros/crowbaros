@@ -54,27 +54,46 @@ fn open_root(path: &Path) -> Result<(File, String), String> {
 pub(super) fn remember_file(spec: &mut Value, root: &Path, rel: Option<&str>, repeat: bool) -> Result<(), String> {
     let (dir, id) = open_root(root)?;
     spec["goal_root"] = json!(id);
-    if !repeat && let Some(rel) = rel {
+    if let Some(rel) = rel {
         let state = file_state(&dir, rel)?;
-        if state["folder"] != true {
+        if !repeat && state["folder"] != true {
             spec["goal_file"] = state;
         }
     }
     Ok(())
 }
 
-impl super::LaterTurn {
-    pub(in crate::service) fn matches_folder(&self, folder: Option<FolderFingerprint>) -> bool {
-        let Ok(spec) = serde_json::from_str::<Value>(&self.record.spec) else {
+impl Service {
+    pub(in crate::service) fn matches_wait_target(
+        &self,
+        thread: &str,
+        saved: &str,
+        folder: Option<FolderFingerprint>,
+    ) -> bool {
+        let Ok(spec) = serde_json::from_str::<Value>(saved) else {
             return false;
         };
-        spec.get("goal_folder").is_none_or(|saved| *saved == json!(folder))
+        if spec
+            .get("goal_folder")
+            .is_some_and(|expected| *expected != json!(folder))
+        {
+            return false;
+        }
+        if spec.get("goal_root").is_none() {
+            return true;
+        }
+        let Ok(root) = self.goal_file_root(thread, &spec) else {
+            return false;
+        };
+        match &spec["path"] {
+            Value::Null => true,
+            Value::String(path) => file_state(&root, path).is_ok(),
+            _ => false,
+        }
     }
-}
 
-impl Service {
-    fn goal_file_root(&self, record: &WaitRecord, spec: &Value) -> Result<File, String> {
-        let root = self.thread_project_root(&record.thread_id)?;
+    fn goal_file_root(&self, thread: &str, spec: &Value) -> Result<File, String> {
+        let root = self.thread_project_root(thread)?;
         let (dir, id) = open_root(&root)?;
         if spec["goal_root"] != id {
             return Err(CHECK_FOLDER.into());
@@ -84,7 +103,7 @@ impl Service {
 
     fn tracked_file(&self, record: &WaitRecord, spec: &Value) -> Result<Value, String> {
         let path = spec["path"].as_str().ok_or(CHECK_FOLDER)?;
-        file_state(&self.goal_file_root(record, spec)?, path)
+        file_state(&self.goal_file_root(&record.thread_id, spec)?, path)
     }
 
     pub(super) fn resume_goal_file(&mut self, record: &WaitRecord, now: i64) -> Result<Option<WaitRecord>, String> {
@@ -114,10 +133,10 @@ impl Service {
         let spec: Value = serde_json::from_str(&record.spec).map_err(|_| CHECK_FOLDER)?;
         if spec.get("goal_root").is_some() {
             let path = event["file"]["path"].as_str().ok_or(CHECK_FOLDER)?;
-            let root = self.goal_file_root(record, &spec)?;
+            let root = self.goal_file_root(&record.thread_id, &spec)?;
             match file_state(&root, path) {
                 Ok(current) => event["file"]["observed"] = observed(&current),
-                Err(err) if spec.get("goal_file").is_some() => return Err(err),
+                Err(err) if spec["path"] == path => return Err(err),
                 Err(_) => {}
             }
         }
