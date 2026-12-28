@@ -284,10 +284,11 @@ impl Store {
         let mut query = self
             .conn
             .prepare(
-                "SELECT turn_number,message,answer,sender FROM turns t
+                "SELECT turn_number,message,CASE WHEN EXISTS(SELECT 1 FROM goal_note_readers WHERE id=t.id)
+                    THEN '' ELSE answer END AS shared_answer,sender FROM turns t
              WHERE thread_id=?1 AND turn_number<?2 AND state='done' AND NOT import_pending
                AND origin IS NULL AND shares IS NULL AND images IS NULL AND documents IS NULL
-               AND length(CAST(message AS BLOB))+length(CAST(answer AS BLOB))<=?3
+               AND length(CAST(message AS BLOB))+length(CAST(shared_answer AS BLOB))<=?3
                AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.thread_id AND q.turn_number=t.turn_number)
                AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=t.thread_id AND s.turn_number=t.turn_number)
              ORDER BY turn_number DESC LIMIT 8",

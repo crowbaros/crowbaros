@@ -674,6 +674,9 @@ impl Service {
         record
             .check_goal_route(request)
             .map_err(|e| error_outcome(e.code(), e.message()))?;
+        if matches!(request.fleet, Some(crate::store::FleetGroup::Outgoing(_))) {
+            self.check_read_only_brief(request)?;
+        }
         if !request.is_from_peer()
             && record.goal_turn(&request.thread, request.turn).map_err(storage)? == crate::store::GoalTurn::Closed
         {

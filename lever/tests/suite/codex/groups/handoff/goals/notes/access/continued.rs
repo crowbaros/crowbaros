@@ -49,7 +49,17 @@ fn goal_handoff_access_an_explicit_goal_keeps_the_earlier_lookup_with_the_brief_
     let atlas = Atlas::keep(&mut project, false);
     fs::write(dir.0.join("finding"), ENTRY).unwrap();
     let request = parent_access("routed", &[ENTRY, "Ask about the atlas entry"]);
-    let (_, receipt) = assign(&mut project, &dir.0, request, Route::SelectedAfterLookup);
+    let (turn, receipt) = assign(&mut project, &dir.0, request, Route::SelectedAfterLookup);
+    let unscoped: bool = store(&project.lever)
+        .query_row(
+            "SELECT goal_project IS NULL AND NOT EXISTS (
+             SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2)
+         FROM turns WHERE thread_id=?1 AND turn_number=?2",
+            rusqlite::params![project.parent, turn as i64],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(unscoped);
     let tasks = &receipt["tasks"];
     assert_eq!(tasks.as_array().map(Vec::len), Some(2), "{receipt}");
     let results = move_before_return(&mut project, tasks, 0, &atlas, Change::Forget);

@@ -61,20 +61,44 @@ fn goal_handoff_access_selecting_the_goal_after_lookup_cannot_send_a_note_to_a_r
     Atlas::keep(&mut project, false);
     let request = give("limited", &[ENTRY]);
     let (_, receipt) = assign(&mut project, &dir.0, request, Route::SelectedAfterLookup);
-    let task = &receipt["tasks"][0];
-    if let Some(child) = task["child"].as_str() {
-        wait_until("the quoted assignment to finish or be refused", || {
-            resume(&mut project.peer, child)["turns"][0]["state"] != "working"
-        });
-        let history = resume(&mut project.peer, child);
-        assert_eq!(history["turns"][0]["state"], "failed", "{history}");
-        explains_missing_note(&history["turns"][0]["error"]);
-    } else if task["refusal"].is_string() {
-        explains_missing_note(&task["refusal"]);
-    } else {
-        explains_missing_note(&receipt["error"]);
-    }
+    refused_before_dispatch(&project, &dir.0, &receipt);
+}
+
+#[test]
+fn goal_handoff_access_a_mixed_group_keeps_the_same_read_only_refusal_on_replay() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let mut project = Project::new(&dir.0, receiver(&other.0));
+    Atlas::keep(&mut project, true);
+    let mut request = give("mixed", &[ENTRY, "Check the new index"]);
+    request["arguments"]["assignments"][1]["access"] = json!("parent");
+    fs::write(
+        dir.0.join("tool-calls"),
+        json!([
+            {"name":"find_notes","arguments":{}}, request, request
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let turn = project.linked("mixed", "Use the review tools");
+    let result = tool_results(&mut project.peer, &project.parent, turn);
+    let replies = &result["replies"];
+    assert_eq!(replies[0]["notes"][0]["text"], ENTRY);
+    assert_eq!(replies[1], replies[2]);
+    let tasks = &replies[1]["tasks"];
+    assert_eq!(tasks.as_array().map(Vec::len), Some(2), "{result}");
+    assert!(tasks[0]["child"].is_null());
+    explains_missing_note(&tasks[0]["refusal"]);
+    assert!(tasks[1]["child"].is_string());
+    let results = report(&mut project.peer, &project.parent, turn);
+    assert!(
+        results
+            .iter()
+            .any(|r| r["id"] == tasks[1]["task"] && r["answer"] == "answered"),
+        "{results:?}"
+    );
     assert!(!dir.0.join("reviews").exists());
+    expect_delivery(&store(&project.lever), "delivered");
 }
 
 fn share_earlier_turns(change: Change) {

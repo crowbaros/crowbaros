@@ -522,6 +522,10 @@ impl<'a> Recorded<'a> {
         Ok(source)
     }
 
+    pub(super) fn protected_brief(&self, request: &DelegateGroup) -> Result<bool, String> {
+        Ok(self.store.note_reader(&request.thread, request.turn)?.is_some())
+    }
+
     pub(super) fn check_goal_route(&self, request: &DelegateGroup) -> Result<(), ProjectError> {
         if request.goal.is_some() {
             self.routing_source(&request.thread, request.turn)?;

@@ -7,6 +7,11 @@ use std::collections::BTreeSet;
 
 pub(super) const WITHHELD: &str = "This answer is withheld because Lever cannot verify all the project notes it used. Check the sources before relying on this result.";
 
+enum NoteUse {
+    Input,
+    Relay,
+}
+
 fn can_read_notes(db: &Connection, project: &str, caller: &str, unavailable: &[&str]) -> rusqlite::Result<bool> {
     Ok(!unavailable.contains(&caller)
         && Store::agent_notes_project_on(db, caller)?.flatten().as_deref() == Some(project)
@@ -15,7 +20,7 @@ fn can_read_notes(db: &Connection, project: &str, caller: &str, unavailable: &[&
             .exists([caller])?)
 }
 
-pub(super) fn readable_source(
+fn current_note(
     db: &Connection,
     project: &str,
     caller: &str,
@@ -27,14 +32,29 @@ pub(super) fn readable_source(
     }
     let Some(source) = source else { return Ok(true) };
     match NoteSource::parse(source) {
-        Some(NoteSource::Passage(thread, point)) => Ok(!unavailable.contains(&thread)
-            && db
-                .prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?2 AND t.project=?3"))?
-                .exists([caller, thread, project])?
-            && has_message(db, project, thread, point)?),
+        Some(NoteSource::Passage(thread, point)) => {
+            Ok(can_read_notes(db, project, thread, unavailable)? && has_message(db, project, thread, point)?)
+        }
         Some(NoteSource::File(_) | NoteSource::Web(_)) => Ok(true),
         None => Ok(false),
     }
+}
+
+pub(super) fn readable_source(
+    db: &Connection,
+    project: &str,
+    caller: &str,
+    source: Option<&str>,
+    unavailable: &[&str],
+) -> rusqlite::Result<bool> {
+    if !current_note(db, project, caller, source, unavailable)? {
+        return Ok(false);
+    }
+    let Some(NoteSource::Passage(thread, _)) = source.and_then(NoteSource::parse) else {
+        return Ok(true);
+    };
+    db.prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?2 AND t.project=?3"))?
+        .exists([caller, thread, project])
 }
 
 fn failed(error: rusqlite::Error) -> String {
@@ -46,19 +66,29 @@ impl Store {
         if notes.is_empty() {
             return Ok(());
         }
-        let Some(id) = self.conn.prepare_cached(
-            "SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2 AND state='working' AND goal_project IS NOT NULL",
-        )?.query_row(params![thread, turn as i64], |row| row.get::<_,i64>(0)).optional()? else {
+        let Some((id, project)) = self
+            .conn
+            .prepare_cached(
+                "SELECT t.id,coalesce(t.goal_project,c.project) FROM turns t
+             LEFT JOIN project_conversations c ON c.thread=t.thread_id AND t.from_person AND t.sent_by IS NULL
+             WHERE t.thread_id=?1 AND t.turn_number=?2 AND t.state='working'
+               AND (t.goal_project IS NOT NULL OR c.project IS NOT NULL)",
+            )?
+            .query_row(params![thread, turn as i64], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?
+        else {
             return Ok(());
         };
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT OR REPLACE INTO goal_note_sources(turn_id,note,revision)
-                 VALUES (?1,(SELECT id FROM project_notes WHERE id=?2 AND revision=?3),?3)",
+                "INSERT OR REPLACE INTO goal_note_sources(turn_id,note,revision,project)
+                 VALUES (?1,(SELECT id FROM project_notes WHERE id=?2 AND revision=?3 AND project=?4),?3,?4)",
             )?;
             for (note, revision) in notes.iter().rev() {
-                insert.execute(params![id, note, *revision as i64])?;
+                insert.execute(params![id, note, *revision as i64, project])?;
             }
         }
         Self::mark_note_reader(&tx, thread, turn)?;
@@ -73,11 +103,28 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn note_reader(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {
+        self.conn
+            .prepare_cached("SELECT id FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2")
+            .and_then(|mut query| query.query_row(params![thread, turn as i64], |r| r.get(0)).optional())
+            .map_err(failed)
+    }
+
     pub(in crate::store) fn goal_notes_visible(
         db: &Connection,
         source: i64,
         recipient: &str,
         unavailable: &[&str],
+    ) -> rusqlite::Result<Option<bool>> {
+        Self::check_notes(db, source, recipient, unavailable, NoteUse::Input)
+    }
+
+    fn check_notes(
+        db: &Connection,
+        source: i64,
+        recipient: &str,
+        unavailable: &[&str],
+        usage: NoteUse,
     ) -> rusqlite::Result<Option<bool>> {
         let mut statement = db.prepare_cached(
             "WITH RECURSIVE inputs(id) AS (
@@ -86,10 +133,14 @@ impl Store {
              SELECT DISTINCT t.thread_id,p.id,n.source
              FROM inputs a LEFT JOIN turns t ON t.id=a.id
              LEFT JOIN goal_note_sources s ON s.turn_id=a.id
-             LEFT JOIN project_notes n ON n.id=s.note AND n.revision=s.revision AND n.project=t.goal_project
+             LEFT JOIN project_notes n ON n.id=s.note AND n.revision=s.revision AND n.project=s.project
              LEFT JOIN projects p ON p.id=n.project AND p.visibility='visible' AND p.archive_id IS NULL
              WHERE a.id IS NULL OR s.sequence IS NOT NULL",
         )?;
+        let check = match usage {
+            NoteUse::Input => current_note,
+            NoteUse::Relay => readable_source,
+        };
         let mut rows = statement.query([source])?;
         let mut visible = None;
         while let Some(row) = rows.next()? {
@@ -98,7 +149,7 @@ impl Store {
             };
             let reader: String = row.get(0)?;
             let source = row.get::<_, Option<String>>(2)?;
-            if !readable_source(db, &project, recipient, source.as_deref(), unavailable)?
+            if !check(db, &project, recipient, source.as_deref(), unavailable)?
                 || reader != recipient && !can_read_notes(db, &project, &reader, unavailable)?
             {
                 return Ok(Some(false));
@@ -120,7 +171,7 @@ impl Store {
         let (Some(id), Some(recipient)) = (row.get::<_, Option<i64>>("answer_turn")?, recipient) else {
             return Ok(true);
         };
-        Ok(Self::goal_notes_visible(&self.conn, id, recipient, unavailable)? != Some(true))
+        Ok(Self::check_notes(&self.conn, id, recipient, unavailable, NoteUse::Relay)? != Some(true))
     }
 
     pub(in crate::store) fn plan_visible(
@@ -240,9 +291,8 @@ impl Store {
         let input = self
             .conn
             .prepare_cached(
-                "SELECT p.id,t.child_thread,t.child_turn FROM tasks t JOIN task_groups g ON g.id=t.group_id
-             JOIN goal_note_readers p ON p.thread_id=g.parent_thread AND p.turn_number=g.parent_turn
-             WHERE t.id=?1 AND t.child_thread IS NOT NULL",
+                "SELECT g.note_turn,t.child_thread,t.child_turn FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             WHERE t.id=?1 AND t.child_thread IS NOT NULL AND g.note_turn IS NOT NULL",
             )
             .and_then(|mut query| {
                 query
@@ -252,6 +302,22 @@ impl Store {
             .map_err(failed)?;
         if let Some((source, thread, turn)) = input {
             self.inherit_goal_notes(source, &thread, turn as u64)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn continue_assignment_notes(&self, child: &str, turn: u64) -> Result<(), String> {
+        let previous = self
+            .conn
+            .prepare_cached(
+                "SELECT c.id FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+             WHERE t.child_thread=?1 AND t.child_turn<?2 AND t.used_goal_notes
+             ORDER BY t.child_turn DESC LIMIT 1",
+            )
+            .and_then(|mut query| query.query_row(params![child, turn as i64], |r| r.get(0)).optional())
+            .map_err(failed)?;
+        if let Some(previous) = previous {
+            self.inherit_goal_notes(previous, child, turn)?;
         }
         Ok(())
     }
@@ -274,7 +340,7 @@ impl Store {
         unavailable: &[&str],
     ) -> Result<(), String> {
         if let Some(source) = self.task_note_source(task)?
-            && Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)? == Some(true)
+            && Self::check_notes(&self.conn, source, thread, unavailable, NoteUse::Relay).map_err(failed)? == Some(true)
         {
             self.inherit_goal_notes(source, thread, turn)?;
         }

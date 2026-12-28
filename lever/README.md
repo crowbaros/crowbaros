@@ -3107,9 +3107,12 @@ no turn or Model call for one.
   can read, a web address, or a file that is in the project now. Lever holds
   the suggestion in memory and saves only that it asked and how you answered.
   The thread's record says that `find_notes` and `keep_note` ran, without what
-  they were given or returned. When a goal turn looks up notes, the goal
-  keeps bounded references to the note IDs and revisions, without text
-  or search terms. This includes a native helper's lookups and those of
+  they were given or returned. When a goal turn or a message from you in
+  the project conversation looks up notes, Lever keeps the project, note
+  IDs and revisions, without text or search terms. If the Agent chooses
+  a goal later in the turn, those checks follow the work it assigns.
+  The message keeps the goal you chose, if any.
+  This includes a native helper's lookups and those of
   a child assigned to the goal with its parent's access. Making the
   child independent leaves the check in place for its original assignment.
   The goal links to the answer without previewing it. Lever refuses a suggestion
@@ -4330,6 +4333,11 @@ as on a [task](#tasks), and `left_out` in it says what the copy doesn't have:
 ```json
 {"copy":{"copy_id":"c-review","copy_path":"/state/copies/c-review","copy_source":"/work/Book","copy_branch":"lever/c-review","left_out":["2 ignored items (target, dist)"]}}
 ```
+
+If this turn used project notes, Lever refuses each read-only assignment
+before creating its child. A read-only child cannot receive a brief that
+may include those notes. You can give it work in a separate message that
+uses no notes. Other assignments in the group can still start.
 
 The receipt confirms that Lever saved the assignments together with the
 first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends
@@ -5565,7 +5573,14 @@ the child that asked them. Only the person can answer.
 When an assignment uses project notes, the handoff keeps the request
 IDs and leaves out the titles, questions, activity and answer excerpts.
 This includes notes used by the turn that wrote its brief, by earlier
-turns of the assignment and by results it received.
+turns of the assignment and by results it received. A child continued
+in the same session carries the earlier assignment's checks with it.
+When the brief may include notes, Lever also leaves the assignment and
+group labels out of the evidence it gives the Agent.
+
+A child with its parent's access can use a current note in a brief, a
+continuation or a wait plan even when it cannot open the linked message.
+Lever checks that the message still exists and belongs to the same project.
 
 Reports, prerequisites and every page of `task_result` can include the
 answer while the reader and recipient can still see the same notes
@@ -5836,8 +5851,10 @@ give an assignment its own `context`, or pass `"earlier_turns":true` beside
 bring the opening message and the Agent's answer from up to eight
 earlier completed ordinary turns of this parent, within 16 KiB of
 escaped JSON. An opening message from another thread carries the
-sender and the message in place of the person's words. It skips turns with requests, steers, shares, attachments
-or extra context. Tool records, reasoning and permissions stay out.
+sender and the message in place of the person's words. Lever leaves out
+an answer that used project notes and keeps the opening message. It skips
+turns with requests, steers, shares, attachments or extra context. Tool
+records, reasoning and permissions stay out.
 Lever refuses assignments and messages that include the sender's active
 private input filenames or values covered by [credential redaction](../docs/architecture.md#external-credentials).
 Keep credentials out of the text, including short codes.

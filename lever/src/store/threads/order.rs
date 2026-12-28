@@ -455,6 +455,7 @@ impl Store {
         self.conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},c.id AS answer_turn,receiver.child_thread AS recipient,
+                 g.note_turn IS NOT NULL AS protected_brief,
                  substr(CAST(c.answer AS BLOB),1,?2) AS answer_start
                  FROM task_prerequisites d JOIN tasks t ON t.id=d.prerequisite JOIN task_groups g ON g.id=t.group_id
                  JOIN tasks receiver ON receiver.id=d.task
@@ -467,7 +468,7 @@ impl Store {
                 let withhold = self.withhold_task_answer(row, recipient.as_deref(), unavailable)?;
                 let answer: Option<Vec<u8>> = if withhold { None } else { row.get("answer_start")? };
                 Ok(PrerequisiteResult {
-                    task: task_summary(row)?,
+                    task: super::delegates::task_for_agent(row)?,
                     note: withhold.then_some(super::goal_notes::WITHHELD),
                     truncated: answer
                         .as_ref()

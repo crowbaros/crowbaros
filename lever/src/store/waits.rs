@@ -119,7 +119,7 @@ impl Store {
             let turn = turn.map(|turn| turn as i64);
             let note_turn = self.conn.prepare_cached(
                 "SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2
-                   AND (goal_project IS NOT NULL OR EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=turns.id))
+                   AND (goal_project IS NOT NULL OR EXISTS(SELECT 1 FROM goal_note_readers WHERE id=turns.id))
                    AND CASE WHEN json_valid(?3) THEN json_type(?3,'$.note')='text' END",
             ).and_then(|mut q| q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0)).optional())
                 .map_err(|e| format!("Could not check the wait's plan. {e}"))?;

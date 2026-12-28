@@ -871,6 +871,7 @@ CREATE TABLE task_groups (
     id TEXT NOT NULL UNIQUE,
     parent_thread TEXT NOT NULL,
     parent_turn INTEGER NOT NULL,
+    note_turn INTEGER REFERENCES turns(id) ON DELETE CASCADE,
     caller_key TEXT NOT NULL,
     request_hash TEXT NOT NULL,
     delivery TEXT NOT NULL DEFAULT 'manual' CHECK (delivery IN ('manual','collecting','ready','held','suppressed','delivered')),
@@ -1220,6 +1221,7 @@ CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT 
 CREATE TABLE goal_note_sources (
     sequence INTEGER PRIMARY KEY,
     turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    project TEXT REFERENCES projects(id) ON DELETE SET NULL,
     note TEXT REFERENCES project_notes(id) ON DELETE SET NULL,
     revision INTEGER NOT NULL,
     UNIQUE(turn_id,note,revision)

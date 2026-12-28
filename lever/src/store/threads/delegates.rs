@@ -27,7 +27,8 @@ const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
-const RESULT_COLUMNS: &str = "coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id),
+const RESULT_COLUMNS: &str = "g.note_turn IS NOT NULL AS protected_brief,
+    coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id),
         (SELECT assignment->>'$.done_when' FROM waiting_tasks WHERE task=t.id)) AS done_when,
     coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id),
         (SELECT assignment->>'$.stop_when' FROM waiting_tasks WHERE task=t.id)) AS stop_when,t.person_chose,
@@ -125,6 +126,18 @@ pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
     copy.left_out().map(short).collect()
 }
 
+pub(super) fn task_for_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
+    let mut task = task_summary(row)?;
+    if row.get("protected_brief")? {
+        task.purpose = None;
+        task.group_purpose = None;
+        for earlier in &mut task.after {
+            earlier.purpose = None;
+        }
+    }
+    Ok(task)
+}
+
 fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite::Result<TaskResult> {
     let bytes = if withhold {
         None
@@ -132,7 +145,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite
         row.get::<_, Option<Vec<u8>>>("excerpt")?
     };
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > RESULT_EXCERPT_BYTES);
-    let mut task = task_summary(row)?;
+    let mut task = task_for_agent(row)?;
     let mut answer = bytes.map(|mut bytes| {
         if task.ended.is_none() {
             let text = String::from_utf8_lossy(&bytes);
@@ -929,6 +942,7 @@ impl Store {
             if !request.is_from_peer() {
                 self.check_goal_turn(&request.thread, request.turn)?;
             }
+            let note_turn = self.note_reader(&request.thread, request.turn)?;
             let within = self.open_task(&request.thread, request.turn)?;
             let taken = self.places_taken(&request.thread)?;
             let below_last_level = taken.level + 1 < limits.levels;
@@ -955,8 +969,8 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
-                                           created_at,purpose,folder_id,report,within_task)
-                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9,?10
+                                           created_at,purpose,folder_id,report,within_task,note_turn)
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9,?10,?11
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
                         group,
@@ -969,6 +983,7 @@ impl Store {
                         folder.identity,
                         request.report.as_str(),
                         within.map(|task| task.id),
+                        note_turn,
                     ],
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
@@ -1071,6 +1086,9 @@ impl Store {
                     self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;
                 }
                 self.bind_assignment_goal(&id)?;
+                if let (Some(child), Some(turn)) = (&choice.continue_child, turn) {
+                    self.continue_assignment_notes(child, turn as u64)?;
+                }
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
                     self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;

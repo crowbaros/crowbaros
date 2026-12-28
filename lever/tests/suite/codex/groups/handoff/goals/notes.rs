@@ -114,6 +114,24 @@ fn explains_missing_note(value: &Value) {
     );
 }
 
+fn refused_before_dispatch(project: &Project, dir: &Path, receipt: &Value) {
+    explains_missing_note(&receipt["error"]);
+    assert!(
+        receipt["error"].as_str().unwrap().to_lowercase().contains("read-only"),
+        "{receipt}"
+    );
+    assert!(receipt["tasks"].is_null(), "{receipt}");
+    let counts: (i64, i64) = store(&project.lever)
+        .query_row(
+            "SELECT (SELECT count(*) FROM threads),(SELECT count(*) FROM task_groups)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (1, 0));
+    assert!(!dir.join("reviews").exists());
+}
+
 fn assignment_results(change: Change) {
     let dir = TempDir::new();
     let other = TempDir::new();
