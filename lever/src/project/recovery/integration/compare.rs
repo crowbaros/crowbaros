@@ -21,6 +21,8 @@ pub(super) struct Comparison {
     pub(super) shown: CopyComparison,
     files: Vec<File>,
     record_edits: bool,
+    incomplete: BTreeSet<String>,
+    unrecordable: BTreeSet<String>,
     destination_head: String,
     heads: Vec<String>,
     remaining: usize,
@@ -203,6 +205,8 @@ impl Comparison {
             },
             heads: Vec::new(),
             record_edits: plan.goal.is_some() && matches!(job.action, IntegrationAction::Apply { .. }),
+            incomplete: BTreeSet::new(),
+            unrecordable: BTreeSet::new(),
             destination_head: head(destination)?,
             files: Vec::new(),
             remaining: MAX_DETAILS,
@@ -288,7 +292,12 @@ impl Comparison {
             basis: basis.clone(),
             revision: revision.clone(),
         });
-        self.shown.incomplete |= current.is_partial() || saved.partial;
+        let source_incomplete =
+            current.is_partial() || !current.skipped.is_empty() || saved.partial || !saved.missing.is_empty();
+        if source_incomplete {
+            self.incomplete.insert(copy.id.clone());
+            self.shown.incomplete = true;
+        }
         self.shown.other_acts = self.shown.other_acts.saturating_add(source.other_acts);
         let original = Places::for_integration(&working, registered)?;
         let evidence = if basis.is_none() {
@@ -367,6 +376,8 @@ impl Comparison {
                 let base = kept(book, before)?;
                 let edits = parts(base.as_ref(), contents(new)?.as_ref());
                 if self.record_edits
+                    && !self.incomplete.contains(&copy.id)
+                    && !self.unrecordable.contains(&copy.id)
                     && source.assignment.is_some()
                     && blocked.is_none()
                     && !destination_now.holds(before)
@@ -377,7 +388,9 @@ impl Comparison {
                 {
                     match merge::split(start, now) {
                         Some(hunks) => present = hunks,
-                        None => self.record_edits = false,
+                        None => {
+                            self.unrecordable.insert(copy.id.clone());
+                        }
                     }
                 }
                 edits
@@ -398,11 +411,14 @@ impl Comparison {
                 let size = detail.len() + path.len();
                 if self.shown.changes.len() >= MAX_CHANGES || size > self.remaining {
                     self.shown.incomplete = true;
+                    self.incomplete.insert(copy.id.clone());
                     self.remaining = 0;
                     break;
                 }
                 self.remaining -= size;
                 if self.record_edits
+                    && !self.incomplete.contains(&copy.id)
+                    && !self.unrecordable.contains(&copy.id)
                     && blocked.is_none()
                     && (destination_now.holds(after)
                         || hunk.as_ref().is_some_and(|edit| {
@@ -437,12 +453,16 @@ impl Comparison {
 
     fn copy_edits(&self, chosen: &BTreeSet<&String>, wanted: &[Wanted]) -> BTreeMap<String, CopyEdits> {
         let mut copies = BTreeMap::<String, CopyEdits>::new();
-        if !self.record_edits || self.shown.incomplete {
+        if !self.record_edits {
             return copies;
         }
         for file in &self.files {
             let source = &self.shown.sources[file.source];
-            if source.task.is_none() || !self.shown.changes.iter().any(|change| change.copy == source.copy) {
+            if source.task.is_none()
+                || self.incomplete.contains(&source.copy)
+                || self.unrecordable.contains(&source.copy)
+                || !self.shown.changes.iter().any(|change| change.copy == source.copy)
+            {
                 continue;
             }
             let edits = copies.entry(source.copy.clone()).or_default();
