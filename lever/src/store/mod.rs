@@ -7,6 +7,7 @@
 //! real SQLite.
 
 mod catalogs;
+mod connection;
 mod folders;
 mod records;
 mod root_asks;
@@ -40,11 +41,9 @@ use crate::sys;
 use crowbar_protocol::lever::{DirectoryIdentity, LastPick};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 
 /// Where the state folder `state` keeps the database this Lever opens. The
 /// name holds the version of its schema and a fingerprint of the schema's
@@ -517,49 +516,15 @@ fn trailing_magic_prefix_len(s: &str) -> usize {
     best
 }
 
-struct PendingEnds(Arc<Mutex<BTreeSet<String>>>);
-
-impl PendingEnds {
-    fn register(conn: &Connection, name: &str) -> Result<Self, String> {
-        let ids = Arc::new(Mutex::new(BTreeSet::<String>::new()));
-        let pending = Arc::clone(&ids);
-        conn.create_scalar_function(name, 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8, move |ctx| {
-            let id = ctx.get_raw(0).as_str()?;
-            Ok(pending.lock().unwrap_or_else(PoisonError::into_inner).contains(id))
-        })
-        .map_err(|err| format!("could not track pending answers: {err}"))?;
-        Ok(Self(ids))
-    }
-
-    fn set(&self, id: &str, pending: bool) {
-        let mut ids = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if pending {
-            ids.insert(id.to_owned());
-        } else {
-            ids.remove(id);
-        }
-    }
-}
-
 pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
-    conn: Connection,
-    request_ends: PendingEnds,
-    desktop_ends: PendingEnds,
+    conn: connection::StoreConnection,
 }
 
 impl Store {
     pub(crate) fn request_end_pending(&self, id: &str) {
-        self.request_ends.set(id, true);
-    }
-
-    fn request_end_saved(&self, id: &str) {
-        self.request_ends.set(id, false);
-    }
-
-    fn desktop_end_pending(&self, id: &str, pending: bool) {
-        self.desktop_ends.set(id, pending);
+        self.conn.request_end_pending(id, true);
     }
 
     #[cfg(feature = "test-support")]
@@ -610,16 +575,13 @@ impl Store {
 
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
         conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
-        let request_ends = PendingEnds::register(&conn, "request_ended")?;
-        let desktop_ends = PendingEnds::register(&conn, "desktop_ask_ended")?;
+        let conn = connection::StoreConnection::new(conn)?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
         let store = Self {
             path: database,
             state_identity,
             conn,
-            request_ends,
-            desktop_ends,
         };
         store.retire_scheduled_sessions(None)?;
         Ok(store)
@@ -629,7 +591,7 @@ impl Store {
         let path = self.path;
         self.conn
             .close()
-            .map_err(|(_, e)| format!("could not close database {}: {e}", path.display()))?;
+            .map_err(|e| format!("could not close database {}: {e}", path.display()))?;
         tighten_permissions(&path)?;
         Ok(())
     }

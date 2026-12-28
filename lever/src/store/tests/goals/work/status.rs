@@ -786,7 +786,13 @@ fn project_capacity_a_pending_desktop_delete_leaves_only_unanswered_questions_vi
     assert_eq!(store.root_asks().unwrap().len(), 1);
     assert_eq!(store.root_asks().unwrap()[0].id, "ra-b");
     assert!(!during.idle);
-    assert!(store.forget_root_asks_of("book").is_err());
+    let ids: Vec<_> = store
+        .root_asks_to_stop("book")
+        .unwrap()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(store.retire_root_asks("book", &ids).is_err());
     let after = read();
     assert!(after.idle);
     assert_eq!(after.status[&first].request_count(), 0);
@@ -825,7 +831,7 @@ fn project_capacity_retry_remembers_which_questions_stopped_when_all_writes_were
     let targets = store.root_asks_to_stop("book").unwrap();
     assert_eq!(targets, [("ra-1".to_owned(), Some(turn))]);
     let ids: Vec<_> = targets.into_iter().map(|(id, _)| id).collect();
-    assert!(store.forget_root_asks_of("book").is_err());
+    assert!(store.retire_root_asks("book", &ids).is_err());
     assert!(store.root_asks().unwrap().is_empty());
     assert!(store.desktop_decisions().unwrap().is_empty());
     assert_eq!(

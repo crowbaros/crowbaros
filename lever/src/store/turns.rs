@@ -1970,7 +1970,7 @@ impl Store {
                 return Err("The request is still waiting for its answer to be saved.".into());
             }
         }
-        self.request_end_saved(request_id);
+        self.conn.request_end_pending(request_id, false);
         if changed == 0 {
             return Ok(None);
         }

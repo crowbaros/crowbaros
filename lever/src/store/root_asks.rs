@@ -81,22 +81,11 @@ impl Store {
             .collect()
     }
 
-    /// Withdraws a stopped thread's acts as root even if the record cannot be updated.
-    pub fn forget_root_asks_of(&self, thread_id: &str) -> Result<(), String> {
-        let ids: Vec<_> = self
-            .root_asks_to_stop(thread_id)
-            .map_err(|e| format!("could not find the thread's acts as root: {e}"))?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        self.retire_root_asks(thread_id, &ids)
-    }
-
     /// Forgets an act as root: it was answered, stopped, or its thread went.
     /// Returns whether this call deleted the persisted ask.
     pub fn forget_root_ask(&self, id: &str) -> Result<bool, String> {
         let result = self.delete_root_asks("id=?1", [id]);
-        self.desktop_end_pending(id, result.is_err());
+        self.conn.desktop_end_pending(id, result.is_err());
         result
             .map(|removed| removed != 0)
             .map_err(|error| format!("could not forget the act as root: {error}"))
@@ -112,7 +101,7 @@ impl Store {
             [thread, encoded.as_str()],
         );
         for id in ids {
-            self.desktop_end_pending(id, result.is_err());
+            self.conn.desktop_end_pending(id, result.is_err());
         }
         result
             .map(drop)
