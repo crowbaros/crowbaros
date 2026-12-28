@@ -31,6 +31,7 @@ pub use turns::ANSWER_BREAK;
 pub(crate) use turns::{
     MAX_SHARED_PICTURES, NewQueuedTurn, NewSteer, PictureDigest, QueuedFolder, TurnAttachments, full_path, meeting,
 };
+pub(crate) use waits::GoalWake;
 pub use waits::WaitRecord;
 
 use crate::attachments::previews::{self, Kept};

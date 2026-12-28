@@ -49,6 +49,8 @@ fn revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRevision> {
         changed_turn: row.get::<_, Option<i64>>(12)?.map(|n| n as u64),
         routes: Vec::new(),
         earlier_routes: false,
+        continuations: Vec::new(),
+        earlier_continuations: false,
         scope: None,
         pending_stops: Vec::new(),
     })
@@ -139,6 +141,8 @@ fn change(
                     changed_turn: None,
                     routes: Vec::new(),
                     earlier_routes: false,
+                    continuations: Vec::new(),
+                    earlier_continuations: false,
                     scope: None,
                     pending_stops: Vec::new(),
                 };
@@ -324,6 +328,7 @@ impl Store {
                     let first = if query.goal.is_some() { goal.revision } else { 1 };
                     self.goal_destinations(&query.thread, goal, first, goal.revision)?;
                     activity.check_destinations(goal)?;
+                    activity.continuations(goal, first, &query.thread)?;
                     if query.goal.is_none() {
                         goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
                         if goal.state == GoalState::Open {
@@ -372,7 +377,11 @@ impl Store {
             query.link.target,
             GoalDestination::Source | GoalDestination::Instruction
         );
-        let historical = source || matches!(query.link.target, GoalDestination::Route { history: true, .. });
+        let historical = source
+            || matches!(
+                query.link.target,
+                GoalDestination::Route { history: true, .. } | GoalDestination::Continuation { history: true, .. }
+            );
         let Some(mut goal) = tx
             .prepare_cached(&format!(
                 "{SELECT} AND g.id=?3 AND r.revision=?4 AND
@@ -393,6 +402,11 @@ impl Store {
             return Ok(false);
         };
         let status = if source {
+            None
+        } else if let GoalDestination::Continuation { history, .. } = query.link.target {
+            let first = if history { goal.revision } else { 1 };
+            let activity = status::Activity::new(&tx, &query.project, &query.thread, &[], unavailable)?;
+            activity.continuations(&mut goal, first, &query.thread)?;
             None
         } else if let GoalDestination::Route { history, .. } = query.link.target {
             let last = goal.revision;

@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 71;
+pub(super) const SCHEMA_VERSION: u32 = 72;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -1074,6 +1074,15 @@ CREATE TABLE goal_turns (
     completed INTEGER UNIQUE,
     instance TEXT,
     copy_id TEXT,
+    cwd TEXT,
+    wake_turn INTEGER,
+    wake_mode TEXT,
+    wake_model TEXT,
+    wake_wait TEXT,
+    wake_what TEXT,
+    wake_note TEXT,
+    wake_event TEXT,
+    wake_hold TEXT,
     UNIQUE(thread,turn),
     FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE,
     FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
@@ -1082,7 +1091,8 @@ CREATE INDEX goal_work ON goal_turns(goal,revision);
 CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT NULL;
 CREATE TRIGGER goal_destination AFTER INSERT ON goal_turns
 BEGIN
-    UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id FROM threads t
+    UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id,cwd=t.cwd,
+        wake_mode=t.mode,wake_model=t.model FROM threads t
         WHERE t.id=NEW.thread AND goal_turns.id=NEW.id;
 END;
 CREATE TRIGGER goal_completion AFTER UPDATE OF ended_at ON turns
@@ -1111,8 +1121,46 @@ CREATE VIEW goal_group_origins AS
     SELECT g.id,w.goal,w.revision,w.assignment FROM task_groups g
         JOIN goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
         WHERE NOT EXISTS (SELECT 1 FROM goal_routes r WHERE r.group_id=g.id);
+CREATE TABLE goal_wakes (
+    wait_id TEXT UNIQUE REFERENCES waits(id) ON DELETE CASCADE,
+    group_id TEXT UNIQUE REFERENCES task_groups(id) ON DELETE CASCADE,
+    instance TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    model TEXT,
+    cwd TEXT NOT NULL,
+    copy_id TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    held TEXT,
+    receipt TEXT,
+    CHECK((wait_id IS NULL) <> (group_id IS NULL))
+);
+CREATE TRIGGER goal_wait AFTER INSERT ON waits WHEN NEW.goal_source IS NOT NULL
+BEGIN
+    INSERT INTO goal_wakes(wait_id,instance,mode,model,cwd,copy_id)
+    SELECT NEW.id,harness_instance,mode,model,cwd,copy_id FROM threads WHERE id=NEW.thread_id;
+END;
+CREATE TRIGGER held_goal_wait AFTER UPDATE OF held ON waits
+WHEN NEW.goal_source IS NOT NULL AND NEW.held IS NOT NULL AND OLD.pending IS NOT NULL
+BEGIN
+    UPDATE goal_wakes SET receipt=OLD.pending WHERE wait_id=NEW.id;
+END;
+CREATE TRIGGER release_goal_wait AFTER UPDATE OF goal_source ON waits
+WHEN OLD.goal_source IS NOT NULL AND NEW.goal_source IS NULL
+BEGIN
+    DELETE FROM goal_wakes WHERE wait_id=NEW.id;
+    UPDATE waits SET spec=json_remove(spec,'$.goal_folder','$.goal_root','$.goal_file')
+        WHERE id=NEW.id AND CASE WHEN json_valid(spec) THEN
+            json_type(spec,'$.goal_folder') IS NOT NULL OR json_type(spec,'$.goal_root') IS NOT NULL END;
+END;
+CREATE TRIGGER release_goal_groups AFTER DELETE ON goal_turns
+BEGIN
+    DELETE FROM goal_wakes WHERE group_id IN (
+        SELECT g.id FROM task_groups g WHERE g.parent_thread=OLD.thread AND g.parent_turn=OLD.turn
+            AND NOT EXISTS(SELECT 1 FROM goal_routes r WHERE r.group_id=g.id));
+END;
 CREATE TRIGGER retire_goal BEFORE DELETE ON project_goals
 BEGIN
+    DELETE FROM goal_wakes WHERE group_id IN (SELECT group_id FROM goal_routes WHERE goal=OLD.id);
     UPDATE queued SET state='dropped' WHERE state='queued' AND
         (goal=OLD.id OR goal_source IN (SELECT id FROM goal_turns WHERE goal=OLD.id));
     UPDATE waits SET held='goal',held_at=unixepoch(),pending=NULL

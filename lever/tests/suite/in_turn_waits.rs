@@ -854,26 +854,6 @@ fn window_opened_before_first_wait_call_in_turn_still_matches() {
     lever.kill_and_wait();
 }
 
-fn child_gate(dir: &Path) -> std::path::PathBuf {
-    let go = dir.join("go.fifo");
-    rustix::fs::mkfifoat(rustix::fs::CWD, &go, rustix::fs::Mode::from_raw_mode(0o600)).unwrap();
-    go
-}
-
-fn release_child(go: &Path) {
-    let mut fifo = None;
-    wait_until("the process to read its FIFO", || {
-        use std::os::unix::fs::OpenOptionsExt;
-        fifo = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(go)
-            .ok();
-        fifo.is_some()
-    });
-    std::io::Write::write_all(&mut fifo.unwrap(), b"go\n").unwrap();
-}
-
 #[test]
 fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_immediate_exit() {
     let dir = TempDir::new();

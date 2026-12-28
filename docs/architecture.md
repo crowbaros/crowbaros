@@ -2461,6 +2461,20 @@ today from the deliveries that establish these guarantees.
   Continue a child only within the same goal, or when neither side
   has a goal. Include the goal and revision in the assignment receipt
   digest.
+- **A dependency can return once per match.** Use the existing
+  assignment reports and durable waits. Keep the goal revision and
+  original destination with each dependency. Queued messages go
+  first. Check access, the folder or copy and the goal again before
+  claiming a return. Record the claim and its turn together. Keep the
+  original revision on the receipt and supply current instructions to
+  the conversation. A correction, Stop, denial or loss of access can
+  still prevent delivery. Mark dispatch before handing the prompt to
+  the harness. Leave an interrupted return for inspection, including
+  one that may already have reached the harness. Never replay it on
+  startup. Bound automatic turns and failed starts per
+  [the goal contract](../lever/README.md#project-goals-and-change-goal).
+  Keep the observed event or file comparison separate from the
+  Agent's answer. Neither establishes success in the original folder.
 - **Correct replaces instructions.** Edit keeps earlier work. Correct
   appends an open revision and closes the earlier work in the same
   transaction as a scoped Stop. Withdraw pending assignments for that

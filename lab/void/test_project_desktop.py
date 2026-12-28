@@ -346,6 +346,27 @@ class ProjectDesktop(unittest.TestCase):
         self.assertEqual(decision(projects.LABELS + '\n' + projects.KEY)['text'], 'South map key ready')
         self.assertEqual(decision(projects.KEY + '\n' + projects.EAST_KEY)['text'], 'East map key ready')
         self.assertTrue(qmp_keys_for_text(projects.EAST_KEY))
+        proof = decision(projects.WAIT_FOR_PROOF)
+        self.assertEqual((proof['kind'], proof['name']), ('tool_call', 'crowbar_set_wait'))
+        self.assertEqual(json.loads(proof['arguments']), dict(on='file_changed', path='proof.txt', note=projects.PROOF_NOTE))
+        returned = decision('[A wait you set came: proof.txt changes.]')
+        self.assertEqual(returned['text'], projects.PROOF_ANSWER)
+
+    def test_proof_return_requires_one_observation_in_the_right_folder_and_the_exact_turn(self):
+        work = dict(thread='t-book', revision=4, source_turn=3, return_turn=4, wait='w-map',
+                    folder=projects.ATLAS, state='returned', observed='proof.txt · created · 9 bytes.')
+        status = 'w-map Returned · Observed · proof.txt · 9 bytes crowbar-thread://t-book#turn-4'
+
+        def matches(rows, state='open', text=status):
+            return projects.proof_return(dict(state=state, continuations=rows), 't-book', 'w-map', 3, text)
+
+        self.assertTrue(matches([work]))
+        self.assertFalse(matches([work, work]))
+        self.assertFalse(matches([work], state='finished'))
+        self.assertFalse(matches([work], text=status.replace('turn-4', 'turn-3')))
+        for change in [dict(source_turn=4), dict(return_turn=3), dict(thread='t-other'), dict(revision=3),
+                       dict(copy='c-map'), dict(folder=projects.BEACON), dict(state='pending'), dict(observed='')]:
+            self.assertFalse(matches([{**work, **change}]), change)
 
     def test_routed_work_must_keep_the_actual_destination_and_review_every_superseded_turn(self):
         place = dict(thread='t-maps', instance='reviewer', mode='ask-first')

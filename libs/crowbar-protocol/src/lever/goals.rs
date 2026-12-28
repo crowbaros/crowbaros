@@ -1,3 +1,4 @@
+mod continuations;
 mod links;
 mod status;
 pub use links::*;
@@ -8,6 +9,7 @@ use super::harness::full_mode_name;
 use super::serde_helpers::{is_false, is_zero};
 use super::thread::TaskChild;
 use super::words::{GoalActor, GoalChangeKind, GoalState, TaskState};
+pub use continuations::{GoalContinuation, goal_hold_reason};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -198,6 +200,10 @@ pub struct GoalRevision {
     pub routes: Vec<GoalRoute>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub earlier_routes: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuations: Vec<GoalContinuation>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub earlier_continuations: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Box<GoalScope>>,
     /// Local threads with an unconfirmed paired Stop, only in a current listing.

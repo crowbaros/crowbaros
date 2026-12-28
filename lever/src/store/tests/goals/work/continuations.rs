@@ -1,0 +1,708 @@
+use super::*;
+use crowbar_protocol::lever::{GoalContinuation, GoalContinuationState as State};
+use serde_json::json;
+
+fn work(tree: &Tree, query: &ProjectGoals, index: usize) -> Vec<GoalContinuation> {
+    let page = tree.store.project_goals(query, false).unwrap();
+    assert_eq!(page.goals[index].state, GoalState::Open);
+    page.goals.into_iter().nth(index).unwrap().continuations
+}
+
+fn proof_wait(id: &str) -> WaitRecord {
+    WaitRecord {
+        id: id.into(),
+        thread_id: "book".into(),
+        kind: "file_changed".into(),
+        spec: json!({"path":"proof.pdf","note":"Check the proof before publication."}).to_string(),
+        what: "proof.pdf changes".into(),
+        repeat: false,
+        held: None,
+        held_at: None,
+        lifted_at: None,
+        next_at: None,
+        pending: None,
+        fired: Vec::new(),
+        turns: 0,
+        created_at: 10,
+    }
+}
+
+fn file_wait(tree: &Tree, id: &str) -> WaitRecord {
+    let record = proof_wait(id);
+    tree.store
+        .insert_wait_on(&record, Some(tree.last_turn("book")))
+        .unwrap();
+    record
+}
+
+fn receive(tree: &Tree, wait: &WaitRecord, bytes: u64) -> WaitRecord {
+    let event =
+        json!({"event":"file_changed","file":{"path":"proof.pdf","change":"written","observed":{"bytes":bytes}}});
+    tree.store.set_wait_pending(&wait.id, Some(&event.to_string())).unwrap();
+    tree.store.wait(&wait.id).unwrap().unwrap()
+}
+
+#[test]
+fn goal_continuation_links_follow_the_exact_wait_turn_and_authority_on_every_read() {
+    use crowbar_protocol::lever::{GoalDestination, GoalLink, OpenGoalSource};
+    let (tree, query, [first, other]) = setup("goal-return-link");
+    let source = start(&tree, &message(&first, 1, "group")).unwrap();
+    let wait = file_wait(&tree, "w-proof");
+    tree.end("book", &TurnState::Done);
+    let visit = |goal: &str, id: &str, turn, is_wait, history| OpenGoalSource {
+        version: GOAL_VERSION,
+        request: 1,
+        project: query.project.clone(),
+        thread: query.thread.clone(),
+        goal: goal.into(),
+        revision: 1,
+        link: GoalLink {
+            thread: query.thread.clone(),
+            turn,
+            target: GoalDestination::Continuation {
+                id: id.into(),
+                wait: is_wait,
+                history,
+            },
+        },
+    };
+    let visible = |read: &OpenGoalSource| tree.store.goal_source_available(read, &[], &[]).unwrap();
+    let original = visit(&first, &wait.id, source, true, false);
+    assert!(visible(&original));
+    let pending = receive(&tree, &wait, 9);
+    let turn = tree.store.begin_wait_turn(&pending, "Proof", 28).unwrap();
+    assert!(!visible(&original));
+    for history in [false, true] {
+        let active = visit(&first, &wait.id, turn, true, history);
+        assert!(visible(&active));
+        assert!(!visible(&visit(&other, &wait.id, turn, true, history)));
+        assert!(!visible(&visit(&first, "w-else", turn, true, history)));
+        assert!(!visible(&visit(&first, &wait.id, turn, false, history)));
+        assert!(!visible(&visit(&first, &wait.id, source, true, history)));
+        assert!(!tree.store.goal_source_available(&active, &[], &["book"]).unwrap());
+    }
+    tree.end("book", &TurnState::Done);
+    tree.store
+        .change_goal(&stop(&query, &first, 1), false, GoalActor::Drawer, 31)
+        .unwrap();
+    assert!(!visible(&visit(&first, &wait.id, turn, true, false)));
+    assert!(visible(&visit(&first, &wait.id, turn, true, true)));
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_group_reports_once_in_assignment_order_after_a_newer_message() {
+    let (tree, query, [first, _]) = setup("goal-group-return");
+    let source = start(&tree, &message(&first, 1, "group")).unwrap();
+    let tasks = tree
+        .try_give("book", &["one", "two", "three"], &TaskReport::Group)
+        .unwrap();
+    let queued = queue(&tree, Some(&message(&first, 1, "newer")));
+    tree.end("book", &TurnState::Done);
+    for child in ["three", "two"] {
+        tree.end(child, &TurnState::Done);
+        assert!(tree.deliver("book").is_none());
+        let entries = work(&tree, &query, 0);
+        assert_eq!(entries.len(), 3);
+        assert!(
+            entries
+                .iter()
+                .all(|w| w.state == State::Waiting && w.return_turn.is_none())
+        );
+    }
+    tree.end("one", &TurnState::Done);
+    let report = TaskReturn {
+        parent: "book".into(),
+        group: tree.group_of(&tasks[0]),
+        turn: source,
+        tasks: tasks.clone(),
+        recovered: false,
+        cwd: "/tmp".into(),
+        instance: "desk".into(),
+    };
+    assert!(tree.store.begin_result_turn(&report, "Too soon", 20).is_err());
+    assert!(work(&tree, &query, 0).iter().all(|w| w.state == State::Pending));
+    let latest = take(&tree, &queued).unwrap();
+    tree.end("book", &TurnState::Done);
+    let edit = request(
+        &query,
+        31,
+        GoalChange::Edit {
+            goal: first.clone(),
+            expected_revision: 1,
+            text: "Check the map before printing".into(),
+            done_when: None,
+            stop_when: Some("Wait for review".into()),
+        },
+    );
+    tree.store.change_goal(&edit, false, GoalActor::Terminal, 22).unwrap();
+    let (turn, received) = tree.deliver("book").unwrap();
+    assert_eq!(received, tasks);
+    let context = tree.store.goal_return_context("book", turn).unwrap().unwrap();
+    assert_eq!(context["source_revision"], 1);
+    assert_eq!(context["revision"], 2);
+    assert_eq!(context["latest_message_turn"], latest);
+    assert_eq!(context["latest_message"], queued.text);
+    assert_eq!(context["text"], "Check the map before printing");
+    assert_eq!(context["stop_when"], "Wait for review");
+    tree.store.begin_goal_dispatch("book", turn).unwrap();
+    tree.store.prompt_sent("book", turn).unwrap();
+    tree.end("book", &TurnState::Done);
+    assert!(tree.store.begin_result_turn(&report, "Already heard", 29).is_err());
+    assert!(tree.deliver("book").is_none());
+    let entries = work(&tree, &query, 0);
+    assert_eq!(entries.len(), 3);
+    for (entry, task) in entries.iter().zip(&tasks) {
+        assert_eq!(entry.task.as_ref(), Some(task));
+        assert_eq!(
+            (entry.revision, entry.source_turn, entry.return_turn),
+            (1, source, Some(turn))
+        );
+        assert_eq!(entry.state, State::Returned);
+        assert_eq!(entry.thread, "book");
+    }
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_holds_a_group_before_or_after_claim_and_distinguishes_a_possible_handoff() {
+    for stage in 0..=3 {
+        let (mut tree, query, [goal, _]) = setup("goal-report-crash");
+        let source = start(&tree, &message(&goal, 1, "group")).unwrap();
+        let tasks = tree.try_give("book", &["one", "two"], &TaskReport::Group).unwrap();
+        for child in ["book", "two", "one"] {
+            tree.end(child, &TurnState::Done);
+        }
+        let claimed = (stage >= 1).then(|| tree.deliver("book").unwrap().0);
+        if stage >= 2 {
+            tree.store.begin_goal_dispatch("book", claimed.unwrap()).unwrap();
+        }
+        if stage == 3 {
+            tree.store.prompt_sent("book", claimed.unwrap()).unwrap();
+        }
+        tree.reopen();
+        assert!(tree.deliver("book").is_none());
+        let entries = work(&tree, &query, 0);
+        assert_eq!(entries.len(), 2);
+        for (entry, task) in entries.iter().zip(tasks) {
+            assert_eq!(entry.task.as_ref(), Some(&task));
+            assert_eq!(entry.source_turn, source);
+            assert_eq!(entry.return_turn, claimed);
+            assert_eq!(entry.state, State::Held);
+            assert_eq!(entry.reason.contains("Tasks"), stage == 0);
+            assert_eq!(entry.reason.contains("before delivery"), stage == 1);
+            assert_eq!(entry.reason.contains("may have reached"), stage >= 2);
+            assert_eq!(tree.arrival(&task), if stage == 0 { "on-hold" } else { "arrived" });
+        }
+        tree.close();
+    }
+}
+
+#[test]
+fn goal_continuation_a_failed_condition_does_not_delay_other_goals() {
+    let (tree, query, [first, second]) = setup("goal-failed-condition");
+    start(&tree, &message(&first, 1, "checks")).unwrap();
+    let tasks = tree
+        .try_give_in_order(
+            "book",
+            &["pending", "failed", "review"],
+            &[&[], &[], &[1, 2]],
+            &TaskReport::Group,
+        )
+        .unwrap();
+    tree.end("book", &TurnState::Done);
+    tree.end("failed", &TurnState::Failed);
+    let entries = work(&tree, &query, 0);
+    let blocked = entries.iter().find(|w| w.task.as_ref() == Some(&tasks[2])).unwrap();
+    assert_eq!(blocked.state, State::Blocked);
+    assert!(blocked.reason.contains(&tasks[1]));
+    assert!(!blocked.reason.contains(&tasks[0]));
+    start(&tree, &message(&second, 1, "other")).unwrap();
+    let other = tree.give("book", &["index"]);
+    tree.end("book", &TurnState::Done);
+    tree.end("index", &TurnState::Done);
+    assert_eq!(tree.deliver("book").unwrap().1, other);
+    tree.end("book", &TurnState::Done);
+    assert_eq!(work(&tree, &query, 1)[0].state, State::Returned);
+    tree.end("pending", &TurnState::Done);
+    assert_eq!(tree.deliver("book").unwrap().1, tasks);
+    tree.end("book", &TurnState::Done);
+    assert!(tree.deliver("book").is_none());
+    assert_eq!(work(&tree, &query, 0)[2].state, State::Blocked);
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_names_the_failed_prerequisite_and_keeps_an_independent_result() {
+    let (tree, query, [first, second]) = setup("goal-remaining");
+    start(&tree, &message(&first, 1, "checks")).unwrap();
+    let tasks = tree
+        .try_give_in_order("book", &["build", "review"], &[&[], &[1]], &TaskReport::Group)
+        .unwrap();
+    tree.end("book", &TurnState::Done);
+    let before = work(&tree, &query, 0);
+    assert!(
+        before
+            .iter()
+            .any(|w| w.state == State::Waiting && w.reason.contains(&tasks[0]))
+    );
+    start(&tree, &message(&second, 1, "other")).unwrap();
+    let other = tree.give("book", &["index"]);
+    tree.end("book", &TurnState::Done);
+    tree.end("build", &TurnState::Failed);
+    assert_eq!(tree.state(&tasks[1]), "failed");
+    assert!(tree.start().is_empty());
+    let entries = work(&tree, &query, 0);
+    let blocked = entries.iter().find(|w| w.task.as_ref() == Some(&tasks[1])).unwrap();
+    assert_eq!(blocked.state, State::Blocked);
+    assert!(blocked.reason.contains(&tasks[0]) && blocked.reason.contains("remaining"));
+    tree.end("index", &TurnState::Done);
+    let correct = request(
+        &query,
+        10,
+        GoalChange::Correct {
+            goal: first,
+            expected_revision: 1,
+            text: "Review the draft by hand".into(),
+            done_when: None,
+            stop_when: None,
+        },
+    );
+    tree.store.change_goal(&correct, false, GoalActor::Drawer, 22).unwrap();
+    let (turn, delivered) = tree.deliver("book").unwrap();
+    assert_eq!(delivered, other);
+    assert_eq!(
+        tree.store.goal_return_context("book", turn).unwrap().unwrap()["goal"],
+        second
+    );
+    tree.end("book", &TurnState::Done);
+    assert!(tree.deliver("book").is_none());
+    assert!(
+        work(&tree, &query, 0)
+            .iter()
+            .all(|w| w.state == State::Held && w.return_turn.is_none())
+    );
+    assert_eq!(work(&tree, &query, 1)[0].state, State::Returned);
+    tree.close();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn goal_continuation_never_promotes_a_process_failure_or_an_unknown_exit_to_success(
+        (code,signal) in prop_oneof![
+            Just((Some(0),None)),Just((None,None)),
+            (1..=255).prop_map(|n| (Some(n),None)),(1..=64).prop_map(|n| (None,Some(n)))
+        ]
+    ) {
+        let (tree, query, [goal, _]) = setup("goal-process-exit");
+        let source = start(&tree, &message(&goal, 1, "process")).unwrap();
+        let wait = WaitRecord {
+            kind: "process_exited".into(),
+            spec: json!({"pid":42,"note":"Check the output."}).to_string(),
+            what: "Process 42 ends".into(),
+            pending: Some(json!({"event":"process_exited","process":{"pid":42,"exit_code":code,"signal":signal}}).to_string()),
+            ..proof_wait("checker")
+        };
+        tree.store.insert_wait_on(&wait, Some(source)).unwrap();
+        tree.end("book", &TurnState::Done);
+        let turn = tree.store.begin_wait_turn(&wait,"Read the result",23).unwrap();
+        tree.store.append_answer("book",turn,"The build passed.",24).unwrap();
+        tree.end("book", &TurnState::Done);
+        let entry = work(&tree,&query,0).remove(0);
+        let failed = signal.is_some() || code.is_some_and(|n| n != 0);
+        prop_assert_eq!(entry.state, if failed {State::Blocked} else {State::Returned});
+        let observation = entry.observed.unwrap();
+        prop_assert_eq!(observation.contains("Exit status unknown"), code.is_none() && signal.is_none());
+        prop_assert!(!observation.contains("passed"));
+        prop_assert_eq!(entry.plan.as_deref(), Some("Check the output."));
+        tree.close();
+    }
+
+    #[test]
+    fn goal_continuation_claims_the_first_receipt_once_across_lost_and_duplicate_events(
+        first in 2u64..65536, duplicates in prop::collection::vec(0u64..=1,0..5),
+        before in any::<bool>(), after in any::<bool>()
+    ) {
+        let (mut tree,query,[goal,_])=setup("goal-receipt");
+        let source=start(&tree,&message(&goal,1,"wait")).unwrap();
+        let wait=file_wait(&tree,"one");
+        tree.end("book",&TurnState::Done);
+        if before {tree.reopen();}
+        let waiting=work(&tree,&query,0);
+        prop_assert_eq!(&waiting[0].state,&State::Waiting);
+        let pending=receive(&tree,&wait,first);
+        if after {tree.reopen();}
+        for bytes in duplicates {
+            prop_assert_eq!(receive(&tree,&wait,bytes),pending.clone());
+        }
+        let view=work(&tree,&query,0);
+        prop_assert_eq!(&view[0].state,&State::Pending);
+        let turn=tree.store.begin_wait_turn(&pending,"A proof changed",31).unwrap();
+        prop_assert_eq!(turn,source+1);
+        prop_assert!(tree.store.wait(&wait.id).unwrap().is_none());
+        tree.store.begin_goal_dispatch("book",turn).unwrap();
+        tree.store.prompt_sent("book",turn).unwrap();
+        tree.end("book",&TurnState::Done);
+        tree.reopen();
+        prop_assert!(tree.store.begin_wait_turn(&pending,"Duplicate",33).is_err());
+        let view=work(&tree,&query,0);
+        prop_assert_eq!(view.len(),1);
+        let w=&view[0];
+        prop_assert_eq!(&w.state,&State::Returned);
+        prop_assert_eq!((w.source_turn,w.return_turn,w.revision),(source,Some(turn),1));
+        prop_assert_eq!(w.folder.as_str(),"/tmp");
+        prop_assert_eq!(w.plan.as_deref(),Some("Check the proof before publication."));
+        let expected=format!("{first} bytes");
+        prop_assert!(w.observed.as_ref().unwrap().contains(&expected));
+        tree.close();
+    }
+}
+
+#[test]
+fn goal_continuation_distinguishes_a_claim_from_a_possible_handoff_and_never_resends() {
+    for stage in 0..3 {
+        let (mut tree, query, [goal, _]) = setup("goal-wake-crash");
+        start(&tree, &message(&goal, 1, "wait")).unwrap();
+        let wait = receive(&tree, &file_wait(&tree, "first"), 88);
+        tree.end("book", &TurnState::Done);
+        let turn = tree.store.begin_wait_turn(&wait, "Read the proof", 23).unwrap();
+        if stage >= 1 {
+            tree.store.begin_goal_dispatch("book", turn).unwrap();
+            assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+        }
+        if stage == 2 {
+            tree.store.prompt_sent("book", turn).unwrap();
+        }
+        tree.reopen();
+        assert!(tree.store.begin_wait_turn(&wait, "Duplicate", 34).is_err());
+        assert!(tree.store.wait(&wait.id).unwrap().is_none());
+        let entries = work(&tree, &query, 0);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].state, State::Held);
+        assert_eq!(entries[0].return_turn, Some(turn));
+        assert_eq!(entries[0].reason.contains("may have reached"), stage > 0);
+        assert_eq!(entries[0].reason.contains("before delivery"), stage == 0);
+        assert!(entries[0].observed.as_deref().unwrap().contains("88 bytes"));
+        tree.close();
+    }
+}
+
+#[test]
+fn goal_continuation_rechecks_authority_at_claim_and_immediately_before_dispatch() {
+    for (change, expected) in [
+        ("UPDATE threads SET mode='read-only' WHERE id='book'", "goal-access"),
+        (
+            "UPDATE threads SET harness_instance='other' WHERE id='book'",
+            "goal-access",
+        ),
+        ("UPDATE threads SET model='different' WHERE id='book'", "goal-access"),
+        ("UPDATE threads SET cwd='/different' WHERE id='book'", "goal-folder"),
+        ("UPDATE threads SET archived=1 WHERE id='book'", "goal-folder"),
+        (
+            "UPDATE projects SET visibility='missing' WHERE id='p-book'",
+            "goal-folder",
+        ),
+        ("UPDATE threads SET waits_stopped=1 WHERE id='book'", "goal-access"),
+    ] {
+        for claimed in [false, true] {
+            let (tree, _, [goal, _]) = setup("goal-fresh-access");
+            start(&tree, &message(&goal, 1, "work")).unwrap();
+            let wait = set_wait(&tree, "book", "event", false);
+            tree.end("book", &TurnState::Done);
+            let turn = claimed.then(|| tree.store.begin_wait_turn(&wait, "Check it", 23).unwrap());
+            tree.store.conn.execute_batch(change).unwrap();
+            let wake = turn.map_or(GoalWake::Wait(&wait.id), GoalWake::Turn);
+            assert_eq!(
+                tree.store.goal_wake_hold("book", wake).unwrap(),
+                Some(expected),
+                "{change}"
+            );
+            if let Some(turn) = turn {
+                assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+            } else {
+                assert!(tree.store.begin_wait_turn(&wait, "Wrong target", 24).is_err());
+            }
+            tree.close();
+        }
+    }
+}
+
+#[test]
+fn goal_continuation_keeps_a_newer_message_ahead_of_a_claimed_return() {
+    let (mut tree, query, [goal, _]) = setup("goal-message-after-claim");
+    start(&tree, &message(&goal, 1, "check")).unwrap();
+    let wait = receive(&tree, &file_wait(&tree, "proof"), 53);
+    tree.end("book", &TurnState::Done);
+    let turn = tree.store.begin_wait_turn(&wait, "Check the file", 23).unwrap();
+    let newer = queue(&tree, Some(&message(&goal, 1, "newer")));
+    assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+    tree.end("book", &TurnState::Failed);
+    let next = take(&tree, &newer).unwrap();
+    assert!(next > turn);
+    tree.store.begin_goal_dispatch("book", next).unwrap();
+    tree.end("book", &TurnState::Done);
+    tree.reopen();
+    assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+    let entries = work(&tree, &query, 0);
+    assert_eq!(entries[0].state, State::Held);
+    assert_eq!(entries[0].return_turn, Some(turn));
+    assert!(entries[0].reason.contains("newer message"));
+    assert!(entries[0].observed.as_deref().unwrap().contains("53 bytes"));
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_marks_a_child_return_without_giving_it_the_owners_goal() {
+    let (mut tree, query, [goal, _]) = setup("goal-child-return");
+    start(&tree, &message(&goal, 1, "check")).unwrap();
+    let task = tree.give("book", &["reader"]).remove(0);
+    let wait = set_wait(&tree, "reader", "once", false);
+    tree.end("book", &TurnState::Done);
+    tree.end("reader", &TurnState::Done);
+    let turn = tree.store.begin_wait_turn(&wait, "Check the file", 23).unwrap();
+    let context = tree.store.goal_return_context("reader", turn).unwrap().unwrap();
+    assert_eq!(
+        context,
+        json!({"assignment":task,"source_turn":1,"folder":"/tmp","copy":null})
+    );
+    tree.store.begin_goal_dispatch("reader", turn).unwrap();
+    tree.reopen();
+    let entries = work(&tree, &query, 0);
+    let entry = entries.iter().find(|e| e.wait.as_ref() == Some(&wait.id)).unwrap();
+    assert_eq!(entry.thread, "reader");
+    assert_eq!(entry.return_turn, Some(turn));
+    assert_eq!(entry.state, State::Held);
+    assert!(entry.reason.contains("may have reached"));
+    assert!(tree.store.begin_goal_dispatch("reader", turn).is_err());
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_releases_only_the_goals_wait_checks_when_a_branch_becomes_independent() {
+    let (tree, query, [goal, _]) = setup("goal-independent-waits");
+    start(&tree, &message(&goal, 1, "check")).unwrap();
+    let parent = tree.give("book", &["separate"]).remove(0);
+    let nested = tree.give("separate", &["reader"]).remove(0);
+    let group = tree.group_of(&nested);
+    let ordinary = wait(&tree, "reader", "held");
+    tree.store.hold_wait(&ordinary.id, "stop", 19).unwrap();
+    let wait = WaitRecord {
+        id: "file".into(),
+        kind: "file_changed".into(),
+        spec: json!({"path":"proof.pdf","note":"Review it.","goal_folder":"first","goal_root":"root","goal_file":null})
+            .to_string(),
+        repeat: false,
+        pending: None,
+        ..ordinary.clone()
+    };
+    tree.store
+        .insert_wait_on(&wait, Some(tree.last_turn("reader")))
+        .unwrap();
+    assert!(
+        work(&tree, &query, 0)
+            .iter()
+            .any(|item| item.wait.as_deref() == Some("file"))
+    );
+    assert!(!tree.store.promote("separate", &parent).unwrap().is_empty());
+    assert!(work(&tree, &query, 0).is_empty());
+    tree.store
+        .change_goal(&stop(&query, &goal, 1), false, GoalActor::Drawer, 21)
+        .unwrap();
+    let detached = tree.store.wait(&wait.id).unwrap().unwrap();
+    let spec: serde_json::Value = serde_json::from_str(&detached.spec).unwrap();
+    assert_eq!(spec, json!({"path":"proof.pdf","note":"Review it."}));
+    assert!(detached.held.is_none());
+    assert_eq!(
+        tree.store.wait(&ordinary.id).unwrap().unwrap().held.as_deref(),
+        Some("stop")
+    );
+    tree.store.hold_wait(&wait.id, "moved", 21).unwrap();
+    let lifted = tree.store.lift_waits("reader", 22).unwrap();
+    assert_eq!(lifted.len(), 2);
+    assert!(lifted.iter().all(|wait| wait.held.is_none()));
+    for _ in 0..3 {
+        assert!(tree.store.failed_goal_wait(&wait.id, None, 22).unwrap().is_none());
+        assert!(
+            tree.store
+                .goal_wake_failed(GoalWake::Group(&group), None)
+                .unwrap()
+                .is_none()
+        );
+    }
+    tree.close();
+}
+
+fn decline(tree: &Tree, thread: &str, turn: u64) {
+    let ask = tree
+        .store
+        .insert_request(
+            &NewRequest {
+                thread_id: thread,
+                turn_number: turn,
+                act: None,
+                subagent: None,
+                kind: "other",
+                title: "Publish the proof",
+                detail: None,
+                path: None,
+                answers: &[("no".into(), "No".into())],
+                questions: &[],
+            },
+            10,
+        )
+        .unwrap();
+    tree.store
+        .end_request(&ask.id, &RequestState::Answered, Some("no"), &BTreeMap::new(), 11)
+        .unwrap();
+}
+
+#[test]
+fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_independent_work() {
+    for child in ["check", "index"] {
+        let (tree, query, [goal, _]) = setup("goal-declined-prerequisite");
+        let source = start(&tree, &message(&goal, 1, "release")).unwrap();
+        let tasks = tree
+            .try_give_in_order(
+                "book",
+                &["check", "index", "review"],
+                &[&[], &[], &[1]],
+                &TaskReport::Group,
+            )
+            .unwrap();
+        decline(&tree, child, tree.last_turn(child));
+        for name in ["book", "check", "index"] {
+            tree.end(name, &TurnState::Done);
+        }
+        if child == "check" {
+            let reason = tree
+                .store
+                .begin_waiting(&tasks[2], &ordinary("review", "full-access"), 21, PROJECT_LIMIT)
+                .unwrap_err();
+            assert!(reason.contains("declined"));
+            tree.store.not_started(&tasks[2], &reason, 21).unwrap();
+        } else {
+            assert_eq!(tree.start(), [tasks[2].clone()]);
+            tree.end("review", &TurnState::Done);
+        }
+        let report = TaskReturn {
+            parent: "book".into(),
+            group: tree.group_of(&tasks[0]),
+            turn: source,
+            tasks,
+            recovered: false,
+            cwd: "/tmp".into(),
+            instance: "desk".into(),
+        };
+        let reason = tree
+            .store
+            .goal_wake_hold("book", GoalWake::Group(&report.group))
+            .unwrap();
+        assert_eq!(reason, Some("goal-denied"));
+        assert!(
+            tree.store
+                .begin_result_turn(&report, "Release", 22)
+                .unwrap_err()
+                .contains("declined")
+        );
+        tree.store.hold_goal_return(&report, reason.unwrap()).unwrap();
+        let entries = work(&tree, &query, 0);
+        assert_eq!(entries.len(), 3);
+        assert!(
+            entries
+                .iter()
+                .all(|w| w.state == State::Held && w.reason.contains("declined"))
+        );
+        tree.close();
+    }
+}
+
+#[test]
+fn goal_continuation_denial_holds_only_that_work_and_a_later_message_does_not_lift_the_wait() {
+    let (mut tree, query, [first, second]) = setup("goal-no");
+    let source = start(&tree, &message(&first, 1, "first")).unwrap();
+    let wait = receive(&tree, &file_wait(&tree, "first"), 53);
+    let tasks = tree
+        .try_give_in_order("book", &["check", "publish"], &[&[], &[1]], &TaskReport::Group)
+        .unwrap();
+    decline(&tree, "book", source);
+    tree.end("check", &TurnState::Done);
+    assert!(
+        tree.store
+            .begin_waiting(&tasks[1], &ordinary("publish", "full-access"), 21, 12)
+            .is_err()
+    );
+    assert!(
+        tree.store
+            .not_started(&tasks[1], "You declined the request.", 21)
+            .is_ok()
+    );
+    tree.end("book", &TurnState::Done);
+    let reason = tree.store.goal_wake_hold("book", GoalWake::Wait(&wait.id)).unwrap();
+    assert_eq!(reason, Some("goal-denied"));
+    assert!(tree.store.begin_wait_turn(&wait, "Declined", 22).is_err());
+    tree.store.failed_goal_wait(&wait.id, reason, 22).unwrap().unwrap();
+    assert!(
+        tree.store
+            .failed_goal_wait(&wait.id, Some("goal-folder"), 23)
+            .unwrap()
+            .is_none()
+    );
+    tree.reopen();
+    assert_eq!(
+        tree.store.wait(&wait.id).unwrap().unwrap().held.as_deref(),
+        Some("goal-denied")
+    );
+    start(&tree, &message(&second, 1, "second")).unwrap();
+    let other = set_wait(&tree, "book", "second", false);
+    assert!(tree.store.lift_waits("book", 33).unwrap().is_empty());
+    tree.end("book", &TurnState::Done);
+    let turn = tree.store.begin_wait_turn(&other, "Other", 34).unwrap();
+    assert_eq!(
+        tree.store.goal_return_context("book", turn).unwrap().unwrap()["goal"],
+        second
+    );
+    let entries = work(&tree, &query, 0);
+    let saved = entries.iter().find(|w| w.wait.as_ref() == Some(&wait.id)).unwrap();
+    assert_eq!(saved.state, State::Held);
+    assert!(saved.reason.contains("declined"));
+    assert!(saved.observed.as_deref().unwrap().contains("53 bytes"));
+    tree.close();
+}
+
+#[test]
+fn goal_continuation_stops_after_three_failed_starts_or_twelve_automatic_turns() {
+    let (mut tree, query, [first, second]) = setup("goal-bounds");
+    start(&tree, &message(&first, 1, "start")).unwrap();
+    let repeated = wait(&tree, "book", "repeat");
+    let limited = set_wait(&tree, "book", "retry", false);
+    tree.end("book", &TurnState::Done);
+    for attempt in 1..=3 {
+        tree.reopen();
+        let held = tree.store.failed_goal_wait(&limited.id, None, 31).unwrap();
+        assert_eq!(held.is_some(), attempt == 3);
+    }
+    assert!(tree.store.begin_wait_turn(&limited, "Retry", 32).is_err());
+    assert_eq!(
+        tree.store.wait(&limited.id).unwrap().unwrap().held.as_deref(),
+        Some("goal-retries")
+    );
+    for i in 0..12 {
+        let ready = receive(&tree, &repeated, 10 + i);
+        tree.store.begin_wait_turn(&ready, "Check", 35).unwrap();
+        tree.end("book", &TurnState::Done);
+    }
+    let last = receive(&tree, &repeated, 88);
+    assert_eq!(
+        tree.store.goal_wake_hold("book", GoalWake::Wait(&last.id)).unwrap(),
+        Some("goal-limit")
+    );
+    assert!(tree.store.begin_wait_turn(&last, "Again", 38).is_err());
+    assert!(tree.store.project_goals(&query, true).unwrap().goals[0].earlier_continuations);
+    start(&tree, &message(&second, 1, "fresh")).unwrap();
+    let other = set_wait(&tree, "book", "other", false);
+    tree.end("book", &TurnState::Done);
+    assert!(tree.store.begin_wait_turn(&other, "Start", 42).is_ok());
+    tree.close();
+}

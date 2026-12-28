@@ -3679,6 +3679,14 @@ impl Service {
             }
         }
         let delegate_prompt = delegate.as_ref().and_then(delegation_target_prompt);
+        let continuation = if scoped && !from_person {
+            match self.recorded().goal_return_prompt(thread_id, turn) {
+                Ok(prompt) => prompt,
+                Err(reason) => return self.fail_turn(thread_id, turn, reason, log),
+            }
+        } else {
+            None
+        };
         let goal_prompt = (scoped && from_person && self.offers_main_tools(thread_id))
             .then(|| self.recorded().routing_source(thread_id, turn).ok()?.1)
             .flatten()
@@ -3691,6 +3699,7 @@ impl Service {
             && share_prompt.is_none()
             && delegate_prompt.is_none()
             && goal_prompt.is_none()
+            && continuation.is_none()
             && image_fallback_blocks.is_empty()
             && resolved_images.is_empty()
             && resolved_documents.is_empty();
@@ -3705,7 +3714,7 @@ impl Service {
         if let Some(target) = &delegate_prompt {
             context_parts.push(target.as_str());
         }
-        if let Some(target) = &goal_prompt {
+        if let Some(target) = goal_prompt.as_ref().or(continuation.as_ref()) {
             context_parts.push(target);
         }
         if let Some(shared) = &share_prompt {
@@ -3717,7 +3726,7 @@ impl Service {
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         if scoped
-            && from_person
+            && (from_person || continuation.is_some())
             && self.thread_harness(thread_id).is_some()
             && let Err(error) = self.record().begin_goal_dispatch(thread_id, turn)
         {

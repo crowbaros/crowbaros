@@ -1,3 +1,5 @@
+mod continuation;
+
 use super::{GoalTurn, Store};
 use crate::project::ProjectError;
 use crowbar_protocol::lever::GoalWork;
@@ -151,10 +153,15 @@ impl Store {
     }
 
     pub(crate) fn begin_goal_dispatch(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.check_goal_dispatch(thread, turn)?;
         let updated = self
             .conn
             .execute(
-                "UPDATE goal_turns SET dispatch_attempted=1 WHERE thread=?1 AND turn=?2 AND NOT dispatch_attempted",
+                "UPDATE goal_turns SET dispatch_attempted=1 WHERE thread=?1 AND turn=?2 AND NOT dispatch_attempted
+                   AND NOT EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=goal_turns.goal AND r.revision>goal_turns.revision
+                       AND (r.state IN ('stopped','finished') OR r.action='correct'))
+                   AND wake_hold IS NULL AND EXISTS (
+                       SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND state='working')",
                 params![thread, turn as i64],
             )
             .map_err(failed)?;

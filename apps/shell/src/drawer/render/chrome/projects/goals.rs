@@ -332,8 +332,48 @@ fn row(
             item = item.child(line(format!("{name}  {text}"), p.text, p));
         }
     }
-    if goals.history.is_none() && goal.routes.is_empty() && goal.scope.is_none() && goal.state == GoalState::Open {
+    if goals.history.is_none()
+        && goal.routes.is_empty()
+        && goal.continuations.is_empty()
+        && goal.scope.is_none()
+        && goal.state == GoalState::Open
+    {
         item = item.child(line("No message or assignment sent for this goal.", p.muted, p));
+    }
+    for work in &goal.continuations {
+        let key = work.wait.as_ref().or(work.task.as_ref()).map_or("Work", String::as_str);
+        let turn = work.return_turn.unwrap_or(work.source_turn);
+        let id = format!("goal-return:{}:{}:{key}:{turn}", goal.goal, goal.revision);
+        let text = work.label();
+        let label = if work.return_turn.is_some() {
+            format!("Open return · Turn {turn}")
+        } else {
+            format!("Open request · Turn {turn}")
+        };
+        item = item
+            .child(
+                line(text.clone(), p.text, p)
+                    .id(SharedString::from(format!("{id}-details")))
+                    .role(Role::Status)
+                    .aria_label(text),
+            )
+            .child(details.link(
+                GoalLink {
+                    thread: work.thread.clone(),
+                    turn,
+                    target: GoalDestination::Continuation {
+                        id: key.to_owned(),
+                        wait: work.wait.is_some(),
+                        history: goals.history.is_some(),
+                    },
+                },
+                label,
+                window,
+                cx,
+            ));
+    }
+    if goal.earlier_continuations {
+        item = item.child(line("Check Waiting and Tasks for more work on this goal.", p.muted, p));
     }
     for (at, route) in goal.routes.iter().enumerate() {
         let text = format!("Revision {} · {}", route.revision, route.label());

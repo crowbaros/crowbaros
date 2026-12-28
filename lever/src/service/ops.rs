@@ -1178,6 +1178,17 @@ impl Service {
         broadcasts.extend(outcome.broadcasts);
     }
 
+    fn defer_report(&mut self, target: TaskReturn, retry: bool, log: &mut Log) {
+        match self.record().failed_goal_return(&target, retry) {
+            Ok(true) => {}
+            Ok(false) => self.record().keep_return(target, retry),
+            Err(err) => {
+                store_failed(log, &err);
+                self.record().keep_return(target, true);
+            }
+        }
+    }
+
     fn return_results(
         &mut self,
         ready: Vec<TaskReturn>,
@@ -1200,13 +1211,35 @@ impl Service {
                 self.record().keep_return(target, false);
                 continue;
             }
-            let delivery = match self.task_delivery(&target) {
+            let mut hold = match self
+                .recorded()
+                .goal_wake_hold(parent, crate::store::GoalWake::Group(&target.group))
+            {
+                Ok(reason) => reason,
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.record().keep_return(target, true);
+                    continue;
+                }
+            };
+            let delivery = match if hold.is_some() {
+                Ok(TaskDelivery::Hold)
+            } else {
+                self.task_delivery(&target)
+            } {
                 Ok(TaskDelivery::Send(text, tasks)) => {
                     match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
                         StartFolder::Ready(folder) => Some((text, tasks, folder)),
-                        StartFolder::Changed => None,
+                        StartFolder::Changed => {
+                            hold = Some("goal-folder");
+                            None
+                        }
                         status => {
-                            self.record().keep_return(target, matches!(status, StartFolder::Retry));
+                            if matches!(status, StartFolder::Retry) {
+                                self.defer_report(target, true, log);
+                            } else {
+                                self.record().keep_return(target, false);
+                            }
                             continue;
                         }
                     }
@@ -1235,7 +1268,7 @@ impl Service {
                 }
             };
             let Some((text, tasks, folder)) = delivery else {
-                if let Err(err) = self.record().hold_group(&target) {
+                if let Err(err) = self.record().hold_group(&target, hold.unwrap_or("goal-access")) {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
                 }
@@ -1254,7 +1287,7 @@ impl Service {
                 started.insert(target.parent);
             } else {
                 let retry = matches!(reply.and_then(ReplyFrame::refusal_code), Some(ErrorCode::StorageError));
-                self.record().keep_return(target, retry);
+                self.defer_report(target, retry, log);
             }
             broadcasts.extend(outcome.broadcasts);
         }
@@ -1276,9 +1309,18 @@ impl Service {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
             };
-            let outcome = match self.automatic_folder(&start.record.thread_id, None, None, checked) {
+            let mut hold = None;
+            let folder = match self.automatic_folder(&start.record.thread_id, None, None, checked) {
+                StartFolder::Ready(folder) if !start.matches_folder(folder) => StartFolder::Changed,
+                status => status,
+            };
+            let outcome = match folder {
                 StartFolder::Checking => continue,
-                StartFolder::Retry | StartFolder::Changed => RequestOutcome::default(),
+                StartFolder::Retry => RequestOutcome::default(),
+                StartFolder::Changed => {
+                    hold = Some("goal-folder");
+                    RequestOutcome::default()
+                }
                 StartFolder::Ready(folder) => match SendRequest::to_thread(&start.record.thread_id, &start.text) {
                     Ok(mut request) => {
                         request.catalog_folder = folder;
@@ -1287,6 +1329,18 @@ impl Service {
                     Err(outcome) => outcome,
                 },
             };
+            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
+                let reason = outcome
+                    .reply
+                    .as_ref()
+                    .and_then(ReplyFrame::refusal_code)
+                    .filter(|code| **code != ErrorCode::StorageError)
+                    .map(|_| "goal-access");
+                if self.hold_goal_wait(&start.record, hold.or(reason), &mut broadcasts, log) {
+                    broadcasts.extend(outcome.broadcasts);
+                    continue;
+                }
+            }
             if let Some(thread_id) = self.later_turn_sent(start.record, outcome, &mut broadcasts) {
                 started_threads.insert(thread_id);
             }

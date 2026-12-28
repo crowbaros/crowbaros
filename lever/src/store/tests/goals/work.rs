@@ -3,6 +3,7 @@ use super::super::limits::{limited, ordinary};
 use super::*;
 use crowbar_protocol::lever::{DelegateAccess, GoalWork, QueuedState, RecoveryAction, TaskReport};
 
+mod continuations;
 mod ordering;
 mod routing;
 mod scope;

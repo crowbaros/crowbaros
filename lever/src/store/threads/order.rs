@@ -364,6 +364,13 @@ impl Store {
             let Some(waiting) = self.due_task(task)? else {
                 return Ok(None);
             };
+            self.check_goal_wake(
+                &waiting.parent,
+                crate::store::GoalWake::Assignment {
+                    group: &waiting.task.group,
+                    task: &waiting.task.id,
+                },
+            )?;
             if let Some(project) = &waiting.project {
                 if self.delegation_project(&waiting.parent)?.as_ref() != Some(project)
                     || self.project_capacity(project, project_limit)?.active >= usize::from(project_limit)
