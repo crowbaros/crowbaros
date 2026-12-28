@@ -114,6 +114,58 @@ fn working_child() -> (Book, String, Value, String) {
 }
 
 #[test]
+fn project_capacity_an_unanswered_desktop_request_holds_one_place_until_execution() {
+    use crate::common::fake_root_helper::{Answer, FakeRootHelper};
+    use std::sync::mpsc;
+    let (mut book, thread, goal, child) = working_child();
+    let (answer, hold) = mpsc::channel();
+    let mut replies = Some(hold);
+    let root = FakeRootHelper::spawn(&book.dir.0.join("approval.sock"), move |_| {
+        Answer::Hold(replies.take().unwrap())
+    });
+    book.svc.set_root_helper_socket(root.path.clone());
+    let (auth, session) = mcp_credentials(&book.harness, &child);
+    let call = json!({"op":"mcp-call","tool":"run_as_root","auth":auth,"session":session,
+        "arguments":{"argv":["true","protected-argument"]}});
+    let query = book.goals(&thread);
+    let outcome = book.svc.handle_request(81, false, true, &call, &mut book.log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    root.wait_for_requests(1);
+    let before = book.call(query.clone());
+    let (finish, active) = mpsc::channel();
+    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
+    let deadline = Instant::now() + LIMIT;
+    while book
+        .db
+        .query_row("SELECT count(*) FROM root_asks", [], |row| row.get::<_, i64>(0))
+        .unwrap()
+        != 0
+    {
+        book.svc.on_wake(&mut book.log);
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let after = book.call(query);
+    finish.send(Answer::Stopped).unwrap();
+    assert_eq!(
+        before["status"][goal["goal"].as_str().unwrap()]["kind"],
+        "decision",
+        "{before}"
+    );
+    let capacity = &before["capacity"];
+    assert_eq!(capacity["running"], 0, "{capacity}");
+    assert_eq!(capacity["waiting"], 1);
+    assert_eq!(capacity["waiting_with_place"], 1);
+    assert_eq!(
+        capacity["tasks"][0]["waiting_for"],
+        "Holding a project place · Waiting for you"
+    );
+    assert!(!capacity.to_string().contains("protected-argument"));
+    assert_eq!(after["capacity"]["running"], 1, "{after}");
+    assert_eq!(after["capacity"]["waiting"], 0);
+}
+
+#[test]
 fn goal_status_a_late_file_comparison_notifies_the_owning_conversation() {
     let (mut book, thread, goal, child) = working_child();
     let changed = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});

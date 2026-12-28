@@ -26,6 +26,11 @@ pub(crate) enum GoalTurn {
     Closed,
 }
 
+pub(crate) enum AssignmentProgress {
+    Dispatched,
+    Saving,
+}
+
 pub(crate) struct GoalRequest<'a> {
     pub link: crowbar_protocol::lever::RequestLink,
     pub helper: Option<&'a str>,

@@ -4,7 +4,7 @@ mod stop;
 
 use super::super::idle_branch;
 use super::{ConversationTarget, ProjectError, Store};
-use crate::store::{GoalRequest, GoalStop};
+use crate::store::{AssignmentProgress, GoalRequest, GoalStop};
 use crate::sys;
 use crowbar_protocol::lever::{
     ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalChanged, GoalDestination, GoalPage,
@@ -274,13 +274,13 @@ impl Store {
         pending: Option<&[GoalRequest<'_>]>,
         unavailable: &[&str],
         settings: Option<&crowbar_protocol::lever::DelegationSettings>,
-        prompt_in_flight: impl Fn(&str, u64) -> bool,
+        progress: impl Fn(&str, u64) -> Option<AssignmentProgress>,
     ) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let idle = self.goal_idle(&query.project, &query.thread, idle)?;
         let capacity = if query.goal.is_none() && pending.is_some() {
             Some(Box::new(
-                self.project_queue(&query.project, settings, unavailable, prompt_in_flight)
+                self.project_queue(&query.project, settings, unavailable, progress)
                     .map_err(ProjectError::Storage)?,
             ))
         } else {

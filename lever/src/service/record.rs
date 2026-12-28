@@ -23,15 +23,15 @@ use crate::project::copies::version::StartingPaths;
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, CheckedFolder, CommitThreadMove,
-    CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
-    DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult, LeftAct, NewNotice,
-    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate,
-    PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead,
-    RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
-    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
-    ViewedFiles, WaitRecord, WaitingTask,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, AssignmentProgress, CheckedFolder,
+    CommitThreadMove, CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage,
+    DiscussionScope, DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult,
+    LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask,
+    PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord,
+    RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice,
+    Store, SubagentActPatch, SubagentPatch, SubagentRecord, SubagentSummary, TaskEnding, TaskEvidence, TaskResult,
+    TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
+    TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -560,9 +560,13 @@ impl<'a> Recorded<'a> {
             &self.turns.unavailable_history(),
             settings,
             |thread, turn| {
+                if self.journal.turn_ending(thread, turn).is_some() {
+                    return Some(AssignmentProgress::Saving);
+                }
                 self.turns
                     .working_prompt(thread, turn)
-                    .is_some_and(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
+                    .filter(|work| matches!(work.dispatch, TurnDispatch::PromptInFlight { .. }))
+                    .map(|_| AssignmentProgress::Dispatched)
             },
         )
     }
@@ -570,9 +574,7 @@ impl<'a> Recorded<'a> {
     pub(super) fn goal_instructions(&self, query: &ProjectGoals) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store
-            .goal_page(query, false, None, &self.turns.unavailable_history(), None, |_, _| {
-                false
-            })
+            .goal_page(query, false, None, &self.turns.unavailable_history(), None, |_, _| None)
     }
 
     fn goal_requests(

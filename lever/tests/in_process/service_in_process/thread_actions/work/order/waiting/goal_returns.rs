@@ -562,6 +562,44 @@ fn project_capacity_a_delegate_reclaims_its_place_before_its_return_prompt_is_se
 }
 
 #[test]
+fn project_capacity_an_unsaved_return_is_waiting_for_storage() {
+    let (mut work, thread, reader) = claimed_reader();
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let query = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER deny_ending BEFORE UPDATE OF state ON turns WHEN NEW.state != 'working'
+         BEGIN SELECT RAISE(ABORT,'full'); END;
+         CREATE TRIGGER lose_prompt_receipt BEFORE UPDATE OF prompted ON turns
+         WHEN NEW.prompted AND NOT OLD.prompted BEGIN SELECT RAISE(ABORT,'lost'); END;",
+        )
+        .unwrap();
+    work.opens(&reader, 2, "gpt");
+    assert_eq!(person(&mut work.pair, &query)["capacity"]["running"], 1);
+    work.pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: reader.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Done,
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+    assert_eq!(work.turn_state(&reader, 2), "working");
+    let page = person(&mut work.pair, &query);
+    let capacity = &page["capacity"];
+    assert_eq!(capacity["waiting_with_place"], 1, "{page}");
+    assert_eq!(
+        capacity["tasks"][0]["waiting_for"],
+        "Holding a project place · Saving the result"
+    );
+    work.pair
+        .db
+        .execute_batch("DROP TRIGGER deny_ending; DROP TRIGGER lose_prompt_receipt")
+        .unwrap();
+    work.rows_until(|w| w.turn_state(&reader, 2) == "done");
+    assert_eq!(person(&mut work.pair, &query)["capacity"]["waiting_with_place"], 0);
+}
+
+#[test]
 fn project_capacity_a_delayed_report_does_not_hide_the_dispatched_return() {
     let (mut work, thread, reader) = claimed_reader();
     let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);

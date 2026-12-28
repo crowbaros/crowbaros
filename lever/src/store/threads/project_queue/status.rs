@@ -1,4 +1,5 @@
 use super::{ATTACHED, HELD_BACK, PROJECT_TASKS, Store, YIELDED, failed, ready_for_place};
+use crate::store::AssignmentProgress;
 use crowbar_protocol::lever::{
     DelegationSettings, FleetTaskState, PREPARING_COPY, ProjectAssignment, ProjectLimitSource, ProjectQueue, StartNeed,
     project_wait,
@@ -16,7 +17,7 @@ impl Store {
         project: &str,
         settings: Option<&DelegationSettings>,
         unavailable: &[&str],
-        prompt_in_flight: impl Fn(&str, u64) -> bool,
+        progress: impl Fn(&str, u64) -> Option<AssignmentProgress>,
     ) -> Result<ProjectQueue, String> {
         let source = match settings {
             Some(s) if s.project_limits.contains_key(project) => ProjectLimitSource::Project,
@@ -87,15 +88,14 @@ impl Store {
                 Some("Waiting for you".into())
             } else if row.get::<_, bool>("check_progress").map_err(failed)? {
                 self.occupied_wait(&task)?
-            } else if row.get::<_, bool>("no_receipt").map_err(failed)?
-                && !prompt_in_flight(
-                    &row.get::<_, String>("child_thread").map_err(failed)?,
-                    row.get::<_, i64>("child_turn").map_err(failed)? as u64,
-                )
-            {
-                Some("Waiting to start".into())
             } else {
-                None
+                let thread: String = row.get("child_thread").map_err(failed)?;
+                let turn = row.get::<_, i64>("child_turn").map_err(failed)? as u64;
+                match progress(&thread, turn) {
+                    Some(AssignmentProgress::Saving) => Some("Saving the result".into()),
+                    None if row.get::<_, bool>("no_receipt").map_err(failed)? => Some("Waiting to start".into()),
+                    _ => None,
+                }
             };
             if has_place && held_place.is_none() {
                 running += 1;

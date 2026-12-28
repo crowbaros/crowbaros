@@ -160,6 +160,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  SELECT turn_number FROM main.requests WHERE thread_id=t.child_thread AND state='waiting'
                  UNION ALL
                  SELECT turn_number FROM waiting_shares WHERE thread_id=t.child_thread
+                 UNION ALL
+                 SELECT turn_number FROM main.root_asks WHERE thread_id=t.child_thread
              ) q WHERE q.turn_number>=t.child_turn AND NOT EXISTS (
                  SELECT 1 FROM main.turns later WHERE later.thread_id=t.child_thread
                    AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number

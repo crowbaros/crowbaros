@@ -7064,7 +7064,8 @@ Current pages include `capacity` for the whole project. History omits it.
 wait for its prompt, an answer from the person, a prerequisite, its
 own delegates, a retry or another machine. A delegate that reclaims a
 place to answer waits until its return prompt is sent. A live session
-can confirm a send even if Lever could not save its receipt.
+can confirm a send even if Lever could not save its receipt. Waiting for
+desktop approval or for Lever to save a result also holds a place.
 `waiting_with_place` counts the waiting tasks that still hold a place.
 Add it to `running` to find how many places are in use. Refusals and
 queued conversation messages count toward neither total.
