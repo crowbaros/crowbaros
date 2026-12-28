@@ -2472,6 +2472,161 @@ fn ask_again(id: &str, prompt: &str) -> Value {
 }
 
 #[test]
+fn goal_shutdown_a_launch_in_a_harness_turn_keeps_its_origin_when_the_reply_is_late() {
+    for state in ["completed", "failed"] {
+        let dir = TempDir::new();
+        let script = write_script(
+            &dir.0,
+            &json!({"modes":true,"turns":[
+                {"match":"Plan","steps":[{"kind":"text","text":"Ready."}]},
+                {"match":"Read","steps":[
+                  {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read the index"},
+                  {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                  {"kind":"text","text":"Read."}
+                ], "after":[
+                  {"kind":"text","text":"Checking the dates."},ask_again("dates","Check dates")
+                ]},
+                {"match":"Names","steps":[
+                    {"kind":"act_update","id":"dates","status":state,"content":"Reply"},
+                    {"kind":"text","text":"Names checked."}
+                ],"after": [{"kind":"subagent_stall","subagent":"ses_check"}]}
+            ]}),
+        );
+        let mut lever = Stub::new(&script)
+            .lever_args(&["--wake-quiet-ms", "200"])
+            .start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let mut control = handshake(&lever.person);
+        let folder = dir.0.join("book");
+        std::fs::create_dir(&folder).unwrap();
+        let project = ask_lever(&mut control, json!({"op":"open-project","path":folder}))["project"].clone();
+        let sent = ask_lever(
+            &mut peer,
+            json!({"op":"send","conversation":project,"project":project,"draft_key":"start","instance":"opencode","mode":"ask-first","cwd":folder,"text":"Plan"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let thread = sent["thread"].as_str().unwrap();
+        turn_events(&mut peer, thread, 1);
+        let [dates, names] = [(1, "Dates"), (2, "Names")].map(|(key, title)| {
+            let saved = ask_lever(
+                &mut control,
+                json!({"op":"change-goal","project":project,"thread":thread,"version":1,
+                "key":format!("{key:032x}"),"change":{"kind":"add","turn":1,"text":title}}),
+            );
+            assert_eq!(saved["reply"], "goal-changed", "{saved}");
+            saved["goal"]["goal"].clone()
+        });
+        let send_for = |peer: &mut UnixStream, goal: &Value, text: &str| {
+            let sent = ask_lever(
+                peer,
+                json!({"op":"send","thread":thread,"conversation":project,
+                "draft_key":text,"workspace":{"type":"root","folder":folder},"expected_mode":"ask-first",
+                "text":text,"goal":{"goal":goal,"expected_revision":1}}),
+            );
+            assert_eq!(sent["reply"], "sent", "{sent}");
+        };
+        send_for(&mut peer, &dates, "Read");
+        read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == 3);
+        send_for(&mut peer, &names, "Names");
+        turn_events(&mut peer, thread, 4);
+        let r = resume(&mut control, thread);
+        let turns = &r["turns"];
+        assert_eq!(turns[2]["origin"], "harness", "{r}");
+        assert_eq!(turns[2]["answer"], "Checking the dates.", "{r}");
+        assert!(
+            turns[3]["subagents"][0].is_null() && turns[3]["acts"][0].is_null(),
+            "{r}"
+        );
+        assert_eq!(turns[1]["subagents"][0]["state"], "done", "{r}");
+        let helper = &turns[2]["subagents"][0];
+        if state == "completed" {
+            assert_eq!(helper["state"], "working", "{r}");
+            assert_eq!(helper["messages"][0]["text"], "Check dates", "{r}");
+            let stop = |peer: &mut UnixStream, goal: &Value, key: u8| {
+                let saved = ask_lever(
+                    peer,
+                    json!({"op":"change-goal","project":project,"thread":thread,"version":1,
+                    "key":format!("{key:032x}"),"change":{"kind":"stop","goal":goal,"expected_revision":1}}),
+                );
+                assert_eq!(saved["reply"], "goal-changed", "{saved}");
+            };
+            stop(&mut control, &names, 3);
+            let page = ask_lever(
+                &mut control,
+                json!({"op":"project-goals","project":project,"thread":thread,"version":1}),
+            );
+            assert_eq!(page["goals"][0]["scope"]["background"], 1, "{page}");
+            stop(&mut control, &dates, 4);
+            read_until(&mut peer, |v| {
+                v["event"] == "subagent" && v["subagent"] == helper["subagent"] && v["state"] == "stopped"
+            });
+        } else {
+            assert_eq!(helper["state"], "failed", "{r}");
+        }
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn goal_shutdown_a_stopped_sender_can_finish_before_its_nested_launch_is_confirmed() {
+    let dir = TempDir::new();
+    let mut old = ask_again("old", "Read the notes");
+    old["raw_input"]["sessionID"] = json!("ses_nested");
+    let mut inner = ask_again("inner", "Read the page");
+    inner["raw_input"]["sessionID"] = json!("ses_nested");
+    inner["kind"] = json!("subagent_act");
+    inner["subagent"] = json!("ses_check");
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"Read","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                {"kind":"subagent_start","id":"ses_nested","title":"Details","prompt":"Read details"},
+                {"kind":"subagent_end","subagent":"ses_nested","status":"completed"},
+                {"kind":"text","text":"Read."}
+            ]},
+            {"match":"Dates","steps":[ask_again("dates","Check dates"),old,{"kind":"text","text":"Waiting."}]},
+            {"match":"Names","steps":[ask_again("names","Check names"),
+                {"kind":"subagent_end","subagent":"ses_check","status":"running"},{"kind":"text","text":"Checking."}]},
+            {"match":"Pages","steps":[
+                inner,{"kind":"subagent_end","subagent":"ses_nested","status":"running"},
+                {"kind":"act_update","id":"old","status":"failed","content":"Refused"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"interrupted"},
+                {"kind":"act_update","id":"names","status":"failed","content":"Refused"},
+                {"kind":"act_update","id":"dates","status":"completed","content":"ok"},
+                {"kind":"subagent_end","subagent":"ses_nested","status":"interrupted"},
+                {"kind":"text","text":"Pages checked."}
+            ]}
+        ]}),
+    );
+    let mut lever = Stub::new(&script)
+        .lever_args(&["--stop-timeout-ms", "10000"])
+        .start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, one) = send(&mut peer, None, "Read");
+    turn_events(&mut peer, &thread, one);
+    for text in ["Dates", "Names"] {
+        let (_, next) = send(&mut peer, Some(&thread), text);
+        turn_events(&mut peer, &thread, next);
+    }
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"stop","thread":thread}))["reply"],
+        "ok"
+    );
+    let (_, next) = send(&mut peer, Some(&thread), "Pages");
+    turn_events(&mut peer, &thread, next);
+    let r = resume(&mut peer, &thread);
+    let turns = &r["turns"];
+    assert_eq!(turns[3]["state"], "done", "{r}");
+    assert_eq!(turns[1]["subagents"][0]["state"], "stopped", "{r}");
+    assert_eq!(turns[1]["subagents"][1]["state"], "stopped", "{r}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn goal_shutdown_an_early_nested_launch_stays_with_the_accepted_parent() {
     for (ok, fail, owner) in [("dates", "names", 1), ("names", "dates", 2)] {
         let turns = launch_history(vec![

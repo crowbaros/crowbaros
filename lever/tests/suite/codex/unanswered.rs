@@ -362,7 +362,7 @@ fn goal_shutdown_a_helper_can_set_a_wait_only_after_its_sender_is_confirmed() {
     let (_, turn) = send(
         &mut peer,
         Some(&thread),
-        "network: helper continues, helper lists, helper schedules, parent follows, helper schedules, parent ends",
+        "network: helper continues, helper lists, helper asks, helper schedules, parent follows, helper schedules, parent ends",
     );
     let mut asked = 0;
     loop {
@@ -392,7 +392,7 @@ fn goal_shutdown_a_helper_can_set_a_wait_only_after_its_sender_is_confirmed() {
         .map(|m| m["text"].as_str().unwrap())
         .collect();
     assert_eq!(asked, 1, "{history}");
-    assert_eq!(answer, "retrydeclinedscheduled", "{history}");
+    assert_eq!(answer, "retryretrydeclinedscheduled", "{history}");
     assert_eq!(
         call(&mut peer, json!({"op":"waits"}))["waits"]
             .as_array()

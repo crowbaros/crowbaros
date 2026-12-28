@@ -881,7 +881,7 @@ impl Harness for ClaudeHarness {
         self.active_turn.is_none() && self.own_turn == OwnTurn::Working
     }
 
-    fn own_turn_recorded(&mut self, turn: u64) {
+    fn own_turn_recorded(&mut self, _thread: &str, turn: u64) {
         if self.runs_own_turn() {
             self.caller.own_turn_recorded(turn);
         }

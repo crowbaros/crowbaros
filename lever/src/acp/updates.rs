@@ -630,7 +630,7 @@ impl AcpHarness {
         let key = (session_id.to_string(), call_id.clone());
         let prompt_waits = tc.status != ToolCallStatus::Completed && self.continues_child(tc.raw_input.as_ref());
         let turn = self.launcher_turn(thread_id, session_id);
-        self.pending_subagent_calls.insert(
+        self.pending_subagent_calls.by_key.insert(
             key,
             PendingSubagentCall {
                 thread_id: thread_id.to_string(),
@@ -665,7 +665,7 @@ impl AcpHarness {
         let call_id = tcu.tool_call_id.0.as_ref().to_string();
         let key = (session_id.to_string(), call_id.clone());
         let continues = self.continues_child(tcu.fields.raw_input.as_ref());
-        let Some(call) = self.pending_subagent_calls.get_mut(&key) else {
+        let Some(call) = self.pending_subagent_calls.by_key.get_mut(&key) else {
             return false;
         };
         if call.thread_id != thread_id {
@@ -725,7 +725,7 @@ impl AcpHarness {
             tcu.fields.status,
             Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
         ) {
-            self.pending_subagent_calls.remove(&key);
+            self.pending_subagent_calls.by_key.remove(&key);
             self.release_launcher(&key, events);
             if failed && !child_known {
                 let detail = error.flatten();
@@ -768,10 +768,14 @@ impl AcpHarness {
 
     fn launcher_turn(&self, thread: &str, session: &str) -> Option<u64> {
         if self.session_to_thread.get(session).is_some_and(|t| t == thread) {
-            return self.pending.values().find_map(|rpc| match rpc {
-                PendingRpc::Prompt { thread_id, turn, .. } if thread_id == thread => Some(*turn),
-                _ => None,
-            });
+            return self
+                .pending
+                .values()
+                .find_map(|rpc| match rpc {
+                    PendingRpc::Prompt { thread_id, turn, .. } if thread_id == thread => Some(*turn),
+                    _ => None,
+                })
+                .or_else(|| self.pending_subagent_calls.callbacks.get(thread).copied());
         }
         self.child_launchers
             .get(session)
@@ -782,7 +786,7 @@ impl AcpHarness {
     fn pending_launcher(&mut self, thread: &str, child: &str, created_by: Option<&str>) -> Option<super::LauncherKey> {
         let creator = created_by.map(|p| (p, self.launcher_turn(thread, p)));
         let mut calls = Vec::new();
-        for (key, call) in &self.pending_subagent_calls {
+        for (key, call) in &self.pending_subagent_calls.by_key {
             if call.thread_id != thread || call.assigned {
                 continue;
             }
@@ -803,17 +807,18 @@ impl AcpHarness {
             run.replaced = true;
         }
         let key = calls.first()?.clone();
-        let first = self.pending_subagent_calls.get(&key)?;
+        let first = self.pending_subagent_calls.by_key.get(&key)?;
         let same = calls.iter().all(|other| {
             other.0 == key.0
                 && self
                     .pending_subagent_calls
+                    .by_key
                     .get(other)
                     .is_some_and(|call| call.turn == first.turn && call.pending == first.pending)
         });
         let mut latest = first.turn;
         for id in &calls {
-            if let Some(call) = self.pending_subagent_calls.get_mut(id) {
+            if let Some(call) = self.pending_subagent_calls.by_key.get_mut(id) {
                 call.observed = true;
                 call.assigned = calls.len() == 1;
                 latest = latest.max(call.turn);
@@ -843,7 +848,7 @@ impl AcpHarness {
                 run.calls.retain(|candidate| candidate != key);
                 if run.waiting.is_some()
                     && let [last] = &run.calls[..]
-                    && let Some(call) = self.pending_subagent_calls.get_mut(last)
+                    && let Some(call) = self.pending_subagent_calls.by_key.get_mut(last)
                 {
                     call.assigned = true;
                     ready.push((child.clone(), last.clone()));
@@ -857,7 +862,7 @@ impl AcpHarness {
     }
 
     fn report_launch(&mut self, child: &str, key: &super::LauncherKey, events: &mut Vec<HarnessEvent>) {
-        let Some(call) = self.pending_subagent_calls.get(key) else {
+        let Some(call) = self.pending_subagent_calls.by_key.get(key) else {
             return;
         };
         let Some(run) = self
@@ -880,6 +885,7 @@ impl AcpHarness {
             }
             for call in self
                 .pending_subagent_calls
+                .by_key
                 .values_mut()
                 .filter(|c| c.pending == Some(pending))
             {
@@ -939,7 +945,7 @@ impl AcpHarness {
         let end = (status == Some(ToolCallStatus::Failed)).then_some("failed");
         let terminal = matches!(status, Some(ToolCallStatus::Completed | ToolCallStatus::Failed));
         let key = (session_id.to_string(), call_id.to_string());
-        let Some(call) = self.pending_subagent_calls.get(&key) else {
+        let Some(call) = self.pending_subagent_calls.by_key.get(&key) else {
             return false;
         };
         let Some(cid) = call.child_session_id.clone() else {
@@ -992,7 +998,7 @@ impl AcpHarness {
             {
                 launch.runs.remove(index);
             }
-            if let Some(call) = self.pending_subagent_calls.get_mut(&key) {
+            if let Some(call) = self.pending_subagent_calls.by_key.get_mut(&key) {
                 call.assigned = true;
             }
         }
@@ -1000,7 +1006,7 @@ impl AcpHarness {
             if let Some(text) = prompt
                 && self.child_prompt_begins(&cid, PromptFrom::Launcher, None).is_some()
             {
-                if let Some(call) = self.pending_subagent_calls.get_mut(&key) {
+                if let Some(call) = self.pending_subagent_calls.by_key.get_mut(&key) {
                     call.prompt_given = true;
                 }
                 events.push(HarnessEvent::LaunchedPrompt {
@@ -1045,7 +1051,7 @@ impl AcpHarness {
                 waiting: None,
             });
             self.set_launcher(thread_id, &cid, session_id, turn, pending);
-            if let Some(call) = self.pending_subagent_calls.get_mut(&key) {
+            if let Some(call) = self.pending_subagent_calls.by_key.get_mut(&key) {
                 call.assigned = true;
             }
         }
@@ -1065,7 +1071,7 @@ impl AcpHarness {
         if let Some(text) = prompt
             && self.child_prompt_begins(&cid, PromptFrom::Launcher, None).is_some()
         {
-            if let Some(call) = self.pending_subagent_calls.get_mut(&key) {
+            if let Some(call) = self.pending_subagent_calls.by_key.get_mut(&key) {
                 call.prompt_given = true;
             }
             events.push(HarnessEvent::SubagentMessage {
@@ -1149,7 +1155,7 @@ impl AcpHarness {
                     if starting {
                         let creator = parent_sid.filter(|_| created);
                         if let Some(key) = self.pending_launcher(&thread_id, child_sid, creator)
-                            && let Some(call) = self.pending_subagent_calls.get(&key)
+                            && let Some(call) = self.pending_subagent_calls.by_key.get(&key)
                         {
                             self.set_launcher(&thread_id, child_sid, &key.0, call.turn, call.pending);
                             launched = true;

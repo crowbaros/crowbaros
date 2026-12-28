@@ -67,7 +67,14 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let Some((session, turn, subagent)) = self.request_caller(&thread, call) else {
-            return immediate(Err(RESTRICTED));
+            let record = self.recorded();
+            let retry = self
+                .thread_harness(&thread)
+                .and_then(|h| h.request_call_session(&thread, call.meta_session, call.arguments))
+                .and_then(|id| record.working_subagent_of_session(&thread, id))
+                .filter(|sub| sub.stop_asked.is_none())
+                .and_then(|sub| record.waiting_for_launcher(&thread, &sub.subagent_id));
+            return immediate(Err(retry.unwrap_or(RESTRICTED)));
         };
         if thread_access::writable_turn(self, &thread, turn).is_none() {
             return immediate(Err(RESTRICTED));

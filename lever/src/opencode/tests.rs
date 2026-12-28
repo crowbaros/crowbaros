@@ -3313,6 +3313,29 @@ fn pictures_opencode_returns_reach_the_act_that_asked_for_them() {
     Box::new(harness).kill_tree(&[]);
 }
 
+fn observed_run(events: &[HarnessEvent], session: &str) -> u64 {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            HarnessEvent::SubagentUpdated {
+                harness_subagent_id,
+                launch: Some(launch),
+                ..
+            } if harness_subagent_id == session => launch.run,
+            _ => None,
+        })
+        .expect("missing observed run")
+}
+
+fn assert_launched_prompt(events: &[HarnessEvent], id: u64, child: &str, prompt: &str) {
+    assert!(
+        matches!(events, [HarnessEvent::LaunchedPrompt { run, harness_subagent_id, text, .. }]
+            if *run == id && harness_subagent_id == child && text == prompt),
+        "{events:?}"
+    );
+}
+
 struct Launches {
     harness: AcpHarness,
 }
@@ -3603,6 +3626,7 @@ fn goal_shutdown_background_replies_cannot_rename_a_reused_helper_or_give_it_an_
                 .harness
                 .handle_child_update_notification(Some(&status(state)), &mut events);
         }
+        let old_run = observed_run(&events, "kid");
         let mut next = launch("new", "Check names", Some("kid"), "completed");
         for step in &mut next[1..3] {
             step["rawInput"]["description"] = json!("Names");
@@ -3619,7 +3643,7 @@ fn goal_shutdown_background_replies_cannot_rename_a_reused_helper_or_give_it_an_
             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":last}}),
             &mut events,
         );
-        assert!(events.is_empty(), "{events:?}");
+        assert_launched_prompt(&events, old_run, "kid", "Check dates");
         launches.end();
     }
 }
@@ -3641,7 +3665,9 @@ fn goal_shutdown_parallel_launches_that_name_children_late_only_deliver_their_ow
             launches.harness.handle_child_update_notification(Some(&json!({"childSessionId":id,"rootSessionId":"root","parentSessionId":"root","type":"status","status":state})),&mut events);
         }
     }
-    for update in replies.into_iter().rev() {
+    let runs = ["Index", "Names"].map(|id| observed_run(&events, id));
+    assert_ne!(runs[0], runs[1]);
+    for (update, run) in replies.into_iter().zip(runs).rev() {
         let id = update["toolCallId"].as_str().unwrap();
         events.clear();
         handle_message(
@@ -3649,25 +3675,7 @@ fn goal_shutdown_parallel_launches_that_name_children_late_only_deliver_their_ow
             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
             &mut events,
         );
-        let prompts: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                HarnessEvent::SubagentMessage {
-                    harness_subagent_id,
-                    role,
-                    text,
-                    ..
-                } if role == "prompt" => Some((harness_subagent_id.as_str(), text.as_str())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(prompts, [(id, id)], "{events:?}");
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e,HarnessEvent::SubagentUpdated{state:Some(s),..} if s=="working")),
-            "{events:?}"
-        );
+        assert_launched_prompt(&events, run, id, id);
     }
     launches.end();
 }
@@ -3693,6 +3701,7 @@ fn goal_shutdown_a_late_launcher_never_restarts_an_ended_child() {
                     .harness
                     .handle_child_update_notification(Some(&status(state)), &mut events);
             }
+            let run = observed_run(&events, "kid");
             events.clear();
             let message =
                 json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":complete}});
@@ -3703,14 +3712,66 @@ fn goal_shutdown_a_late_launcher_never_restarts_an_ended_child() {
                     .any(|e| matches!(e,HarnessEvent::SubagentUpdated{state:Some(state),..} if state=="working")),
                 "{end} {resumed}: {events:?}"
             );
-            assert!(
-                events.iter().any(
-                    |e| matches!(e,HarnessEvent::SubagentMessage{role,text,..} if role=="prompt" && text=="Check")
-                )
-            );
+            assert_launched_prompt(&events, run, "kid", "Check");
             launches.end();
         }
     }
+}
+
+#[test]
+fn goal_shutdown_a_helper_that_finishes_during_a_harness_turn_stays_done() {
+    let mut launches = Launches::new();
+    let mut call = launch("dates", "Check dates", None, "completed");
+    let reply = call.pop().unwrap();
+    launches.told(call);
+    launches.harness.own_turn_recorded("t1", 2);
+    let mut events = Vec::new();
+    for state in ["created", "completed"] {
+        let status = json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status), &mut events);
+    }
+    let run = observed_run(&events, "kid");
+    launches.harness.turn_ended("t1", 2);
+    events.clear();
+    handle_message(
+        &mut launches.harness,
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":reply}}),
+        &mut events,
+    );
+    assert_launched_prompt(&events, run, "kid", "Check dates");
+    launches.end();
+}
+
+#[test]
+fn goal_shutdown_only_unowned_root_calls_take_their_harness_turn() {
+    let mut launches = Launches::new();
+    let mut replies = Vec::new();
+    for (id, turn) in [("Dates", 2), ("Names", 3)] {
+        let mut call = launch(id, id, None, "completed");
+        let mut reply = call.pop().unwrap();
+        reply["rawOutput"]["metadata"]["sessionID"] = json!(id);
+        launches.told(call);
+        launches.harness.own_turn_recorded("t1", turn);
+        launches.harness.turn_ended("t1", turn);
+        replies.push((reply, id, turn));
+    }
+    for (reply, id, turn) in replies.into_iter().rev() {
+        let mut events = Vec::new();
+        handle_message(
+            &mut launches.harness,
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":reply}}),
+            &mut events,
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, HarnessEvent::SubagentUpdated {
+                harness_subagent_id, launch: Some(launch), ..
+            } if harness_subagent_id == id && launch.turn == Some(turn))),
+            "{events:?}"
+        );
+    }
+    launches.end();
 }
 
 #[test]

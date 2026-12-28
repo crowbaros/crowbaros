@@ -1125,18 +1125,20 @@ for line in sys.stdin:
                     emit("item/agentMessage/delta", threadId="nested", turnId=nested_turn, itemId=f"paragraph-{turn}", delta="Read.")
                     if what == "earlier":
                         emit("turn/completed", threadId="nested", turn={"id": nested_turn, "status": "completed"})
-                elif step in ("helper lists", "helper schedules"):
+                elif step in ("helper lists", "helper schedules", "helper asks"):
                     request = {"id": 1, "jsonrpc": "2.0", "method": "tools/call", "params": {
                         "name": "set_wait", "_meta": {"sessionId": sid, "threadId": "worker"},
                         "arguments": {"on": "time", "in_minutes": 20, "note": "Review the index."}}}
                     if step == "helper lists":
                         request["params"].update(name="list_threads", arguments={})
+                    if step == "helper asks":
+                        request["params"].update(name="request_secret", arguments={"label": "Code", "reason": "Confirm the check"})
                     output = subprocess.check_output([bridge["command"], *bridge["args"]],
                         env={**os.environ, **bridge["env"]}, input=json.dumps(request)+"\n", text=True)
                     result = json.loads(output)["result"]
-                    if step == "helper lists":
+                    if step in ("helper lists", "helper asks"):
                         retry = result["isError"] and "Try again" in result["content"][0]["text"]
-                        emit("item/agentMessage/delta", **where, itemId="list", delta="retry" if retry else "other")
+                        emit("item/agentMessage/delta", **where, itemId=step, delta="retry" if retry else "other")
                         continue
                     emit("item/agentMessage/delta", **where, itemId="schedule",
                          delta="declined" if result["isError"] else "scheduled")

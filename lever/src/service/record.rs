@@ -922,6 +922,12 @@ impl<'a> Recorded<'a> {
     /// work, begun or with its prompt out, with no Stop asked of it. The
     /// error is what the tool is told, `stopped` when the person stopped
     /// the turn.
+    pub(super) fn waiting_for_launcher(&self, thread: &str, id: &str) -> Option<&'static str> {
+        self.launch_pending(thread, id).then_some(
+            "Lever is waiting for the harness to identify the turn that sent this subagent. Try again when it does.",
+        )
+    }
+
     pub(super) fn tool_caller(
         &self,
         thread_id: &str,
@@ -934,8 +940,8 @@ impl<'a> Recorded<'a> {
                 .and_then(|sid| self.turns.working_subagent_of_session(thread_id, sid))
                 .filter(|sub| sub.stop_asked.is_none())
                 .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string())?;
-            if self.launch_pending(thread_id, &sub.subagent_id) {
-                return Err("Lever is waiting for the harness to identify the turn that sent this subagent. Try again when it does.".into());
+            if let Some(reason) = self.waiting_for_launcher(thread_id, &sub.subagent_id) {
+                return Err(reason.into());
             }
             return Ok((sub.turn, Some(sub.subagent_id.clone())));
         }
@@ -1051,7 +1057,9 @@ impl<'a> Recorded<'a> {
             return launcher.stop_asked;
         }
         let original = self.subagent_turn(thread_id, session).ok().flatten();
-        if self.turns.may_resume_subagent(thread_id, child) || original.is_some_and(|parent| parent > turn) {
+        if original.is_some_and(|parent| parent > turn)
+            || original != Some(turn) && self.turns.may_resume_subagent(thread_id, child)
+        {
             return self.stop_over_new_subagent(thread_id, turn);
         }
         if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {

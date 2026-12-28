@@ -278,6 +278,12 @@ struct ChildLauncher {
 
 type LauncherKey = (String, String);
 
+#[derive(Default)]
+struct PendingSubagentCalls {
+    by_key: HashMap<LauncherKey, PendingSubagentCall>,
+    callbacks: HashMap<String, u64>,
+}
+
 struct ObservedRun {
     id: u64,
     calls: Vec<LauncherKey>,
@@ -473,7 +479,7 @@ pub(crate) struct AcpHarness {
     /// description attach to the spawned child session without exposing the
     /// wrapper tool call or session ID. Keyed by the session that made the
     /// call and the call's ID: a call ID is unique only within its session.
-    pending_subagent_calls: HashMap<(String, String), PendingSubagentCall>,
+    pending_subagent_calls: PendingSubagentCalls,
     /// Subagents whose prompts Lever has passed on, and the one place it
     /// takes them from, so that none is shown twice.
     child_prompts: HashMap<String, ChildPrompts>,
@@ -590,7 +596,7 @@ impl AcpHarness {
             thread_subagent_ids: HashMap::new(),
             child_to_thread: HashMap::new(),
             child_titles: HashMap::new(),
-            pending_subagent_calls: HashMap::new(),
+            pending_subagent_calls: PendingSubagentCalls::default(),
             child_prompts: HashMap::new(),
             child_launchers: HashMap::new(),
         };
@@ -1052,6 +1058,7 @@ impl Harness for AcpHarness {
     }
 
     fn detach_session(&mut self, thread_id: &str, retired_turn: Option<u64>) {
+        self.pending_subagent_calls.callbacks.remove(thread_id);
         self.session_modes.suggestion_source = None;
         let entry = self.session_gen.entry(thread_id.to_string()).or_insert(0);
         *entry = entry.wrapping_add(1);
@@ -1074,6 +1081,7 @@ impl Harness for AcpHarness {
     }
 
     fn forget_session(&mut self, thread_id: &str) {
+        self.pending_subagent_calls.callbacks.remove(thread_id);
         self.session_modes.suggestion_source = None;
         let entry = self.session_gen.entry(thread_id.to_string()).or_insert(0);
         *entry = entry.wrapping_add(1);
@@ -1099,6 +1107,7 @@ impl Harness for AcpHarness {
         }
         self.retired_root_to_thread.retain(|_, (owner, _)| owner != thread_id);
         self.pending_subagent_calls
+            .by_key
             .retain(|_, call| call.thread_id != thread_id);
         self.share_tool_calls.retain(|(tid, _, _), _| tid != thread_id);
     }
@@ -1234,6 +1243,24 @@ impl Harness for AcpHarness {
         );
         let _ = self.transport.process.on_writable();
         true
+    }
+
+    fn own_turn_recorded(&mut self, thread: &str, turn: u64) {
+        let Some(root) = self.thread_to_session.get(thread) else {
+            return;
+        };
+        self.pending_subagent_calls.callbacks.insert(thread.to_owned(), turn);
+        for ((sender, _), call) in &mut self.pending_subagent_calls.by_key {
+            if sender == root && call.thread_id == thread {
+                call.turn.get_or_insert(turn);
+            }
+        }
+    }
+
+    fn turn_ended(&mut self, thread: &str, turn: u64) {
+        if self.pending_subagent_calls.callbacks.get(thread) == Some(&turn) {
+            self.pending_subagent_calls.callbacks.remove(thread);
+        }
     }
 
     fn send_prompt(

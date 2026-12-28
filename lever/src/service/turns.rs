@@ -3845,6 +3845,9 @@ impl Service {
         self.pending_actions.viewed().turn_ended(thread_id);
         self.settle_captures(thread_id, Some(turn), self.in_harness_batch.is_some());
         self.turns.shares_mut().turn_ended(thread_id, turn);
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
+            harness.turn_ended(thread_id, turn);
+        }
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = self.queue_can_follow(thread_id, turn, &state);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
@@ -4082,7 +4085,7 @@ impl Service {
             *slot = Some(turn);
         }
         if let Some(harness) = self.thread_harness_mut(thread_id) {
-            harness.own_turn_recorded(turn);
+            harness.own_turn_recorded(thread_id, turn);
             if held {
                 cancel_running_prompt(harness.as_mut(), &session_id, thread_stopped, None);
             }
