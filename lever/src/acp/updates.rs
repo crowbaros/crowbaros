@@ -9,7 +9,7 @@ use super::format::{
 use super::pictures::{CallFacts, act_images};
 use super::{
     AcpHarness, ChildPrompts, ChildStatus, Covered, PendingRequest, PendingRpc, PendingSubagentCall, Permission,
-    PromptFrom, QuestionCall, RunEnd, RunEvidence, RunLink,
+    PromptFrom, QuestionCall, RunEnd, RunLink,
 };
 use crate::format::redact_ids;
 use crate::harness::{Failure, HarnessEvent, LaunchEvent, LaunchSender, SubagentLaunch};
@@ -652,10 +652,6 @@ impl AcpHarness {
                 awaiting_start: false,
                 observed: false,
                 sender_run: self.child_launchers.get(session_id).and_then(|l| l.run),
-                sender_confirmed: self
-                    .child_launchers
-                    .get(session_id)
-                    .is_some_and(|l| l.evidence == RunEvidence::Accepted),
                 title,
                 prompt,
                 child_session_id: child_sid,
@@ -720,7 +716,7 @@ impl AcpHarness {
                 launch
                     .runs
                     .iter()
-                    .any(|run| (run.unconfirmed_end() || run.overlaps_failure) && run.calls.contains(&key))
+                    .any(|run| run.calls.contains(&key) && launch.shares_failed_attempt(run))
             })
         {
             call.awaiting_start = true;
@@ -885,11 +881,7 @@ impl AcpHarness {
             launcher.parent = None;
         }
         launcher.run = Some(run);
-        launcher.evidence = if sender.is_some() {
-            RunEvidence::Identified
-        } else {
-            RunEvidence::Ambiguous
-        };
+        launcher.ambiguous = sender.is_none();
         if let Some(previous) = launcher.runs.last_mut() {
             previous.replaced = true;
         }
@@ -901,10 +893,6 @@ impl AcpHarness {
                 } else {
                     RunLink::Matched
                 },
-                overlaps_failure: launcher
-                    .runs
-                    .iter()
-                    .any(|run| run.unconfirmed_end() && run.calls.iter().any(|key| calls.contains(key))),
                 continuing: calls.iter().any(|key| {
                     self.pending_subagent_calls
                         .get(key)
@@ -936,23 +924,9 @@ impl AcpHarness {
 
     fn release_launcher(&mut self, key: &super::LauncherKey, failed: bool, events: &mut Vec<HarnessEvent>) -> Vec<u64> {
         let removed = self.pending_subagent_calls.remove(key);
-        let confirmed = removed.as_ref().filter(|_| !failed).and_then(|call| call.assigned_run);
-        if let Some(id) = confirmed {
-            for pending in self
-                .pending_subagent_calls
-                .values_mut()
-                .filter(|call| call.sender_run == Some(id))
-            {
-                pending.sender_confirmed = true;
-            }
-        }
         let unplaced = removed.filter(|call| call.observed && call.assigned_run.is_none());
         let mut unresolved = Vec::new();
-        let mut remaining = HashMap::new();
         for (child, launcher) in &mut self.child_launchers {
-            if confirmed.is_some() && launcher.run == confirmed {
-                launcher.evidence = RunEvidence::Accepted;
-            }
             for run in &mut launcher.runs {
                 if run.unconfirmed_end() {
                     run.calls.retain(|candidate| candidate != key);
@@ -978,28 +952,31 @@ impl AcpHarness {
                     }
                 }
                 run.calls.retain(|candidate| candidate != key);
+            }
+            launcher.runs.retain(|run| !run.calls.is_empty());
+        }
+        self.match_finished_runs(events);
+        unresolved
+    }
+
+    fn match_finished_runs(&mut self, events: &mut Vec<HarnessEvent>) {
+        let mut remaining = HashMap::new();
+        for (child, launcher) in &self.child_launchers {
+            for run in launcher.runs.iter().filter(|run| !run.unconfirmed_end()) {
+                let unique = run.link == RunLink::Waiting && run.calls.len() == 1 && run.end == Some(RunEnd::Done);
                 for candidate in &run.calls {
-                    let confirmed_parent = self
-                        .pending_subagent_calls
-                        .get(candidate)
-                        .is_some_and(|call| call.sender_confirmed);
-                    let unique = run.link == RunLink::Waiting
-                        && run.calls.len() == 1
-                        && (run.end == Some(RunEnd::Done) || confirmed_parent);
                     remaining
                         .entry(candidate.clone())
                         .and_modify(|target| *target = None)
                         .or_insert_with(|| unique.then(|| (child.clone(), run.id)));
                 }
             }
-            launcher.runs.retain(|run| !run.calls.is_empty());
         }
         for (key, target) in remaining {
             if let Some((child, run)) = target {
                 self.report_launch(&child, run, &key, events);
             }
         }
-        unresolved
     }
 
     fn report_launch(&mut self, child: &str, id: u64, key: &super::LauncherKey, events: &mut Vec<HarnessEvent>) {
@@ -1033,7 +1010,7 @@ impl AcpHarness {
             });
             if current {
                 if let Some(launcher) = self.child_launchers.get_mut(child) {
-                    launcher.evidence = RunEvidence::Identified;
+                    launcher.ambiguous = false;
                 }
                 self.set_creator(&thread, child, &key.0);
             }
@@ -1321,6 +1298,7 @@ impl AcpHarness {
                 }
                 Some(run) if run.calls.len() == 1 => true,
                 Some(run) if run.calls.iter().any(|other| other != key && accepted(other)) => false,
+                Some(run) if !launch.shares_failed_attempt(run) => true,
                 Some(_) => continue,
             };
             ready.push((key.clone(), place));
@@ -1380,7 +1358,7 @@ impl AcpHarness {
                 || self
                     .child_launchers
                     .get(child_sid)
-                    .is_some_and(|launcher| launcher.evidence == RunEvidence::Ambiguous)
+                    .is_some_and(|launcher| launcher.ambiguous)
             {
                 self.start_run(thread_id, child_sid, calls, creator, RunEnd::of(state), events);
                 launched = true;
@@ -1400,6 +1378,8 @@ impl AcpHarness {
                         thread_id: thread_id.into(),
                         event: LaunchEvent::Unresolved { run: run.id },
                     });
+                } else if run.end == Some(RunEnd::Done) && run.link == RunLink::Waiting && run.calls.len() == 1 {
+                    self.match_finished_runs(events);
                 }
             }
         }
@@ -1430,8 +1410,7 @@ impl AcpHarness {
                 launch.run.is_some()
                     && (launch.status == ChildStatus::Active
                         || !new_work
-                        || launch.evidence != RunEvidence::Ambiguous
-                            && self.pending_launcher(thread, child, None).is_empty())
+                        || !launch.ambiguous && self.pending_launcher(thread, child, None).is_empty())
             })
         {
             return;

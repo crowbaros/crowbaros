@@ -133,7 +133,35 @@ impl SessionLaunches {
         self.runs.insert(run, source);
     }
 
-    pub(super) fn apply(&mut self, event: LaunchEvent) -> Option<(u64, Source)> {
+    pub(super) fn observe(&mut self, event: LaunchEvent) -> Vec<(u64, Source)> {
+        let finished = matches!(event, LaunchEvent::Finished { .. });
+        let mut owners: Vec<_> = self.apply(event).into_iter().collect();
+        if owners.is_empty() && !finished {
+            return owners;
+        }
+        let mut pending: Vec<_> = self.candidates.keys().copied().collect();
+        pending.sort_unstable();
+        for run in pending {
+            let candidates = &self.candidates[&run];
+            if candidates.len() < 2 {
+                continue;
+            }
+            let Some(source @ Source::Known(_)) = self.sender_source(&candidates[0].sender) else {
+                continue;
+            };
+            if candidates[1..]
+                .iter()
+                .all(|candidate| self.sender_source(&candidate.sender) == Some(source))
+            {
+                self.candidates.remove(&run);
+                self.runs.insert(run, source);
+                owners.push((run, source));
+            }
+        }
+        owners
+    }
+
+    fn apply(&mut self, event: LaunchEvent) -> Option<(u64, Source)> {
         match event {
             LaunchEvent::Sent { call, sender } => {
                 let source = match sender {
@@ -309,6 +337,69 @@ mod tests {
                 launches.apply(Started { run: 6, calls: vec![5] });
                 assert_eq!(launches.owner(6), Some(Source::Known(4)));
                 assert!(!launches.stopped.contains(&4));
+            }
+        }
+    }
+
+    #[test]
+    fn goal_shutdown_only_agreement_on_a_turn_can_confirm_descendants_without_their_own_reply() {
+        for owner in [1, 2] {
+            for failure_first in [true, false] {
+                let mut launches = SessionLaunches::default();
+                for turn in [1, 2] {
+                    launches.observe(Sent {
+                        call: turn,
+                        sender: LaunchSender::Turn(turn),
+                    });
+                }
+                launches.observe(Started {
+                    run: 3,
+                    calls: vec![1, 2],
+                });
+                for run in [6, 9] {
+                    launches.observe(Sent {
+                        call: run - 2,
+                        sender: LaunchSender::Turn(1),
+                    });
+                    launches.observe(Sent {
+                        call: run - 1,
+                        sender: LaunchSender::Helper(run - 3),
+                    });
+                    launches.observe(Started {
+                        run,
+                        calls: vec![run - 2, run - 1],
+                    });
+                }
+                launches.stop(Some(1));
+                let mut updates = Vec::new();
+                for first in [true, false] {
+                    if first == failure_first {
+                        for run in [6, 9] {
+                            updates.extend(launches.observe(LaunchEvent::UncertainFailure { run, call: run - 2 }));
+                            updates.extend(launches.observe(Finished {
+                                call: run - 2,
+                                unresolved: Vec::new(),
+                            }));
+                        }
+                    } else {
+                        updates.extend(launches.observe(Matched { run: 3, call: owner }));
+                    }
+                }
+                let one = Source::Known(1);
+                let two = Source::Known(2);
+                if owner == 1 {
+                    assert_eq!(updates, [(3, one), (6, one), (9, one)]);
+                } else {
+                    assert_eq!(updates, [(3, two)]);
+                    for run in [6, 9] {
+                        assert_eq!(launches.owner(run).unwrap().pending(), Some(run));
+                        assert!(!launches.all_senders(run, |_| true));
+                        assert_eq!(launches.observe(Matched { run, call: run - 1 }), [(run, two)]);
+                    }
+                }
+                for run in [3, 6, 9] {
+                    assert_eq!(launches.owner(run), Some(Source::Known(owner)));
+                }
             }
         }
     }

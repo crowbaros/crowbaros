@@ -1530,8 +1530,8 @@ impl TurnTracker {
             .is_some_and(|launches| launches.all_senders(pending, allowed))
     }
 
-    pub(super) fn launch_event(&mut self, thread: &str, event: LaunchEvent) -> Option<(u64, Source)> {
-        self.launches.entry(thread.into()).or_default().apply(event)
+    pub(super) fn launch_event(&mut self, thread: &str, event: LaunchEvent) -> Vec<(u64, Source)> {
+        self.launches.entry(thread.into()).or_default().observe(event)
     }
 
     pub(super) fn launch_stopped(&self, thread: &str, turn: u64) -> bool {

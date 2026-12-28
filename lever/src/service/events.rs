@@ -307,10 +307,11 @@ impl Service {
                 if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
                     return Effects::default();
                 }
-                let Some((pending, owner)) = self.turns.launch_event(&thread_id, event) else {
-                    return Effects::default();
-                };
-                self.identify_launch(&thread_id, pending, owner.pending(), Some(owner.turn()), log)
+                let mut changes = Effects::default();
+                for (pending, owner) in self.turns.launch_event(&thread_id, event) {
+                    changes.extend(self.identify_launch(&thread_id, pending, owner.pending(), Some(owner.turn()), log));
+                }
+                changes
             }
             HarnessEvent::SubagentOwner {
                 thread_id,
