@@ -332,6 +332,20 @@ fn a_restart_in_another_zone_keeps_one_missed_time_on_its_original_weekday() {
         let now = first + 16 * 86_400;
         service.later = LaterWaits::default();
         use_zone(service, "Etc/GMT+4");
+        let installed = rustix::fs::Timespec {
+            tv_sec: now,
+            tv_nsec: 0,
+        };
+        rustix::fs::utimensat(
+            rustix::fs::CWD,
+            &service.later.clock.localtime,
+            &rustix::fs::Timestamps {
+                last_access: installed,
+                last_modification: installed,
+            },
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap();
         service.load_later_waits(log);
         service.refresh_wait_clock(now, log);
         let local_due = first + 4 * 3600;
