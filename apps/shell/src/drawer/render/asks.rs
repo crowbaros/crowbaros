@@ -1602,7 +1602,7 @@ impl AgentSurface {
         let p = view.palette;
         let focused = view.focused && self.reachable;
         let tiny = view.layout == chrome::ComposerLayout::Question;
-        let tight = tiny || actions.is_some();
+        let tight = actions.is_some() || available < p.grow(448.);
         let short = available < p.grow(560.);
         let entered = !q.custom_answer.trim().is_empty();
         let label = if entered {

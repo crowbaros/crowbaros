@@ -43,6 +43,14 @@ fn beside_tray(controller: &AgentRenderSnapshot, window: &Window, p: Palette) ->
     height - tray
 }
 
+pub(super) fn room_for_notice(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> bool {
+    if lists_threads(controller) {
+        beside_tray(controller, window, p) >= p.grow(308.)
+    } else {
+        decisions::visited_request(controller).is_some()
+    }
+}
+
 pub(super) fn decision_notice_height(window: &Window, p: Palette) -> Pixels {
     p.interface.line(if window.viewport_size().height < p.grow(180.) {
         18.
@@ -57,7 +65,7 @@ pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window,
 
 pub(super) fn decision_area(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
     let height = beside_tray(controller, window, p);
-    if controller.pending_ask.is_some() && thread_notice(controller).is_some() {
+    if room_for_notice(controller, window, p) && thread_notice(controller).is_some() {
         height - decision_notice_height(window, p)
     } else {
         height

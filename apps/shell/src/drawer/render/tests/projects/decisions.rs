@@ -449,6 +449,18 @@ fn short_question_visits_keep_the_prompt_options_and_submission_in_reach(cx: &mu
             assert!(!pending.sending);
             assert_eq!(pending.custom_answer, "Notes");
         }
+        win.simulate_input(&"\nInclude the last page.".repeat(10));
+        for height in [415., 460., 480., 544., 580., 600.] {
+            win.simulate_resize(size(px(420.), px(height)));
+            let bottom = refused_details(win, 420., height);
+            let submit = control_bounds(&view, win, "submit-answer").unwrap();
+            assert!(
+                submit.bottom() <= px(height) && f64::from(f32::from(submit.top())) >= bottom - 1.,
+                "{owner} at {height}, {submit:?}"
+            );
+        }
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input("Notes");
         win.simulate_resize(size(px(213.), px(133.)));
         model.update(win, |m, _| m.agent.handle_intent(AgentIntent::AskToggleCollapsed));
         win.update(gpui::Window::simulate_next_frame);

@@ -19,16 +19,18 @@ enum RequestLayout {
     Full,
 }
 
+pub(super) fn visited_request(controller: &AgentRenderSnapshot) -> Option<&Decision> {
+    let decision = controller.decision.as_ref()?;
+    let ask = controller.pending_ask.as_ref()?;
+    decision.link.matches_request(&ask.link).then_some(decision)
+}
+
 fn request_layout<'a>(
     controller: &'a AgentRenderSnapshot,
     window: &Window,
     p: Palette,
 ) -> Option<(&'a Decision, RequestLayout)> {
-    let decision = controller.decision.as_ref()?;
-    let ask = controller.pending_ask.as_ref()?;
-    if !decision.link.matches_request(&ask.link) {
-        return None;
-    }
+    let decision = visited_request(controller)?;
     let available = attachments::decision_area(controller, window, p);
     let layout = if available < p.grow(240.) {
         RequestLayout::InPanel

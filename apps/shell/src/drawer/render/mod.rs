@@ -1359,7 +1359,8 @@ impl Render for AgentSurface {
                 )
             },
         );
-        let main = main.children(lone_notice.filter(|_| reviewing));
+        let main =
+            main.children(lone_notice.filter(|_| reviewing && attachments::room_for_notice(&controller, window, p)));
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
                 main.when(!state.turns().is_empty(), |main| {
