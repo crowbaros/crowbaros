@@ -160,6 +160,7 @@ fn goal_continuation_stop_reaches_only_the_new_command_before_its_tool_result() 
     book.change(1, "stop", 1);
     let ending = turn_events(&mut book.peer, &book.thread, 3);
     assert_eq!(ending.last().unwrap()["event"], "stopped", "{ending:?}");
+    ordering::logged(&dir.0, "stop_task");
     assert_eq!(stop_requests(&dir.0), ["other"]);
     assert_eq!(page["goals"][1]["scope"]["background"], 1, "{page}");
     assert_eq!(book.page()["goals"][0]["scope"]["background"], 1);
