@@ -46,7 +46,7 @@ fn details(thread: &str, goal: &GoalRevision) -> Value {
 }
 
 impl Service {
-    fn goal_confirmations(&self) -> impl Iterator<Item = (u64, &GoalWork)> {
+    pub(in crate::service) fn goal_confirmations(&self) -> impl Iterator<Item = (u64, &GoalWork)> {
         self.mcp.confirmations.iter().filter_map(|(&peer, held)| {
             let super::Confirmation::Action(held) = held else {
                 return None;
