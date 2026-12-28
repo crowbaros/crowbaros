@@ -207,7 +207,7 @@ impl Service {
         if self.harnesses.is_generation(key, batch_gen) {
             if let Some(thread) = key.thread_id()
                 && self.thread_harness(thread).is_some_and(|h| h.needs_launch_turn(thread))
-                && let Some(turn) = self.turn_for_update(thread)
+                && let Some(turn) = self.turn_for_launch(thread)
                 && let Some(harness) = self.thread_harness_mut(thread)
             {
                 harness.record_launch_turn(thread, turn);

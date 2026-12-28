@@ -4238,6 +4238,20 @@ impl Service {
         }
     }
 
+    pub(super) fn turn_for_launch(&self, thread: &str) -> Option<u64> {
+        if let Some(active) = self.turns.working_turn(thread)
+            && !active.heard_before_prompt
+            && !matches!(
+                active.dispatch,
+                TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+            )
+            && self.turns.had_subagent(thread)
+        {
+            return self.recorded().turn_before(thread, active.turn).ok().flatten();
+        }
+        self.turn_for_update(thread)
+    }
+
     pub(super) fn turn_for_update(&self, thread_id: &str) -> Option<u64> {
         if let Some(active) = self.turns.working_turn(thread_id) {
             return Some(active.turn);

@@ -238,7 +238,7 @@ impl Service {
         let Some(turn) = launch
             .and_then(|launch| launch.turn)
             .or_else(|| {
-                launch?.pending?;
+                launch.filter(|launch| launch.run.is_none())?.pending?;
                 self.recorded()
                     .subagent_turn(thread_id, harness_subagent_id)
                     .ok()
@@ -454,6 +454,6 @@ impl Service {
                 self.thread_harness(thread_id)
                     .and_then(|h| h.retired_turn_of(harness_subagent_id))
             })
-            .or_else(|| self.turn_for_update(thread_id))
+            .or_else(|| self.turn_for_launch(thread_id))
     }
 }

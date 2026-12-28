@@ -815,7 +815,7 @@ impl AcpHarness {
             if let Some(call) = self.pending_subagent_calls.get_mut(id) {
                 call.observed = true;
                 call.assigned = calls.len() == 1;
-                latest = latest.max(call.turn);
+                latest = latest.zip(call.turn).map(|(first, next)| first.max(next));
             }
         }
         let waiting = (!same).then(SubagentLaunch::next_id);
