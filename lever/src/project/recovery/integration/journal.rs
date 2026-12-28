@@ -7,6 +7,16 @@ use crowbar_protocol::lever::{IntegrationCheck, ProjectScriptStatus};
 const PAGE: usize = 8;
 const MAX_RESOLVED: i64 = 32;
 
+pub(super) fn stale_goal_proposals(
+    keeper: &Keeper,
+    project: &str,
+    point: &str,
+    later_work: impl FnMut(&str, &str, &str, i64, Option<&str>) -> Result<bool>,
+) -> Result<BTreeSet<String>> {
+    let book = keeper.open()?;
+    proposals::stale(&book, project, point, later_work)
+}
+
 fn read(value: String) -> Result<IntegrationReceipt> {
     serde_json::from_str(&value).map_err(|_| lost("Lever couldn’t read this recovery point. Keep the copies."))
 }

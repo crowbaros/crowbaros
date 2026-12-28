@@ -117,6 +117,17 @@ fn placed(act: ActRecord, turn: u64, subagent: Option<&str>) -> ActPlace {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn integration_later_work(
+        &self,
+        project: &str,
+        copy: &str,
+        path: &str,
+        watermark: i64,
+        task: Option<&str>,
+    ) -> Result<bool, ProjectError> {
+        self.store.integration_later_work(project, copy, path, watermark, task)
+    }
+
     pub(super) fn generated_image_file(
         &self,
         thread: &str,

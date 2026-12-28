@@ -22,6 +22,15 @@ use std::sync::Arc;
 
 pub(crate) use journal::Check;
 
+pub(crate) fn stale_goal_proposals(
+    keeper: &Keeper,
+    project: &str,
+    point: &str,
+    later_work: impl FnMut(&str, &str, &str, i64, Option<&str>) -> Result<bool>,
+) -> Result<BTreeSet<String>> {
+    journal::stale_goal_proposals(keeper, project, point, later_work)
+}
+
 type Result<T> = std::result::Result<T, ProjectError>;
 const NO_START: &str = "Lever didn’t keep the starting files of this copy. Keep the copy and compare it by hand.";
 const NO_POINT: &str = "Choose a recovery point from this project’s history.";

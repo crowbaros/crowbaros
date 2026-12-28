@@ -5,8 +5,9 @@ use super::{
     invalid, label, mcp_result, project_error, refused, respond, selected_project,
 };
 use crate::project::ProjectError;
+use crate::project::recovery::Keeper;
 use crate::project::recovery::Settlement;
-use crate::project::recovery::integration::{Check, Job, Plan as Selection};
+use crate::project::recovery::integration::{Check, Job, Plan as Selection, stale_goal_proposals};
 use crate::service::requests::task_scope;
 use crate::service::thread_access::acts_freely;
 use crate::service::unix_now;
@@ -176,6 +177,7 @@ enum Update {
 }
 
 struct Running {
+    keeper: Keeper,
     peer: Option<u64>,
     cancelled: bool,
     may_have_written: bool,
@@ -217,6 +219,27 @@ impl Running {
             Err(error) => return respond(project_error(error), bridge),
             Ok(result) => result,
         };
+        if let Some(receipt) = match &mut result {
+            IntegrationResult::Inspection { receipt, .. } | IntegrationResult::Review { receipt, .. } => Some(receipt),
+            _ => None,
+        } {
+            let stale = match stale_goal_proposals(
+                &self.keeper,
+                &receipt.project,
+                &receipt.point,
+                |project, copy, path, watermark, task| {
+                    service
+                        .recorded()
+                        .integration_later_work(project, copy, path, watermark, task)
+                },
+            ) {
+                Ok(stale) => stale,
+                Err(error) => return respond(project_error(error), bridge),
+            };
+            for copy in stale {
+                receipt.fully_selected_tasks.remove(&copy);
+            }
+        }
         if (bridge || !matches!(result, IntegrationResult::Receipt(_))) && !self.current(service) {
             let reason = if matches!(result, IntegrationResult::Receipt(_)) {
                 BUSY
@@ -458,8 +481,9 @@ impl Service {
             });
             return Ok(RequestOutcome::default());
         }
+        let keeper = self.recovery_keeper().ok_or_else(|| refused(BUSY))?;
         let job = Job {
-            keeper: self.recovery_keeper().ok_or_else(|| refused(BUSY))?,
+            keeper: keeper.clone(),
             settlement: Default::default(),
             reports: plan
                 .sources
@@ -496,6 +520,7 @@ impl Service {
             .into_iter()
             .collect();
         self.mcp.integrations.running.push(Running {
+            keeper,
             peer: Some(peer),
             pending,
             folders: checked.clone(),

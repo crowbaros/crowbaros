@@ -5,6 +5,31 @@ use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
 impl Store {
+    pub(crate) fn integration_later_work(
+        &self,
+        project: &str,
+        copy: &str,
+        path: &str,
+        watermark: i64,
+        task: Option<&str>,
+    ) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM turns later JOIN threads h ON h.id=later.thread_id
+               LEFT JOIN turn_changes edits ON edits.turn_id=later.id AND edits.project=?2
+               WHERE later.id>?1 AND h.project_id=?2 AND (h.copy_id=?3 OR h.cwd=?4)
+                 AND (edits.files IS NULL OR edits.incomplete
+                      OR NOT edits.project_unchanged OR edits.file_count>0)
+                 AND (?5 IS NULL OR NOT EXISTS(
+                     SELECT 1 FROM goal_turns w
+                     WHERE w.thread=later.thread_id AND w.turn=later.turn_number
+                       AND w.assignment IS NOT NULL AND w.assignment<>?5))
+             )",
+            params![watermark, project, copy, path, task],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn integration_source(&self, copy: &ProjectCopy, users: &[String]) -> Result<Source, ProjectError> {
         if *self.managed_copy(&copy.project, &copy.id)? != *copy {
             return Err(invalid(INTEGRATION_STALE));
