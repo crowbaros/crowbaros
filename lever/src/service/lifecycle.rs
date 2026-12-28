@@ -97,7 +97,7 @@ impl Service {
     pub(super) fn project_goals(&self, query: ProjectGoals, log: &mut Log) -> RequestOutcome {
         match self
             .conversation_idle(&query.thread)
-            .and_then(|idle| self.recorded().project_goals(&query, idle))
+            .and_then(|idle| self.recorded().project_goals(&query, idle, self.goal_confirmations()))
         {
             Ok(mut page) => {
                 page.session_jobs = self.session_wait(&query.thread).is_some();

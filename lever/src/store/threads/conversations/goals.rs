@@ -4,11 +4,11 @@ mod stop;
 
 use super::super::idle_branch;
 use super::{ConversationTarget, ProjectError, Store};
-use crate::store::GoalStop;
+use crate::store::{GoalRequest, GoalStop};
 use crate::sys;
 use crowbar_protocol::lever::{
     ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalChanged, GoalDestination, GoalPage,
-    GoalRevision, GoalSource, GoalState, MAX_GOAL_BYTES, OpenGoalSource, ProjectGoals, RequestLink, note_hides_text,
+    GoalRevision, GoalSource, GoalState, MAX_GOAL_BYTES, OpenGoalSource, ProjectGoals, note_hides_text,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -267,7 +267,7 @@ impl Store {
         &self,
         query: &ProjectGoals,
         idle: bool,
-        pending: &[(RequestLink, Option<&str>)],
+        pending: &[GoalRequest<'_>],
         unavailable: &[&str],
     ) -> Result<GoalPage, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
@@ -350,7 +350,7 @@ impl Store {
     pub(crate) fn goal_source_available(
         &self,
         query: &OpenGoalSource,
-        pending: &[(RequestLink, Option<&str>)],
+        pending: &[GoalRequest<'_>],
         unavailable: &[&str],
     ) -> Result<bool, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;

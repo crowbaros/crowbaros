@@ -26,6 +26,12 @@ pub(crate) enum GoalTurn {
     Closed,
 }
 
+pub(crate) struct GoalRequest<'a> {
+    pub link: crowbar_protocol::lever::RequestLink,
+    pub helper: Option<&'a str>,
+    pub target: Option<&'a crowbar_protocol::lever::GoalWork>,
+}
+
 #[derive(Default)]
 pub(crate) struct GoalStop {
     pub turns: Vec<TaskChild>,

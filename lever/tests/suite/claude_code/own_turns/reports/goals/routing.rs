@@ -367,6 +367,16 @@ fn project_routing_scripted_calls_cannot_turn_private_input_helpers_or_stale_aut
     assert_eq!(calls(&dir.0).last(), Some(&json!(["positional", false])));
     let goals = project.goals();
     assert_eq!(goals.as_array().unwrap().len(), 1);
+    let page = call(
+        &mut project.person,
+        json!({"op":"project-goals","version":1,"project":project.project,"thread":project.thread}),
+    );
+    let status = &page["status"][goals[0]["goal"].as_str().unwrap()];
+    assert_eq!(status["kind"], "decision", "{page}");
+    assert_eq!(
+        status["requests"],
+        json!([{"thread":project.thread,"turn":turn,"request":card["request"]}])
+    );
     let correction = call(
         &mut project.person,
         json!({

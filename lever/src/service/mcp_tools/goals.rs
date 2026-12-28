@@ -121,7 +121,7 @@ impl Service {
                 after,
                 request: None,
             };
-            let page = match self.recorded().project_goals(&query, false) {
+            let page = match self.recorded().project_goals(&query, false, self.goal_confirmations()) {
                 Ok(page) => page,
                 Err(error) => return task_reply(failed(error)),
             };

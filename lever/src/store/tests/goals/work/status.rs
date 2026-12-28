@@ -24,6 +24,61 @@ fn source(query: &ProjectGoals, goal: &str, link: GoalLink) -> OpenGoalSource {
     }
 }
 
+fn waiting(link: RequestLink) -> crate::store::GoalRequest<'static> {
+    crate::store::GoalRequest {
+        link,
+        helper: None,
+        target: None,
+    }
+}
+
+#[test]
+fn goal_status_matches_a_pending_proposal_to_one_goal_before_an_assignment_exists() {
+    let (tree, query, [first, other]) = setup("goal-status-proposal");
+    let mut send = message(&first, 1, "two");
+    send.goal = None;
+    let turn = start(&tree, &send).unwrap();
+    let target = GoalWork {
+        goal: other.clone(),
+        expected_revision: 1,
+    };
+    let request = pending("book", turn, "give", false);
+    let decision = |link| crate::store::GoalRequest {
+        link,
+        helper: None,
+        target: Some(&target),
+    };
+    let entries = [
+        decision(request.clone()),
+        decision(request.clone()),
+        decision(pending("book", turn, "share", true)),
+        decision(pending("book", 1, "ended", false)),
+        decision(pending("top", turn, "other", false)),
+        crate::store::GoalRequest {
+            helper: Some("helper"),
+            ..decision(pending("book", turn, "helper", false))
+        },
+    ];
+    let page = tree.store.read_project_goals(&query, false, &entries, &[]).unwrap();
+    assert_eq!(page.status[&other].kind, GoalAttention::Decision);
+    assert_eq!(page.status[&other].requests, [request.clone()]);
+    assert!(page.status[&first].requests.is_empty());
+    let visit = source(&query, &other, GoalLink::for_request(&request));
+    assert!(tree.store.goal_source_available(&visit, &entries, &[]).unwrap());
+    assert!(!tree.store.goal_source_available(&visit, &entries, &["book"]).unwrap());
+    assert!(!tree.store.goal_source_available(&visit, &[], &[]).unwrap());
+    let wrong = source(&query, &first, GoalLink::for_request(&request));
+    assert!(!tree.store.goal_source_available(&wrong, &entries, &[]).unwrap());
+    tree.store
+        .change_goal(&stop(&query, &other, 1), false, GoalActor::Drawer, 25)
+        .unwrap();
+    resume(&tree, &query, &other, 2);
+    let page = tree.store.read_project_goals(&query, false, &entries, &[]).unwrap();
+    assert!(page.status[&other].requests.is_empty());
+    assert!(!tree.store.goal_source_available(&visit, &entries, &[]).unwrap());
+    tree.close();
+}
+
 #[test]
 fn goal_status_groups_both_children_once_ahead_of_finished_goals_on_earlier_pages() {
     let tree = Tree::new("goal-status-pages");
@@ -67,12 +122,15 @@ fn goal_status_groups_both_children_once_ahead_of_finished_goals_on_earlier_page
     let left = pending("atlas", 1, "permission", false);
     let right = pending("index", 1, "permission", true);
     let mut pending = vec![
-        (left.clone(), None),
-        (right.clone(), None),
-        (left.clone(), None),
-        (pending("book", 1, "unbound", false), None),
-        (pending("book", 2, "unmatched", false), Some("no-owner")),
-        (pending("top", 1, "independent", false), None),
+        waiting(left.clone()),
+        waiting(right.clone()),
+        waiting(left.clone()),
+        waiting(pending("book", 1, "unbound", false)),
+        crate::store::GoalRequest {
+            helper: Some("no-owner"),
+            ..waiting(pending("book", 2, "unmatched", false))
+        },
+        waiting(pending("top", 1, "independent", false)),
     ];
     let mut goals = Vec::new();
     let mut status = std::collections::BTreeMap::new();
@@ -439,7 +497,7 @@ fn goal_status_waits_are_named_and_held_work_never_becomes_a_new_decision() {
     assert!(row.next.contains(&wait.what));
     assert_eq!(row.wait.as_ref().unwrap().id, wait.id);
     let request = pending("book", turn, "old", false);
-    let pending = [(request.clone(), None)];
+    let pending = [waiting(request.clone())];
     let visit = source(&query, &first, GoalLink::for_request(&request));
     tree.store
         .change_goal(&stop(&query, &first, 1), false, GoalActor::Drawer, 25)
@@ -475,7 +533,7 @@ fn goal_status_identifies_each_desktop_ask_without_its_title_or_content() {
         tree.store.insert_root_ask(&ask, 11).unwrap();
     }
     let request = pending("book", turn, "choice", false);
-    let pending = [(request.clone(), None), (request, None)];
+    let pending = [waiting(request.clone()), waiting(request)];
     let page = tree.store.read_project_goals(&query, false, &pending, &[]).unwrap();
     let row = &page.status[&first];
     assert_eq!(row.kind, GoalAttention::Decision);

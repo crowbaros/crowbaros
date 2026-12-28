@@ -308,7 +308,7 @@ class ProjectDesktop(unittest.TestCase):
     def test_review_needs_the_same_goal_order_source_and_result_in_both_clients(self):
         edit = dict(goal='g-key', revision=2)
         resumed = dict(goal='g-labels', revision=5)
-        result = dict(thread='t-atlas', turn=9, state='done', revision=2, excerpt='South map key ready')
+        result = dict(thread='t-atlas', turn=9, state='done', revision=2, excerpt='South map key ready', answered=True)
         review = dict(kind='review', result=result, requests=[])
         waiting = dict(kind='waiting', requests=[])
         rows = {'g-key': review, 'g-labels': waiting}
@@ -321,7 +321,7 @@ class ProjectDesktop(unittest.TestCase):
 
         self.assertTrue(matches())
         for field, value in [('thread', 't-beacon'), ('turn', 8), ('revision', 1), ('state', 'working'),
-                             ('excerpt', 'No answer')]:
+                             ('excerpt', 'No answer'), ('answered', False)]:
             other = dict(review, result={**result, field: value})
             self.assertFalse(matches({**rows, 'g-key': other}))
         for other in [{}, {**rows, 'g-extra': review}, {**rows, 'g-labels': review},

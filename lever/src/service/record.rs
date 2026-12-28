@@ -39,7 +39,7 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
-    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, LaunchThread, LaunchWorkspace,
+    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, GoalWork, LaunchThread, LaunchWorkspace,
     ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies, SetProjectStart,
 };
 use crowbar_protocol::lever::{
@@ -512,25 +512,53 @@ impl<'a> Recorded<'a> {
         }
     }
 
-    pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
+    pub(super) fn project_goals(
+        &self,
+        query: &ProjectGoals,
+        idle: bool,
+        confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+    ) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store
-            .read_project_goals(query, idle, &self.goal_requests(), &self.turns.unavailable_history())
+        self.store.read_project_goals(
+            query,
+            idle,
+            &self.goal_requests(confirmations),
+            &self.turns.unavailable_history(),
+        )
     }
 
-    fn goal_requests(&self) -> Vec<(RequestLink, Option<&str>)> {
+    fn goal_requests(
+        &self,
+        confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
+    ) -> Vec<crate::store::GoalRequest<'_>> {
+        let targets = confirmations.collect::<HashMap<_, _>>();
         self.request_links(None)
-            .map(|(link, _, helper)| (link, helper))
+            .map(|(link, _, helper)| {
+                let target = if !link.share
+                    && helper.is_none()
+                    && let Some(waiting) = self.waiting_request(&link.request)
+                    && let super::turns::RequestTarget::Bridge(peer) = waiting.target
+                {
+                    targets.get(&peer).copied()
+                } else {
+                    None
+                };
+                crate::store::GoalRequest { link, helper, target }
+            })
             .collect()
     }
 
     pub(super) fn goal_source_available(
         &self,
         query: &crowbar_protocol::lever::OpenGoalSource,
+        confirmations: impl Iterator<Item = (u64, &'a GoalWork)>,
     ) -> Result<bool, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
-        self.store
-            .goal_source_available(query, &self.goal_requests(), &self.turns.unavailable_history())
+        self.store.goal_source_available(
+            query,
+            &self.goal_requests(confirmations),
+            &self.turns.unavailable_history(),
+        )
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {

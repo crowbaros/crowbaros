@@ -2479,12 +2479,15 @@ impl Service {
         query: &crowbar_protocol::lever::OpenGoalSource,
         log: &mut Log,
     ) -> RequestOutcome {
-        let visible = self.recorded().goal_source_available(query).unwrap_or_else(|error| {
-            if let ProjectError::Storage(err) = error {
-                store_failed(log, &err);
-            }
-            false
-        });
+        let visible = self
+            .recorded()
+            .goal_source_available(query, self.goal_confirmations())
+            .unwrap_or_else(|error| {
+                if let ProjectError::Storage(err) = error {
+                    store_failed(log, &err);
+                }
+                false
+            });
         self.history_source(query.request, visible.then_some(query.link.thread.as_str()), None, log)
     }
 

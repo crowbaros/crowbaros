@@ -1,8 +1,8 @@
-use super::{GoalRevision, GoalState, ProjectError, RequestLink};
+use super::{GoalRequest, GoalRevision, GoalState, ProjectError};
 use crate::store::threads::{ATTACHED_BRANCH, single_line_preview};
 use crowbar_protocol::lever::{
     ActState, GoalAttention, GoalChanges, GoalCheck, GoalDesktopAsk, GoalResult, GoalStatus, GoalTask, GoalWait,
-    StartNeed, TaskChild, TaskState, TurnState, is_test_command, note_hides_text, task_start_status,
+    RequestLink, StartNeed, TaskChild, TaskState, TurnState, is_test_command, note_hides_text, task_start_status,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +32,7 @@ impl<'a> Activity<'a> {
         db: &'a Connection,
         project: &'a str,
         thread: &str,
-        pending: &[(RequestLink, Option<&str>)],
+        pending: &[GoalRequest<'_>],
         unavailable: &[&str],
     ) -> Result<Self, ProjectError> {
         let mut excluded = unavailable.iter().map(|id| (*id).to_owned()).collect::<BTreeSet<_>>();
@@ -58,16 +58,44 @@ impl<'a> Activity<'a> {
                AND (?5 IS NULL OR EXISTS (SELECT 1 FROM subagents s
                     WHERE s.id=?5 AND s.thread_id=w.thread AND s.owner_turn=w.turn))",
         )?;
-        for (link, helper) in pending {
-            if !excluded.contains(&link.thread)
-                && let Some(goal) = owner
-                    .query_row(params![link.thread, link.turn as i64, project, thread, helper], |row| {
-                        row.get(0)
-                    })
-                    .optional()?
-            {
-                requests.entry(goal).or_default().insert(link.clone());
+        let mut proposal = db.prepare_cached(
+            "SELECT 1 FROM project_goals g JOIN goal_revisions r ON r.goal=g.id
+             JOIN turns t ON t.thread_id=g.thread AND t.turn_number=?3
+             JOIN threads h ON h.id=g.thread
+             WHERE g.project=?1 AND g.thread=?2 AND g.id=?4 AND r.revision=?5 AND r.state='open'
+               AND t.state='working' AND t.from_person AND t.sent_by IS NULL
+               AND NOT h.archived AND h.project_id=g.project AND h.project_choices IS NULL
+               AND h.project_state IN ('chosen','matched')
+               AND NOT EXISTS (SELECT 1 FROM goal_turns w WHERE w.thread=g.thread AND w.turn=t.turn_number)
+               AND r.revision=(SELECT max(revision) FROM goal_revisions WHERE goal=g.id)",
+        )?;
+        for GoalRequest { link, helper, target } in pending {
+            if excluded.contains(&link.thread) {
+                continue;
             }
+            let bound: Option<String> = owner
+                .query_row(params![link.thread, link.turn as i64, project, thread, helper], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let goal = match (bound, target) {
+                (Some(goal), None) => goal,
+                (_, Some(_)) if link.share || helper.is_some() || link.thread != thread => continue,
+                (Some(goal), Some(work)) if goal == work.goal => goal,
+                (None, Some(work))
+                    if proposal.exists(params![
+                        project,
+                        thread,
+                        link.turn as i64,
+                        work.goal,
+                        work.expected_revision as i64
+                    ])? =>
+                {
+                    work.goal.clone()
+                }
+                _ => continue,
+            };
+            requests.entry(goal).or_default().insert(link.clone());
         }
         Ok(Self {
             db,
