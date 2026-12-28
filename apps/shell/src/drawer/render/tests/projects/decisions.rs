@@ -602,3 +602,69 @@ fn the_shortest_decision_visits_leave_room_to_answer(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+fn a_short_question_opened_from_its_thread_keeps_a_refused_answer_and_the_retry(cx: &mut TestAppContext) {
+    bind(cx);
+    for owner in ["child", "second"] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 340., false, cx));
+        win.simulate_resize(size(px(340.), px(290.)));
+        deliver(&view, win, projects());
+        deliver(&view, win, waiting_threads(owner == "child", owner == "second"));
+        model.update(win, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open(owner.into())))
+        });
+        let mut history = request_source(owner)["source"].take();
+        history["reply"] = json!("resumed");
+        deliver(&view, win, history);
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.simulate_input("Notes");
+        let submitted = || {
+            commands.try_iter().any(|cmd| {
+                matches!(cmd,
+                    AgentCommand::AnswerQuestion { thread, request, .. } if thread == owner && request == "same"
+                )
+            })
+        };
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert!(submitted());
+        refuse_answer(&view, win);
+        let bottom = refused_details(win, 340., 290.);
+        let submit = control_bounds(&view, win, "submit-answer").unwrap();
+        assert!(submit.bottom() <= px(290.) && f64::from(f32::from(submit.top())) >= bottom - 1.);
+        let pending = model.read_with(win, |m, _| m.agent.pending_question().unwrap().clone());
+        assert!(!pending.sending);
+        assert_eq!(pending.custom_answer, "Notes");
+        click_drawer_control(&view, win, "submit-answer");
+        assert!(submitted());
+    }
+}
+
+#[gpui::test]
+fn two_held_groups_from_one_thread_have_two_choices_and_one_owner(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, inventory(true));
+    let mut row = holder();
+    let mut second = row["decisions"][0].clone();
+    second["link"]["target"]["group"] = json!("index");
+    row["decisions"].as_array_mut().unwrap().push(second);
+    deliver(&view, win, json!({"event":"threads","threads":[row]}));
+    win.simulate_keystrokes("ctrl-l");
+    assert!(has(win, Role::Status, "1 on hold"));
+    click_drawer_control(&view, win, "held");
+    for id in ["waiting:reader:1:recovery:check:4", "waiting:reader:1:recovery:index:4"] {
+        assert!(control_bounds(&view, win, id).is_some(), "{id}");
+    }
+    assert!(has(win, Role::Status, "Threads with results on hold · 1"));
+}

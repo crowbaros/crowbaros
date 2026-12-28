@@ -130,6 +130,14 @@ impl Kind {
         }
     }
 
+    fn count<'a>(self, targets: impl Iterator<Item = &'a ActivityTarget>) -> usize {
+        if self == Self::Held {
+            targets.map(ActivityTarget::thread).collect::<HashSet<_>>().len()
+        } else {
+            targets.count()
+        }
+    }
+
     fn current<'a>(
         self,
         agent: &agent::AgentController,
@@ -521,11 +529,7 @@ impl AgentSurface {
             Scope::Project(id, name) => (id, Some(name)),
             Scope::Folder(path, _) => ("folder-activity", Some(path)),
         };
-        let count = if kind == Kind::Held {
-            targets.iter().map(ActivityTarget::thread).collect::<HashSet<_>>().len()
-        } else {
-            targets.len()
-        };
+        let count = kind.count(targets.iter());
         let enabled = count > 0 && self.model.read(cx).agent.state().connected();
         let updates = kind == Kind::Unread && targets.iter().any(|t| t.outcome() != Some(&ThreadState::Done));
         let label = match (kind, count) {
@@ -948,12 +952,17 @@ impl AgentSurface {
             .iter()
             .map(|row| (row.thread.as_str(), row))
             .collect();
-        let mut remaining = 0;
+        let remaining = kind.count(
+            chooser
+                .choices
+                .iter()
+                .map(|choice| &choice.target)
+                .filter(|target| active.contains(target)),
+        );
         let mut previous_group = None;
         for (index, choice) in chooser.choices.iter().enumerate() {
             let target = &choice.target;
             let outstanding = active.contains(target);
-            remaining += usize::from(outstanding);
             let available = controller.state.connected() && outstanding;
             let selected = chooser.index == index;
             let status = if !controller.state.connected() {

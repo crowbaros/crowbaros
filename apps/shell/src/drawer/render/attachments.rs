@@ -48,6 +48,9 @@ pub(super) fn room_for_notice(controller: &AgentRenderSnapshot, window: &Window,
         beside_tray(controller, window, p) >= p.grow(308.)
     } else {
         decisions::visited_request(controller).is_some()
+            || controller.pending_question.is_some()
+                && controller.pending_ask.is_some()
+                && asks::compact_question(beside_tray(controller, window, p), p)
     }
 }
 
