@@ -125,9 +125,8 @@ pub(crate) fn left_out(copy: &ProjectCopy) -> Vec<String> {
     copy.left_out().map(short).collect()
 }
 
-fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskResult> {
-    let used_goal_notes: bool = row.get("used_goal_notes")?;
-    let bytes = if used_goal_notes {
+fn read_result(row: &rusqlite::Row<'_>, offset: u32, withhold: bool) -> rusqlite::Result<TaskResult> {
+    let bytes = if withhold {
         None
     } else {
         row.get::<_, Option<Vec<u8>>>("excerpt")?
@@ -143,7 +142,7 @@ fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskRes
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
-    let activity = if used_goal_notes {
+    let activity = if withhold {
         None
     } else {
         task.activity.take().or(first_line_preview(row.get("failed_act")?))
@@ -1344,12 +1343,18 @@ impl Store {
             .map_err(|e| format!("could not check whether the group reports: {e}"))
     }
 
-    pub(crate) fn group_results(&self, target: &TaskReturn) -> Result<Vec<TaskResult>, String> {
-        self.results_for(&target.parent, Some(&target.group), None)
+    pub(crate) fn group_results(&self, target: &TaskReturn, unavailable: &[&str]) -> Result<Vec<TaskResult>, String> {
+        self.results_for(&target.parent, Some(&target.group), None, unavailable)
     }
 
-    pub(crate) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<TaskResult>, String> {
-        self.results_for(parent, None, Some(page)).map(|mut rows| rows.pop())
+    pub(crate) fn task_result(
+        &self,
+        parent: &str,
+        page: &TaskResultPage,
+        unavailable: &[&str],
+    ) -> Result<Option<TaskResult>, String> {
+        self.results_for(parent, None, Some(page), unavailable)
+            .map(|mut rows| rows.pop())
     }
 
     fn results_for(
@@ -1357,6 +1362,7 @@ impl Store {
         parent: &str,
         group: Option<&str>,
         page: Option<&TaskResultPage>,
+        unavailable: &[&str],
     ) -> Result<Vec<TaskResult>, String> {
         let task = page.map(|p| &p.task);
         let offset = page.map_or(0, |p| p.offset);
@@ -1364,7 +1370,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},
+                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},c.id AS answer_turn,
                     CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
                         (SELECT substr(CAST(answer AS BLOB),?5+1,?3) FROM fleet_outbox WHERE task=t.id)
                          WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
@@ -1380,7 +1386,14 @@ impl Store {
         statement
             .query_map(
                 params![group, parent, RESULT_EXCERPT_BYTES as i64 + 1, task, offset],
-                |row| read_result(row, offset),
+                |row| {
+                    let withhold = self.withhold_task_answer(row, Some(parent), unavailable)?;
+                    let mut result = read_result(row, offset, withhold)?;
+                    if withhold {
+                        result.note = Some(super::goal_notes::WITHHELD.into());
+                    }
+                    Ok(result)
+                },
             )
             .map_err(failed)?
             .collect::<Result<_, _>>()
@@ -1415,8 +1428,8 @@ impl Store {
             .query_map(
                 params![parent, RESULT_EXCERPT_BYTES as i64 + 1, (limit + 1) as i64],
                 |row| {
-                    let mut result = read_result(row, 0)?;
                     let used_goal_notes = row.get("used_goal_notes")?;
+                    let mut result = read_result(row, 0, used_goal_notes)?;
                     let progress = if result.task.ended.is_none() {
                         result.answer.take()
                     } else {
@@ -1484,7 +1497,13 @@ impl Store {
             .map_err(|e| format!("could not hold the results: {e}"))
     }
 
-    pub(crate) fn begin_result_turn(&self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
+    pub(crate) fn begin_result_turn(
+        &self,
+        target: &TaskReturn,
+        message: &str,
+        now: i64,
+        unavailable: &[&str],
+    ) -> Result<u64, String> {
         self.all_or_none("return the results", || {
             self.check_goal_wake(&target.parent, crate::store::GoalWake::Report(&target.group))?;
             let turn = self.create_turn(&target.parent, message, Some(TurnOrigin::TaskResult), now)?;
@@ -1519,6 +1538,9 @@ impl Store {
                 params![target.group, target.parent, turn as i64],
             ).map_err(|e| format!("could not keep the report’s origin: {e}"))?;
             self.check_goal_turn(&target.parent, turn)?;
+            for task in &target.tasks {
+                self.inherit_task_notes(task, &target.parent, turn, unavailable)?;
+            }
             self.conn.execute("UPDATE goal_wakes SET failures=0,held=NULL WHERE group_id=?1", [&target.group])
                 .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
             Ok(turn)

@@ -211,6 +211,12 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
         params![thread, source, turn, prefix],
     )?;
     conn.execute(
+        "INSERT INTO goal_note_inputs(turn_id,source)
+         SELECT t.id,s.id FROM turns t JOIN goal_note_readers s ON s.turn_number=t.turn_number
+         WHERE t.thread_id=?1 AND s.thread_id=?2",
+        params![thread, source],
+    )?;
+    conn.execute(
         "INSERT INTO steers (thread_id,turn_number,text,at,seq,created_at,sender)
          SELECT ?1,turn_number,CASE WHEN text='' THEN 'Attachment omitted.' ELSE text END,at,seq,created_at,sender
          FROM steers WHERE thread_id=?2 AND turn_number<=?3
@@ -270,6 +276,7 @@ impl Store {
                AND s.continuation_ref<>'' AND s.message=t.message AND s.answer=t.answer
                AND s.shares IS NULL AND s.origin IS NULL AND s.sender IS NULL AND t.sender IS NULL
                AND s.images IS NULL AND s.documents IS NULL
+               AND NOT EXISTS(SELECT 1 FROM goal_note_readers WHERE id=s.id)
                AND NOT EXISTS(SELECT 1 FROM steers WHERE thread_id=s.thread_id AND turn_number=s.turn_number)
                AND NOT EXISTS(SELECT 1 FROM acts WHERE thread_id=s.thread_id AND turn_number=s.turn_number)
              ORDER BY s.turn_number",

@@ -103,6 +103,11 @@ impl Store {
     }
 
     pub(crate) fn goal_wake_hold(&self, thread: &str, wake: GoalWake<'_>) -> Result<Option<&'static str>, String> {
+        match wake {
+            GoalWake::Wait(id) if !self.wait_plan_visible(thread, id, &[])? => return Ok(Some("goal-note")),
+            GoalWake::Turn(turn) if !self.goal_inputs_visible(thread, turn, &[])? => return Ok(Some("goal-note")),
+            _ => {}
+        }
         Self::goal_wake_hold_on(&self.conn, thread, wake).map_err(failed)
     }
 

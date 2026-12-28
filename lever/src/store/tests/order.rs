@@ -1052,7 +1052,7 @@ fn the_receipt_says_what_became_of_a_waiting_task_each_time_it_is_asked_for() {
             task: tasks[1].id.clone(),
             offset: 0,
         };
-        let result = store.task_result("parent", &page).unwrap().unwrap();
+        let result = store.task_result("parent", &page, &[]).unwrap().unwrap();
         assert_eq!((result.prompt_sent, result.answer), (Some(false), None));
         discard(store);
     }
@@ -1226,7 +1226,7 @@ fn the_next_task_gets_the_answers_in_order_cut_at_a_whole_character_and_knows_wh
         .begin_waiting(&tasks[2].id, &started, 21, PROJECT_LIMIT)
         .unwrap()
         .unwrap();
-    let results = store.prerequisite_results(&tasks[2].id).unwrap();
+    let results = store.prerequisite_results(&tasks[2].id, &[]).unwrap();
     let ids: Vec<_> = results.iter().map(|result| result.task.id.as_str()).collect();
     assert_eq!(ids, [tasks[0].id.as_str(), tasks[1].id.as_str()]);
     let first = results[0].answer.as_deref().unwrap();
@@ -1237,7 +1237,7 @@ fn the_next_task_gets_the_answers_in_order_cut_at_a_whole_character_and_knows_wh
         (Some("Two are missing."), false)
     );
     store.delete_thread("work-2", 22).unwrap();
-    let results = store.prerequisite_results(&tasks[2].id).unwrap();
+    let results = store.prerequisite_results(&tasks[2].id, &[]).unwrap();
     assert_eq!((&results[1].answer, results[1].truncated), (&None, false));
     discard(store);
 }

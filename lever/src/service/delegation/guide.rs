@@ -59,6 +59,8 @@ struct Before {
     model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,6 +89,7 @@ impl Service {
         for PrerequisiteResult {
             task,
             answer,
+            note,
             truncated,
         } in record.prerequisite_results(task)?
         {
@@ -100,6 +103,7 @@ impl Service {
                 instance: task.instance,
                 model: task.model,
                 answer,
+                note,
                 truncated,
                 copy: task.copy.and_then(|copy| Some(copy.made?.copy_path)),
                 files,

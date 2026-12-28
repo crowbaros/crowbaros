@@ -2246,9 +2246,11 @@ ACP today:
 
   A linked wait also stays held when the folder or access changed
   (`goal-folder`, `goal-access`), a request was declined (`goal-denied`),
-  the work was interrupted (`goal-interrupted`) or a limit was reached
-  (`goal-limit`, `goal-retries`). Check the linked turn and any effects
-  before ending the wait and sending fresh instructions.
+  the work was interrupted (`goal-interrupted`), a limit was reached
+  (`goal-limit`, `goal-retries`) or Lever cannot verify a project note
+  used for the plan (`goal-note`). In that case Lever leaves the plan
+  out of Waiting and the goal's return record. Check the linked turn
+  and any effects before ending the wait and sending fresh instructions.
 
   **Stopping a thread holds its saved waits.** A `stop` holds the saved waits of the
   thread it stops, whether or not a turn works, and `stop-all` holds every
@@ -3100,8 +3102,9 @@ no turn or Model call for one.
   they were given or returned. When a goal turn looks up notes, the goal
   keeps bounded references to the note IDs and revisions, without text
   or search terms. This includes a native helper's lookups and those of
-  a child assigned to the goal with its parent's access. The goal links
-  to the answer without previewing it. Lever refuses a suggestion
+  a child assigned to the goal with its parent's access. Making the
+  child independent leaves the check in place for its original assignment.
+  The goal links to the answer without previewing it. Lever refuses a suggestion
   with characters you could not see. A suggestion without a source links to
   the message the turn answers. Only the main session of a turn you started
   can suggest one, or the main session of a child with its parent's access
@@ -5488,20 +5491,28 @@ cannot identify the main session for this move. Check a refusal before
 sending again or select the original instance. Lever never chooses
 another provider or increases access for you.
 
-A fresh session on the original instance can also pick up open goals,
-even on ACP. The first ordinary message you send carries the current
+A fresh session on the original instance can also pick up open goals
+when it confirms access. The first ordinary message you send carries the current
 goals, links to work and later instructions, and outstanding decisions.
 Slash commands and automatic turns leave that account for your next
 message. It stays pending if the turn stops or fails before delivery.
 Lever sends no transcript or note text with the account. With no open
 goals or with the project removed from the list, the ordinary history
-handoff applies.
+handoff applies. It leaves out answers and automatic messages that
+used goal notes.
+
+Some ACP harnesses report no access modes. On the original instance,
+you can still send an ordinary message when there are no assignments
+to hand over. Lever tells you why it left out the goals. A move or an
+assignment handoff still needs a harness that can confirm access.
 
 The receiving message must succeed before live goal waits and reports
 can return there. The source, assignment IDs and conditions stay with
-the original work. A change of settings alone cannot redirect a return.
-Held reports and interrupted work stay put. Check what took effect
-before deciding how to continue.
+the original work. If the first slash command fails, or you change the
+Model or access before the account arrives, the returns stay at the
+source. You can still pick up the goals on the new instance once it
+confirms your current choices. Held reports and interrupted work stay
+put. Check what took effect before deciding how to continue.
 
 The scripted project checks cover a move between two Codex instances
 with Full access while a child has command access. They also cover
@@ -5541,10 +5552,16 @@ Lever summarizes up to eight open requests per assignment and eight
 questions per request. It marks any omissions and limits titles and
 questions to 512 bytes each. The full questions and choices stay in
 the child that asked them. Only the person can answer.
-For an assignment that looked up project notes on a goal turn, Lever
-keeps the request IDs and leaves out the titles, questions, activity
-and answer excerpts. The same limit on excerpts applies to reports,
-prerequisites and `task_result`. You can open the original child thread.
+For an assignment that looked up project notes on a goal turn, the
+handoff keeps the request IDs and leaves out the titles, questions,
+activity and answer excerpts.
+
+Reports, prerequisites and every page of `task_result` can include the
+answer while the reader and recipient can still see the same notes
+and their linked messages. Lever checks again before an automatic
+return. If a note changed, a source is unavailable or a turn used more
+than five distinct note revisions, the result explains why Lever
+withheld the answer. You can open the original child thread.
 
 Each finished group still gets its [result turn](#what-a-report-holds) once,
 after queued messages. That report can include the original result of a

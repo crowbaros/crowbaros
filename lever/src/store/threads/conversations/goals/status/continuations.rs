@@ -274,6 +274,13 @@ impl Activity<'_> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         goal.earlier_continuations = rows.len() > RECENT;
         rows.truncate(RECENT);
+        for row in &mut rows {
+            if row.plan.is_some()
+                && !Store::plan_visible(self.db, &row.thread, row.source_turn, self.unavailable_history)?
+            {
+                row.plan = None;
+            }
+        }
         goal.continuations = rows;
         Ok(())
     }

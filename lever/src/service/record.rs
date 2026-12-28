@@ -542,7 +542,22 @@ impl<'a> Recorded<'a> {
         thread: &str,
         wake: crate::store::GoalWake<'_>,
     ) -> Result<std::task::Poll<Option<&'static str>>, String> {
+        if let crate::store::GoalWake::Wait(id) = wake
+            && !self.wait_plan_visible(thread, id)?
+        {
+            return Ok(std::task::Poll::Ready(Some("goal-note")));
+        }
         self.store.poll_goal_wake(thread, wake)
+    }
+
+    pub(super) fn wait_plan_visible(&self, thread: &str, id: &str) -> Result<bool, String> {
+        self.store
+            .wait_plan_visible(thread, id, &self.turns.unavailable_history())
+    }
+
+    pub(super) fn goal_inputs_visible(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.store
+            .goal_inputs_visible(thread, turn, &self.turns.unavailable_history())
     }
 
     pub(super) fn goal_return_prompt(
@@ -1425,7 +1440,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<TaskResult>, String> {
-        self.store.task_result(parent, page)
+        self.store.task_result(parent, page, &self.turns.unavailable_history())
     }
 
     pub(super) fn discussion_seat(&self, member: &TaskChild) -> Result<Option<DiscussionSeat>, String> {
@@ -1550,7 +1565,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn prerequisite_results(&self, task: &str) -> Result<Vec<PrerequisiteResult>, String> {
-        self.store.prerequisite_results(task)
+        self.store.prerequisite_results(task, &self.turns.unavailable_history())
     }
 
     pub(super) fn mode_changes(&self, log: &mut Log) -> Vec<Broadcast> {
@@ -1600,7 +1615,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn group_results(&self, target: &TaskReturn) -> Result<Vec<TaskResult>, String> {
-        self.store.group_results(target)
+        self.store.group_results(target, &self.turns.unavailable_history())
     }
 
     pub(super) fn untold_tasks(&self, parent: &str, turn: u64) -> Result<Vec<UntoldTask>, String> {
@@ -1994,6 +2009,10 @@ impl<'a> Recorded<'a> {
     /// store has yet to take.
     pub(super) fn as_stored(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
         self.store.get_thread(thread_id)
+    }
+
+    pub(super) fn history_for_handoff(&self, thread: &str) -> Result<Option<ThreadRecord>, String> {
+        self.store.history_for_handoff(thread)
     }
 
     /// The `(harness_instance, harness_session_id, continuation_key)` tuples a
@@ -2698,7 +2717,9 @@ impl<'a> Recorder<'a> {
         turn: u64,
         source: &crate::observation::Observation,
     ) -> Result<(), String> {
-        self.store.record_delegate_source(thread, turn, source)
+        self.store.record_delegate_source(thread, turn, source)?;
+        self.store
+            .inherit_prerequisite_notes(thread, turn, &self.turns.unavailable_history())
     }
 
     pub(super) fn begin_group(
@@ -3253,7 +3274,9 @@ impl<'a> Recorder<'a> {
     pub(super) fn result_turn_begun(&mut self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
         self.turns
             .remember_parent(&target.parent, self.store.task_for_child(&target.parent)?.as_ref());
-        let turn = self.store.begin_result_turn(target, message, now)?;
+        let turn = self
+            .store
+            .begin_result_turn(target, message, now, &self.turns.unavailable_history())?;
         self.journal.group_changed(&target.parent, &target.group);
         Ok(turn)
     }
@@ -3268,7 +3291,12 @@ impl<'a> Recorder<'a> {
         task: &str,
         turn: u64,
         arrives: bool,
+        includes_answer: bool,
     ) -> Result<Vec<Broadcast>, String> {
+        if includes_answer {
+            self.store
+                .inherit_task_notes(task, parent, turn, &self.turns.unavailable_history())?;
+        }
         let read = self.store.result_read(parent, task, turn, arrives, unix_now())?;
         let Some(ResultRead { group, report, ended }) = read else {
             return Ok(Vec::new());

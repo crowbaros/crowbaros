@@ -79,7 +79,7 @@ fn a_task_stays_open_until_its_delegates_reported_and_returns_the_last_answer() 
     tree.end("top", &TurnState::Done);
     assert_eq!(tree.deliver("top"), Some((2, vec![task.clone()])));
     let page = crate::store::TaskResultPage { task, offset: 0 };
-    let result = tree.store.task_result("top", &page).unwrap().unwrap();
+    let result = tree.store.task_result("top", &page, &[]).unwrap().unwrap();
     assert_eq!(result.answer.as_deref(), Some("Both are done."));
     tree.close();
 }

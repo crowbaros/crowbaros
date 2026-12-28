@@ -130,7 +130,7 @@ fn equal_targets_keep_their_own_machines_limits_across_a_group_report() {
         }
         let mut target = ready.unwrap();
         target.tasks = receipts.iter().map(|receipt| receipt.id.task.clone()).collect();
-        let returned = store.begin_result_turn(&target, "Results", 15).unwrap();
+        let returned = store.begin_result_turn(&target, "Results", 15, &[]).unwrap();
         let limits = store.report_limits("parent", returned).unwrap();
         let access: Vec<_> = limits.iter().map(|limit| limit.access).collect();
         assert_eq!(access, named.then_some(FilesOnly).as_slice());
@@ -171,7 +171,7 @@ fn only_the_current_contact_can_confirm_a_child_and_an_ended_result_cannot_be_re
     assert!(store.reconcile_fleet(next, &receipt, 19).unwrap().is_none());
     receipt.result = Some("Changed.".into());
     assert!(store.reconcile_fleet(next, &receipt, 20).is_err());
-    let mut results = store.group_results(&report).unwrap();
+    let mut results = store.group_results(&report, &[]).unwrap();
     assert_eq!(results.len(), 1);
     let result = results.pop().unwrap();
     assert!(result.untrusted_evidence);
@@ -197,7 +197,7 @@ fn only_the_current_contact_can_confirm_a_child_and_an_ended_result_cannot_be_re
         let next = contact(&store, &receipt);
         assert!(store.reconcile_fleet(next, &receipt, 22).unwrap().is_none());
         assert!(store.reconcile_fleet(next, &old, 23).is_err());
-        assert_eq!(store.group_results(&report).unwrap()[0].answer, receipt.result);
+        assert_eq!(store.group_results(&report, &[]).unwrap()[0].answer, receipt.result);
     }
 }
 
@@ -225,7 +225,7 @@ fn a_late_detachment_can_hide_an_answer_but_never_replace_it_or_restore_control(
         let current = changed.assignment.1;
         assert!(current.independent && current.supersedes(&previous));
         assert!(!previous.supersedes(&current));
-        assert_eq!(store.group_results(&report).unwrap()[0].answer, receipt.result);
+        assert_eq!(store.group_results(&report, &[]).unwrap()[0].answer, receipt.result);
         receipt.independent = false;
         assert!(store.reconcile_fleet(contact(&store, &receipt), &receipt, 17).is_err());
     }
@@ -293,7 +293,7 @@ fn closing_an_unconfirmed_member_is_final_and_releases_its_parent_branch_and_pro
     assert!(close().is_err());
     assert_eq!(places(), (0, 0, 0));
     let report = closed.ready.unwrap();
-    let results = store.group_results(&report).unwrap();
+    let results = store.group_results(&report, &[]).unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].answer.as_deref(), Some("Checked."));
     assert_eq!(

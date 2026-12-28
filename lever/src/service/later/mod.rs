@@ -1149,7 +1149,18 @@ impl Service {
     fn listed_waits(&self, waits: &[WaitRecord], thread: Option<&str>) -> Vec<WaitWire> {
         waits
             .iter()
-            .map(|wait| wait_wire(wait, &self.later.clock))
+            .map(|wait| {
+                let mut wire = wait_wire(wait, &self.later.clock);
+                if wire.note.is_some()
+                    && !self
+                        .recorded()
+                        .wait_plan_visible(&wait.thread_id, &wait.id)
+                        .unwrap_or(false)
+                {
+                    wire.note = None;
+                }
+                wire
+            })
             .chain(
                 self.session_waits()
                     .filter(|wait| thread.is_none_or(|id| wait.thread == id))

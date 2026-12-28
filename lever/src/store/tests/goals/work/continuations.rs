@@ -120,7 +120,7 @@ fn goal_continuation_group_reports_once_in_assignment_order_after_a_newer_messag
         cwd: "/tmp".into(),
         instance: "desk".into(),
     };
-    assert!(tree.store.begin_result_turn(&report, "Too soon", 20).is_err());
+    assert!(tree.store.begin_result_turn(&report, "Too soon", 20, &[]).is_err());
     assert!(work(&tree, &query, 0).iter().all(|w| w.state == State::Pending));
     let latest = take(&tree, &queued).unwrap();
     tree.end("book", &TurnState::Done);
@@ -148,7 +148,7 @@ fn goal_continuation_group_reports_once_in_assignment_order_after_a_newer_messag
     tree.store.begin_goal_dispatch("book", turn).unwrap();
     tree.store.prompt_sent("book", turn).unwrap();
     tree.end("book", &TurnState::Done);
-    assert!(tree.store.begin_result_turn(&report, "Already heard", 29).is_err());
+    assert!(tree.store.begin_result_turn(&report, "Already heard", 29, &[]).is_err());
     assert!(tree.deliver("book").is_none());
     let entries = work(&tree, &query, 0);
     assert_eq!(entries.len(), 3);
@@ -756,7 +756,7 @@ fn goal_continuation_declined_child_holds_its_dependents_and_report_but_not_inde
             assert_eq!(reason, Some("goal-denied"));
             assert!(
                 tree.store
-                    .begin_result_turn(&report, "Release", 22)
+                    .begin_result_turn(&report, "Release", 22, &[])
                     .unwrap_err()
                     .contains("declined")
             );

@@ -567,7 +567,7 @@ impl Service {
             return None;
         }
         let att_dir = self.recorded().attachments_dir(thread_id);
-        let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
+        let rec = self.recorded().history_for_handoff(thread_id).ok().flatten()?;
         handoff::render_thread_handoff_for_reason(
             &rec,
             reason,
@@ -4272,7 +4272,32 @@ impl Service {
                 .ok()
         });
         if active.task_context == Some(TaskContext::Handoff) {
-            if checked.is_some() && self.recorded().is_goal_conversation(thread) {
+            if let Some(meta) = checked
+                && self.recorded().is_goal_conversation(thread)
+            {
+                if active.from_person
+                    && !active.unsaved
+                    && active.move_commit.is_none()
+                    && meta.working_turn == Some(turn)
+                    && meta.mode == active.mode
+                    && matches!(
+                        self.recorded().goal_turn(thread, turn),
+                        Ok(crate::store::GoalTurn::Unscoped)
+                    )
+                    && self.can_omit_goal_account(thread, &session, &meta)
+                {
+                    if let Some(active) = self.turns.working_turn_mut(thread) {
+                        active.handoff_pending = false;
+                        active.handoff_prompt = None;
+                    }
+                    let mut events = self.record_note(
+                        thread, super::wire::NEW_SESSION_SOURCE,
+                        "Lever left out the project goals because this harness cannot confirm access. You can keep talking here or choose a harness that can confirm access.",
+                        false, log,
+                    );
+                    events.extend(self.send_ready_prompt(thread, session, None, log));
+                    return events;
+                }
                 return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
             }
             return self.fail_turn(

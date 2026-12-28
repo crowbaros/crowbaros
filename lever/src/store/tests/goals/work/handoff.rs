@@ -391,7 +391,7 @@ fn goal_handoff_detaching_a_reader_cannot_restore_the_assigned_answer_preview() 
     assert!(matches!(tree.store.goal_turn("reader", 1), Ok(GoalTurn::Unscoped)));
     let result = tree
         .store
-        .task_result("book", &TaskResultPage { task, offset: 0 })
+        .task_result("book", &TaskResultPage { task, offset: 0 }, &[])
         .unwrap()
         .unwrap();
     assert!(result.answer.is_none() && result.partial.is_none());

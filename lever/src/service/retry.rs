@@ -102,7 +102,8 @@ impl Recorded<'_> {
         let turn = thread.turns.iter().rev().find(|turn| turn.turn == number)?;
         let goal = self.goal_turn(&thread.id, turn.turn).ok()?;
         if goal == crate::store::GoalTurn::Closed
-            || goal == crate::store::GoalTurn::Open && turn.origin == Some(TurnOrigin::Wait)
+            || turn.origin == Some(TurnOrigin::Wait)
+                && (goal == crate::store::GoalTurn::Open || !self.goal_inputs_visible(&thread.id, turn.turn).ok()?)
         {
             return None;
         }

@@ -44,11 +44,13 @@ fn migrated_plan(change: Change, when: When) {
     assert_eq!(received.len(), 1);
     assert!(received[0].contains("Review the index") && received[0].contains("Get approval before printing"));
     atlas.private(&received[0]);
-    if when != When::BeforeMove {
-        let moved: (String, String) = store(&project.lever).query_row(
-            "SELECT w.instance,d.instance FROM goal_wakes w JOIN goal_recipients d ON d.wait_id=w.wait_id WHERE w.wait_id=?1",
-            [wait], |r| Ok((r.get(0)?, r.get(1)?))
-        ).unwrap();
+    let moved: (String, String) = store(&project.lever).query_row(
+        "SELECT w.instance,d.instance FROM goal_wakes w JOIN goal_recipients d ON d.wait_id=w.wait_id WHERE w.wait_id=?1",
+        [wait], |r| Ok((r.get(0)?, r.get(1)?))
+    ).unwrap();
+    if when == When::BeforeMove {
+        assert_eq!(moved, ("fixture".into(), "fixture".into()));
+    } else {
         assert_eq!(moved, ("fixture".into(), "other".into()));
     }
     if when == When::AfterMove {

@@ -3778,6 +3778,10 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
+        if !from_person && !matches!(self.recorded().goal_inputs_visible(thread_id, turn), Ok(true)) {
+            let error = self.record().hold_goal_dispatch(thread_id, turn, "goal-note");
+            return self.fail_turn(thread_id, turn, error, log);
+        }
         if scoped
             && (from_person || continuation.is_some())
             && self.thread_harness(thread_id).is_some()

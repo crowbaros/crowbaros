@@ -93,7 +93,7 @@ fn finish_reader(tree: &Tree, text: &str) -> TaskResult {
         .unwrap();
     tree.end_turn("reader", &TurnState::Done);
     let ended = tree.store.finish_task("reader", 1, 21).unwrap().finished().unwrap();
-    let mut report = tree.store.group_results(&ended.ready.unwrap()).unwrap();
+    let mut report = tree.store.group_results(&ended.ready.unwrap(), &[]).unwrap();
     assert_eq!(report.len(), 1);
     report.pop().unwrap()
 }
@@ -142,6 +142,7 @@ fn independent_reader(promote_first: bool) {
                 task: task.clone(),
                 offset: 0,
             },
+            &[],
         )
         .unwrap()
         .unwrap();
@@ -181,7 +182,7 @@ fn goal_handoff_recovery_every_page_of_a_readable_answer_is_available_only_while
     let report = finish_reader(&tree, &answer);
     tree.reopen();
     let first = TaskResultPage { task, offset: 0 };
-    let read = |page| tree.store.task_result("book", page).unwrap().unwrap();
+    let read = |page| tree.store.task_result("book", page, &[]).unwrap().unwrap();
     let start = read(&first);
     assert_eq!(report.answer, start.answer);
     assert!(start.truncated);
@@ -214,8 +215,227 @@ fn goal_handoff_recovery_evicted_sources_prevent_returning_an_answer_that_cannot
     let report = finish_reader(&tree, "Atlas 1");
     tree.reopen();
     let first = TaskResultPage { task, offset: 0 };
-    let result = tree.store.task_result("book", &first).unwrap().unwrap();
+    let result = tree.store.task_result("book", &first, &[]).unwrap().unwrap();
     withheld(&report, &first.task, "Atlas 1");
     withheld(&result, &first.task, "Atlas 1");
+    tree.close();
+}
+
+#[test]
+fn goal_handoff_recovery_a_claimed_wait_rechecks_its_plan_before_dispatch_and_history() {
+    let (mut tree, _, [goal, _]) = setup("goal-plan-at-dispatch");
+    let text = "Use the two gates at the mill";
+    let note = fact(&tree, text, 4);
+    let source = start(&tree, &message(&goal, 1, "plan")).unwrap();
+    tree.store
+        .remember_goal_notes("book", source, std::slice::from_ref(&note))
+        .unwrap();
+    let planned = WaitRecord {
+        id: "check".into(),
+        thread_id: "book".into(),
+        kind: "notification_arrived".into(),
+        spec: serde_json::json!({"note": text}).to_string(),
+        what: "A notification arrives".into(),
+        repeat: true,
+        held: None,
+        held_at: None,
+        lifted_at: None,
+        next_at: None,
+        pending: Some("{}".into()),
+        fired: Vec::new(),
+        turns: 0,
+        created_at: 12,
+    };
+    tree.store.insert_wait_on(&planned, Some(source)).unwrap();
+    tree.end("book", &TurnState::Done);
+    let turn = tree.store.begin_wait_turn(&planned, text, 23).unwrap();
+    assert!(tree.store.goal_inputs_visible("book", turn, &[]).unwrap());
+    assert_eq!(tree.store.goal_wake_hold("book", GoalWake::Turn(turn)).unwrap(), None);
+    tree.store.forget_note("p-book", &note.0, note.1).unwrap();
+    assert_eq!(
+        tree.store.goal_wake_hold("book", GoalWake::Turn(turn)).unwrap(),
+        Some("goal-note")
+    );
+    assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+    assert!(!tree.text("SELECT spec FROM waits WHERE id=?1", "check").contains(text));
+    assert_eq!(
+        tree.text(
+            "SELECT coalesce(wake_note,'') FROM goal_turns WHERE wake_wait=?1",
+            "check"
+        ),
+        ""
+    );
+    tree.reopen();
+    let original = tree.store.get_thread("book").unwrap().unwrap();
+    assert_eq!(original.turns.last().unwrap().message, text);
+    let history = tree.store.history_for_handoff("book").unwrap().unwrap();
+    assert_eq!(history.turns.len(), original.turns.len());
+    assert!(history.turns.last().unwrap().message.is_empty());
+    assert_eq!(
+        history.turns.iter().find(|row| row.turn == source).unwrap().message,
+        "Read the chapter"
+    );
+    tree.close();
+}
+
+#[test]
+fn goal_handoff_recovery_a_claimed_report_still_requires_the_original_passage() {
+    let (tree, _, [goal, _]) = setup("goal-report-at-dispatch");
+    begin_thread(&tree.store, "t-source", "Source");
+    tree.end("t-source", &TurnState::Done);
+    tree.store
+        .conn
+        .execute(
+            "UPDATE threads SET project_id='p-book',project_state='chosen' WHERE id='t-source'",
+            [],
+        )
+        .unwrap();
+    let text = "Read the first map at the south gate";
+    let draft = NoteDraft {
+        kind: NoteKind::Fact,
+        text: text.into(),
+        source: message_link(
+            "t-source",
+            ForkPoint {
+                turn: 1,
+                message: ForkMessage::Message,
+            },
+        ),
+    };
+    assert!(draft.source.is_some());
+    let note = tree.store.add_note("p-book", draft, false, 4).unwrap();
+    start(&tree, &message(&goal, 1, "read")).unwrap();
+    let task = tree.give("book", &["reader"]).remove(0);
+    tree.end("book", &TurnState::Done);
+    tree.store
+        .remember_goal_notes("reader", 1, &[(note.id, note.revision)])
+        .unwrap();
+    let report = finish_reader(&tree, text);
+    assert_eq!(report.answer.as_deref(), Some(text));
+    let page = TaskResultPage {
+        task: task.clone(),
+        offset: 0,
+    };
+    let pending = tree.store.task_result("book", &page, &["t-source"]).unwrap().unwrap();
+    withheld(&pending, &task, text);
+    let (turn, claimed) = tree.deliver("book").unwrap();
+    assert_eq!(claimed, [task.clone()]);
+    assert!(tree.store.goal_inputs_visible("book", turn, &[]).unwrap());
+    assert!(!tree.store.goal_inputs_visible("book", turn, &["t-source"]).unwrap());
+    tree.store.delete_thread("t-source", 25).unwrap();
+    assert_eq!(
+        tree.store.goal_wake_hold("book", GoalWake::Turn(turn)).unwrap(),
+        Some("goal-note")
+    );
+    assert!(tree.store.begin_goal_dispatch("book", turn).is_err());
+    assert!(tree.deliver("book").is_none());
+    let replay = tree.store.task_result("book", &page, &[]).unwrap().unwrap();
+    withheld(&replay, &task, text);
+    tree.close();
+}
+
+#[test]
+fn goal_handoff_recovery_rereading_a_correction_does_not_authorize_the_superseded_text() {
+    let (tree, _, [goal, _]) = setup("goal-correct-and-reread");
+    let text = "The hall has two doors";
+    let original = fact(&tree, text, 4);
+    start(&tree, &message(&goal, 1, "read")).unwrap();
+    let task = tree.give("book", &["reader"]).remove(0);
+    tree.end("book", &TurnState::Done);
+    tree.store
+        .remember_goal_notes("reader", 1, std::slice::from_ref(&original))
+        .unwrap();
+    let changed = tree
+        .store
+        .correct_note(
+            "p-book",
+            &original.0,
+            Some(original.1),
+            NoteDraft {
+                kind: NoteKind::Fact,
+                text: "The hall has one door".into(),
+                source: None,
+            },
+            20,
+        )
+        .unwrap();
+    tree.store
+        .remember_goal_notes("reader", 1, &[(changed.id, changed.revision)])
+        .unwrap();
+    withheld(&finish_reader(&tree, text), &task, text);
+    tree.close();
+}
+
+#[test]
+fn goal_handoff_recovery_side_and_fork_handoffs_keep_instructions_without_replaying_note_answers() {
+    use crowbar_protocol::lever::{AskSide, ForkThread, SideSource};
+
+    let (tree, _, [goal, _]) = setup("goal-derived-history");
+    let text = "The contract specifies alder for the doors";
+    let note = fact(&tree, text, 4);
+    let turn = start(&tree, &message(&goal, 1, "read")).unwrap();
+    tree.store
+        .remember_goal_notes("book", turn, std::slice::from_ref(&note))
+        .unwrap();
+    tree.store
+        .conn
+        .execute(
+            "UPDATE turns SET answer=?1 WHERE thread_id='book' AND state='working'",
+            [text],
+        )
+        .unwrap();
+    tree.end("book", &TurnState::Done);
+    tree.store
+        .conn
+        .execute(
+            "UPDATE threads SET harness_session_id='book-session',session_instance=harness_instance,
+          model='example',effort='high' WHERE id='book'",
+            [],
+        )
+        .unwrap();
+    let request = AskSide {
+        source: SideSource {
+            thread: "book".into(),
+            cwd: "/tmp".into(),
+            instance: "desk".into(),
+            project: Some("p-book".into()),
+            model: "example".into(),
+            effort: "high".into(),
+        },
+        text: "A separate question".into(),
+        draft_key: "e".repeat(32),
+    };
+    let side = SideStart {
+        request: &request,
+        child: "aside",
+        parent_turn: turn,
+        title: "A separate question",
+        mode: "ask-first",
+    };
+    tree.store.begin_side(&side, 24).unwrap();
+    let (fork, _) = tree
+        .store
+        .fork_thread(
+            &ForkThread {
+                thread: "book".into(),
+                key: "a".repeat(32),
+                point: None,
+                before: false,
+            },
+            25,
+        )
+        .unwrap();
+    tree.store.forget_note("p-book", &note.0, note.1).unwrap();
+    let beside = tree.store.side_history_for("aside").unwrap().unwrap();
+    assert!(beside.contains("Read the chapter"));
+    assert!(!beside.contains(text));
+    for thread in ["book", fork.as_str()] {
+        let record = tree.store.get_thread(thread).unwrap().unwrap();
+        assert_eq!(record.turns.last().unwrap().answer, text);
+        let replay = tree.store.history_for_handoff(thread).unwrap().unwrap();
+        let last = replay.turns.last().unwrap();
+        assert_eq!(last.message, "Read the chapter");
+        assert!(last.answer.is_empty());
+    }
     tree.close();
 }

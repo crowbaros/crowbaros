@@ -6,6 +6,38 @@ use serde_json::{Value, json};
 pub(super) const HANDOFF_GOALS: usize = 8;
 const REQUESTS: usize = 8;
 
+impl super::Service {
+    pub(super) fn missing_goal_mode(&self, thread: &str, session: &str) -> bool {
+        self.ordinary_slot(thread)
+            .and_then(|instance| self.instance_config(instance))
+            .is_some_and(|instance| instance.enabled && instance.kind == crowbar_protocol::lever::HarnessKind::Acp)
+            && self
+                .thread_harness(thread)
+                .is_some_and(|h| !h.capabilities().supports_modes && h.session_current_mode(session).is_none())
+    }
+
+    pub(super) fn can_omit_goal_account(&self, thread: &str, session: &str, meta: &crate::store::ThreadMeta) -> bool {
+        self.missing_goal_mode(thread, session)
+            && !meta.has_pending_move()
+            && meta.session_instance.as_ref() == Some(&meta.harness_instance)
+            && meta.harness_session_id.as_deref() == Some(session)
+            && self.ordinary_slot(thread) == Some(meta.harness_instance.as_str())
+            && !self.session_disputed(&meta.harness_instance, session)
+            && !self.session_owned_or_loading_elsewhere(&meta.harness_instance, thread, session)
+            && self.task_session_available(&meta.harness_instance, thread, session)
+            && self.thread_harness(thread).is_some_and(|h| {
+                h.session_for_thread(thread) == Some(session)
+                    && h.thread_for_session(session) == Some(thread)
+                    && !h.is_subagent_session(session)
+            })
+            && !self.recorded().being_deleted(thread)
+            && !self.recorded().stop_pending(Some(thread))
+            && matches!(self.recorded().archived(thread), Ok(false))
+            && matches!(self.recorded().needs_task_handoff(thread), Ok(false))
+            && matches!(self.recorded().deferred_goal_move_matches(thread), Ok(None))
+    }
+}
+
 fn turn_link(thread: &str, turn: u64) -> Option<String> {
     message_link(
         thread,

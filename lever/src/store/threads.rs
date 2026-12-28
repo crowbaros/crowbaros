@@ -7,6 +7,7 @@ mod delegates;
 mod discussion;
 mod fleet;
 mod forks;
+mod goal_notes;
 mod instructions;
 mod launches;
 mod links;

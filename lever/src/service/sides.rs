@@ -570,7 +570,7 @@ impl Service {
     pub(super) fn side_handoff(&self, side: &str, turn: u64) -> Option<String> {
         let history = self.recorded().side_history_for(side).ok()?.or_else(|| {
             let attachments = self.recorded().attachments_dir(side);
-            let record = self.recorded().as_stored(side).ok().flatten()?;
+            let record = self.recorded().history_for_handoff(side).ok().flatten()?;
             handoff::render_thread_handoff_for_reason(
                 &record,
                 HandoffReason::Side,

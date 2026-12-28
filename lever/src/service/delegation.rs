@@ -971,13 +971,7 @@ impl Service {
                     "Choose a harness with the same access for this project or select the original harness.".into(),
                 );
             }
-            let deferred = record.deferred_goal_move_matches(thread)?;
-            if deferred == Some(false) {
-                return Err(
-                    "Choose the Model and access you selected for this move before continuing the project.".into(),
-                );
-            }
-            let moving = pending.is_some() || deferred.is_some();
+            let moving = pending.is_some() || record.deferred_goal_move_matches(thread)?.is_some();
             if moving && !self.offers_main_tools(thread) {
                 return Err("This harness cannot identify the main session for project goals. Choose another harness or return to the original one.".into());
             }

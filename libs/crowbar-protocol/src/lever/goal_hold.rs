@@ -11,6 +11,7 @@ pub enum GoalHold {
     Limit,
     Retries,
     Message,
+    Note,
     #[serde(other)]
     Other,
 }
@@ -26,6 +27,7 @@ impl GoalHold {
             "goal-limit" => Self::Limit,
             "goal-retries" => Self::Retries,
             "goal-message" => Self::Message,
+            "goal-note" => Self::Note,
             _ => return None,
         })
     }
@@ -46,6 +48,9 @@ impl GoalHold {
                 "Lever could not start the turn after three checks. Check the folder and access before continuing."
             }
             Self::Message => "A newer message is waiting. Review this result with the latest instructions.",
+            Self::Note => {
+                "Lever cannot verify a project note used for this work. Check the sources and send a new message to continue."
+            }
             Self::Other => "Check the goal before returning these results.",
         }
     }

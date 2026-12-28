@@ -3511,7 +3511,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         assert_eq!(store.prior_group(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
             store
-                .task_result("parent", &first)
+                .task_result("parent", &first, &[])
                 .unwrap()
                 .unwrap()
                 .conditions
@@ -3752,6 +3752,7 @@ fn review_results_omit_task_previews() {
                 task: "task-1".into(),
                 offset: 0,
             },
+            &[],
         )
         .unwrap()
         .unwrap();
@@ -3942,6 +3943,7 @@ fn an_imported_subagent_can_have_no_place_and_results_omit_at_and_order() {
                 task: "task-1".into(),
                 offset: 0,
             },
+            &[],
         )
         .unwrap()
         .unwrap();

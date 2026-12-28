@@ -212,7 +212,7 @@ impl Tree {
             cwd: "/tmp".into(),
             instance: self.store.thread_meta(parent).unwrap().unwrap().harness_instance,
         };
-        let turn = self.store.begin_result_turn(&target, "Results", 23).unwrap();
+        let turn = self.store.begin_result_turn(&target, "Results", 23, &[]).unwrap();
         Some((turn, tasks))
     }
 

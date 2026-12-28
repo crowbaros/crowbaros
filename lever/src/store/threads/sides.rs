@@ -487,7 +487,8 @@ impl Store {
         let mut query = self.conn.prepare(
             "SELECT turn_number,state,CASE WHEN origin IS NULL OR (origin='launch' AND sender IS NOT NULL)
                         THEN substr(message,1,?3) ELSE '' END,
-                    substr(answer,-?3),sender
+                    CASE WHEN EXISTS(SELECT 1 FROM goal_note_readers WHERE id=turns.id)
+                         THEN '' ELSE substr(answer,-?3) END,sender
              FROM turns WHERE thread_id=?1 AND turn_number<=?2 AND NOT import_pending
              ORDER BY turn_number DESC LIMIT 32",
         )?;
@@ -536,6 +537,7 @@ impl Store {
              AND state='done' AND ended_at IS NOT NULL AND NOT import_pending AND continuation_ref<>''
              AND shares IS NULL AND origin IS NULL AND sender IS NULL AND images IS NULL AND documents IS NULL
              AND length(CAST(message AS BLOB)) + length(CAST(answer AS BLOB))<=?3
+             AND NOT EXISTS(SELECT 1 FROM goal_note_readers WHERE id=t.id)
              AND NOT EXISTS(SELECT 1 FROM steers WHERE thread_id=t.thread_id AND turn_number=t.turn_number)
              AND NOT EXISTS(SELECT 1 FROM acts WHERE thread_id=t.thread_id AND turn_number=t.turn_number)
              ORDER BY turn_number",

@@ -304,7 +304,7 @@ fn an_edit_the_parent_made_before_the_child_began_or_after_it_reported_is_no_ove
     let ended = family.store.finish_task("one", 1, 14).unwrap().finished().unwrap();
     let mut ready = ended.ready.unwrap();
     ready.tasks.push(ended.assignment.1.id);
-    family.store.begin_result_turn(&ready, "Results", 14).unwrap();
+    family.store.begin_result_turn(&ready, "Results", 14, &[]).unwrap();
     assert!(family.edits("parent", 2, "/tmp/a.rs", 14).is_empty());
     assert!(family.warnings("one").is_empty());
     family.close();
@@ -445,7 +445,7 @@ fn what_the_parent_changes_after_the_results_is_its_own() {
     let mut ready = ended.ready.unwrap();
     ready.tasks.push(ended.assignment.1.id);
     family.compares("one", &["a.md", "b.md"]);
-    let turn = family.store.begin_result_turn(&ready, "Results", 14).unwrap();
+    let turn = family.store.begin_result_turn(&ready, "Results", 14, &[]).unwrap();
     family.edits("parent", turn, "a.md", 14);
     family
         .store

@@ -634,6 +634,7 @@ CREATE TABLE idle_compactions (
 CREATE TABLE turns (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    goal_project TEXT REFERENCES projects(id) ON DELETE SET NULL,
     turn_number INTEGER NOT NULL,
     message TEXT NOT NULL,
     shares TEXT,
@@ -665,6 +666,7 @@ CREATE TABLE turns (
     UNIQUE(thread_id, turn_number)
 );
 CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
+CREATE INDEX goal_project_turns ON turns(goal_project) WHERE goal_project IS NOT NULL;
 CREATE UNIQUE INDEX resuming_turns ON turns(thread_id,resume_after) WHERE resume_after IS NOT NULL;
 CREATE INDEX completed_replies ON turns(thread_id,coalesce(resume_after,turn_number) DESC,turn_number)
     WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';
@@ -859,9 +861,11 @@ CREATE TABLE waits (
     fired TEXT NOT NULL DEFAULT '[]',
     turns INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    goal_source INTEGER REFERENCES goal_turns(id) ON DELETE SET NULL
+    goal_source INTEGER REFERENCES goal_turns(id) ON DELETE SET NULL,
+    note_turn INTEGER REFERENCES turns(id) ON DELETE CASCADE
 );
 CREATE INDEX wait_goal ON waits(goal_source) WHERE goal_source IS NOT NULL;
+CREATE INDEX wait_note_turn ON waits(note_turn) WHERE note_turn IS NOT NULL;
 CREATE TABLE task_groups (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
@@ -1215,14 +1219,26 @@ CREATE INDEX goal_work ON goal_turns(goal,revision);
 CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT NULL;
 CREATE TABLE goal_note_sources (
     sequence INTEGER PRIMARY KEY,
-    work INTEGER NOT NULL REFERENCES goal_turns(id) ON DELETE CASCADE,
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     note TEXT REFERENCES project_notes(id) ON DELETE SET NULL,
     revision INTEGER NOT NULL,
-    UNIQUE(work,note)
+    UNIQUE(turn_id,note,revision)
 );
 CREATE INDEX goal_notes_by_note ON goal_note_sources(note) WHERE note IS NOT NULL;
+CREATE TABLE goal_note_inputs (
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    source INTEGER REFERENCES turns(id) ON DELETE SET NULL,
+    UNIQUE(turn_id,source)
+);
+CREATE INDEX goal_note_inputs_by_source ON goal_note_inputs(source) WHERE source IS NOT NULL;
+CREATE VIEW goal_note_readers AS
+    SELECT id,thread_id,turn_number FROM turns t
+    WHERE EXISTS(SELECT 1 FROM goal_note_sources WHERE turn_id=t.id)
+       OR EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=t.id);
 CREATE TRIGGER goal_destination AFTER INSERT ON goal_turns
 BEGIN
+    UPDATE turns SET goal_project=(SELECT project FROM project_goals WHERE id=NEW.goal)
+        WHERE thread_id=NEW.thread AND turn_number=NEW.turn;
     UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id,cwd=t.cwd,
         wake_mode=t.mode,wake_model=t.model FROM threads t
         WHERE t.id=NEW.thread AND goal_turns.id=NEW.id;
@@ -1287,6 +1303,7 @@ CREATE VIEW goal_recipients AS
 CREATE VIEW movable_goal_wakes AS
     SELECT d.rowid AS wake,a.thread_id AS thread FROM goal_wakes d JOIN waits a ON a.id=d.wait_id
         WHERE d.held IS NULL AND a.held IS NULL AND a.goal_source IS NOT NULL
+          AND (a.note_turn IS NULL OR CASE WHEN json_valid(a.spec) THEN json_type(a.spec,'$.note')='text' END)
     UNION ALL
     SELECT d.rowid,g.parent_thread FROM goal_wakes d JOIN task_groups g ON g.id=d.group_id
         WHERE d.held IS NULL AND g.delivery IN ('collecting','ready') AND NOT g.on_hold AND NOT g.stopped;
@@ -1318,9 +1335,7 @@ BEGIN
       AND h.model IS m.to_model AND h.mode=NEW.mode AND NOT h.archived AND NOT h.waits_stopped
       AND h.cwd=goal_wakes.cwd AND h.copy_id IS goal_wakes.copy_id
       AND goal_wakes.rowid IN (SELECT wake FROM movable_goal_wakes WHERE thread=NEW.thread_id);
-    UPDATE goal_wakes SET pending_move=NULL WHERE pending_move=(
-        SELECT movement FROM goal_handoffs WHERE thread=NEW.thread_id AND delivery_turn IS NULL);
-    DELETE FROM goal_handoffs WHERE thread=NEW.thread_id AND delivery_turn=NEW.turn_number;
+    DELETE FROM goal_handoffs WHERE thread=NEW.thread_id;
 END;
 CREATE INDEX held_report_folders ON goal_wakes(group_id) WHERE group_id IS NOT NULL AND held='goal-folder';
 CREATE TRIGGER goal_wait AFTER INSERT ON waits WHEN NEW.goal_source IS NOT NULL

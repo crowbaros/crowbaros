@@ -277,6 +277,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   **Observed** with the current file in the indicated folder or copy.
   A return leaves the goal open. Use `crowbar-agent waits` and
   `crowbar-agent tasks THREAD` to inspect outstanding work.
+  If Lever cannot verify a project note used for a wait, it hides
+  the plan and holds the return. Check the source before setting
+  another wait.
 
   When the conversation and its attached work are idle,
   `--finish-goal` marks it finished and `--reopen-goal` opens it again.

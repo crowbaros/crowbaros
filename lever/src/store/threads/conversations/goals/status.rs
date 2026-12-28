@@ -252,6 +252,7 @@ impl<'a> Activity<'a> {
                 ORDER BY w.revision>?4 DESC,(w.revision<=?4 AND t.state='stopped'),w.completed DESC,t.ended_at DESC,t.id DESC LIMIT 1)
              SELECT l.thread,l.turn,l.revision,l.assignment,l.state,
                     CASE WHEN l.state='done' AND NOT EXISTS(SELECT 1 FROM goal_note_sources WHERE work=l.work)
+                         AND NOT EXISTS(SELECT 1 FROM goal_note_readers WHERE id=l.id)
                          AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=l.assignment AND used_goal_notes)
                          THEN substr(t.answer,1,512) END, l.state='done' AND t.answer<>''
                     ,coalesce(l.latest_application >= (SELECT max(sequence) FROM goal_integrations WHERE goal=?1),0)

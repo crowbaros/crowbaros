@@ -66,6 +66,7 @@ impl WaitingTask {
 pub(crate) struct PrerequisiteResult {
     pub task: TaskSummary,
     pub answer: Option<String>,
+    pub note: Option<&'static str>,
     pub truncated: bool,
 }
 
@@ -445,24 +446,29 @@ impl Store {
         })
     }
 
-    pub(crate) fn prerequisite_results(&self, task: &str) -> Result<Vec<PrerequisiteResult>, String> {
+    pub(crate) fn prerequisite_results(
+        &self,
+        task: &str,
+        unavailable: &[&str],
+    ) -> Result<Vec<PrerequisiteResult>, String> {
         let failed = |e| format!("could not read what the task waited for: {e}");
         self.conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},substr(CAST(c.answer AS BLOB),1,?2) AS answer_start
+                "SELECT g.parent_thread,{TASK_COLUMNS},c.id AS answer_turn,receiver.child_thread AS recipient,
+                 substr(CAST(c.answer AS BLOB),1,?2) AS answer_start
                  FROM task_prerequisites d JOIN tasks t ON t.id=d.prerequisite JOIN task_groups g ON g.id=t.group_id
+                 JOIN tasks receiver ON receiver.id=d.task
                  LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
                  WHERE d.task=?1 ORDER BY t.position"
             ))
             .map_err(failed)?
             .query_map(params![task, PREREQUISITE_ANSWER_BYTES as i64 + 1], |row| {
-                let answer: Option<Vec<u8>> = if row.get("used_goal_notes")? {
-                    None
-                } else {
-                    row.get("answer_start")?
-                };
+                let recipient: Option<String> = row.get("recipient")?;
+                let withhold = self.withhold_task_answer(row, recipient.as_deref(), unavailable)?;
+                let answer: Option<Vec<u8>> = if withhold { None } else { row.get("answer_start")? };
                 Ok(PrerequisiteResult {
                     task: task_summary(row)?,
+                    note: withhold.then_some(super::goal_notes::WITHHELD),
                     truncated: answer
                         .as_ref()
                         .is_some_and(|text| text.len() > PREREQUISITE_ANSWER_BYTES),

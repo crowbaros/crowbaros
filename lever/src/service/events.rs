@@ -1075,6 +1075,20 @@ impl Service {
             .and_then(|active| active.desired_model.clone());
         let waiting_turn = self.turns.turn_waiting_for_session(thread_id);
         if let Some(turn) = waiting_turn
+            && self.turns.working_turn(thread_id).is_some_and(|active| {
+                active.from_person && active.task_context == Some(super::turns::TaskContext::Handoff)
+            })
+            && self.missing_goal_mode(thread_id, session_id)
+            && self.recorded().needs_task_handoff(thread_id).unwrap_or(true)
+        {
+            effects.broadcasts.extend(self.fail_turn(
+                thread_id, turn,
+                "This harness cannot confirm access to the assignments. Choose a harness that can confirm the same access.",
+                log,
+            ));
+            return effects;
+        }
+        if let Some(turn) = waiting_turn
             && self.thread_harness(thread_id).is_some()
         {
             if let Some(model) = desired_model

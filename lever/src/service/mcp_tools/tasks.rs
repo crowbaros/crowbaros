@@ -384,7 +384,7 @@ impl Service {
         {
             result.files = self.recorded().task_files(&child.thread, child.turn).ok();
         }
-        if page.offset != 0 {
+        if page.offset != 0 && result.note.is_none() {
             let Some(answer) = &result.answer else {
                 return task_reply(bad_request("This task has no completed answer to read."));
             };
@@ -400,7 +400,11 @@ impl Service {
             .as_ref()
             .is_some_and(|child| self.recorded().comparing_turn(&child.thread, child.turn));
         let arrives = result.task.ended.is_some() && !comparing;
-        let ended = match self.record().result_read(thread, &page.task, turn, arrives) {
+        let includes_answer = result.answer.is_some() || result.partial.is_some();
+        let ended = match self
+            .record()
+            .result_read(thread, &page.task, turn, arrives, includes_answer)
+        {
             Ok(ended) => ended,
             Err(err) => {
                 crate::service::wire::store_failed(log, &err);
@@ -408,20 +412,26 @@ impl Service {
             }
         };
         match self.lookup_task_result(thread, page) {
-            Ok(now) => result.task.return_pending = now.task.return_pending,
+            Ok(mut now) => {
+                now.files = result.files;
+                result = now;
+            }
             Err(outcome) => {
                 let mut outcome = task_reply(outcome);
                 outcome.broadcasts.extend(ended);
                 return outcome;
             }
         }
-        result.note = match self.note_on_result(thread, turn, &result, page.offset == 0) {
-            Ok(note) => note,
-            Err(err) => {
-                crate::service::wire::store_failed(log, &err);
-                None
+        match self.note_on_result(thread, turn, &result, page.offset == 0) {
+            Ok(Some(note)) => {
+                result.note = Some(match result.note {
+                    Some(reason) => format!("{reason} {note}"),
+                    None => note,
+                });
             }
-        };
+            Ok(None) => {}
+            Err(err) => crate::service::wire::store_failed(log, &err),
+        }
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,

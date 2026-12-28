@@ -1,64 +1,13 @@
 use super::{Activity, GoalRevision, GoalStatus, RequestLink, VISIBLE};
 use crate::store::Store;
-use crate::store::threads::projects::{AGENT_HISTORY, has_message};
-use crowbar_protocol::lever::{
-    GoalEvidence, GoalEvidenceKind as Kind, GoalEvidenceState as State, NoteSource, note_hides_text,
-};
-use rusqlite::{OptionalExtension, params};
+use crate::store::threads::goal_notes::readable_source;
+use crowbar_protocol::lever::{GoalEvidence, GoalEvidenceKind as Kind, GoalEvidenceState as State, note_hides_text};
+use rusqlite::params;
 use serde_json::Value;
 
 const RECENT: usize = 4;
 
 impl Store {
-    pub(crate) fn remember_goal_notes(&self, thread: &str, turn: u64, notes: &[(String, u64)]) -> rusqlite::Result<()> {
-        if notes.is_empty() {
-            return Ok(());
-        }
-        let Some((work, project)) = self
-            .conn
-            .prepare_cached(
-                "SELECT w.id,g.project FROM goal_turns w JOIN project_goals g ON g.id=w.goal
-             JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
-             JOIN threads h ON h.id=w.thread AND h.project_id=g.project
-             WHERE w.thread=?1 AND w.turn=?2 AND t.state='working'
-               AND (g.thread=w.thread AND w.assignment IS NULL AND t.sent_by IS NULL OR EXISTS (
-                  SELECT 1 FROM tasks a WHERE a.id=w.assignment AND a.child_thread=w.thread AND a.limited_to='parent'
-                    AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=w.thread)))
-               AND NOT h.archived AND h.project_choices IS NULL
-               AND h.project_state IN ('matched','chosen')
-               AND NOT EXISTS(SELECT 1 FROM thread_sides WHERE child=w.thread AND NOT independent)
-               AND NOT EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=w.goal AND r.revision>w.revision
-                              AND (r.state IN ('stopped','finished') OR r.action='correct'))",
-            )?
-            .query_row(params![thread, turn as i64], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .optional()?
-        else {
-            return Ok(());
-        };
-        let tx = self.conn.unchecked_transaction()?;
-        {
-            let mut insert = tx.prepare_cached(
-                "INSERT OR REPLACE INTO goal_note_sources(work,note,revision)
-                 SELECT ?1,id,revision FROM project_notes WHERE project=?2 AND id=?3 AND revision=?4",
-            )?;
-            for (id, revision) in notes.iter().take(RECENT + 1).rev() {
-                insert.execute(params![work, project, id, *revision as i64])?;
-            }
-        }
-        tx.execute(
-            "DELETE FROM goal_note_sources WHERE work=?1 AND sequence IN (
-                SELECT sequence FROM goal_note_sources WHERE work=?1 ORDER BY sequence DESC LIMIT -1 OFFSET ?2)",
-            params![work, (RECENT + 1) as i64],
-        )?;
-        tx.execute(
-            "UPDATE tasks SET used_goal_notes=1 WHERE id=(SELECT assignment FROM goal_turns WHERE id=?1)",
-            [work],
-        )?;
-        tx.commit()
-    }
-
     pub(crate) fn goal_file_observation(&self, thread: &str, turn: u64) -> Option<(String, Value)> {
         self.conn
             .prepare_cached(
@@ -107,20 +56,6 @@ impl Activity<'_> {
         Ok(())
     }
 
-    fn readable_source(&self, caller: &str, source: Option<&str>) -> rusqlite::Result<bool> {
-        let Some(source) = source else { return Ok(true) };
-        match NoteSource::parse(source) {
-            Some(NoteSource::Passage(thread, point)) => Ok(!self.unavailable_history.contains(&thread)
-                && self
-                    .db
-                    .prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?2"))?
-                    .exists([caller, thread])?
-                && has_message(self.db, self.project, thread, point)?),
-            Some(NoteSource::File(_) | NoteSource::Web(_)) => Ok(true),
-            None => Ok(false),
-        }
-    }
-
     pub(super) fn file_evidence(&self, goal: &str, status: &mut GoalStatus) -> rusqlite::Result<()> {
         let mut files = self.db.prepare_cached(&format!(
             "{VISIBLE} SELECT v.thread,v.turn,v.revision,w.wake_event->>'$.file.path' FROM visible v
@@ -154,7 +89,8 @@ impl Activity<'_> {
     pub(super) fn note_evidence(&self, goal: &str, status: &mut GoalStatus) -> rusqlite::Result<()> {
         let mut sources = self.db.prepare_cached(&format!(
             "{VISIBLE} SELECT v.thread,v.turn,v.revision,n.id,s.revision,n.revision,n.source FROM visible v
-             JOIN goal_note_sources s ON s.work=v.id LEFT JOIN project_notes n ON n.id=s.note AND n.project=?2
+             JOIN turns t ON t.thread_id=v.thread AND t.turn_number=v.turn
+             JOIN goal_note_sources s ON s.turn_id=t.id LEFT JOIN project_notes n ON n.id=s.note AND n.project=?2
              ORDER BY s.sequence DESC LIMIT ?4"
         ))?;
         let mut notes = sources.query(params![goal, self.project, self.unavailable, (RECENT + 1) as i64])?;
@@ -170,7 +106,14 @@ impl Activity<'_> {
             let saved: i64 = row.get(4)?;
             let current: Option<i64> = row.get(5)?;
             let source: Option<String> = row.get(6)?;
-            let visible = id.is_some() && self.readable_source(&thread, source.as_deref())?;
+            let visible = id.is_some()
+                && readable_source(
+                    self.db,
+                    self.project,
+                    &thread,
+                    source.as_deref(),
+                    self.unavailable_history,
+                )?;
             status.evidence.push(GoalEvidence {
                 kind: Kind::Note,
                 state: if !visible {
