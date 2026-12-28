@@ -1063,7 +1063,7 @@ impl Protocol {
         let launch = launch.or_else(|| {
             self.children
                 .get(sid)
-                .filter(|helper| helper.pending.is_some() || !self.ended_helpers.contains_key(sid) || claimed)
+                .filter(|_| claimed || !self.ended_helpers.contains_key(sid))
                 .map(HelperSession::launch)
         });
         if title.is_none() && state.is_none() && error.is_none() {

@@ -751,7 +751,7 @@ pub enum LaunchEvent {
     Sent { call: u64, sender: LaunchSender },
     Started { run: u64, calls: Vec<u64> },
     Matched { run: u64, call: u64 },
-    Finished { call: u64 },
+    Finished { call: u64, unresolved: Vec<u64> },
 }
 
 /// Ownership captured when a harness reports a launch or explicit resumption.

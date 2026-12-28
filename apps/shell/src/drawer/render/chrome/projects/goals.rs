@@ -152,9 +152,7 @@ fn revision_actions(
                         } else {
                             "Other work continues."
                         },
-                        unmatched_helper_notice(goals.unmatched_helpers)
-                            .map(|notice| format!(" {notice}"))
-                            .unwrap_or_default()
+                        unmatched_helper_notice(goals.unmatched_helpers).map_or_default(|notice| format!(" {notice}"))
                     )),
                 ),
             GoalState::Stopped => actions.child(

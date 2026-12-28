@@ -189,6 +189,27 @@ fn goal_shutdown_an_earlier_wake_never_cancels_the_next_helper_turn_in_the_same_
 }
 
 #[test]
+fn goal_shutdown_a_codex_input_stopped_before_the_worker_wakes_stays_stopped() {
+    let (dir, _lever, mut peer, thread) = helped(&["helper starts, helper ends, parent ends"]);
+    let (_, sent) = send(&mut peer, Some(&thread), "network: parent follows, parent says");
+    read_until(&mut peer, |v| v["event"] == "text" && v["turn"] == sent);
+    write_frame(&mut peer, &json!({"op":"stop","thread":thread,"turn":sent})).unwrap();
+    assert_eq!(
+        turn_events(&mut peer, &thread, sent).last().unwrap()["event"],
+        "stopped"
+    );
+    let (_, next) = send(&mut peer, Some(&thread), "network: helper continues, parent ends");
+    turn_events(&mut peer, &thread, next);
+    let (_, last) = send(&mut peer, Some(&thread), "network: parent ends");
+    turn_events(&mut peer, &thread, last);
+    let turns = &resume(&mut peer, &thread)["turns"];
+    assert_eq!(turns[0]["subagents"][0]["state"], "done", "{turns}");
+    assert_eq!(turns[1]["subagents"][0]["state"], "stopped", "{turns}");
+    assert_eq!(turns[2]["state"], "done", "{turns}");
+    assert_eq!(interrupts(&dir), "parent\nhelper\n");
+}
+
+#[test]
 fn goal_shutdown_two_codex_runs_in_one_read_keep_their_own_launch_turns() {
     let (_dir, _lever, mut peer, thread) = helped(&[
         "helper starts, helper ends, parent ends",

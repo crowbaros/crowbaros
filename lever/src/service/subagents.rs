@@ -195,17 +195,6 @@ impl Service {
             error,
             launch,
         } = update;
-        let launch = match launch {
-            Some(mut launch) if launch.run.is_some() => {
-                let Some(owner) = launch.run.and_then(|run| self.turns.run_owner(thread_id, run)) else {
-                    return Effects::default();
-                };
-                launch.turn = Some(owner.turn());
-                launch.pending = owner.pending();
-                Some(launch)
-            }
-            other => other,
-        };
         let from_launcher = launch.is_some();
         if self.recorded().being_deleted(thread_id)
             || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
@@ -226,10 +215,7 @@ impl Service {
         {
             return Effects::default();
         }
-        let origin = if let Some(pending) = launch
-            .and_then(|l| l.pending)
-            .filter(|_| state == Some(SubagentState::Working) || before.is_none())
-        {
+        let origin = if let Some(pending) = launch.and_then(|l| l.pending) {
             SubagentOrigin::Pending(pending)
         } else if from_launcher && state.is_some() {
             SubagentOrigin::Launch
@@ -269,7 +255,11 @@ impl Service {
             .and_then(|id| self.recorded().working_subagent(id))
         {
             Some(sub) => sub.stop_asked,
-            None if state == Some(SubagentState::Working) || matches!(origin, SubagentOrigin::Pending(_)) => None,
+            None if matches!(origin, SubagentOrigin::Pending(_)) => None,
+            None if launch.and_then(|l| l.turn).is_some() && self.recorded().turn_stopped(thread_id, turn) => {
+                Some(Instant::now())
+            }
+            None if state == Some(SubagentState::Working) => None,
             None => self.stop_for_new_subagent(thread_id, harness_subagent_id, turn),
         };
         let effective_state = match state {
@@ -461,7 +451,7 @@ impl Service {
                 self.thread_harness(thread_id)
                     .and_then(|h| h.retired_turn_of(harness_subagent_id))
             })
-            .or_else(|| self.turns.session_turn(thread_id))
+            .or_else(|| self.recorded().session_turn(thread_id))
             .or_else(|| self.turn_for_update(thread_id))
     }
 }

@@ -202,11 +202,17 @@ fn check_reuse_in_batch(spoken: bool, stop_first: bool, cut: usize) {
             harness_subagent_id: "helper".into(),
             text: "Check names".into(),
         },
-        fact(LaunchEvent::Finished { call: 2 }),
+        fact(LaunchEvent::Finished {
+            call: 2,
+            unresolved: Vec::new(),
+        }),
         fact(LaunchEvent::Started { run: 4, calls: vec![1] }),
         work(4),
         answer("Date found."),
-        fact(LaunchEvent::Finished { call: 1 }),
+        fact(LaunchEvent::Finished {
+            call: 1,
+            unresolved: Vec::new(),
+        }),
     ]);
     let tail = events.split_off(cut);
     for batch in [events, tail] {

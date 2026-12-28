@@ -278,17 +278,31 @@ impl Service {
                 state,
                 error,
                 launch,
-            } => self.handle_subagent_updated(
-                &thread_id,
-                &harness_subagent_id,
-                super::subagents::SubagentUpdate {
-                    title: title.as_deref(),
-                    state: state.map(SubagentState::from),
-                    error: error.as_deref(),
-                    launch,
-                },
-                log,
-            ),
+            } => {
+                let launch = match launch {
+                    Some(mut launch) if launch.run.is_some() => {
+                        let Some(owner) = launch.run.and_then(|run| self.turns.run_owner(&thread_id, run)) else {
+                            return Effects::default();
+                        };
+                        launch.turn = Some(owner.turn());
+                        launch.pending = owner.pending();
+                        Some(launch)
+                    }
+                    other => other,
+                };
+
+                self.handle_subagent_updated(
+                    &thread_id,
+                    &harness_subagent_id,
+                    super::subagents::SubagentUpdate {
+                        title: title.as_deref(),
+                        state: state.map(SubagentState::from),
+                        error: error.as_deref(),
+                        launch,
+                    },
+                    log,
+                )
+            }
             HarnessEvent::Launch { thread_id, event } => {
                 if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
                     return Effects::default();

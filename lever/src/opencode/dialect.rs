@@ -269,6 +269,14 @@ impl AcpDialect for OpenCodeAcpDialect {
         Some((id.to_string(), title))
     }
 
+    fn child_parent<'a>(&self, val: &'a Value) -> Option<&'a str> {
+        let meta = val.get("_meta")?.get("opencode/child-session")?;
+        meta.get("parentID")
+            .or_else(|| meta.get("parentSessionId"))?
+            .as_str()
+            .filter(|id| !id.is_empty())
+    }
+
     fn strip_child_title_prefix(&self, title: &str, child_title: Option<&str>) -> String {
         if let Some(prefix) = child_title.map(str::trim).filter(|s| !s.is_empty())
             && let Some(rest) = title.strip_prefix(prefix)

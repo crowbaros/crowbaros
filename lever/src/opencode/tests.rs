@@ -3683,7 +3683,7 @@ fn goal_shutdown_parallel_launches_that_name_children_late_only_deliver_their_ow
 #[test]
 fn goal_shutdown_a_reply_naming_a_session_cannot_choose_between_two_runs_of_it() {
     use crate::harness::LaunchEvent;
-    for reverse in [false, true] {
+    for (reverse, extra) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut launches = Launches::new();
         launches.told(launch("read", "Index", None, "completed"));
         let mut events = Vec::new();
@@ -3697,8 +3697,14 @@ fn goal_shutdown_a_reply_naming_a_session_cannot_choose_between_two_runs_of_it()
             replies.push(call.pop().unwrap());
             launches.told(call);
         }
+        let mut refused = None;
         let mut runs = Vec::new();
         for state in ["running", "completed", "running"] {
+            if extra && runs.len() == 1 && state == "running" {
+                let mut pages = launch("Pages", "Check pages", Some("kid"), "failed");
+                refused = pages.pop();
+                launches.told(pages);
+            }
             events.clear();
             launches
                 .harness
@@ -3707,7 +3713,7 @@ fn goal_shutdown_a_reply_naming_a_session_cannot_choose_between_two_runs_of_it()
                 runs.push(observed_run(&events, "kid"));
                 assert!(
                     events.iter().any(
-                        |e| matches!(e,HarnessEvent::Launch{event:LaunchEvent::Started{calls,..},..} if calls.len()==2)
+                        |e| matches!(e,HarnessEvent::Launch{event:LaunchEvent::Started{calls,..},..} if calls.len()==2+usize::from(refused.is_some()))
                     ),
                     "{events:?}"
                 );
@@ -3736,6 +3742,67 @@ fn goal_shutdown_a_reply_naming_a_session_cannot_choose_between_two_runs_of_it()
             "{events:?}"
         );
         assert_eq!(events.len(), 2);
+        if let Some(update) = refused {
+            events.clear();
+            handle_message(
+                &mut launches.harness,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                &mut events,
+            );
+            assert!(
+                events.iter().any(|e| matches!(e, HarnessEvent::LauncherRefused { .. })),
+                "{events:?}"
+            );
+            assert!(
+                !events.iter().any(|e| matches!(e, HarnessEvent::SubagentUpdated { .. })),
+                "{events:?}"
+            );
+        }
+        launches.end();
+    }
+}
+
+#[test]
+fn goal_shutdown_child_metadata_and_standard_status_start_one_run_before_the_act() {
+    use crate::harness::LaunchEvent;
+    let status =
+        json!({"sessionUpdate":"subagent_update","sessionId":"kid","title":"Check","state":{"state":"running"}});
+    let act = json!({"sessionUpdate":"tool_call","toolCallId":"kid:read","title":"Read index","kind":"read","status":"pending","rawInput":{},
+        "_meta":{"opencode/child-session":{"id":"kid","parentID":"root","depth":1,"title":"Check"}}});
+    for updates in [[&status, &act], [&act, &status]] {
+        let mut launches = Launches::new();
+        for id in ["dates", "names"] {
+            let mut call = launch(id, id, None, "completed");
+            call.pop();
+            launches.told(call);
+        }
+        let mut events = Vec::new();
+        for update in updates {
+            handle_message(
+                &mut launches.harness,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                &mut events,
+            );
+        }
+        assert!(
+            matches!(&events[..], [
+            HarnessEvent::Launch{event:LaunchEvent::Started{calls,..},..},
+            HarnessEvent::SubagentUpdated{launch:Some(_),..},..
+        ] if calls.len()==2),
+            "{events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, HarnessEvent::Launch { .. }))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, HarnessEvent::SubagentAct { .. })),
+            "{events:?}"
+        );
         launches.end();
     }
 }

@@ -883,6 +883,10 @@ impl<'a> Recorded<'a> {
                 .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
     }
 
+    pub(super) fn session_turn(&self, thread: &str) -> Option<u64> {
+        self.turns.session_turn(thread)
+    }
+
     pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
         self.turns.launch_pending(thread, id)
     }

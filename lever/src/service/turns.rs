@@ -7,8 +7,6 @@ mod recovery;
 mod retries;
 mod rows;
 
-use launches::SessionLaunches;
-
 use super::compaction::{COMPACT, Candidate};
 use super::notices::{Notices, PendingNotice};
 use super::secrets::{OutputRedactor, Secrets};
@@ -20,7 +18,7 @@ use super::wire::{
     subagent_event, thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::{Failure, Harness, OwnTurnSource, task_failure};
+use crate::harness::{Failure, Harness, LaunchEvent, OwnTurnSource, task_failure};
 use crate::log::Log;
 use crate::store::{
     AttachedDelegate, CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession,
@@ -32,6 +30,7 @@ use crowbar_protocol::lever::{
     TurnState,
 };
 pub(super) use instructions::{Given, SessionStart};
+use launches::{SessionLaunches, Source};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
@@ -1519,6 +1518,27 @@ impl TurnTracker {
 
     pub(super) fn is_drain_stuck(&self, thread_id: &str) -> bool {
         self.drain_stuck.contains(thread_id)
+    }
+
+    pub(super) fn senders_allow(&self, thread: &str, id: &str, allowed: impl FnMut(u64) -> bool) -> bool {
+        let Some(&pending) = self.pending_helpers.get(thread).and_then(|ids| ids.get(id)) else {
+            return true;
+        };
+        self.launches
+            .get(thread)
+            .is_some_and(|launches| launches.all_senders(pending, allowed))
+    }
+
+    pub(super) fn launch_event(&mut self, thread: &str, event: LaunchEvent) -> Option<(u64, Source)> {
+        self.launches.entry(thread.into()).or_default().apply(event)
+    }
+
+    pub(super) fn run_owner(&self, thread: &str, run: u64) -> Option<Source> {
+        self.launches.get(thread)?.owner(run)
+    }
+
+    pub(super) fn call_owner(&self, thread: &str, call: u64) -> Option<Source> {
+        self.launches.get(thread)?.source(call)
     }
 
     pub(super) fn session_ran(&mut self, thread: &str, turn: u64) {
@@ -4249,7 +4269,9 @@ impl Service {
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);
         }
-        self.turns.launches.remove(thread_id);
+        if let Some(launches) = self.turns.launches.get_mut(thread_id) {
+            launches.root = None;
+        }
         self.catalog.forget_session_folder(thread_id);
         self.drop_thread_capture_sessions(thread_id);
         self.mcp.forget_thread(thread_id);

@@ -31,7 +31,7 @@ impl Source {
 }
 
 impl SessionLaunches {
-    fn source(&self, call: u64) -> Option<Source> {
+    pub(super) fn source(&self, call: u64) -> Option<Source> {
         match self.calls.get(&call)? {
             LaunchSender::Turn(turn) => Some(Source::Known(*turn)),
             LaunchSender::Helper(parent) => self.owner(*parent),
@@ -39,7 +39,7 @@ impl SessionLaunches {
         }
     }
 
-    fn owner(&self, mut run: u64) -> Option<Source> {
+    pub(super) fn owner(&self, mut run: u64) -> Option<Source> {
         loop {
             let source = self.runs.get(&run).copied()?;
             match source {
@@ -49,7 +49,7 @@ impl SessionLaunches {
         }
     }
 
-    fn all_senders(&self, run: u64, mut allowed: impl FnMut(u64) -> bool) -> bool {
+    pub(super) fn all_senders(&self, run: u64, mut allowed: impl FnMut(u64) -> bool) -> bool {
         let mut todo = vec![run];
         let mut seen = HashSet::new();
         while let Some(run) = todo.pop() {
@@ -94,7 +94,7 @@ impl SessionLaunches {
         self.runs.insert(run, source);
     }
 
-    fn apply(&mut self, event: LaunchEvent) -> Option<(u64, Source)> {
+    pub(super) fn apply(&mut self, event: LaunchEvent) -> Option<(u64, Source)> {
         match event {
             LaunchEvent::Sent { call, sender } => {
                 let source = match sender {
@@ -116,36 +116,18 @@ impl SessionLaunches {
                 self.runs.insert(run, source);
                 return Some((run, source));
             }
-            LaunchEvent::Finished { call } => {
+            LaunchEvent::Finished { call, unresolved } => {
                 self.calls.remove(&call);
-                self.candidates
-                    .retain(|_, calls| calls.iter().any(|candidate| self.calls.contains_key(candidate)));
+                for run in unresolved {
+                    self.candidates.remove(&run);
+                }
+                self.candidates.retain(|_, calls| {
+                    calls.retain(|id| *id != call);
+                    !calls.is_empty()
+                });
             }
         }
         None
-    }
-}
-
-impl super::TurnTracker {
-    pub(in crate::service) fn senders_allow(&self, thread: &str, id: &str, allowed: impl FnMut(u64) -> bool) -> bool {
-        let Some(&pending) = self.pending_helpers.get(thread).and_then(|ids| ids.get(id)) else {
-            return true;
-        };
-        self.launches
-            .get(thread)
-            .is_some_and(|launches| launches.all_senders(pending, allowed))
-    }
-
-    pub(in crate::service) fn launch_event(&mut self, thread: &str, event: LaunchEvent) -> Option<(u64, Source)> {
-        self.launches.entry(thread.into()).or_default().apply(event)
-    }
-
-    pub(in crate::service) fn run_owner(&self, thread: &str, run: u64) -> Option<Source> {
-        self.launches.get(thread)?.owner(run)
-    }
-
-    pub(in crate::service) fn call_owner(&self, thread: &str, call: u64) -> Option<Source> {
-        self.launches.get(thread)?.source(call)
     }
 }
 
@@ -209,7 +191,10 @@ mod tests {
                         calls: vec![3 - winner],
                     });
                     for call in [1, 2, 3, 5, 7] {
-                        launches.apply(Finished { call });
+                        launches.apply(Finished {
+                            call,
+                            unresolved: Vec::new(),
+                        });
                     }
                     for run in [4, 6, 8, 9] {
                         let wanted = if run == 9 { 3 - winner } else { winner };
@@ -218,6 +203,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn goal_shutdown_a_refused_sender_cannot_block_the_remaining_senders() {
+        let mut launches = SessionLaunches::default();
+        for call in [1, 2, 3] {
+            launches.apply(Sent {
+                call,
+                sender: LaunchSender::Turn(call),
+            });
+        }
+        launches.apply(Started {
+            run: 4,
+            calls: vec![1, 2, 3],
+        });
+        assert!(!launches.all_senders(4, |turn| turn != 1));
+        launches.apply(Finished {
+            call: 1,
+            unresolved: Vec::new(),
+        });
+        assert!(launches.all_senders(4, |turn| turn != 1));
+        assert!(!launches.all_senders(4, |turn| turn != 2));
     }
 
     #[test]
@@ -233,8 +240,14 @@ mod tests {
             run: 3,
             calls: vec![1, 2],
         });
-        launches.apply(Finished { call: 1 });
-        launches.apply(Finished { call: 2 });
+        launches.apply(Finished {
+            call: 1,
+            unresolved: Vec::new(),
+        });
+        launches.apply(Finished {
+            call: 2,
+            unresolved: Vec::new(),
+        });
         launches.apply(Sent {
             call: 4,
             sender: LaunchSender::Turn(4),

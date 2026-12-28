@@ -281,7 +281,14 @@ struct ObservedRun {
     calls: Vec<LauncherKey>,
     ended: bool,
     replaced: bool,
-    waiting: bool,
+    link: RunLink,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunLink {
+    Matched,
+    Waiting,
+    Indeterminate,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

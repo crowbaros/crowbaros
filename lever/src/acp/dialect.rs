@@ -238,6 +238,10 @@ pub(crate) trait AcpDialect: Send + Sync {
         None
     }
 
+    fn child_parent<'a>(&self, _val: &'a Value) -> Option<&'a str> {
+        None
+    }
+
     /// Strips any dialect-specific `"<childTitle>: "` prefix from child act/request titles.
     fn strip_child_title_prefix(&self, title: &str, _child_title: Option<&str>) -> String {
         title.to_string()
