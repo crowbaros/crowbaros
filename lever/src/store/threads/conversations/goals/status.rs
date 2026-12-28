@@ -327,7 +327,9 @@ impl<'a> Activity<'a> {
         self.db
             .prepare_cached(&format!(
                 "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,substr(coalesce(t.purpose,g.purpose),1,512),
-                c.thread,c.turn,h.copy_id,n.need,
+                c.thread,c.turn,
+                CASE WHEN p.id IS NOT NULL AND json_extract(p.setup,'$') IS NOT 'removed' THEN h.copy_id END,
+                n.need,
                 EXISTS(SELECT 1 FROM meta WHERE key='task_queue:'||t.id),
                 EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks r ON r.id=d.prerequisite
                         WHERE d.task=t.id AND r.state<>'done'),
@@ -351,6 +353,7 @@ impl<'a> Activity<'a> {
              JOIN tasks t ON t.group_id=g.id
              LEFT JOIN visible c ON c.thread=t.child_thread AND c.turn=t.child_turn AND c.assignment=t.id
              LEFT JOIN threads h ON h.id=c.thread
+             LEFT JOIN project_copies p ON p.id=h.copy_id
              LEFT JOIN turns child ON child.thread_id=c.thread AND child.turn_number=c.turn
              LEFT JOIN turn_changes edits ON edits.turn_id=child.id AND edits.project=?2
              LEFT JOIN start_needs n ON n.task=t.id

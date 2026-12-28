@@ -57,6 +57,71 @@ fn goal_integration_a_finished_assignment_with_no_edits_has_no_proposal() {
 }
 
 #[test]
+fn goal_integration_a_removed_copy_is_not_proposed() {
+    let (mut work, thread, child) = chapter();
+    let (copy, folder) = work.copy_of(&child);
+    fs::set_permissions(Path::new(&folder).join("text"), fs::Permissions::from_mode(0o700)).unwrap();
+    work.done(&child, 1);
+    compared_turn(&mut work, &child, 1);
+    let (status, compared) = finished_copy(&mut work, &thread, &child, 1);
+    assert_eq!(compared["changes"].as_array().unwrap().len(), 1, "{compared}");
+    assert_eq!(status.proposed_copies(), BTreeSet::from([copy.as_str()]), "{status:?}");
+
+    work.pair
+        .db
+        .execute(
+            "UPDATE project_copies SET setup=json_quote('removed') WHERE id=?1",
+            [&copy],
+        )
+        .unwrap();
+
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let goal = work.text("SELECT goal FROM goal_turns WHERE thread=?1 AND turn=2", &thread);
+    let pair = &mut work.pair;
+    let page = by_person(
+        pair,
+        &json!({"op":"project-goals","version":1,"project":project,"thread":thread}),
+    );
+    let status: GoalStatus = serde_json::from_value(page["status"][&goal].clone()).unwrap();
+    assert!(status.proposed_copies().is_empty(), "{status:?}");
+}
+
+#[test]
+fn goal_integration_compare_keeps_edits_to_tracked_ignored_files() {
+    let (mut work, thread) = linked(&MemoryKeyring::unlocked());
+    let root = work.pair.project.clone();
+    let repository = git2::Repository::init(&root).unwrap();
+    repository.set_head("refs/heads/main").unwrap();
+    fs::write(root.join(".gitignore"), "private/\n").unwrap();
+    fs::create_dir_all(root.join("private")).unwrap();
+    fs::write(root.join("private/tracked"), "before\n").unwrap();
+    let mut index = repository.index().unwrap();
+    index.add_path(Path::new(".gitignore")).unwrap();
+    index.add_path(Path::new("private/tracked")).unwrap();
+    index.write().unwrap();
+    let tree = repository.find_tree(index.write_tree().unwrap()).unwrap();
+    let author = git2::Signature::now("Test", "test@example.org").unwrap();
+    repository
+        .commit(Some("HEAD"), &author, &author, "first", &tree, &[])
+        .unwrap();
+
+    let (child, _) = work.child_of(&thread, "chapter", &proposed());
+    let (copy, folder) = work.copy_of(&child);
+    fs::write(Path::new(&folder).join("private/tracked"), "after\n").unwrap();
+    work.done(&child, 1);
+    compared_turn(&mut work, &child, 1);
+    let (_, compared) = finished_copy(&mut work, &thread, &child, 1);
+    assert!(
+        compared["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| change["path"] == "private/tracked"),
+        "{copy}: {compared}"
+    );
+}
+
+#[test]
 fn goal_integration_changing_only_execute_permission_in_a_copy_keeps_it_proposed() {
     let (mut work, thread, child) = chapter();
     let (copy, folder) = work.copy_of(&child);
