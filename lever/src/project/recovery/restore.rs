@@ -96,7 +96,7 @@ impl Now {
 /// The project folders as they are now, which bound what recovery can touch.
 pub(super) struct Places<'a> {
     base: &'a Path,
-    roots: Vec<(PathBuf, CopyFolder, File, BTreeSet<PathBuf>)>,
+    roots: Vec<(PathBuf, CopyFolder, File, Option<BTreeSet<PathBuf>>)>,
     scope: &'a Scope,
     others: BTreeSet<&'a str>,
     integration: bool,
@@ -258,7 +258,7 @@ impl<'a> Places<'a> {
                 PathBuf::from(&folder.path),
                 source,
                 dir,
-                copies::tracked(Path::new(&folder.path))?,
+                copies::tracked(Path::new(&folder.path)).ok(),
             ));
         }
         roots.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
@@ -280,7 +280,7 @@ impl<'a> Places<'a> {
         })
     }
 
-    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File, BTreeSet<PathBuf>)> {
+    fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File, Option<BTreeSet<PathBuf>>)> {
         self.roots.iter().find(|(root, ..)| full.starts_with(root))
     }
 
@@ -399,7 +399,7 @@ impl<'a> Places<'a> {
     }
 
     /// Whether the project's rules leave the file out now.
-    fn ignored(&self, path: &str, planned: &[Wanted]) -> Result<bool, ProjectError> {
+    pub(super) fn ignored(&self, path: &str, planned: &[Wanted]) -> Result<bool, ProjectError> {
         let full = self.base.join(path);
         let Some((root, _, folder, tracked)) = self.root(&full) else {
             return Ok(true);
@@ -409,6 +409,7 @@ impl<'a> Places<'a> {
             ignores.add(root, &rules)?;
         }
         let (mut folder, mut at) = (Some(folder.try_clone()?), root.clone());
+        let mut ignored = false;
         let mut parts = full.strip_prefix(root).unwrap_or(&full).components().peekable();
         while let Some(part) = parts.next() {
             let replacement = planned.iter().find(|file| {
@@ -429,16 +430,19 @@ impl<'a> Places<'a> {
                 ignores.read(folder, &at)?;
             }
             at.push(part);
+            ignored |= ignores.matched(&at, parts.peek().is_some());
             if parts.peek().is_none() {
                 let relative = at.strip_prefix(root).unwrap_or(&at);
-                return Ok(ignores.matched(&at, false) && !tracked.contains(relative));
+                return Ok(ignored && !tracked.as_ref().is_some_and(|tracked| tracked.contains(relative)));
             }
             let relative = at.strip_prefix(root).unwrap_or(&at);
-            if ignores.matched(&at, true)
-                && !tracked
-                    .range::<Path, _>((std::ops::Bound::Included(relative), std::ops::Bound::Unbounded))
-                    .next()
-                    .is_some_and(|path| path == relative || path.starts_with(relative))
+            if ignored
+                && !tracked.as_ref().is_some_and(|tracked| {
+                    tracked
+                        .range::<Path, _>((std::ops::Bound::Excluded(relative), std::ops::Bound::Unbounded))
+                        .next()
+                        .is_some_and(|path| path.starts_with(relative))
+                })
             {
                 return Ok(true);
             }

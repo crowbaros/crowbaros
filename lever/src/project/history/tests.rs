@@ -458,6 +458,36 @@ fn a_replaced_folder_and_unreadable_rules_never_turn_missing_data_into_a_deletio
 }
 
 #[test]
+fn an_ignored_tracked_file_replaced_by_a_folder_is_not_traversed() {
+    let p = Project::new();
+    let repository = Repository::init(&p.root).unwrap();
+    p.write(".gitignore", "ignored\n");
+    p.write("ignored", "tracked");
+    let mut index = repository.index().unwrap();
+    index.add_path(Path::new(".gitignore")).unwrap();
+    index.add_path(Path::new("ignored")).unwrap();
+    index.write().unwrap();
+    fs::remove_file(p.root.join("ignored")).unwrap();
+    p.write("ignored/untracked", "hidden");
+
+    let snapshot = p.capture();
+    assert!(snapshot.ignored.contains(Path::new("ignored")));
+    assert!(!snapshot.files.contains_key(Path::new("ignored/untracked")));
+}
+
+#[test]
+fn an_unreadable_git_index_keeps_visible_project_files_in_the_capture() {
+    let p = Project::new();
+    Repository::init(&p.root).unwrap();
+    p.write("visible", "kept");
+    fs::write(p.root.join(".git/index"), b"not an index").unwrap();
+
+    let snapshot = p.capture();
+    assert!(snapshot.files.contains_key(Path::new("visible")));
+    assert!(snapshot.git_heads.is_none());
+}
+
+#[test]
 fn a_nested_project_can_read_its_own_files_without_reading_another_project_inside_it() {
     let mut p = Project::new();
     p.write("chapter", "working copy");

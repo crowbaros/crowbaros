@@ -622,24 +622,6 @@ impl Comparison {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::source_incomplete;
-    use crate::project::history::Snapshot;
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
-
-    #[test]
-    fn an_unverified_starting_path_keeps_a_source_incomplete_until_it_is_known_ignored() {
-        let current = Snapshot::default();
-        let missing = BTreeSet::from([PathBuf::from("deleted")]);
-        assert!(source_incomplete(&current, &missing, false));
-        let mut ignored = Snapshot::default();
-        ignored.ignored.insert(PathBuf::from("deleted"));
-        assert!(!source_incomplete(&ignored, &missing, false));
-    }
-}
-
 impl File {
     fn keep(&self, plan: &Plan, base: Option<&Found>, chosen: &BTreeSet<&String>) -> Result<Option<Found>> {
         let copy = &plan.sources[self.source].copy;
@@ -692,5 +674,23 @@ impl Selection {
             Ok(true)
         };
         check().unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_incomplete;
+    use crate::project::history::Snapshot;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_unverified_starting_path_keeps_a_source_incomplete_until_it_is_known_ignored() {
+        let current = Snapshot::default();
+        let missing = BTreeSet::from([PathBuf::from("deleted")]);
+        assert!(source_incomplete(&current, &missing, false));
+        let mut ignored = Snapshot::default();
+        ignored.ignored.insert(PathBuf::from("deleted"));
+        assert!(!source_incomplete(&ignored, &missing, false));
     }
 }

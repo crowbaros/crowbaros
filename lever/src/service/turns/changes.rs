@@ -116,9 +116,9 @@ pub(super) struct Finished {
     pub(super) result_published: bool,
 }
 
-impl super::TurnTracker {
+impl History {
     pub(in crate::service) fn published_goal_result(&mut self, destination: &CopyFolder) {
-        for capture in self.changes.active.values_mut() {
+        for capture in self.active.values_mut() {
             if capture
                 .target
                 .scope

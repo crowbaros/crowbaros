@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io::Read;
-use std::ops::Bound::{Included, Unbounded};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -390,9 +390,9 @@ impl Scan<'_> {
     fn tracked_or_below(&self, path: &Path) -> bool {
         let path = self.tracked_path(path);
         self.tracked
-            .range::<Path, _>((Included(path.as_path()), Unbounded))
+            .range::<Path, _>((Excluded(path.as_path()), Unbounded))
             .next()
-            .is_some_and(|tracked| tracked == &path || tracked.starts_with(&path))
+            .is_some_and(|tracked| tracked.starts_with(&path))
     }
 
     fn folder(&mut self, root: &Path, folder: &Folder) -> Result<(), ProjectError> {
@@ -417,8 +417,18 @@ impl Scan<'_> {
             return Err(unavailable());
         }
         let head = self.snapshot.git_heads.as_ref().and_then(|_| copies::head(root).ok());
-        self.tracked_root = root.to_owned();
-        self.tracked = copies::tracked(root)?;
+        root.clone_into(&mut self.tracked_root);
+        self.tracked = if self.snapshot.git_heads.is_some() {
+            match copies::tracked(root) {
+                Ok(tracked) => tracked,
+                Err(_) => {
+                    self.snapshot.git_heads = None;
+                    BTreeSet::new()
+                }
+            }
+        } else {
+            BTreeSet::new()
+        };
         let excludes = copies::info_exclude(root)?;
         if let Some(rules) = &excludes {
             self.ignores.add(root, rules)?;

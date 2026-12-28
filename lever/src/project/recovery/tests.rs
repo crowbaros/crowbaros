@@ -8,7 +8,7 @@ use crate::project::history::Snapshot;
 use crowbar_protocol::lever::DirectoryIdentity;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
@@ -858,6 +858,43 @@ fn what_is_left_out_is_named_and_sensitive_contents_are_never_kept() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn an_ignored_folder_only_keeps_its_tracked_file_usable() {
+    let kit = Kit::new();
+    let repository = git2::Repository::init(&kit.root).unwrap();
+    kit.write(".gitignore", "private/\n");
+    kit.write("private/tracked", "tracked\n");
+    kit.write("private/untracked", "untracked\n");
+    let mut index = repository.index().unwrap();
+    index.add_path(Path::new(".gitignore")).unwrap();
+    index.add_path(Path::new("private/tracked")).unwrap();
+    index.write().unwrap();
+
+    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    assert!(!places.ignored("private/tracked", &[]).unwrap());
+    assert!(places.ignored("private/untracked", &[]).unwrap());
+    assert!(matches!(places.look("private/untracked"), Now::Unusable));
+    assert!(!places.stays_visible(
+        "private/untracked",
+        &[Wanted {
+            path: ".gitignore".into(),
+            now: None,
+            then: Some(found("private/\n")),
+        }],
+    ));
+}
+
+#[test]
+fn an_unreadable_git_index_does_not_hide_visible_recovery_files() {
+    let kit = Kit::new();
+    git2::Repository::init(&kit.root).unwrap();
+    kit.write("visible", "visible\n");
+    fs::write(kit.root.join(".git/index"), b"not an index").unwrap();
+
+    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    assert!(matches!(places.look("visible"), Now::File(_)));
 }
 
 #[test]

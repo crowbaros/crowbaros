@@ -503,6 +503,10 @@ pub(super) struct TurnTracker {
 }
 
 impl TurnTracker {
+    pub(in crate::service) fn published_goal_result(&mut self, destination: &crowbar_protocol::lever::CopyFolder) {
+        self.changes.published_goal_result(destination);
+    }
+
     pub(super) fn take_notice(&mut self, steer: u64) -> Option<PendingNotice> {
         let at = self.pending_notices.iter().position(|notice| notice.steer == steer)?;
         Some(self.pending_notices.remove(at))
