@@ -193,7 +193,7 @@ fn open_screen(
                 window.set_cursor_hidden(session.read(cx).hidden());
             })
             .detach();
-        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, cx))
+        cx.new(|cx| LockScreen::new(model, session, display, signs_in, focus, window, cx))
     })?;
     Ok(())
 }

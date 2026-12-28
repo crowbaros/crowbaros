@@ -16,6 +16,7 @@ pub(crate) struct LockScreen {
     display: DisplayId,
     signs_in: bool,
     focus: FocusHandle,
+    modifiers: Option<Modifiers>,
 }
 
 impl LockScreen {
@@ -25,8 +26,15 @@ impl LockScreen {
         display: DisplayId,
         signs_in: bool,
         focus: FocusHandle,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_window_activation(window, |screen, window, _| {
+            if !window.is_window_active() {
+                screen.modifiers = None;
+            }
+        })
+        .detach();
         cx.observe(&session, |screen, _, cx| {
             if screen.signs_in {
                 cx.notify();
@@ -39,6 +47,7 @@ impl LockScreen {
             display,
             signs_in,
             focus,
+            modifiers: None,
         }
     }
 
@@ -49,6 +58,7 @@ impl LockScreen {
     pub(crate) fn show_sign_in(&mut self, signs_in: bool, cx: &mut Context<Self>) {
         if self.signs_in != signs_in {
             self.signs_in = signs_in;
+            self.modifiers = None;
             cx.notify();
         }
     }
@@ -182,7 +192,9 @@ impl Render for LockScreen {
                 cx.stop_propagation();
             }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
-                this.session.update(cx, |session, cx| session.modifiers(event, cx));
+                let previous = this.modifiers.replace(event.modifiers);
+                this.session
+                    .update(cx, |session, cx| session.modifiers(previous, event, cx));
             }))
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.session.update(cx, Session::mouse);

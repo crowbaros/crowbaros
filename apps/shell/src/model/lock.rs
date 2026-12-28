@@ -2,7 +2,7 @@
 
 use super::Model;
 use crowbar_theme::lock_screen::CardReveal;
-use gpui::{App, Context, DisplayId, Entity, KeyDownEvent, ModifiersChangedEvent, Subscription, Task};
+use gpui::{App, Context, DisplayId, Entity, KeyDownEvent, Modifiers, ModifiersChangedEvent, Subscription, Task};
 use std::time::Instant;
 
 const MAX_PASSWORD: usize = 1024;
@@ -124,9 +124,14 @@ impl Session {
         }
     }
 
-    pub(crate) fn modifiers(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
-        if !self.hidden && (event.modifiers.modified() || event.capslock.on != self.caps_lock) {
-            self.restart(cx);
+    pub(crate) fn modifiers(
+        &mut self,
+        previous: Option<Modifiers>,
+        event: &ModifiersChangedEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if previous.is_some_and(|held| !event.modifiers.is_subset_of(&held) || event.capslock.on != self.caps_lock) {
+            self.keyboard(false, cx);
         }
         self.caps_lock_is(event.capslock.on, cx);
     }

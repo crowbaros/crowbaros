@@ -87,14 +87,6 @@ fn the_default_wakes_both_ways_and_consumes_the_whole_wake_key(cx: &mut TestAppC
     desk.lock(true);
     desk.card(FIRST, false);
     desk.plug(7);
-    desk.on(FIRST).simulate_event(gpui::ModifiersChangedEvent {
-        modifiers: Modifiers {
-            platform: true,
-            ..Modifiers::default()
-        },
-        capslock: gpui::Capslock { on: true },
-    });
-    desk.card(FIRST, false);
     desk.keys("a");
     desk.card(FIRST, true);
     desk.on(FIRST).simulate_event(KeyDownEvent {
@@ -117,6 +109,36 @@ fn the_default_wakes_both_ways_and_consumes_the_whole_wake_key(cx: &mut TestAppC
     desk.lock(false);
     desk.lock(true);
     desk.card(FIRST, false);
+}
+
+#[gpui::test]
+fn a_new_modifier_press_can_wake_but_held_keys_and_releases_do_not(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let event = |modifiers, on| gpui::ModifiersChangedEvent {
+        modifiers,
+        capslock: gpui::Capslock { on },
+    };
+    for reveal in CardReveal::ALL {
+        desk.choose_card(LockScreenLayout::Centered, CardTimeout::Seconds10, reveal, false);
+        desk.lock(true);
+        let held = Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        };
+        desk.on(FIRST).simulate_event(event(held, true));
+        desk.card(FIRST, false);
+        desk.on(FIRST).simulate_event(event(Modifiers::default(), true));
+        desk.card(FIRST, false);
+        desk.on(FIRST).simulate_event(event(Modifiers::shift(), true));
+        desk.card(FIRST, reveal != CardReveal::Mouse);
+        desk.wait(10);
+        desk.on(FIRST).simulate_event(event(Modifiers::default(), true));
+        desk.card(FIRST, false);
+        desk.on(FIRST).simulate_event(event(Modifiers::default(), false));
+        desk.card(FIRST, reveal != CardReveal::Mouse);
+        assert!(desk.state().0.is_empty());
+        desk.lock(false);
+    }
 }
 
 #[gpui::test]
