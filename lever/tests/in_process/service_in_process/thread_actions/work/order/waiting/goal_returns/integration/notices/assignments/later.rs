@@ -213,7 +213,7 @@ fn goal_integration_a_new_assignment_can_wake_and_edit_after_the_earlier_selecti
     let (mut work, thread, child, saved) = verified_chapter();
     let (copy, folder) = work.copy_of(&child);
     let assignment = with("fake", &json!({"continue_child":child,"files":["map.ppm"]}));
-    let next = receipt(&work.passes_on(&thread, "map", &assignment));
+    let next = receipt(&work.passes_on(&thread, "later-map", &assignment));
     let task = next["tasks"][0]["task"].as_str().unwrap();
     assert_ne!(saved["sources"][0]["task"], task, "{next}");
     assert_eq!(next["tasks"][0]["copy"]["copy_id"], copy, "{next}");
