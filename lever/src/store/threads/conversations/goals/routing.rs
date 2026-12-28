@@ -80,12 +80,14 @@ impl Store {
             let eligible = self
                 .conn
                 .prepare_cached(
-                    "SELECT w.goal IS coalesce(?3,(SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?4))
-                    AND g.parent_thread=?1 AND NOT EXISTS(
-                    SELECT 1 FROM promotions WHERE child_thread=?2)
-                 FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 LEFT JOIN goal_group_origins w ON w.group_id=g.id
-                 WHERE t.child_thread=?2 ORDER BY t.child_turn DESC LIMIT 1",
+                    "WITH current(goal) AS (SELECT coalesce(?3,(SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?4))),
+                          previous AS (SELECT w.goal,g.parent_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                              LEFT JOIN goal_group_origins w ON w.group_id=g.id
+                              WHERE t.child_thread=?2 ORDER BY t.child_turn DESC LIMIT 1)
+                     SELECT previous.goal IS current.goal AND
+                         (current.goal IS NULL OR (previous.parent_thread=?1 AND
+                          NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?2)))
+                     FROM current LEFT JOIN previous ON true",
                 )?
                 .query_row(
                     params![
@@ -95,9 +97,8 @@ impl Store {
                         request.turn as i64
                     ],
                     |r| r.get::<_, bool>(0),
-                )
-                .optional()?;
-            if eligible != Some(true) {
+                )?;
+            if !eligible {
                 return Err(ProjectError::Refused(
                     "Choose a child from the same work or give a fresh assignment.",
                 ));

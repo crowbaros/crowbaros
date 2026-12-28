@@ -335,6 +335,18 @@ fn correction_discards_a_ready_start_and_an_old_queued_message_without_repeating
 }
 
 #[test]
+fn the_goal_check_leaves_an_ordinary_missing_child_to_the_assignment_checks() {
+    let (tree, _, [first, _]) = setup("goal-routed-missing");
+    unscoped(&tree);
+    let mut request = tree.request("book", 1, &TaskReport::Each);
+    request.assignments[0].continue_child = Some("t-missing".into());
+    tree.store.check_goal_route(&request).unwrap();
+    request.goal = Some(work(&first, 1));
+    assert!(tree.store.check_goal_route(&request).is_err());
+    tree.close();
+}
+
+#[test]
 fn only_a_live_conversation_can_choose_an_attached_child_of_the_same_goal() {
     let (tree, query, [first, second]) = setup("goal-routed-child");
     let turn = unscoped(&tree);
