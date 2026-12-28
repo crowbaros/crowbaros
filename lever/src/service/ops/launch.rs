@@ -319,32 +319,33 @@ impl Service {
         let record = self.recorded();
         let expected = chosen.session.as_ref();
         let checked = result.launch_folders().map(FolderFingerprint::checked);
-        let correct_folder = chosen.revision == folders.revision
-            && self.session_catalog_folder(thread) == chosen.fingerprint
-            && record
-                .pending_launch_folder(thread, &chosen.cwd, instance, &active.mode)
-                .is_ok_and(|launch| {
-                    launch
-                        .zip(result.launch_folders())
-                        .is_some_and(|(launch, folders)| launch.saved == FolderFingerprint::checked(folders))
-                })
-            && chosen.revision == self.project_revision()
-            && result.launch_settings_current
-            && folders.rules == self.project_delegation()
+        let correct_folder = record
+            .pending_launch_folder(thread, &chosen.cwd, instance, &active.mode)
+            .is_ok_and(|launch| {
+                launch
+                    .zip(result.launch_folders())
+                    .is_some_and(|(launch, folders)| launch.saved == FolderFingerprint::checked(folders))
+            })
             && result.folder().is_some_and(|folder| folder.cwd == chosen.cwd)
             && chosen.fingerprint.is_none_or(|chosen| Some(chosen) == checked)
             && record
                 .thread_copy(thread)
-                .is_ok_and(|current| current.as_deref() == result.checked_copy.as_ref().map(|(copy, _)| copy.as_ref()))
+                .is_ok_and(|current| current.as_deref() == result.checked_copy.as_ref().map(|(copy, _)| copy.as_ref()));
+        let settings_current = chosen.revision == folders.revision
+            && self.session_catalog_folder(thread) == chosen.fingerprint
+            && chosen.revision == self.project_revision()
+            && result.launch_settings_current
+            && folders.rules == self.project_delegation()
             && result.matches().is_some_and(|applies| {
                 applies.len() == folders.rules.len()
                     && folders
                         .launch_instances(applies)
                         .is_none_or(|ids| ids.contains(instance))
             });
-        if !correct_folder {
+        if !correct_folder || !settings_current {
             if self.returning_to_goal(thread, active) {
-                let reason = self.record().hold_goal_dispatch(thread, turn, "goal-folder");
+                let hold = if correct_folder { "goal-access" } else { "goal-folder" };
+                let reason = self.record().hold_goal_dispatch(thread, turn, hold);
                 return self.fail_turn(thread, turn, reason, log);
             }
             return self.fail_turn(

@@ -696,3 +696,172 @@ fn goal_continuation_a_copy_replaced_after_claim_keeps_the_reason_for_withholdin
         1
     );
 }
+
+#[test]
+fn goal_continuation_declined_interrupted_work_remains_held_after_the_parent_reads_it() {
+    let (mut work, thread) = start_linked(parent_on(HarnessKind::OpenCode, FULL), "fake");
+    let steps = [
+        assign("fake"),
+        asks("codex", "commands"),
+        step("fake", "Check the final proof", &[2]),
+    ];
+    let result = receipt(&work.calls_tool(&thread, "delegate", request("group", &steps)));
+    let child = result["tasks"][0]["child"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{result}"));
+    let other = result["tasks"][1]["child"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{result}"));
+    work.opens(child, 1, MODEL);
+    work.opens(other, 1, "gpt");
+    decline_request(&work, child);
+    work.breaks_off(other, 1);
+    work.breaks_off(child, 1);
+    let (read, _) = work.reads(&thread, child);
+    assert_eq!(read["state"], "interrupted", "{read}");
+    work.finishes(&thread, 2);
+    assert_eq!(
+        work.pair
+            .count("tasks WHERE state='interrupted' AND read_turn=2 AND return_turn IS NULL"),
+        1
+    );
+    let before = work.row_of(&thread, child);
+    assert_eq!(
+        work.pair.count("tasks WHERE ended_at IS NULL AND child_thread IS NULL"),
+        1,
+        "{result}"
+    );
+    let reply = work.brings_up(&thread, child);
+    assert_eq!(reply["reply"], "error", "{reply} {before}");
+    assert_eq!(before["recovery"]["return_hold"], "declined", "{before}");
+    assert_eq!(work.row_of(&thread, child)["recovery"], before["recovery"]);
+    assert_eq!(
+        work.pair.count("tasks WHERE ended_at IS NULL AND child_thread IS NULL"),
+        1
+    );
+    assert_eq!(work.pair.count("goal_turns WHERE wake_turn=2"), 0);
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let page = person(
+        &mut work.pair,
+        &json!({"op":"project-goals","version":1,"thread":thread,"project":project}),
+    );
+    let entries = page["goals"][0]["continuations"].as_array().unwrap();
+    let item = entries
+        .iter()
+        .find(|item| item["task"] == result["tasks"][0]["task"])
+        .unwrap_or_else(|| panic!("{page}"));
+    assert!(item["reason"].as_str().unwrap().contains("declined"), "{item}");
+}
+
+fn review_child(work: &mut Working, thread: &str, copy: bool) -> String {
+    if copy {
+        let path = work.text("SELECT cwd FROM threads WHERE id=?1", thread);
+        super::super::super::copies::reads_models(&mut work.pair, std::path::Path::new(&path));
+    }
+    work.child_of(thread, "review", &assign("fake")).0
+}
+
+#[test]
+fn goal_continuation_a_shared_copy_follows_the_assignment_through_its_own_wait() {
+    let (mut work, thread) = start_in(
+        working_on_two_harnesses(&MemoryKeyring::unlocked(), configured),
+        "secret",
+        true,
+    );
+    let child = review_child(&mut work, &thread, true);
+    let copy = work.text("SELECT copy_id FROM threads WHERE id=?1", &thread);
+    assert_eq!(
+        work.text("SELECT goal_copy_id FROM tasks WHERE child_thread=?1", &child),
+        copy
+    );
+    assert_eq!(work.pair.count("threads WHERE copy_id IS NOT NULL"), 1);
+    let reply = work.calls_tool(
+        &child,
+        "set_wait",
+        json!({"on":"file_changed","path":"proof.txt","note":"Read the proof."}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let cwd = work.text("SELECT cwd FROM threads WHERE id=?1", &child);
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &thread);
+    let query = json!({"op":"project-goals","version":1,"thread":thread,"project":project});
+    let waiting = person(&mut work.pair, &query);
+    work.finishes(&child, 1);
+    std::fs::write(std::path::Path::new(&cwd).join("proof.txt"), "Printed.").unwrap();
+    work.rows_until(|w| w.pair.count("goal_turns WHERE wake_wait IS NOT NULL") == 1);
+    let prompt = work.prompt_in(&child, 2).unwrap();
+    work.finishes(&child, 2);
+    let page = person(&mut work.pair, &query);
+    assert!(
+        prompt
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|value| value["copy"] == copy && value["folder"] == cwd && value["assignment"].is_string()),
+        "{prompt}"
+    );
+    let saved = waiting["goals"][0]["continuations"].as_array().unwrap();
+    assert!(
+        saved.iter().any(|item| item["copy"] == copy
+            && item["thread"] == child
+            && item["folder"] == cwd
+            && item["wait"].is_string()),
+        "{waiting}"
+    );
+    let entries = page["goals"][0]["continuations"].as_array().unwrap();
+    assert!(
+        entries.iter().any(|item| item["copy"] == copy
+            && item["reason"].as_str().unwrap().contains("copy")
+            && item["thread"] == child
+            && item["return_turn"] == 2
+            && item["folder"] == cwd),
+        "{page}"
+    );
+}
+
+#[test]
+fn goal_continuation_an_archived_owner_blocks_a_claimed_reader_at_the_project() {
+    let (mut work, thread, reader) = claimed_reader();
+    assert_eq!(
+        work.pair
+            .db
+            .execute("UPDATE threads SET archived=1 WHERE id=?1", [thread])
+            .unwrap(),
+        1
+    );
+    open_on(&mut work, &reader, &reader, "read-only+never", "gpt");
+    assert!(work.prompt_in(&reader, 2).is_none());
+    assert_eq!(
+        work.pair
+            .count("goal_turns WHERE wake_hold='goal-folder' AND NOT dispatch_attempted"),
+        1
+    );
+}
+
+#[test]
+fn goal_continuation_changed_harness_settings_hold_the_claimed_report_for_access() {
+    for copy in [false, true] {
+        let keyring = MemoryKeyring::unlocked();
+        let (mut work, thread) = start_in(working_on_two_harnesses(&keyring, configured), "secret", copy);
+        let child = review_child(&mut work, &thread, copy);
+        work.finishes(&thread, 2);
+        set_lock(&mut work, &keyring, true);
+        work.finishes(&child, 1);
+        work.rows_until(|w| w.task_of(&child) == "done");
+        pending(&mut work, &thread);
+        set_lock(&mut work, &keyring, false);
+        work.rows_until(|w| w.pair.count("goal_turns WHERE wake_turn=2") == 1);
+        open_on(&mut work, &thread, &thread, FULL, MODEL);
+        let changed = by_person(
+            &mut work.pair,
+            &json!({"op":"set-free-models","instance":"secret","enabled":true}),
+        );
+        assert_eq!(changed["reply"], "free-models", "{changed}");
+        assert!(work.prompt_in(&thread, 3).is_none(), "{copy}");
+        assert_eq!(work.turn_state(&thread, 3), "failed");
+        assert_eq!(
+            work.pair
+                .count("goal_turns WHERE wake_turn=2 AND wake_hold='goal-access' AND NOT dispatch_attempted"),
+            1,
+            "{copy}"
+        );
+    }
+}

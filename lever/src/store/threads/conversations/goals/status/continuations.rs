@@ -11,15 +11,15 @@ fn dependencies() -> String {
     format!("{VISIBLE}, dependencies AS (
     SELECT w.revision,w.thread,w.turn AS source_turn,NULL AS return_turn,
            a.id AS wait,NULL AS task,a.what,CASE WHEN json_valid(a.spec) THEN a.spec->>'$.note' END AS plan,
-           a.held,coalesce(a.pending,CASE WHEN a.held IS NOT NULL THEN d.receipt END) AS event,d.cwd,d.copy_id,
+           a.held,coalesce(a.pending,CASE WHEN a.held IS NOT NULL THEN d.receipt END) AS event,d.cwd,coalesce(d.copy_id,w.work_copy) AS copy_id,
            NULL AS task_state,NULL AS arrival,NULL AS prerequisite,NULL AS comparison,NULL AS partial,
            NULL AS outcome,0 AS attempted,a.created_at AS opened,0 AS position,0 AS instruction,NULL AS held_group
-    FROM visible v JOIN goal_turns w ON w.id=v.id JOIN waits a ON a.goal_source=w.id JOIN goal_wakes d ON d.wait_id=a.id
+    FROM visible v JOIN goal_turn_evidence w ON w.id=v.id JOIN waits a ON a.goal_source=w.id JOIN goal_wakes d ON d.wait_id=a.id
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5
     UNION ALL
     SELECT w.revision,w.thread,w.wake_turn,w.turn,w.wake_wait,NULL,w.wake_what,w.wake_note,w.wake_hold,w.wake_event,
-           w.cwd,w.copy_id,NULL,NULL,NULL,NULL,NULL,t.state,w.dispatch_attempted OR t.prompted,t.created_at,0,0,NULL
-    FROM visible v JOIN goal_turns w ON w.id=v.id JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
+           w.cwd,w.work_copy,NULL,NULL,NULL,NULL,NULL,t.state,w.dispatch_attempted OR t.prompted,t.created_at,0,0,NULL
+    FROM visible v JOIN goal_turn_evidence w ON w.id=v.id JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5 AND w.wake_wait IS NOT NULL
     UNION ALL
     SELECT w.revision,g.parent_thread,g.parent_turn,coalesce(t.return_turn,t.read_turn),
@@ -33,7 +33,7 @@ fn dependencies() -> String {
            CASE WHEN c.compared_at IS NOT NULL THEN c.file_count END,c.incomplete,
            r.state,coalesce(b.dispatch_attempted OR r.prompted,0),t.created_at,t.position,
            CASE WHEN t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks) THEN {HELD_BACK}='instruction' ELSE 0 END,
-           CASE WHEN a.arrival='on-hold' AND t.return_turn IS NULL AND t.read_turn IS NULL THEN g.id END
+           CASE WHEN a.arrival='on-hold' THEN g.id END
     FROM goal_group_origins w JOIN task_groups g ON g.id=w.group_id JOIN tasks t ON t.group_id=g.id
     JOIN threads parent ON parent.id=g.parent_thread
     JOIN task_arrivals a ON a.task=t.id LEFT JOIN goal_wakes d ON d.group_id=g.id

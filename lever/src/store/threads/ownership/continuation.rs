@@ -57,7 +57,8 @@ impl Store {
                           WHEN ?5 IS NOT NULL THEN g.id=?3 AND EXISTS (
                               SELECT 1 FROM task_prerequisites k WHERE k.task=?5 AND k.prerequisite=a.id)
                           WHEN ?4 IS NOT NULL THEN a.return_turn=?4
-                          ELSE g.id=?3 AND a.ended_at IS NOT NULL AND a.return_turn IS NULL AND a.read_turn IS NULL
+                          ELSE g.id=?3 AND a.ended_at IS NOT NULL AND a.return_turn IS NULL
+                               AND (a.read_turn IS NULL OR a.state='interrupted')
                       END),
                 EXISTS(SELECT 1 FROM turns b WHERE b.thread_id=?1
                     AND (b.turn_number=s.source OR b.turn_number>s.source AND EXISTS (
@@ -126,11 +127,11 @@ impl Store {
 
     pub(crate) fn goal_return_context(&self, thread: &str, turn: u64) -> Result<Option<serde_json::Value>, String> {
         self.conn.prepare_cached(
-            "SELECT w.goal,w.revision,w.wake_turn,w.copy_id,w.cwd,r.revision,r.text,r.done_when,r.stop_when,
+            "SELECT w.goal,w.revision,w.wake_turn,w.work_copy,w.cwd,r.revision,r.text,r.done_when,r.stop_when,
                     latest.turn_number,w.assignment,
                     CASE WHEN latest.turn_number>w.wake_turn AND length(CAST(latest.message AS BLOB))<=?3
                          THEN latest.message END
-             FROM goal_turns w JOIN project_goals g ON g.id=w.goal
+             FROM goal_turn_evidence w JOIN project_goals g ON g.id=w.goal
              JOIN goal_revisions r ON r.goal=w.goal AND r.revision=(SELECT max(revision) FROM goal_revisions WHERE goal=w.goal)
              LEFT JOIN turns latest ON w.assignment IS NULL AND latest.thread_id=w.thread
                AND latest.turn_number=(SELECT max(x.turn) FROM goal_turns x JOIN turns t ON t.thread_id=x.thread AND t.turn_number=x.turn

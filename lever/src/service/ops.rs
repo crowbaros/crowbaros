@@ -4284,6 +4284,10 @@ impl Service {
             Some(TaskContext::Delegate) | None => return Vec::new(),
         };
         if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
+            if self.returning_to_goal(thread, active) {
+                let reason = self.record().hold_goal_dispatch(thread, turn, "goal-access");
+                return self.fail_turn(thread, turn, reason, log);
+            }
             return self.fail_turn(thread, turn, &message, log);
         }
         let tasks = if active.task_context == Some(TaskContext::Handoff)

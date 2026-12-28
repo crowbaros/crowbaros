@@ -246,6 +246,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            WHEN t.progress_turn IS NOT NULL AND EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id)
            THEN t.progress_turn WHEN t.state='interrupted' THEN t.child_turn END
          WHERE t.state IN ('interrupted','failed','stopped') AND p.state='interrupted';
+         CREATE TEMP VIEW goal_turn_evidence AS
+         SELECT w.*,coalesce(w.copy_id,t.goal_copy_id) AS work_copy
+         FROM main.goal_turns w LEFT JOIN main.tasks t ON t.id=w.assignment;
          CREATE TEMP VIEW goal_denials AS
          SELECT id,thread_id,turn_number FROM main.requests
          WHERE state='answered' AND kind NOT IN ('question','keep_note') AND answer IN ('no','never','declined');

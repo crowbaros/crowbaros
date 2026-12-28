@@ -2931,7 +2931,13 @@ impl<'a> Recorder<'a> {
         self.store.set_side_mode(side, mode, own, unix_now())
     }
 
-    pub(super) fn hold_goal_dispatch(&mut self, thread: &str, turn: u64, reason: &str) -> String {
+    pub(super) fn hold_goal_dispatch(&mut self, thread: &str, turn: u64, fallback: &str) -> String {
+        let reason = self
+            .store
+            .goal_wake_hold(thread, crate::store::GoalWake::Turn(turn))
+            .ok()
+            .flatten()
+            .unwrap_or(fallback);
         self.store.hold_goal_dispatch(thread, turn, reason)
     }
 
