@@ -745,13 +745,17 @@ fn stop_without_helper(delayed: bool) {
             "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
         )
         .unwrap();
-        let _ = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
+        let failure = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
         assert_eq!(kept_root_asks(&dir.0), 1);
         assert_eq!(decisions(&mut svc, &mut log), 0);
         db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+        svc.on_wake(&mut log);
+        assert_eq!(kept_root_asks(&dir.0), 0, "the Stop must retry without another request");
+        assert_eq!(failure.reply.unwrap()["code"], "storage-error");
+    } else {
+        let stopped = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
+        assert_eq!(stopped.reply.unwrap()["stopped"].as_array().unwrap().len(), 1);
     }
-    let stopped = svc.handle_request(1, true, false, &json!({ "op": "stop-all" }), &mut log);
-    assert_eq!(stopped.reply.unwrap()["stopped"].as_array().unwrap().len(), 1);
     assert_eq!(kept_root_asks(&dir.0), 0, "the Stop left the kept act to be sent later");
     assert_eq!(decisions(&mut svc, &mut log), 0);
     if delayed {

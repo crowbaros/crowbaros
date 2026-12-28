@@ -163,6 +163,8 @@ fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unav
     let change = json!({"event":"goals-changed","version":1,"project":book.project,"thread":thread});
     let stop = json!({"op":"stop-all"});
     let withdrawn = book.svc.handle_request(TERMINAL, true, false, &stop, &mut book.log);
+    let failed = withdrawn.reply.unwrap();
+    assert_eq!(failed["code"], "storage-error", "{failed}");
     let refreshed = withdrawn
         .broadcasts
         .iter()
@@ -177,7 +179,7 @@ fn project_capacity_stop_all_refreshes_the_goal_while_the_desktop_helper_is_unav
     assert_eq!((refreshed, &retired["requests"]), (1, &json!(0)), "{retired}");
     assert_ne!(pending["revision"], retired["revision"]);
     book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
-    let saved = book.svc.handle_request(TERMINAL, true, false, &stop, &mut book.log);
+    let saved = book.svc.on_wake(&mut book.log);
     assert!(saved.broadcasts.iter().all(|event| event.message != change));
     let cleared = book.call(archive);
     assert_eq!(cleared["requests"], 0, "{cleared}");
@@ -251,6 +253,14 @@ fn desktop_execution(delayed: bool) {
     assert_eq!(running["decisions"], json!([]), "{running}");
     if delayed {
         book.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+        book.svc.on_wake(&mut book.log);
+        assert_eq!(
+            book.db
+                .query_row("SELECT count(*) FROM root_asks", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(book.call(query)["capacity"]["running"], 1);
     }
     finish.send(Answer::Stopped).unwrap();
     let row = &after["status"][goal["goal"].as_str().unwrap()];
