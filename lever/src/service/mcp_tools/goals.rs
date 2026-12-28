@@ -46,6 +46,15 @@ fn details(thread: &str, goal: &GoalRevision) -> Value {
 }
 
 impl Service {
+    pub(in crate::service) fn goal_confirmations(&self) -> impl Iterator<Item = (u64, &GoalWork)> {
+        self.mcp.confirmations.iter().filter_map(|(&peer, held)| {
+            let super::Confirmation::Action(held) = held else {
+                return None;
+            };
+            held.approval.work.as_ref()?.goal.as_ref().map(|goal| (peer, goal))
+        })
+    }
+
     pub(in crate::service) fn withdraw_goal_assignments(
         &mut self,
         thread: &str,
@@ -53,18 +62,8 @@ impl Service {
         log: &mut Log,
     ) -> Vec<super::Broadcast> {
         let peers: Vec<_> = self
-            .mcp
-            .confirmations
-            .iter()
-            .filter_map(|(&peer, held)| match held {
-                super::Confirmation::Action(held)
-                    if held.tool == crate::mcp::TOOL_DELEGATE
-                        && held.arguments["goal"]["goal"].as_str() == Some(goal) =>
-                {
-                    Some(peer)
-                }
-                _ => None,
-            })
+            .goal_confirmations()
+            .filter_map(|(peer, work)| (work.goal == goal).then_some(peer))
             .collect();
         self.withdraw_requests(
             |waiting| waiting.thread_id == thread &&

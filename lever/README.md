@@ -7004,7 +7004,8 @@ and copy ID, and the task ID for an assignment. `destination` names
 the actual thread and turn when available. After a retry, the link
 opens the last confirmed handoff. If none was confirmed, it opens the
 last possible handoff before a failed start. Deleting the child removes
-the link but keeps the delivery record. Check `sent` and `uncertain` before acting. `review` flags sent or possibly sent work
+the link but keeps the delivery record. Check `sent` and `uncertain`
+before acting. `review` flags sent or possibly sent work
 that a correction superseded. `independent` puts the child outside
 the goal's control. Reread the list for current destinations.
 
@@ -7098,8 +7099,9 @@ and a link to the goal. To give work, include
 Use a fresh brief when continuing an eligible child of the same goal.
 When the person chose a goal, omitting the field keeps their choice
 through a wording edit. An explicit revision must still be current.
-If a newer message from the person is waiting for the same goal,
-Lever refuses the Agent’s correction and keeps the message queued.
+If a newer message from the person is waiting for the same goal in
+the conversation or an attached child, Lever refuses the Agent’s
+correction and keeps the message queued.
 The usual target, access, approval and capacity checks still apply.
 Report any refusal and leave the goal open. Changing harnesses needs
 the person's choice. Only the person can stop, resume, finish or

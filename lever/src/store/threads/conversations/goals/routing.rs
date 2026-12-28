@@ -141,12 +141,7 @@ impl Store {
 
     pub(super) fn save_goal_request(&self, thread: &str, turn: u64, entry: &GoalRevision) -> Result<(), ProjectError> {
         if entry.change == super::GoalChangeKind::Correct
-            && self
-                .conn
-                .prepare_cached(
-                    "SELECT 1 FROM queued WHERE thread_id=?1 AND goal=?2 AND state='queued' AND from_person",
-                )?
-                .exists(params![thread, entry.goal])?
+            && self.person_waits_on_goal(&entry.goal, entry.revision - 1)?
         {
             return Err(ProjectError::Refused(
                 "A newer message is waiting for this goal. Leave it in the queue and check it before correcting the goal.",

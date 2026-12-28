@@ -67,6 +67,7 @@ impl Confirmation {
 }
 
 struct AllowedWork {
+    goal: Option<crowbar_protocol::lever::GoalWork>,
     text: String,
     members: Vec<Proposed>,
     elsewhere: Option<Vec<Proposed>>,
@@ -798,6 +799,7 @@ impl Service {
                     answers.insert(1, (ELSEWHERE.into(), elsewhere.label.into()));
                 }
                 let work = proposal.map(|proposal| AllowedWork {
+                    goal: proposal.request.goal.clone(),
                     text: proposal.work.clone(),
                     members: proposal.members.clone(),
                     elsewhere: elsewhere.map(|elsewhere| elsewhere.members),

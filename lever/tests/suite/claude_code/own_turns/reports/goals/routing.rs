@@ -346,13 +346,15 @@ fn named_reader(mode: &str, in_copy: bool) {
 #[test]
 fn project_routing_scripted_calls_cannot_turn_private_input_helpers_or_stale_authority_into_work() {
     let dir = TempDir::new();
+    let mut positional = give("positional", "verified");
+    positional["arguments"]["goal"]["positional"] = json!(true);
     let rules = vec![json!({"contains":"Read the book","steps":[
         {"step":"subagent","task_id":"helper","tool_use_id":"launch","description":"Check","prompt":"Help","steps":[
             add("native","Send a copy"), project_goal("native-read",json!({"action":"list"}))]},
         add("private","<shared-clipboard>\nPrivate text\n</shared-clipboard>"),
         project_goal("spoof",json!({"action":"add","key":"claim","turn":1,"text":"Check the chapter"})),
         project_goal("stop",json!({"action":"stop","goal":"g-1","expected_revision":1})),
-        add("verified","Read the book"), give("pending","verified"), {"step":"text","text":"Nothing started."}
+        add("verified","Read the book"), positional, give("pending","verified"), {"step":"text","text":"Nothing started."}
     ]})];
     let mut project = Project::open(&dir.0, rules);
     let policy = call(
@@ -362,6 +364,7 @@ fn project_routing_scripted_calls_cannot_turn_private_input_helpers_or_stale_aut
     assert_eq!(policy["reply"], "ok", "{policy}");
     let turn = project.send("Read the book");
     let card = approval(&mut project.peer, turn);
+    assert_eq!(calls(&dir.0).last(), Some(&json!(["positional", false])));
     let goals = project.goals();
     assert_eq!(goals.as_array().unwrap().len(), 1);
     let correction = call(
@@ -388,6 +391,7 @@ fn project_routing_scripted_calls_cannot_turn_private_input_helpers_or_stale_aut
             ["spoof", false],
             ["stop", false],
             ["verified", true],
+            ["positional", false],
             ["pending", false]
         ])
     );

@@ -209,8 +209,10 @@ impl Service {
                     .as_object_mut()
                     .and_then(|fields| fields.remove("goal"))
                     .map(|goal| {
-                        serde_json::from_value::<crowbar_protocol::lever::GoalWork>(goal)
-                            .map_err(|_| bad_request("Give the project goal and its current revision."))
+                        goal.is_object()
+                            .then(|| serde_json::from_value::<crowbar_protocol::lever::GoalWork>(goal).ok())
+                            .flatten()
+                            .ok_or_else(|| bad_request("Give the project goal and its current revision."))
                     })
                     .transpose()?;
                 let inherited = goal.is_none();
@@ -250,7 +252,10 @@ impl Service {
                 let shown = allowed.as_ref().map(|allowed| allowed.members.as_slice());
                 let mut proposal = self.proposal(parent, request, shown)?;
                 if let Some(allowed) = allowed {
-                    if allowed.text != proposal.work || allowed.members != proposal.members {
+                    if allowed.goal != proposal.request.goal
+                        || allowed.text != proposal.work
+                        || allowed.members != proposal.members
+                    {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                     }
                     proposal.allowed = true;

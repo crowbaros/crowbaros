@@ -408,6 +408,28 @@ fn a_correction_from_the_first_queued_message_keeps_the_second_one_waiting() {
 }
 
 #[test]
+fn the_agent_keeps_a_persons_message_waiting_on_an_attached_child_until_the_person_chooses() {
+    let (tree, query, [goal, other]) = setup("goal-child-message");
+    let turn = unscoped(&tree);
+    let task = assign(&tree, &for_goal(&tree, &goal, 1), "t-reader").unwrap();
+    let message = enqueue(&tree, "t-reader", None, None).unwrap();
+    let change = correct(&query, &goal, 1);
+    assert!(matches!(
+        tree.store.route_goal(&change, turn, 26),
+        Err(ProjectError::Refused(_))
+    ));
+    assert_eq!(tree.state(&task), "working");
+    assert_eq!(tree.store.project_goals(&query, false).unwrap().goals[0].revision, 1);
+    let mut sibling = correct(&query, &other, 1);
+    sibling.key = format!("{:032x}", 400);
+    tree.store.route_goal(&sibling, turn, 27).unwrap();
+    assert_eq!(tree.store.queued_of("t-reader", false).unwrap(), [(1, message)]);
+    tree.store.change_goal(&change, false, GoalActor::Drawer, 28).unwrap();
+    assert!(tree.store.queued_of("t-reader", false).unwrap().is_empty());
+    tree.close();
+}
+
+#[test]
 fn promotion_before_the_prompt_preserves_the_receipt_even_after_the_child_is_deleted() {
     let (tree, query, [goal, _]) = setup("goal-early-promotion");
     unscoped(&tree);
@@ -464,6 +486,16 @@ fn a_promoted_parent_can_continue_its_own_child_after_the_old_goal_closes() {
     let mut other = tree.request("book", 1, &TaskReport::Each);
     other.assignments[0].continue_child = Some("t-child".into());
     assert!(tree.store.check_goal_route(&other).is_err());
+    tree.keep_sessions();
+    let mut plan = ordinary("t-child", "full-access");
+    if let DelegatePlan::Parent { session_id, .. } = &mut plan {
+        *session_id = Some("t-child".into());
+    }
+    tree.store
+        .begin_group(&next, &folder(), &[plan], admission(false, 27))
+        .unwrap();
+    assert_eq!(tree.last_turn("t-child"), 2);
+    assert!(matches!(tree.store.goal_turn("t-child", 2), Ok(GoalTurn::Unscoped)));
     tree.close();
 }
 

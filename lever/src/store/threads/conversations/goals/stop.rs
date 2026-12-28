@@ -24,6 +24,15 @@ const WORK: &str = "WITH since AS (
               AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread))))";
 
 impl Store {
+    pub(super) fn person_waits_on_goal(&self, goal: &str, revision: u64) -> Result<bool, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "{WORK} SELECT 1 FROM waiting w JOIN queued q ON q.id=w.id WHERE q.from_person"
+            ))?
+            .exists(params![goal, revision as i64])?)
+    }
+
     pub(super) fn goal_scope(&self, goal: &str, revision: u64) -> Result<Option<Box<GoalScope>>, ProjectError> {
         let scope = self
             .conn

@@ -1171,7 +1171,11 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         .cloned()
                         .unwrap_or_default();
                     if tool == "delegate" {
-                        arguments["goal"] = json!({"goal":saved["goal"],"expected_revision":saved["revision"]});
+                        arguments["goal"] = if arguments["goal"]["positional"] == true {
+                            json!([saved["goal"], saved["revision"]])
+                        } else {
+                            json!({"goal":saved["goal"],"expected_revision":saved["revision"]})
+                        };
                     } else if tool == "project_goal" {
                         arguments["goal"] = saved["goal"].clone();
                         arguments["expected_revision"] = saved["revision"].clone();
