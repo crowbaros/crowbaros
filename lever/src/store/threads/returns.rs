@@ -72,7 +72,7 @@ impl Store {
         let failed = |e| format!("could not read results to announce: {e}");
         self.conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},g.note_turn IS NOT NULL AS protected_brief
+                "SELECT g.parent_thread,{TASK_COLUMNS},g.note_input IS NOT NULL AS protected_brief
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND {SAME_ORIGIN} AND {TO_TELL} ORDER BY g.seq,t.position"
             ))

@@ -80,7 +80,7 @@ fn wait_from_row(db: &rusqlite::Connection, r: &Row<'_>) -> rusqlite::Result<Wai
     let thread_id: String = r.get(1)?;
     let mut spec: String = r.get(3)?;
     if let Some(source) = r.get::<_, Option<i64>>(14)?
-        && Store::goal_notes_visible(db, source, &thread_id, &[])? == Some(false)
+        && !Store::goal_notes_visible(db, source, &thread_id, &[])?
     {
         let mut value: serde_json::Value = serde_json::from_str(&spec).unwrap_or_default();
         if let Some(fields) = value.as_object_mut() {
@@ -123,15 +123,14 @@ impl Store {
                 self.check_goal_turn(&wait.thread_id, turn)?;
             }
             let turn = turn.map(|turn| turn as i64);
-            let note_turn = self.conn.prepare_cached(
-                "SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2
-                   AND (goal_project IS NOT NULL OR EXISTS(SELECT 1 FROM goal_note_readers WHERE id=turns.id))
+            let note_input = self.conn.prepare_cached(
+                "SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2
                    AND CASE WHEN json_valid(?3) THEN json_type(?3,'$.note')='text' END",
             ).and_then(|mut q| q.query_row(params![wait.thread_id, turn, wait.spec], |r| r.get(0)).optional())
                 .map_err(|e| format!("Could not check the wait's plan. {e}"))?;
-            if let Some(source) = note_turn
-                && Self::goal_notes_visible(&self.conn, source, &wait.thread_id, unavailable)
-                    .map_err(|e| format!("Could not check the wait's notes. {e}"))? == Some(false)
+            if let Some(source) = note_input
+                && !Self::goal_notes_visible(&self.conn, source, &wait.thread_id, unavailable)
+                    .map_err(|e| format!("Could not check the wait's notes. {e}"))?
             {
                 return Err("A project note used for this plan changed or is unavailable. Check the notes and set a new wait.".into());
             }
@@ -139,7 +138,7 @@ impl Store {
             self.conn
                 .execute(
                     &format!(
-                        "INSERT INTO waits ({COLUMNS},goal_source,note_turn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                        "INSERT INTO waits ({COLUMNS},goal_source,note_input) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                           (SELECT id FROM goal_turns WHERE thread=?2 AND turn=?15),?16)"
                     ),
                     params![
@@ -158,7 +157,7 @@ impl Store {
                         wait.turns as i64,
                         wait.created_at,
                         turn,
-                        note_turn,
+                        note_input,
                     ],
                 )
                 .map_err(|e| format!("could not keep the wait: {e}"))?;
@@ -169,8 +168,8 @@ impl Store {
     /// Every wait, or one thread's, in the order they were set.
     pub fn waits(&self, thread_id: Option<&str>) -> Result<Vec<WaitRecord>, String> {
         let sql = match thread_id {
-            Some(_) => format!("SELECT {COLUMNS},note_turn FROM waits WHERE thread_id = ?1 ORDER BY seq"),
-            None => format!("SELECT {COLUMNS},note_turn FROM waits ORDER BY seq"),
+            Some(_) => format!("SELECT {COLUMNS},note_input FROM waits WHERE thread_id = ?1 ORDER BY seq"),
+            None => format!("SELECT {COLUMNS},note_input FROM waits ORDER BY seq"),
         };
         let mut stmt = self
             .conn
@@ -188,7 +187,7 @@ impl Store {
     pub fn wait(&self, id: &str) -> Result<Option<WaitRecord>, String> {
         self.conn
             .query_row(
-                &format!("SELECT {COLUMNS},note_turn FROM waits WHERE id = ?1"),
+                &format!("SELECT {COLUMNS},note_input FROM waits WHERE id = ?1"),
                 params![id],
                 |row| wait_from_row(&self.conn, row),
             )
@@ -309,9 +308,9 @@ impl Store {
              AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?2 AND state = 'working')";
         self.all_or_none("begin a wait turn", || {
             self.check_goal_wake(&wait.thread_id, GoalWake::Wait(&wait.id))?;
-            let note_turn = self
+            let note_input = self
                 .conn
-                .query_row("SELECT note_turn FROM waits WHERE id=?1", [&wait.id], |r| {
+                .query_row("SELECT note_input FROM waits WHERE id=?1", [&wait.id], |r| {
                     r.get::<_, Option<i64>>(0)
                 })
                 .optional()
@@ -354,8 +353,8 @@ impl Store {
                 return Err("The wait is no longer ready.".into());
             }
             let turn = self.create_turn(&wait.thread_id, message, Some(TurnOrigin::Wait), now)?;
-            if let Some(note_turn) = note_turn {
-                self.inherit_goal_notes(note_turn, &wait.thread_id, turn)?;
+            if let Some(note_input) = note_input {
+                self.inherit_goal_notes(note_input, &wait.thread_id, turn)?;
             }
             if let Some(source) = source {
                 self.inherit_goal(&wait.thread_id, turn, source as u64)?;
@@ -364,6 +363,7 @@ impl Store {
                     .execute(
                         "UPDATE goal_turns SET wake_turn=?3,wake_wait=?4,wake_what=?5,wake_event=?6,
                         wake_note=CASE WHEN json_valid(?7) THEN ?7->>'$.note' END,
+                        wake_input=(SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2),
                         wake_root=CASE WHEN json_valid(?7) THEN ?7->>'$.goal_root' END
                      WHERE thread=?1 AND turn=?2",
                         params![

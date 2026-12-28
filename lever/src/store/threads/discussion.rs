@@ -276,8 +276,8 @@ impl Store {
             } else {
                 let source = self.note_reader(&scope.sender.thread, scope.sender.turn)?;
                 if let Some(source) = source
-                    && Self::goal_notes_visible(&self.conn, source, &scope.sender.thread, unavailable)
-                        .map_err(failed)? != Some(true)
+                    && !Self::goal_notes_visible(&self.conn, source, &scope.sender.thread, unavailable)
+                        .map_err(failed)?
                 {
                     return refused(LOST_NOTE);
                 }
@@ -292,19 +292,17 @@ impl Store {
                 };
                 self.conn
                     .execute(
-                        "INSERT INTO task_messages(group_id,number,caller_key,depth,entry) VALUES (?1,?2,?3,?4,?5)",
+                        "INSERT INTO task_messages(group_id,number,caller_key,depth,entry,note_input) VALUES (?1,?2,?3,?4,?5,?6)",
                         params![
                             scope.group,
                             sent + 1,
                             post.key,
                             depth,
-                            serde_json::to_string(&entry).map_err(|e| e.to_string())?
+                            serde_json::to_string(&entry).map_err(|e| e.to_string())?,
+                            source
                         ],
                     )
                     .map_err(failed)?;
-                if let Some(source) = source {
-                    self.save_message_sources(&scope.group, entry.id, source)?;
-                }
                 PostResult::Sent(entry)
             };
             self.conn

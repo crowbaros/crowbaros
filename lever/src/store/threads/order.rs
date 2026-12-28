@@ -208,7 +208,7 @@ impl Store {
         let mut lost = self
             .conn
             .prepare_cached(&format!(
-                "SELECT t.id,p.id,p.position,CASE WHEN g.note_turn IS NULL THEN p.purpose END,
+                "SELECT t.id,p.id,p.position,CASE WHEN g.note_input IS NULL THEN p.purpose END,
                     p.state,p.id IN (SELECT task FROM waiting_tasks),
                     p.id IN (SELECT task FROM resumable_tasks)
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id
@@ -455,8 +455,8 @@ impl Store {
         let failed = |e| format!("could not read what the task waited for: {e}");
         self.conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},c.id AS answer_turn,receiver.child_thread AS recipient,
-                 g.note_turn IS NOT NULL AS protected_brief,
+                "SELECT g.parent_thread,{TASK_COLUMNS},(SELECT max(id) FROM goal_note_inputs WHERE turn_id=c.id) AS answer_input,receiver.child_thread AS recipient,
+                 g.note_input IS NOT NULL AS protected_brief,
                  substr(CAST(c.answer AS BLOB),1,?2) AS answer_start
                  FROM task_prerequisites d JOIN tasks t ON t.id=d.prerequisite JOIN task_groups g ON g.id=t.group_id
                  JOIN tasks receiver ON receiver.id=d.task

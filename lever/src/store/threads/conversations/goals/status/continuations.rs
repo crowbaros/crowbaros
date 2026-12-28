@@ -10,20 +10,20 @@ const RECENT: usize = 12;
 fn dependencies() -> String {
     format!("{VISIBLE}, dependencies AS (
     SELECT w.revision,w.thread,w.turn AS source_turn,NULL AS return_turn,
-           a.id AS wait,NULL AS task,a.what,CASE WHEN json_valid(a.spec) THEN a.spec->>'$.note' END AS plan,
+           a.id AS wait,NULL AS task,a.what,CASE WHEN json_valid(a.spec) THEN a.spec->>'$.note' END AS plan,a.note_input,
            a.held,coalesce(a.pending,CASE WHEN a.held IS NOT NULL THEN d.receipt END) AS event,d.cwd,coalesce(d.copy_id,w.work_copy) AS copy_id,
            NULL AS task_state,NULL AS arrival,NULL AS prerequisite,NULL AS comparison,NULL AS partial,
            NULL AS outcome,0 AS attempted,a.created_at AS opened,0 AS position,0 AS instruction,NULL AS held_group
     FROM visible v JOIN goal_turn_evidence w ON w.id=v.id JOIN waits a ON a.goal_source=w.id JOIN goal_wakes d ON d.wait_id=a.id
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5
     UNION ALL
-    SELECT w.revision,w.thread,w.wake_turn,w.turn,w.wake_wait,NULL,w.wake_what,w.wake_note,w.wake_hold,w.wake_event,
+    SELECT w.revision,w.thread,w.wake_turn,w.turn,w.wake_wait,NULL,w.wake_what,w.wake_note,w.wake_input,w.wake_hold,w.wake_event,
            w.cwd,w.work_copy,NULL,NULL,NULL,NULL,NULL,t.state,w.dispatch_attempted OR t.prompted,t.created_at,0,0,NULL
     FROM visible v JOIN goal_turn_evidence w ON w.id=v.id JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
     WHERE w.goal=?1 AND w.revision BETWEEN ?4 AND ?5 AND w.wake_wait IS NOT NULL
     UNION ALL
     SELECT w.revision,g.parent_thread,g.parent_turn,coalesce(t.return_turn,t.read_turn),
-           NULL,t.id,NULL,NULL,coalesce(b.wake_hold,CASE WHEN a.arrival='on-hold' THEN d.held END),NULL,
+           NULL,t.id,NULL,NULL,NULL,coalesce(b.wake_hold,CASE WHEN a.arrival='on-hold' THEN d.held END),NULL,
            coalesce(t.copy->>'$.copy_path',child.cwd,t.cwd),coalesce(t.goal_copy_id,t.copy->>'$.copy_id',d.copy_id),
            t.state,a.arrival,
            (SELECT p.id FROM task_prerequisites k JOIN tasks p ON p.id=k.prerequisite
@@ -255,7 +255,14 @@ impl Activity<'_> {
                 |row| {
                     let saved: Option<String> = row.get("held")?;
                     let Some(group) = row.get::<_, Option<String>>("held_group")? else {
-                        return entry(row, saved.as_deref());
+                        let mut item = entry(row, saved.as_deref())?;
+                        if item.plan.is_some()
+                            && let Some(input) = row.get("note_input")?
+                            && !Store::goal_notes_visible(self.db, input, &item.thread, self.unavailable_history)?
+                        {
+                            item.plan = None;
+                        }
+                        return Ok(item);
                     };
                     let current = match holds.entry(group) {
                         std::collections::hash_map::Entry::Occupied(hold) => *hold.get(),
@@ -274,13 +281,6 @@ impl Activity<'_> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         goal.earlier_continuations = rows.len() > RECENT;
         rows.truncate(RECENT);
-        for row in &mut rows {
-            if row.plan.is_some()
-                && !Store::plan_visible(self.db, &row.thread, row.source_turn, self.unavailable_history)?
-            {
-                row.plan = None;
-            }
-        }
         goal.continuations = rows;
         Ok(())
     }

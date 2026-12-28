@@ -10,22 +10,12 @@ use std::collections::BTreeSet;
 
 pub(super) const WITHHELD: &str = "This answer is withheld because Lever cannot verify all the project notes it used. Check the sources before relying on this result.";
 
-const TURN_SOURCES: &str = "WITH RECURSIVE inputs(id) AS (
-    VALUES (?1) UNION SELECT i.source FROM goal_note_inputs i JOIN inputs a ON i.turn_id=a.id
-), sources(reference,sender) AS (
-    SELECT s.id,NULL FROM inputs a LEFT JOIN goal_note_sources s ON s.turn_id=a.id
-    WHERE a.id IS NULL OR s.id IS NOT NULL
-    UNION ALL
-    SELECT b.source,m.sender FROM inputs a JOIN goal_note_receipts r ON r.turn_id=a.id
-    LEFT JOIN task_message_notes b ON b.group_id=r.group_id AND b.number=r.number
-    LEFT JOIN task_messages m ON m.group_id=r.group_id AND m.number=r.number
-)";
-
-const NOTE_DETAILS: &str = "SELECT DISTINCT t.thread_id,p.id,n.source,r.sender
-    FROM sources r LEFT JOIN goal_note_sources s ON s.id=r.reference
-    LEFT JOIN turns t ON t.id=s.turn_id
+const NOTE_DETAILS: &str = "SELECT DISTINCT i.reader,p.id,n.source
+    FROM goal_note_inputs bound JOIN goal_note_inputs i ON i.turn_id=bound.turn_id AND i.id<=bound.id
+    LEFT JOIN goal_note_sources s ON s.id=i.source
     LEFT JOIN project_notes n ON n.id=s.note AND n.revision=s.revision AND n.project=s.project
-    LEFT JOIN projects p ON p.id=n.project AND p.visibility='visible' AND p.archive_id IS NULL";
+    LEFT JOIN projects p ON p.id=n.project AND p.visibility='visible' AND p.archive_id IS NULL
+    WHERE bound.id=?1";
 
 enum NoteUse {
     Input,
@@ -118,10 +108,13 @@ impl Store {
                 "INSERT INTO goal_note_sources(turn_id,note,revision,project,sequence)
                  VALUES (?1,(SELECT id FROM project_notes WHERE id=?2 AND revision=?3 AND project=?4),?3,?4,
                          (SELECT coalesce(max(sequence),0)+1 FROM goal_note_sources))
-                 ON CONFLICT(turn_id,note,revision) DO UPDATE SET sequence=excluded.sequence",
+                 ON CONFLICT(turn_id,note,revision) DO UPDATE SET sequence=excluded.sequence RETURNING id",
             )?;
+            let mut remember =
+                tx.prepare_cached("INSERT OR IGNORE INTO goal_note_inputs(turn_id,source,reader) VALUES(?1,?2,?3)")?;
             for (note, revision) in notes.iter().rev() {
-                insert.execute(params![id, note, *revision as i64, project])?;
+                let source: i64 = insert.query_row(params![id, note, *revision as i64, project], |r| r.get(0))?;
+                remember.execute(params![id, source, thread])?;
             }
         }
         Self::mark_note_reader(&tx, thread, turn)?;
@@ -144,7 +137,7 @@ impl Store {
 
     pub(crate) fn note_reader(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {
         self.conn
-            .prepare_cached("SELECT id FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2")
+            .prepare_cached("SELECT last_input FROM goal_note_readers WHERE thread_id=?1 AND turn_number=?2")
             .and_then(|mut query| query.query_row(params![thread, turn as i64], |r| r.get(0)).optional())
             .map_err(failed)
     }
@@ -154,53 +147,36 @@ impl Store {
         source: i64,
         recipient: &str,
         unavailable: &[&str],
-    ) -> rusqlite::Result<Option<bool>> {
-        Self::check_notes(db, source, recipient, unavailable, NoteUse::Input)
-    }
-
-    fn check_notes(
-        db: &Connection,
-        source: i64,
-        recipient: &str,
-        unavailable: &[&str],
-        usage: NoteUse,
-    ) -> rusqlite::Result<Option<bool>> {
-        let mut statement = db.prepare_cached(&format!("{TURN_SOURCES} {NOTE_DETAILS}"))?;
-        Self::check_sources(db, statement.query([source])?, recipient, unavailable, usage)
+    ) -> rusqlite::Result<bool> {
+        Self::check_sources(db, source, recipient, unavailable, NoteUse::Input)
     }
 
     fn check_sources(
         db: &Connection,
-        mut rows: rusqlite::Rows<'_>,
+        input: i64,
         recipient: &str,
         unavailable: &[&str],
         usage: NoteUse,
-    ) -> rusqlite::Result<Option<bool>> {
+    ) -> rusqlite::Result<bool> {
         let check = match usage {
             NoteUse::Input => current_note,
             NoteUse::Relay => readable_source,
         };
-        let mut visible = None;
+        let mut statement = db.prepare_cached(NOTE_DETAILS)?;
+        let mut rows = statement.query([input])?;
+        let mut visible = false;
         while let Some(row) = rows.next()? {
-            let Some(project) = row.get::<_, Option<String>>(1)? else {
-                return Ok(Some(false));
+            let (Some(reader), Some(project)) = (row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)
+            else {
+                return Ok(false);
             };
-            let reader: String = row.get(0)?;
             let source = row.get::<_, Option<String>>(2)?;
-            let sender = row.get::<_, Option<String>>(3)?;
             if !check(db, &project, recipient, source.as_deref(), unavailable)?
                 || reader != recipient && !can_read_notes(db, &project, &reader, unavailable)?
             {
-                return Ok(Some(false));
+                return Ok(false);
             }
-            if let Some(sender) = sender
-                && sender != reader
-                && sender != recipient
-                && !can_read_notes(db, &project, &sender, unavailable)?
-            {
-                return Ok(Some(false));
-            }
-            visible = Some(true);
+            visible = true;
         }
         Ok(visible)
     }
@@ -214,34 +190,41 @@ impl Store {
         if !row.get::<_, bool>("used_goal_notes")? {
             return Ok(false);
         }
-        let (Some(id), Some(recipient)) = (row.get::<_, Option<i64>>("answer_turn")?, recipient) else {
+        let (Some(id), Some(recipient)) = (row.get::<_, Option<i64>>("answer_input")?, recipient) else {
             return Ok(true);
         };
-        Ok(Self::check_notes(&self.conn, id, recipient, unavailable, NoteUse::Relay)? != Some(true))
+        Ok(!Self::check_sources(
+            &self.conn,
+            id,
+            recipient,
+            unavailable,
+            NoteUse::Relay,
+        )?)
     }
 
     pub(crate) fn goal_inputs_visible(&self, thread: &str, turn: u64, unavailable: &[&str]) -> Result<bool, String> {
-        let source = self
-            .conn
-            .prepare_cached(
-                "SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2
-               AND (EXISTS(SELECT 1 FROM goal_note_inputs WHERE turn_id=turns.id)
-                    OR EXISTS(SELECT 1 FROM goal_note_receipts WHERE turn_id=turns.id))",
-            )
-            .and_then(|mut q| q.query_row(params![thread, turn as i64], |row| row.get(0)).optional())
-            .map_err(failed)?;
-        let Some(source) = source else { return Ok(true) };
-        Ok(Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)? == Some(true))
+        let Some(source) = self.note_reader(thread, turn)? else {
+            return Ok(true);
+        };
+        Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)
     }
 
     pub(in crate::store) fn inherit_goal_notes(&self, source: i64, thread: &str, turn: u64) -> Result<(), String> {
+        let target: i64 = self
+            .conn
+            .prepare_cached("SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2 AND state='working'")
+            .and_then(|mut q| q.query_row(params![thread, turn as i64], |row| row.get(0)))
+            .map_err(failed)?;
         let copied = self
             .conn
             .execute(
-                "INSERT OR IGNORE INTO goal_note_inputs(turn_id,source)
-             SELECT id,?3 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND id<>?3
-               AND EXISTS(SELECT 1 FROM goal_note_readers WHERE id=?3)",
-                params![thread, turn as i64, source],
+                "WITH inputs AS (
+                   SELECT i.source,i.reader FROM goal_note_inputs bound
+                   JOIN goal_note_inputs i ON i.turn_id=bound.turn_id AND i.id<=bound.id WHERE bound.id=?3
+                 ), received AS (SELECT * FROM inputs UNION SELECT source,?1 FROM inputs)
+                 INSERT OR IGNORE INTO goal_note_inputs(turn_id,source,reader)
+                 SELECT ?2,source,reader FROM received",
+                params![thread, target, source],
             )
             .map_err(failed)?;
         if copied != 0 {
@@ -254,8 +237,8 @@ impl Store {
         let input = self
             .conn
             .prepare_cached(
-                "SELECT g.note_turn,t.child_thread,t.child_turn FROM tasks t JOIN task_groups g ON g.id=t.group_id
-             WHERE t.id=?1 AND t.child_thread IS NOT NULL AND g.note_turn IS NOT NULL",
+                "SELECT g.note_input,t.child_thread,t.child_turn FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             WHERE t.id=?1 AND t.child_thread IS NOT NULL AND g.note_input IS NOT NULL",
             )
             .and_then(|mut query| {
                 query
@@ -273,8 +256,9 @@ impl Store {
         let copied = self
             .conn
             .execute(
-                "INSERT OR IGNORE INTO goal_note_inputs(turn_id,source)
-                 SELECT t.id,earlier.id FROM turns t JOIN turns earlier ON earlier.thread_id=t.thread_id
+                "INSERT OR IGNORE INTO goal_note_inputs(turn_id,source,reader)
+                 SELECT t.id,i.source,i.reader FROM turns t JOIN turns earlier ON earlier.thread_id=t.thread_id
+                 JOIN goal_note_inputs i ON i.turn_id=earlier.id
                  WHERE t.thread_id=?1 AND t.turn_number=?2 AND earlier.turn_number<?2 AND earlier.child_session_notes",
                 params![child, turn as i64],
             )
@@ -294,7 +278,7 @@ impl Store {
     pub(super) fn task_note_source(&self, task: &str) -> Result<Option<i64>, String> {
         self.conn
             .prepare_cached(
-                "SELECT c.id FROM tasks t JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                "SELECT c.last_input FROM tasks t JOIN goal_note_readers c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
              WHERE t.id=?1 AND t.used_goal_notes",
             )
             .and_then(|mut query| query.query_row([task], |r| r.get(0)).optional())
@@ -309,7 +293,7 @@ impl Store {
         unavailable: &[&str],
     ) -> Result<(), String> {
         if let Some(source) = self.task_note_source(task)?
-            && Self::check_notes(&self.conn, source, thread, unavailable, NoteUse::Relay).map_err(failed)? == Some(true)
+            && Self::check_sources(&self.conn, source, thread, unavailable, NoteUse::Relay).map_err(failed)?
         {
             self.inherit_goal_notes(source, thread, turn)?;
         }

@@ -187,3 +187,49 @@ fn goal_handoff_admission_a_brief_lost_after_planning_cannot_allocate_the_waitin
     assert_eq!(tree.state(&tasks[1]), "starting");
     tree.close();
 }
+
+#[test]
+fn goal_handoff_boundary_only_plans_accepted_after_the_lost_input_lose_their_saved_and_returned_text() {
+    for lost in 0..3 {
+        let (mut tree, _, [goal, _]) = setup("goal-wait-snapshots");
+        let notes = [
+            fact(&tree, MARKER, 4),
+            fact(&tree, LATER, 5),
+            fact(&tree, "The ferry leaves at noon.", 6),
+        ];
+        let turn = start(&tree, &message(&goal, 1, "plan")).unwrap();
+        let mut plans = Vec::new();
+        for count in 0..=notes.len() {
+            if count > 0 {
+                read(&tree, "book", turn, &notes[count - 1]);
+                read(&tree, "book", turn, &notes[0]);
+            }
+            let text = format!("Return to section {count}.");
+            let mut plan = planned_wait(&text);
+            plan.id = format!("plan-{count}");
+            tree.store.insert_wait_on(&plan, Some(turn), &[]).unwrap();
+            plans.push((plan, text));
+        }
+        tree.end("book", &TurnState::Done);
+        for (plan, text) in &plans {
+            let returned = tree.store.begin_wait_turn(plan, text, 23).unwrap();
+            read(&tree, "book", returned, &notes[lost]);
+            tree.end("book", &TurnState::Done);
+        }
+        let (id, revision) = &notes[lost];
+        tree.store.forget_note("p-book", id, *revision).unwrap();
+        tree.reopen();
+        for (count, (plan, text)) in plans.iter().enumerate() {
+            let expected = count <= lost;
+            let saved = tree.text("SELECT spec FROM waits WHERE id=?1", &plan.id);
+            let returned = tree.text(
+                "SELECT coalesce(wake_note,'') FROM goal_turns WHERE wake_wait=?1",
+                &plan.id,
+            );
+            assert_eq!(saved.contains(text), expected, "saved {count}, lost {lost}");
+            assert_eq!(returned == *text, expected, "returned {count}, lost {lost}");
+            assert_eq!(tree.store.wait_plan_visible("book", &plan.id, &[]).unwrap(), expected);
+        }
+        tree.close();
+    }
+}

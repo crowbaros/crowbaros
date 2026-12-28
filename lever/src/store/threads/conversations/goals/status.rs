@@ -342,7 +342,7 @@ impl<'a> Activity<'a> {
         self.db
             .prepare_cached(&format!(
                 "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,
-                CASE WHEN g.note_turn IS NULL THEN substr(coalesce(t.purpose,g.purpose),1,512) END,
+                CASE WHEN g.note_input IS NULL THEN substr(coalesce(t.purpose,g.purpose),1,512) END,
                 c.thread,c.turn,
                 CASE WHEN p.id IS NOT NULL AND json_extract(p.setup,'$') IS NOT 'removed' THEN h.copy_id END,
                 n.need,

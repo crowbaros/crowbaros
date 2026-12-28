@@ -1,6 +1,6 @@
 use super::{Store, failed};
 use crate::store::{WaitPlanCheck, WaitRecord};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -10,26 +10,12 @@ pub(crate) struct WaitPlanChanges {
 }
 
 impl Store {
-    pub(in crate::store) fn plan_visible(
-        db: &Connection,
-        thread: &str,
-        turn: u64,
-        unavailable: &[&str],
-    ) -> rusqlite::Result<bool> {
-        let source = db
-            .prepare_cached("SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2")?
-            .query_row(params![thread, turn as i64], |r| r.get(0))
-            .optional()?;
-        let Some(source) = source else { return Ok(false) };
-        Ok(Self::goal_notes_visible(db, source, thread, unavailable)? != Some(false))
-    }
-
     pub(crate) fn wait_plan_visible(&self, thread: &str, wait: &str, unavailable: &[&str]) -> Result<bool, String> {
         let plan = self
             .conn
             .prepare_cached(
-                "SELECT note_turn,CASE WHEN held IS NOT 'goal-note' AND json_valid(spec) THEN json_type(spec,'$.note') IS 'text' ELSE 0 END
-                 FROM waits WHERE id=?1 AND thread_id=?2 AND note_turn IS NOT NULL",
+                "SELECT note_input,CASE WHEN held IS NOT 'goal-note' AND json_valid(spec) THEN json_type(spec,'$.note') IS 'text' ELSE 0 END
+                 FROM waits WHERE id=?1 AND thread_id=?2 AND note_input IS NOT NULL",
             )
             .and_then(|mut q| {
                 q.query_row([wait, thread], |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)))
@@ -37,10 +23,7 @@ impl Store {
             })
             .map_err(failed)?;
         let Some((source, present)) = plan else { return Ok(true) };
-        Ok(
-            present
-                && Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)? != Some(false),
-        )
+        Ok(present && Self::goal_notes_visible(&self.conn, source, thread, unavailable).map_err(failed)?)
     }
 
     pub(in crate::store) fn remove_wait_plan(&self, id: &str) -> Result<(), String> {
@@ -55,19 +38,19 @@ impl Store {
 
     pub(in crate::store::threads) fn clear_note_plans(db: &Connection, note: &str) -> rusqlite::Result<()> {
         db.execute(
-            "WITH RECURSIVE affected(id) AS (
-                SELECT turn_id FROM goal_note_sources WHERE note=?1
-                UNION SELECT r.turn_id FROM goal_note_sources s JOIN task_message_notes m ON m.source=s.id
-                    JOIN goal_note_receipts r ON r.group_id=m.group_id AND r.number=m.number WHERE s.note=?1
-                UNION SELECT i.turn_id FROM goal_note_inputs i JOIN affected a ON i.source=a.id
+            "WITH affected AS (
+                SELECT i.turn_id,min(i.id) AS first_input FROM goal_note_sources s
+                JOIN goal_note_inputs i ON i.source=s.id WHERE s.note=?1 GROUP BY i.turn_id
+             ), plans AS (
+                SELECT i.id,i.turn_id FROM affected a JOIN goal_note_inputs i
+                  ON i.turn_id=a.turn_id AND i.id>=a.first_input
              )
              INSERT OR IGNORE INTO changed_note_plans(id,thread,turn)
-             SELECT w.id,t.thread_id,t.turn_number FROM affected a JOIN turns t ON t.id=a.id
-             JOIN waits w ON w.note_turn=t.id
+             SELECT w.id,t.thread_id,t.turn_number FROM plans p JOIN turns t ON t.id=p.turn_id
+             JOIN waits w ON w.note_input=p.id
              WHERE CASE WHEN json_valid(w.spec) THEN json_type(w.spec,'$.note')='text' END
              UNION ALL
-             SELECT w.wake_wait,w.thread,w.wake_turn FROM affected a JOIN turns t ON t.id=a.id
-             JOIN goal_turns w ON w.thread=t.thread_id AND w.wake_turn=t.turn_number
+             SELECT w.wake_wait,w.thread,w.wake_turn FROM plans p JOIN goal_turns w ON w.wake_input=p.id
              WHERE w.wake_note IS NOT NULL AND w.wake_wait IS NOT NULL",
             [note],
         )?;
@@ -78,7 +61,7 @@ impl Store {
         )?;
         db.execute(
             "UPDATE goal_turns SET wake_note=NULL WHERE wake_note IS NOT NULL
-             AND (thread,wake_turn) IN (SELECT thread,turn FROM changed_note_plans)",
+             AND wake_wait IN (SELECT id FROM changed_note_plans)",
             [],
         )?;
         Ok(())
@@ -88,19 +71,17 @@ impl Store {
         let sources = self
             .conn
             .prepare_cached(
-                "SELECT DISTINCT w.thread,w.wake_turn,t.id FROM goal_turns w JOIN goal_note_readers t
-             ON t.thread_id=w.thread AND t.turn_number=w.wake_turn WHERE w.wake_note IS NOT NULL",
+                "SELECT thread,wake_turn,wake_input FROM goal_turns
+                 WHERE wake_input IS NOT NULL AND wake_note IS NOT NULL",
             )?
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (thread, turn, id) in sources {
-            if Self::goal_notes_visible(&self.conn, id, &thread, unavailable)? == Some(false) {
-                self.conn.execute(
-                    "UPDATE goal_turns SET wake_note=NULL WHERE thread=?1 AND wake_turn=?2 AND wake_note IS NOT NULL",
-                    params![thread, turn],
-                )?;
+            if !Self::goal_notes_visible(&self.conn, id, &thread, unavailable)? {
+                self.conn
+                    .execute("UPDATE goal_turns SET wake_note=NULL WHERE wake_input=?1", [id])?;
                 changes.turns.insert((thread, turn as u64));
             }
         }
@@ -126,8 +107,9 @@ impl Store {
             let plans = self
                 .conn
                 .prepare_cached(
-                    "SELECT w.id,w.thread_id,t.turn_number FROM waits w JOIN turns t ON t.id=w.note_turn
-                 WHERE w.note_turn IS NOT NULL AND (
+                    "SELECT w.id,w.thread_id,t.turn_number FROM waits w JOIN goal_note_inputs i ON i.id=w.note_input
+                 JOIN turns t ON t.id=i.turn_id
+                 WHERE w.note_input IS NOT NULL AND (
                    (?1 IS NULL AND (w.held IS NULL OR w.id IN (SELECT id FROM changed_note_plans)
                        OR CASE WHEN json_valid(w.spec) THEN json_type(w.spec,'$.note')='text' END))
                    OR (w.thread_id=?1 AND w.held IS NOT NULL))

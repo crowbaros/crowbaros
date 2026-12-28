@@ -27,7 +27,7 @@ const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
-const RESULT_COLUMNS: &str = "g.note_turn IS NOT NULL AS protected_brief,
+const RESULT_COLUMNS: &str = "g.note_input IS NOT NULL AS protected_brief,
     coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id),
         (SELECT assignment->>'$.done_when' FROM waiting_tasks WHERE task=t.id)) AS done_when,
     coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id),
@@ -942,7 +942,7 @@ impl Store {
             if !request.is_from_peer() {
                 self.check_goal_turn(&request.thread, request.turn)?;
             }
-            let note_turn = self.note_reader(&request.thread, request.turn)?;
+            let note_input = self.note_reader(&request.thread, request.turn)?;
             let within = self.open_task(&request.thread, request.turn)?;
             let taken = self.places_taken(&request.thread)?;
             let below_last_level = taken.level + 1 < limits.levels;
@@ -969,7 +969,7 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
-                                           created_at,purpose,folder_id,report,within_task,note_turn)
+                                           created_at,purpose,folder_id,report,within_task,note_input)
                  SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9,?10,?11
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
@@ -983,7 +983,7 @@ impl Store {
                         folder.identity,
                         request.report.as_str(),
                         within.map(|task| task.id),
-                        note_turn,
+                        note_input,
                     ],
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
@@ -1388,7 +1388,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},c.id AS answer_turn,
+                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},(SELECT max(id) FROM goal_note_inputs WHERE turn_id=c.id) AS answer_input,
                     CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
                         (SELECT substr(CAST(answer AS BLOB),?5+1,?3) FROM fleet_outbox WHERE task=t.id)
                          WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)

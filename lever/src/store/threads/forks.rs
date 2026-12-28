@@ -211,9 +211,12 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
         params![thread, source, turn, prefix],
     )?;
     conn.execute(
-        "INSERT INTO goal_note_inputs(turn_id,source)
-         SELECT t.id,s.id FROM turns t JOIN goal_note_readers s ON s.turn_number=t.turn_number
-         WHERE t.thread_id=?1 AND s.thread_id=?2",
+        "WITH copied AS (
+             SELECT t.id,i.source,i.reader FROM turns t JOIN turns s ON s.turn_number=t.turn_number
+             JOIN goal_note_inputs i ON i.turn_id=s.id WHERE t.thread_id=?1 AND s.thread_id=?2
+         )
+         INSERT INTO goal_note_inputs(turn_id,source,reader)
+         SELECT * FROM copied UNION SELECT id,source,?1 FROM copied",
         params![thread, source],
     )?;
     conn.execute(
