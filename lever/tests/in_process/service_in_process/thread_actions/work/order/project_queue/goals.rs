@@ -363,13 +363,100 @@ fn project_capacity_counts_native_work_until_the_last_helper_finishes() {
 }
 
 #[test]
-fn project_capacity_notifies_both_desktop_transitions_for_an_independent_parent() {
-    for nested in [false, true] {
-        desktop_transitions(nested);
+fn project_capacity_counts_a_harness_reporting_after_the_helper_finishes() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let child = plan.child(0).unwrap();
+    plan.working.pair.selected(task_helper(&child, "working"));
+    plan.working.finishes(&child, 1);
+    let pair = &mut plan.working.pair;
+    pair.harness.push_events([
+        task_helper(&child, "done"),
+        HarnessEvent::TextChunk {
+            thread_id: child.clone(),
+            text: "Twelve pages.".into(),
+        },
+    ]);
+    pair.service.on_harness_readable(&mut pair.log);
+    assert_eq!(plan.working.turn_state(&child, 2), "working");
+    let page = book.status(&mut plan);
+    assert_eq!(page["capacity"]["running"], 1, "{}", page["capacity"]);
+    assert_eq!(page["capacity"]["waiting_with_place"], 0);
+    plan.working.finishes(&child, 2);
+    plan.until("the report releases the place", |p| p.row(0).get("ended").is_some());
+    assert_eq!(book.status(&mut plan)["capacity"]["running"], 0);
+}
+
+#[test]
+fn project_capacity_stops_asking_while_an_answer_waits_to_be_saved() {
+    for ended in [true, false] {
+        let mut plan = limited(&[assign("fake")]);
+        let book = Conversation::open(&mut plan);
+        let child = plan.child(0).unwrap();
+        plan.working.pair.harness.push_event(HarnessEvent::PermissionRequested {
+            thread_id: child.clone(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: 77,
+            harness_call_id: "check".into(),
+            kind: Some("command".into()),
+            title: "Check the book".into(),
+            detail: None,
+            path: None,
+            answers: vec![("once".into(), "Allow once".into())],
+            questions: Vec::new(),
+        });
+        plan.working.rows_until(|w| w.pair.count("requests") == 1);
+        let request = plan.working.text("SELECT id FROM requests WHERE thread_id=?1", &child);
+        if ended {
+            plan.working.finishes(&child, 1);
+        }
+        let before = book.status(&mut plan);
+        assert_eq!(
+            before["capacity"]["tasks"][0]["waiting_for"],
+            "Holding a project place · Waiting for you"
+        );
+        let pair = &mut plan.working.pair;
+        pair.db
+            .execute_batch(
+                "CREATE TRIGGER deny_answer BEFORE UPDATE ON requests BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+        let answer = person(
+            pair,
+            &json!({"op":"answer","thread":child,"request":request,"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        let after = book.status(&mut plan);
+        let status = &after["capacity"];
+        assert_eq!(status["running"], u64::from(!ended), "{status}");
+        assert_eq!(status["waiting_with_place"], u64::from(ended));
+        assert_eq!(
+            status["tasks"][0]["waiting_for"].as_str(),
+            ended.then_some("Holding a project place · Saving the result")
+        );
+        plan.working.pair.db.execute_batch("DROP TRIGGER deny_answer").unwrap();
+        if !ended {
+            plan.working.finishes(&child, 1);
+        }
+        plan.until("the answer and outcome are saved", |p| p.row(0).get("ended").is_some());
+        assert_eq!(book.status(&mut plan)["capacity"]["waiting_with_place"], 0);
     }
 }
 
-fn desktop_transitions(nested: bool) {
+#[test]
+fn project_capacity_notifies_both_desktop_transitions_for_an_independent_parent() {
+    for nested in [false, true] {
+        desktop_transitions(nested, false);
+    }
+}
+
+#[test]
+fn project_capacity_refreshes_when_a_desktop_answer_is_retired_on_completion() {
+    desktop_transitions(false, true);
+}
+
+fn desktop_transitions(nested: bool, delayed: bool) {
     use crate::common::fake_root_helper::{Answer, FakeRootHelper};
     use std::sync::mpsc;
     let mut plan = limited(&[assign("fake")]);
@@ -413,9 +500,32 @@ fn desktop_transitions(nested: bool) {
     outcome.broadcasts.iter().for_each(&mut record);
     let before = book.status(&mut plan);
     let (finish, active) = mpsc::channel();
-    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
     let pair = &mut plan.working.pair;
+    if delayed {
+        pair.db
+            .execute_batch(
+                "CREATE TRIGGER deny_retirement BEFORE DELETE ON root_asks BEGIN SELECT RAISE(ABORT,'full'); END;",
+            )
+            .unwrap();
+    }
+    answer.send(Answer::Begin(Box::new(Answer::Hold(active)))).unwrap();
     let deadline = Instant::now() + LIMIT;
+    if delayed {
+        loop {
+            let events = pair.service.on_wake(&mut pair.log).broadcasts;
+            events.iter().for_each(&mut record);
+            if events.iter().any(|e| {
+                e.thread_id == parent && e.message["event"] == "task" && e.message["task"]["child"]["thread"] == child
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(pair.count("root_asks"), 1);
+        pair.db.execute_batch("DROP TRIGGER deny_retirement").unwrap();
+        finish.send(Answer::Stopped).unwrap();
+    }
     while pair.count("root_asks") != 0 {
         pair.service
             .on_wake(&mut pair.log)
@@ -426,7 +536,9 @@ fn desktop_transitions(nested: bool) {
         std::thread::yield_now();
     }
     let after = book.status(&mut plan);
-    finish.send(Answer::Stopped).unwrap();
+    if !delayed {
+        finish.send(Answer::Stopped).unwrap();
+    }
     assert_eq!(
         before["capacity"]["waiting_with_place"],
         1 + u64::from(nested),
@@ -434,7 +546,11 @@ fn desktop_transitions(nested: bool) {
     );
     assert_eq!(after["capacity"]["running"], 1, "{after}");
     assert_eq!(after["capacity"]["waiting_with_place"], u64::from(nested));
-    assert_eq!(changes, [true, nested], "nested={nested}");
+    if delayed {
+        assert_eq!(changes.last(), Some(&false), "{changes:?}");
+    } else {
+        assert_eq!(changes, [true, nested], "nested={nested}");
+    }
 }
 
 #[test]

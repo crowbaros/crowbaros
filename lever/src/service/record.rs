@@ -560,7 +560,7 @@ impl<'a> Recorded<'a> {
             &self.turns.unavailable_history(),
             settings,
             |thread, turn| {
-                if self.journal.saving_assignment(thread, turn) && !self.turns.has_work_beside_a_turn(thread) {
+                if self.journal.saving_assignment(thread, turn) && !self.turns.has_live_session_work(thread) {
                     return Some(AssignmentProgress::Saving);
                 }
                 self.turns
@@ -4600,6 +4600,9 @@ impl<'a> Recorder<'a> {
                 store_failed(log, &err);
                 self.journal
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer, question_answers);
+                if let Err(err) = self.store.request_end_pending(request_id) {
+                    store_failed(log, &err);
+                }
                 let mut record = waiting.record;
                 crate::store::answer_questions(&mut record.questions, question_answers);
                 record.secret = None;

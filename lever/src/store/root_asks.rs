@@ -74,7 +74,16 @@ impl Store {
     pub fn forget_root_ask(&self, id: &str) -> Result<(), String> {
         self.conn
             .execute("DELETE FROM root_asks WHERE id = ?1", params![id])
-            .map_err(|e| format!("could not forget the act as root: {e}"))?;
+            .map_err(|e| {
+                let err = format!("could not forget the act as root: {e}");
+                match self.conn.execute(
+                    "INSERT OR IGNORE INTO retired_root_asks SELECT id FROM root_asks WHERE id=?1",
+                    params![id],
+                ) {
+                    Ok(_) => err,
+                    Err(overlay) => format!("{err}. Could not retire its question: {overlay}"),
+                }
+            })?;
         Ok(())
     }
 }

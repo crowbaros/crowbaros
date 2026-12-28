@@ -154,14 +154,28 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
          CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, PRIMARY KEY(thread_id,turn_number)) WITHOUT ROWID;
+         CREATE TEMP TABLE pending_request_ends (request TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE retired_root_asks (ask TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TRIGGER request_end_saved AFTER UPDATE OF state ON main.requests
+         WHEN OLD.state='waiting' AND NEW.state<>'waiting' BEGIN
+             DELETE FROM pending_request_ends WHERE request=OLD.id;
+         END;
+         CREATE TEMP TRIGGER request_removed AFTER DELETE ON main.requests BEGIN
+             DELETE FROM pending_request_ends WHERE request=OLD.id;
+         END;
+         CREATE TEMP TRIGGER root_ask_removed AFTER DELETE ON main.root_asks BEGIN
+             DELETE FROM retired_root_asks WHERE ask=OLD.id;
+         END;
          CREATE TEMP VIEW tasks_asking AS
          SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND (EXISTS (
              SELECT 1 FROM (
                  SELECT turn_number FROM main.requests WHERE thread_id=t.child_thread AND state='waiting'
+                    AND id NOT IN (SELECT request FROM pending_request_ends)
                  UNION ALL
                  SELECT turn_number FROM waiting_shares WHERE thread_id=t.child_thread
                  UNION ALL
                  SELECT turn_number FROM main.root_asks WHERE thread_id=t.child_thread
+                    AND id NOT IN (SELECT ask FROM retired_root_asks)
              ) q WHERE q.turn_number>=t.child_turn AND NOT EXISTS (
                  SELECT 1 FROM main.turns later WHERE later.thread_id=t.child_thread
                    AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
