@@ -315,10 +315,7 @@ impl<'a> Activity<'a> {
         self.db
             .prepare_cached(&format!(
                 "{VISIBLE} SELECT t.id,g.id,g.parent_thread,g.parent_turn,t.state,substr(coalesce(t.purpose,g.purpose),1,512),
-                c.thread,c.turn,h.copy_id,
-                (SELECT max(later.id) FROM turns later JOIN threads later_thread ON later_thread.id=later.thread_id
-                 WHERE later_thread.project_id=h.project_id AND later_thread.cwd=h.cwd) AS latest_turn_id,
-                n.need,
+                c.thread,c.turn,h.copy_id,n.need,
                 (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id),
                 EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks r ON r.id=d.prerequisite
                         WHERE d.task=t.id AND r.state<>'done'),
@@ -369,9 +366,9 @@ impl<'a> Activity<'a> {
                 |row| {
                     let state = TaskState::from(row.get::<_, String>(4)?);
                     let waiting = if state == TaskState::Starting {
-                        let need = row.get::<_, Option<String>>(10)?.map(StartNeed::from);
-                        let reason = task_start_status(need.as_ref(), row.get(11)?, row.get(13)?);
-                        if reason.is_none() && row.get::<_, bool>(12)? {
+                        let need = row.get::<_, Option<String>>(9)?.map(StartNeed::from);
+                        let reason = task_start_status(need.as_ref(), row.get(10)?, row.get(12)?);
+                        if reason.is_none() && row.get::<_, bool>(11)? {
                             Some("Waiting for earlier tasks to succeed.".into())
                         } else {
                             reason
@@ -395,8 +392,7 @@ impl<'a> Activity<'a> {
                         purpose: preview(row.get(5)?),
                         child,
                         copy: row.get(8)?,
-                        latest_turn_id: row.get(9)?,
-                        changed_files: row.get(14)?,
+                        changed_files: row.get(13)?,
                         waiting,
                     })
                 },

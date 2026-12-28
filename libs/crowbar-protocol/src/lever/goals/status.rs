@@ -124,8 +124,6 @@ pub struct GoalTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_files: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latest_turn_id: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
 }
 

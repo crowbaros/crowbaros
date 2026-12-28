@@ -227,13 +227,6 @@ fn original(point: &str) -> String {
     format!("apply-{point}")
 }
 
-fn turn_watermarks(plan: &Plan) -> BTreeMap<String, i64> {
-    plan.sources
-        .iter()
-        .map(|source| (source.copy.id.clone(), source.turn_watermark))
-        .collect()
-}
-
 fn pending(book: &Book, point: &str) -> Result<bool> {
     Ok(book.conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM points WHERE parent=?1 AND (id<>?2 OR ended=0))",
@@ -346,7 +339,6 @@ impl Job {
             other_applications: BTreeMap::new(),
             other_application_tasks: BTreeMap::new(),
             fully_selected_tasks: BTreeMap::new(),
-            turn_watermarks: turn_watermarks(&self.plan),
             more_applications: false,
             selected: std::mem::take(&mut selection.selected),
             parent: self.plan.parent.clone(),
@@ -358,6 +350,13 @@ impl Job {
             check: None,
             earlier_checks: Vec::new(),
         };
+        for source in &self.plan.sources {
+            selection
+                .copy_edits
+                .entry(source.copy.id.clone())
+                .or_default()
+                .turn_watermark = Some(source.turn_watermark);
+        }
         begin(book, &receipt, preview, &root, &selection.copy_edits)?;
         if self.plan.goal.is_some() && !permit(Some(&receipt.point)) {
             receipt.state = IntegrationState::Unchanged;

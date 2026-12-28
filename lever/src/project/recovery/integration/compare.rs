@@ -43,6 +43,8 @@ pub(super) struct CopyEdits {
     pub(super) contributed: BTreeSet<String>,
     pub(super) remaining: BTreeSet<String>,
     pub(super) pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn_watermark: Option<i64>,
 }
 
 pub(super) fn head(folder: &CopyFolder) -> Result<String> {
