@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crate::tree_tests::{compact::focused_control, tests::FakeSettingsBridge};
+use crate::tree_tests::{
+    compact::{focused_control, wheel},
+    tests::FakeSettingsBridge,
+};
 use crowbar_actions::{
     appearance::{AppearanceChange, LockScreenAppearance, LockWallpaperChange, WallpaperChange},
     fulcrum::FulcrumError,
@@ -72,7 +75,7 @@ fn the_tabs_share_one_gallery_and_only_what_a_click_applies_to_differs(cx: &mut 
     cx.simulate_input("harbor");
     cx.run_until_parked();
     resize(cx, 1200., 420.);
-    crate::tree_tests::compact::wheel(cx, -4.);
+    wheel(cx, -4.);
     let scrolled = cx.read(|cx| view.read(cx).content().offset());
     assert!(scrolled.y < px(0.));
     click_control(cx, Role::Tab, "Lock Screen");
@@ -84,6 +87,8 @@ fn the_tabs_share_one_gallery_and_only_what_a_click_applies_to_differs(cx: &mut 
     keypress(cx, "escape");
     assert!(on(cx, Role::RadioButton, "Wallpaper: Harbor West"));
     assert!(!on(cx, Role::RadioButton, "Wallpaper: Signal Feather"));
+    focused(cx, Role::RadioButton, "Wallpaper: Harbor West");
+    wheel(cx, 40.);
     visible(cx, Role::Heading, "Lock screen wallpaper: Harbor West");
     click_control(cx, Role::Tab, "Lock Screen");
     keypress(cx, "left");
