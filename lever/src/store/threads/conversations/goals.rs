@@ -493,6 +493,7 @@ impl Store {
         if goal.change == GoalChangeKind::Correct {
             let previous = goal.revision - 1;
             self.goal_destinations(&request.thread, &mut goal, 1, previous)?;
+            status::Activity::new(&tx, &request.project, &request.thread, &[], &[])?.check_destinations(&mut goal)?;
         }
         let unmatched_helpers = self.unmatched_helpers(&request.thread)?;
         let pending_stops = self.pending_goal_stops(&goal.goal)?;

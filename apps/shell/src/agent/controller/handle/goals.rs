@@ -85,7 +85,7 @@ impl AgentController {
         let previous = self.in_hand.before_visit.take().map(Box::new);
         self.project.close();
         self.fetches.reading_history = true;
-        self.show_thread(ThreadSource::History(link), true, effects);
+        self.show_visited_thread(ThreadSource::History(link), effects);
         self.in_hand.before_visit = Some(Visit::Goals {
             origin,
             previous,
@@ -126,7 +126,7 @@ impl AgentController {
             self.in_hand.remember(thread.clone(), previous);
         }
         self.project.close();
-        self.show_thread(ThreadSource::Project { thread, project }, true, effects);
+        self.show_visited_thread(ThreadSource::Project { thread, project }, effects);
         self.in_hand.before_visit = prior_visit.map(|visit| *visit);
         self.asks.restore_place(request.as_ref(), &self.state, &source);
         effects.extend(self.update_event(AgentEvent::Resumed(*source)));

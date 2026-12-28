@@ -220,10 +220,8 @@ fn goal_status_search_from_a_result_keeps_the_return_to_its_goal() {
     return_to_status(&mut agent);
 }
 
-#[gpui::test]
-fn goal_status_a_result_inside_search_returns_to_the_same_hit_and_draft_selection(cx: &mut TestAppContext) {
-    let mut d = Drawer::open(cx);
-    d.keys("escape home shift-right shift-right ctrl-k");
+fn open_hit(d: &mut Drawer<'_>) {
+    d.keys("ctrl-k");
     d.win.simulate_input("Ready");
     d.win.run_until_parked();
     let search = d
@@ -251,16 +249,27 @@ fn goal_status_a_result_inside_search_returns_to_the_same_hit_and_draft_selectio
     reply["passage"] = json!({"text":"Ready.", "offset":0,"bytes":6});
     deliver(&d.view, d.win, reply);
     assert!(has(d.win, Role::Button, "Back to results"));
+}
+
+fn result_inside_search(d: &mut Drawer<'_>) {
+    open_hit(d);
     d.keys("ctrl-shift-g");
-    deliver_current(&mut d);
+    deliver_current(d);
     d.keys("o");
     let AgentCommand::OpenGoalSource(visit) = command(&d.commands) else {
         panic!("visit result")
     };
-    return_from_result(&mut d, &visit);
+    return_from_result(d, &visit);
     d.keys("escape");
     assert!(has(d.win, Role::Button, "Back to results"));
     d.keys("alt-left");
+}
+
+#[gpui::test]
+fn goal_status_a_result_inside_search_returns_to_the_same_hit_and_draft_selection(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("escape home shift-right shift-right");
+    result_inside_search(&mut d);
     let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
         panic!("return to search")
     };
@@ -271,6 +280,91 @@ fn goal_status_a_result_inside_search_returns_to_the_same_hit_and_draft_selectio
         assert_eq!(v.input.read(cx).text(), "Conversation draft");
         assert_eq!(v.input.read(cx).selection(), (0, 2));
     });
+}
+
+#[gpui::test]
+fn goal_status_search_from_threads_keeps_the_draft_behind_the_list(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("escape ctrl-l");
+    result_inside_search(&mut d);
+    focus_is(d.win, "Find work or a command");
+    d.keys("escape");
+    d.view
+        .read_with(d.win, |v, cx| assert!(v.model.read(cx).agent.state().list_view()));
+    d.keys("alt-left");
+    d.view.read_with(d.win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(!agent.state().list_view());
+        assert_eq!(agent.state().thread(), Some("t-1"));
+        assert_eq!(agent.current_draft(), "Conversation draft");
+    });
+}
+
+#[gpui::test]
+fn goal_status_nested_visits_restore_each_selection_in_the_same_draft(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("escape home shift-right shift-right ctrl-shift-g");
+    deliver_current(&mut d);
+    d.keys("i");
+    let AgentCommand::OpenGoalSource(outer) = command(&d.commands) else {
+        panic!("open original instruction")
+    };
+    deliver(&d.view, d.win, history(outer.request, original()));
+    d.win
+        .update(|w, cx| w.focus(&d.view.read(cx).input.focus_handle(cx), cx));
+    d.keys("home shift-right ctrl-shift-g");
+    deliver_current(&mut d);
+    d.keys("o");
+    let AgentCommand::OpenGoalSource(inner) = command(&d.commands) else {
+        panic!("open result")
+    };
+    return_from_result(&mut d, &inner);
+    d.keys("escape");
+    d.view
+        .read_with(d.win, |v, cx| assert_eq!(v.input.read(cx).selection(), (0, 1)));
+    d.keys("alt-left");
+    let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+        panic!("return to original goal")
+    };
+    deliver(&d.view, d.win, history(request, original()));
+    deliver_current(&mut d);
+    d.keys("escape");
+    d.view.read_with(d.win, |v, cx| {
+        assert_eq!(v.input.read(cx).text(), "Conversation draft");
+        assert_eq!(v.input.read(cx).selection(), (0, 2));
+    });
+}
+
+#[gpui::test]
+fn goal_status_a_second_search_under_a_goal_keeps_both_returns(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    deliver_event(&d.view, d.win, changed());
+    deliver_current(&mut d);
+    d.keys("o");
+    let AgentCommand::OpenGoalSource(visit) = command(&d.commands) else {
+        panic!("open result")
+    };
+    deliver(&d.view, d.win, history(visit.request, original()));
+    open_hit(&mut d);
+    open_hit(&mut d);
+    for _ in 0..2 {
+        assert!(has(d.win, Role::Button, "Back to results"));
+        d.keys("alt-left");
+        let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+            panic!("return to search")
+        };
+        deliver(&d.view, d.win, history(request, original()));
+        focus_is(d.win, "Find work or a command");
+        d.keys("escape");
+    }
+    assert!(has(d.win, Role::Button, "Back to where you left off"));
+    d.keys("alt-left");
+    let AgentCommand::OpenHistory { request, .. } = command(&d.commands) else {
+        panic!("return to goal")
+    };
+    deliver(&d.view, d.win, history(request, original()));
+    deliver_current(&mut d);
+    focus_is(d.win, "Result · Turn 1 · Revision 1");
 }
 
 #[gpui::test]
@@ -549,6 +643,7 @@ fn follow(agent: &mut AgentController, link: GoalLink) -> Box<OpenGoalSource> {
         history: false,
         link,
         offset: -72,
+        selection: None,
     };
     let effects = act(agent, GoalAction::Follow(Box::new(place)));
     effects

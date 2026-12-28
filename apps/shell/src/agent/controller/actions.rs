@@ -2013,6 +2013,12 @@ impl AgentController {
         effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);
     }
 
+    pub(super) fn show_visited_thread(&mut self, source: ThreadSource, effects: &mut Vec<AgentEffect>) {
+        let before_list = self.in_hand.before_list.take();
+        self.show_thread(source, true, effects);
+        self.in_hand.before_list = before_list;
+    }
+
     pub(super) fn show_thread(&mut self, source: ThreadSource, resumed: bool, effects: &mut Vec<AgentEffect>) {
         self.composer.put_away_blank(&self.state);
         self.asks.put_away(&mut self.composer.drafts);
@@ -2171,7 +2177,6 @@ impl AgentController {
         effects: &mut Vec<AgentEffect>,
     ) {
         let list = self.state.list_view();
-        let before_list = self.in_hand.before_list.take();
         let previous = if list {
             ThreadAction::List
         } else {
@@ -2180,14 +2185,16 @@ impl AgentController {
         let place = self.in_hand.place(&self.state);
         let request = self.asks.place(&self.state);
         let unsaved_input = self.composer.unsaved_input(&self.state);
-        let prior_visit = match self.in_hand.before_visit.take() {
-            Some(visit @ (Visit::Activity(_) | Visit::Goals { .. })) => Some(Box::new(visit)),
-            _ => None,
-        };
+        let keep = self.visiting_goal();
+        let prior_visit = self
+            .in_hand
+            .before_visit
+            .take()
+            .filter(|visit| keep || matches!(visit, Visit::Activity(_)))
+            .map(Box::new);
         self.project.close();
-        self.show_thread(ThreadSource::History(link.clone()), true, effects);
+        self.show_visited_thread(ThreadSource::History(link.clone()), effects);
         self.asks.restore_place(request.as_ref(), &self.state, source);
-        self.in_hand.before_list = before_list;
         self.in_hand.before_visit = Some(Visit::Search {
             origin: (previous, place),
             previous: prior_visit,

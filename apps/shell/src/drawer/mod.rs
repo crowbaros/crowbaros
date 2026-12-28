@@ -1990,7 +1990,10 @@ impl AgentSurface {
                     .and_then(LinkedView::composer)
                     .and_then(|peer| peer.draft(&linked.drafts))
                     .map_or_default(|draft| draft.text.clone());
-                let restoring_goals = project.goals().is_some_and(|goals| goals.restored.is_some());
+                let goal_selection = project
+                    .goals()
+                    .and_then(|goals| goals.restored.as_ref())
+                    .and_then(|(_, place)| place.selection);
                 let fields = project
                     .goals()
                     .filter(|goals| goals.editing())
@@ -2019,8 +2022,7 @@ impl AgentSurface {
                 self.linked_input()
                     .update(cx, |input, cx| input.begin_note(message, cx));
                 self.goal_form().placed.take();
-                if restoring_goals
-                    && let Some((draft, selection)) = self.goal_form().selection.take()
+                if let Some((draft, selection)) = goal_selection
                     && gpui::hash(&self.input.read(cx).text()) == draft
                 {
                     self.input
@@ -2061,12 +2063,10 @@ impl AgentSurface {
         }
     }
 
-    pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(action, ThreadAction::Goal(GoalAction::Follow(_))) {
+    pub(crate) fn action(&mut self, mut action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        if let ThreadAction::Goal(GoalAction::Follow(place)) = &mut action {
             let input = self.input.read(cx);
-            self.goal_form()
-                .selection
-                .set(Some((gpui::hash(&input.text()), input.selection())));
+            place.selection = Some((gpui::hash(&input.text()), input.selection()));
         }
         if let ThreadAction::Goal(GoalAction::Save(words)) = &action
             && (!self.goal_form().can_save(cx) || self.goal_form().words(cx) != *words)
@@ -2163,14 +2163,13 @@ impl AgentSurface {
             let place = self.model.read(cx).agent.list_place();
             self.navigation_mut().restore_position(place);
         }
-        if returning {
+        if returning && !self.model.read(cx).agent.visiting_history() {
             self.finish_search_return(window, cx);
         }
     }
 
     fn finish_search_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.model.read(cx).agent.visiting_history()
-            && let Some((draft, selection)) = self.navigation_mut().return_to_search(window, cx)
+        if let Some((draft, selection)) = self.navigation_mut().return_to_search(window, cx)
             && self.input.read(cx).text() == draft
         {
             self.input

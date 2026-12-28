@@ -15,12 +15,9 @@ const FIELDS: [(&str, &str); 3] = [
     ("Stop when", "Optional stopping condition"),
 ];
 
-type DraftSelection = (u64, (usize, usize));
-
 pub(super) struct GoalForm {
     pub(super) fields: [Entity<Composer>; 3],
     pub(super) restored: Cell<Option<u64>>,
-    pub(super) selection: Cell<Option<DraftSelection>>,
     pub(super) placed: Rc<Cell<Option<(usize, Pixels)>>>,
     _changed: [Subscription; 3],
 }
@@ -41,7 +38,6 @@ impl GoalForm {
                 .map(|field| cx.observe(field, |this, _, cx| this.goal_field_changed(cx))),
             fields,
             restored: Cell::default(),
-            selection: Cell::default(),
             placed: Rc::default(),
         }
     }
@@ -185,6 +181,7 @@ fn read_link(panel: &GoalsPanel, key: &str, offset: Pixels) -> Option<GoalAction
         history: panel.history.is_some(),
         link,
         offset: f32::from(offset).round() as i32,
+        selection: None,
     })))
 }
 

@@ -856,7 +856,11 @@ impl Navigation {
                 let (_, link) = search.opening.take()?;
                 if !open {
                     let visit = search.visit.as_ref()?;
-                    if !visit.is_current(state) || !agent.visiting_history() || !agent.can_open_from_launcher() {
+                    if !visit.is_current(state)
+                        || !agent.visiting_history()
+                        || !agent.drawer_up()
+                        || !agent.can_open_from_launcher()
+                    {
                         return None;
                     }
                     let Some(current) = agent.history_return().filter(|target| target.thread == link.thread) else {
@@ -886,7 +890,7 @@ impl Navigation {
                     return None;
                 }
                 let menu = self.thread_menu.take()?;
-                if !agent.history_behind_goals() {
+                if !agent.visiting_goal() {
                     search.suspended = None;
                 }
                 search.visit = Some(Visit {

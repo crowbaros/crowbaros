@@ -2165,10 +2165,18 @@ impl<'a> Recorder<'a> {
         agent_turn: Option<u64>,
     ) -> Result<(GoalChanged, crate::store::GoalStop), ProjectError> {
         Recorded::new(self.store, self.journal, self.turns).check_goal_owner(&request.project, &request.thread)?;
-        let (saved, stop) = match agent_turn {
+        let (mut saved, stop) = match agent_turn {
             Some(turn) => self.store.route_goal(request, turn, unix_now())?,
             None => self.store.change_goal(request, idle, actor, unix_now())?,
         };
+        if !saved.goal.routes.is_empty() {
+            let unavailable = self.turns.unavailable_history();
+            for route in &mut saved.goal.routes {
+                if let Some(target) = &route.destination {
+                    route.unavailable |= unavailable.contains(&target.thread.as_str());
+                }
+            }
+        }
         for (_, group) in &stop.groups {
             self.journal.forget_group_return(group);
         }

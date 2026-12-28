@@ -19,6 +19,7 @@ const VISIBLE: &str = "WITH visible AS (
 pub(super) struct Activity<'a> {
     db: &'a Connection,
     project: &'a str,
+    unavailable_history: &'a [&'a str],
     unavailable: String,
     requests: BTreeMap<String, BTreeSet<RequestLink>>,
 }
@@ -33,7 +34,7 @@ impl<'a> Activity<'a> {
         project: &'a str,
         thread: &str,
         pending: &[GoalRequest<'_>],
-        unavailable: &[&str],
+        unavailable: &'a [&'a str],
     ) -> Result<Self, ProjectError> {
         let mut excluded = unavailable.iter().map(|id| (*id).to_owned()).collect::<BTreeSet<_>>();
         if db.prepare_cached("SELECT 1 FROM promotions")?.exists([])? {
@@ -100,6 +101,7 @@ impl<'a> Activity<'a> {
         Ok(Self {
             db,
             project,
+            unavailable_history: unavailable,
             unavailable: serde_json::to_string(&excluded).map_err(|e| ProjectError::Storage(e.to_string()))?,
             requests,
         })
@@ -113,11 +115,16 @@ impl<'a> Activity<'a> {
 
     pub(super) fn check_destinations(&self, goal: &mut GoalRevision) -> rusqlite::Result<()> {
         for route in &mut goal.routes {
-            if !route.independent
-                && let Some(target) = &route.destination
-            {
-                route.unavailable = !self.visible_turn(&goal.goal, &target.thread, target.turn)?;
-            }
+            let Some(target) = &route.destination else { continue };
+            route.unavailable = if route.independent {
+                self.unavailable_history.contains(&target.thread.as_str())
+                    || !self
+                        .db
+                        .prepare_cached("SELECT 1 FROM threads WHERE id=?1 AND NOT archived")?
+                        .exists([&target.thread])?
+            } else {
+                !self.visible_turn(&goal.goal, &target.thread, target.turn)?
+            };
         }
         Ok(())
     }

@@ -253,6 +253,14 @@ impl AgentController {
         matches!(self.in_hand.before_visit, Some(Visit::Search { .. }))
     }
 
+    pub(crate) fn visiting_goal(&self) -> bool {
+        let mut visit = self.in_hand.before_visit.as_ref();
+        while let Some(Visit::Search { previous, .. }) = visit {
+            visit = previous.as_deref();
+        }
+        matches!(visit, Some(Visit::Goals { .. }))
+    }
+
     pub(crate) fn history_behind_goals(&self) -> bool {
         let mut visit = self.in_hand.before_visit.as_ref();
         while let Some(Visit::Goals { previous, .. }) = visit {

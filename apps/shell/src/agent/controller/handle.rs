@@ -710,7 +710,7 @@ impl AgentController {
             self.in_hand.remember(source.thread.clone(), place);
         }
         self.project.close();
-        self.show_thread(ThreadSource::Returned(link.thread), true, effects);
+        self.show_visited_thread(ThreadSource::Returned(link.thread), effects);
         self.in_hand.before_visit = previous.map(|visit| *visit);
         self.asks.restore_place(request.as_ref(), &self.state, &source);
         effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));

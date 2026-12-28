@@ -26,6 +26,7 @@ impl Details<'_> {
             history: self.goals.history.is_some(),
             link,
             offset: 0,
+            selection: None,
         };
         let id = place.control();
         let scroll = self.surface.project_review_scroll();

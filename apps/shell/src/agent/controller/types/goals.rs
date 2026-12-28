@@ -46,6 +46,7 @@ pub(crate) struct GoalPlace {
     pub(crate) history: bool,
     pub(crate) link: GoalLink,
     pub(crate) offset: i32,
+    pub(crate) selection: Option<(u64, (usize, usize))>,
 }
 
 impl GoalPlace {
