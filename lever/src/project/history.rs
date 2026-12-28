@@ -406,7 +406,9 @@ impl Scan<'_> {
             return Err(unavailable());
         }
         let head = self.snapshot.git_heads.as_ref().and_then(|_| copies::head(root).ok());
-        self.tracked = copies::tracked(root).unwrap_or_default();
+        if self.tracked.is_empty() {
+            self.tracked = copies::tracked(root).unwrap_or_default();
+        }
         let excludes = copies::info_exclude(root)?;
         if let Some(rules) = &excludes {
             self.ignores.add(root, rules)?;
