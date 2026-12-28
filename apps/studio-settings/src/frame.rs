@@ -264,8 +264,13 @@ impl Settings {
     }
 
     pub(crate) fn sidebar_tabs(&self, roomy: bool, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let height = if roomy {
+            p.grow(Layout::TAB)
+        } else {
+            px(Layout::TAB).max(p.interface.line(23.) + px(6.))
+        };
         let tabs = PageId::ALL.map(|page| {
-            let tab = self.page_tab(page, p, w, cx).h(p.grow(Layout::TAB)).rounded(px(7.));
+            let tab = self.page_tab(page, p, w, cx).h(height).rounded(px(7.));
             crate::scroll::target(tab, self.sidebar_focus[page.index()].is_focused(w))
         });
         let list = div()

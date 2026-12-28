@@ -151,6 +151,7 @@ fn disabled_stays_off_when_teardown_fails_and_cleanup_can_be_retried_after_resta
     let status = host.status().unwrap();
     assert!(!status.enabled);
     assert_eq!(status.diagnostic.as_deref(), Some(RETRY));
+    assert_eq!(status.origin.as_deref(), Some("https://example.org:8443"));
     assert_eq!(status.machine.id, id);
     assert_eq!(status.machine.name, "Studio");
     net.offline.set(false);
@@ -159,6 +160,7 @@ fn disabled_stays_off_when_teardown_fails_and_cleanup_can_be_retried_after_resta
     host.disable().unwrap();
     assert!(net.config.borrow().is_null());
     assert!(host.route().unwrap().is_none());
+    assert!(host.status().unwrap().origin.is_none());
 }
 
 #[test]

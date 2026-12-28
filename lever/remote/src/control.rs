@@ -23,7 +23,7 @@ use std::{
 
 const LOCAL_PORT: u16 = 8371;
 const SAVE: &str = "Could not save remote access. Check free space and permissions in your state folder.";
-const RETRY: &str = "Remote access is off. Run crowbar remote disable again to finish removing the Tailscale route.";
+const RETRY: &str = "Remote access is off. Turn it off again to finish removing the Tailscale route.";
 const LISTEN: &str =
     "Could not start remote access. Check that the local port is free, then run crowbar remote enable.";
 
@@ -238,7 +238,7 @@ impl Control<'_> {
         Ok(Status {
             enabled,
             machine: auth.machine(),
-            origin: route.filter(|r| r.enabled).map(|r| r.origin),
+            origin: route.map(|r| r.origin),
             sessions: auth.state.sessions.len(),
             diagnostic,
         })

@@ -279,3 +279,29 @@ fn revocation_needs_confirmation_and_removes_only_the_chosen_device(cx: &mut Tes
     assert!(tree.find(Role::Button, "Revoke Tablet").is_some());
     assert!(tree.find(Role::Button, "Revoke Phone").is_none());
 }
+
+#[gpui::test]
+fn the_whole_code_stays_beside_copy_in_a_compact_window_and_disappears_on_expiry(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let remote = Arc::new(Remote::default());
+    remote.enable(HTTPS_PORT).unwrap();
+    backends.remote = remote;
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::RemoteAccess, w, cx));
+    resize(cx, 980., 720.);
+    activate(cx, Role::Button, "Pair device");
+    for (width, height) in [(480., 400.), (240., 350.)] {
+        resize(cx, width, height);
+        focused(cx, Role::Button, "Copy link");
+        let tree = assert_window_tree(cx);
+        let qr = tree.assert_visible(Role::Image, "Pairing QR code").bounds.unwrap();
+        assert!((qr.width() - qr.height()).abs() <= 1., "{width} × {height}: {qr:?}");
+    }
+    cx.executor().advance_clock(std::time::Duration::from_secs(301));
+    cx.run_until_parked();
+    focused(cx, Role::Button, "Pair device");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Image, "Pairing QR code").is_none());
+    assert!(tree.find(Role::Button, "Copy code").is_none());
+}
