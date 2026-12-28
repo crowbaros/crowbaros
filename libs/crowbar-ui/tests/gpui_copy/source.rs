@@ -451,6 +451,38 @@ fn a_hidden_wayland_cursor_waits_for_its_own_window_to_restore_it() {
     assert!(motion.contains("window.handle_input(input);"));
 }
 
+#[test]
+fn entering_a_hidden_window_discards_the_previous_cursor_shape() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let enter = between(&client, "wl_pointer::Event::Enter {", "wl_pointer::Event::Leave {");
+    let hidden = between(
+        enter,
+        "if window.cursor_hidden() {",
+        "state.hide_cursor_until_mouse_moves();",
+    );
+    assert!(hidden.contains("state.cursor_style = Some(CursorStyle::Arrow);"));
+}
+
+#[path = "../../../../third_party/gpui/gpui-source/gpui_linux/src/linux/wayland/hidden_cursor.rs"]
+#[rustfmt::skip]
+mod hidden_cursor;
+
+#[test]
+fn entering_a_hidden_window_can_be_the_only_motion_between_outputs() {
+    let entered = |left, live| hidden_cursor::crossed(left, 2, (0, 100), |id| live && *id == 1);
+    assert!(entered(Some((1, (1919, 100))), true));
+    assert!(!entered(None, true));
+    assert!(!entered(Some((1, (1919, 100))), false));
+    assert!(!entered(Some((1, (0, 100))), true));
+    assert!(!hidden_cursor::crossed(Some((2, (40, 50))), 2, (0, 100), |_| true));
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let enter = between(&client, "wl_pointer::Event::Enter {", "wl_pointer::Event::Leave {");
+    assert!(enter.contains("state.last_hidden_leave.take()"));
+    assert!(enter.contains("hidden_cursor::crossed("));
+    let leave = between(&client, "wl_pointer::Event::Leave {", "wl_pointer::Event::Motion {");
+    assert!(leave.contains("state.last_hidden_leave ="));
+}
+
 /// `patches/gpui-pre-0.3.15-presentations.patch`: a scene counts once the
 /// renderer gave it to the compositor, and one it could not present does not.
 #[test]

@@ -362,9 +362,11 @@ keyboard.
 
 `Window::set_cursor_hidden` keeps the pointer hidden over a Wayland window
 until that window asks for it back. Only the window under the pointer can
-change the cursor. An entry over a hidden window sends no synthetic move,
-and a focus refresh at the same coordinates leaves the pointer still. Real
-motion and button presses still reach the window. The lock screen uses this
+change the cursor. Entering a hidden window clears the previous cursor shape.
+Mapping a window or refreshing focus at the same coordinates leaves the
+pointer still. Crossing between two live hidden windows counts as motion
+even when the compositor sends only Leave and Enter. Button presses and
+motion still reach the window. The lock screen uses this
 on every display, so the pointer can stay hidden during keyboard-only
 reveal and come back with the card even when the mouse stays still.
 `Window::cursor_hidden` reports that choice on Wayland and in tests.

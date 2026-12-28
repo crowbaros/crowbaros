@@ -121,7 +121,23 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
 diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
 --- a/gpui_linux/src/linux/wayland/client.rs
 +++ b/gpui_linux/src/linux/wayland/client.rs
-@@ -843,6 +843,18 @@
+@@ -421,6 +421,7 @@
+     loop_handle: LoopHandle<'static, ()>,
+     cursor_style: Option<CursorStyle>,
+     cursor_hidden_window: Option<WaylandWindowStatePtr>,
++    last_hidden_leave: Option<(ObjectId, Point<Pixels>)>,
+     clipboard: Clipboard,
+     data_offers: Vec<DataOffer<WlDataOffer>>,
+     primary_data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
+@@ -600,6 +601,7 @@
+     /// `LinuxCommon` must not be borrowed, since GPUI reads the displays while
+     /// handling it.
+     fn report_displays_changed(&self) {
++        self.get_client().borrow_mut().last_hidden_leave = None;
+         let common = self.get_client().borrow().common.clone();
+         let callback = common.borrow_mut().callbacks.displays_changed.take();
+         if let Some(mut callback) = callback {
+@@ -843,6 +845,18 @@
  }
 
  impl WaylandClientState {
@@ -140,7 +156,7 @@ diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayla
      fn hide_cursor_until_mouse_moves(&mut self) {
          if self.cursor_hidden_window.is_some() {
              return;
-@@ -861,6 +873,9 @@
+@@ -861,6 +875,9 @@
      }
 
      fn restore_cursor_after_hide(&mut self) {
@@ -150,21 +166,64 @@ diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayla
          if self.cursor_hidden_window.take().is_none() {
              return;
          }
-@@ -2477,6 +2492,13 @@
+@@ -1148,6 +1165,7 @@
+             enter_token: None,
+             cursor_style: None,
+             cursor_hidden_window: None,
++            last_hidden_leave: None,
+             clipboard: Clipboard::new(conn.clone(), handle.clone()),
+             data_offers: Vec::new(),
+             primary_data_offer: None,
+@@ -1386,6 +1404,7 @@
+         if window.0.toplevel().is_some() {
+             state.consume_startup_activation_token(&window.0.surface());
+         }
++        state.last_hidden_leave = None;
+         state.windows.insert(surface_id, window.0.clone());
+
+         Ok(Box::new(window))
+@@ -2469,6 +2488,7 @@
+                 ..
+             } => {
+                 let position = point(px(surface_x as f32), px(surface_y as f32));
++                let left = state.last_hidden_leave.take();
+                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
+                 state.mouse_location = Some(position);
+                 state.button_pressed = None;
+@@ -2477,8 +2497,21 @@
                      state.mouse_focused_window = Some(window.clone());
 
                      state.enter_token = None;
 +                    if window.cursor_hidden() {
++                        state.cursor_style = Some(CursorStyle::Arrow);
 +                        state.cursor_hidden_window = None;
 +                        state.hide_cursor_until_mouse_moves();
-+                        drop(state);
-+                        window.set_hovered(true);
-+                        return;
++                        let crossed = super::hidden_cursor::crossed(left, surface.id(), position, |id| {
++                            state.windows.get(id).is_some_and(WaylandWindowStatePtr::cursor_hidden)
++                        });
++                        if !crossed {
++                            drop(state);
++                            window.set_hovered(true);
++                            return;
++                        }
 +                    }
                      state.restore_cursor_after_hide();
-                     if let Some(style) = state.cursor_style {
+-                    if let Some(style) = state.cursor_style {
++                    if !window.cursor_hidden() && let Some(style) = state.cursor_style {
                          if let Some(cursor_shape_device) = &state.cursor_shape_device {
-@@ -2528,11 +2550,17 @@
+                             cursor_shape_device.set_shape(serial, to_shape(style));
+                         } else {
+@@ -2504,6 +2537,9 @@
+                 }
+             }
+             wl_pointer::Event::Leave { .. } => {
++                state.last_hidden_leave = state.mouse_focused_window.as_ref().and_then(|window| {
++                    window.cursor_hidden().then_some((window.surface().id(), state.mouse_location?))
++                });
+                 if let Some(focused_window) = state.mouse_focused_window.clone() {
+                     let input = PlatformInput::MouseExited(MouseExitEvent {
+                         position: state.mouse_location.unwrap(),
+@@ -2528,11 +2564,17 @@
                  if state.mouse_focused_window.is_none() {
                      return;
                  }
@@ -184,3 +243,27 @@ diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayla
                          let default_style = CursorStyle::Arrow;
                          if state.cursor_style != Some(default_style) {
                              let serial = state.serial_tracker.get(SerialKind::MouseEnter);
+diff --git a/gpui_linux/src/linux/wayland.rs b/gpui_linux/src/linux/wayland.rs
+--- a/gpui_linux/src/linux/wayland.rs
++++ b/gpui_linux/src/linux/wayland.rs
+@@ -5,6 +5,7 @@
+ mod cursor;
+ mod dispatch;
+ mod display;
++mod hidden_cursor;
+ mod popup;
+ mod serial;
+ mod window;
+diff --git a/gpui_linux/src/linux/wayland/hidden_cursor.rs b/gpui_linux/src/linux/wayland/hidden_cursor.rs
+new file mode 100644
+--- /dev/null
++++ b/gpui_linux/src/linux/wayland/hidden_cursor.rs
+@@ -0,0 +1,8 @@
++pub(super) fn crossed<Id: Eq, Position: PartialEq>(
++    left: Option<(Id, Position)>,
++    entered: Id,
++    at: Position,
++    still_hidden: impl FnOnce(&Id) -> bool,
++) -> bool {
++    left.is_some_and(|(from, previous)| from != entered && previous != at && still_hidden(&from))
++}
