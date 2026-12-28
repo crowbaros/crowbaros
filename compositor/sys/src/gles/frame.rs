@@ -3,9 +3,9 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use super::{
     context::{Gles, Inner},
     ffi::{
-        EGL_NONE, EGL_SYNC_NATIVE_FENCE_ANDROID, GL_BLEND, GL_COLOR_BUFFER_BIT, GL_FLOAT, GL_FRAMEBUFFER, GL_ONE,
-        GL_ONE_MINUS_SRC_ALPHA, GL_PACK_ALIGNMENT, GL_RGBA, GL_SCISSOR_TEST, GL_TEXTURE_2D, GL_TEXTURE_EXTERNAL_OES,
-        GL_TEXTURE0, GL_TRIANGLE_STRIP, GL_UNSIGNED_BYTE,
+        EGL_NONE, EGL_SYNC_NATIVE_FENCE_ANDROID, GL_BGRA_EXT, GL_BLEND, GL_COLOR_BUFFER_BIT, GL_FLOAT, GL_FRAMEBUFFER,
+        GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_PACK_ALIGNMENT, GL_RGBA, GL_SCISSOR_TEST, GL_TEXTURE_2D,
+        GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE0, GL_TRIANGLE_STRIP, GL_UNSIGNED_BYTE,
     },
     resources::{Target, Texture},
 };
@@ -132,16 +132,17 @@ impl Frame<'_> {
         let mut bytes = vec![0u32; (width.max(0) as usize) * (height.max(0) as usize)];
         // Safety: the context is current, and `bytes` holds the rectangle.
         unsafe {
-            (self.inner.gl.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
-            (self.inner.gl.glReadPixels)(
-                x,
-                y,
-                width,
-                height,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                bytes.as_mut_ptr().cast(),
-            );
+            let gl = self.inner.gl;
+            (gl.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
+            let mut read =
+                |format| (gl.glReadPixels)(x, y, width, height, format, GL_UNSIGNED_BYTE, bytes.as_mut_ptr().cast());
+            if self.inner.read_bgra {
+                read(GL_BGRA_EXT);
+                if (gl.glGetError)() == 0 {
+                    return bytes;
+                }
+            }
+            read(GL_RGBA);
         }
         for pixel in &mut bytes {
             let [red, green, blue, alpha] = pixel.to_ne_bytes();
