@@ -1038,6 +1038,10 @@ impl Service {
         self.turns.desktop_ask_changed(thread, turn);
     }
 
+    fn desktop_stop_changed(&mut self, thread: &str) {
+        self.turns.desktop_stop_changed(thread);
+    }
+
     fn desktop_work_finished(&mut self, thread: &str, turn: u64) {
         self.turns.goal_work_changed(thread, turn);
     }
