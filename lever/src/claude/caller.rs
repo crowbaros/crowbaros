@@ -380,12 +380,16 @@ mod tests {
     #[test]
     fn a_thread_action_requires_a_single_matching_main_message_hook_and_call() {
         for (tool, args) in [
+            (
+                "project_goal",
+                json!({"action":"add","key":"chapter","text":"Read the chapter"}),
+            ),
             ("send_thread", json!({"thread_id":"chapter","message":"Read this."})),
             ("stop_thread", json!({"thread_id":"chapter"})),
         ] {
             let name = format!("mcp__crowbar__{tool}");
             assert!(hooks()["PreToolUse"][0]["matcher"].as_str().unwrap().contains(tool));
-            assert!(!crate::mcp::needs_no_second_ask(tool, &[]));
+            assert_eq!(crate::mcp::needs_no_second_ask(tool, &[]), tool == "project_goal");
             let mut msg = message();
             msg["message"]["content"][0]["name"] = json!(name);
             msg["message"]["content"][0]["input"] = args.clone();

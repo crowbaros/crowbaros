@@ -721,6 +721,16 @@ impl Service {
         (slot.limited.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
     }
 
+    pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
+        self.ordinary_slot(thread)
+            .and_then(|instance| self.instance_config(instance))
+            .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_task_caller)
+            && self
+                .thread_harness(thread)
+                .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
+            && matches!(self.recorded().read_only_thread(thread), Ok(None))
+    }
+
     pub(super) fn task_slot(&self, thread: &str) -> Option<&str> {
         self.ordinary_slot(thread).or_else(|| match self.limited_slot(thread)? {
             (instance, session, false)

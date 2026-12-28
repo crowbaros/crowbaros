@@ -1078,6 +1078,8 @@ fn listed_projects_show_a_whole_page_of_copies_whatever_delegates_are_given() {
 
 fn group(key: &str) -> DelegateGroup {
     DelegateGroup {
+        goal: None,
+        inherited_goal: false,
         fleet: None,
         thread: PARENT.into(),
         turn: 1,

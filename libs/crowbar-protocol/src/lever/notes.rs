@@ -75,7 +75,7 @@ impl<'a> NoteSource<'a> {
         }
         match LinkTarget::parse(source) {
             LinkTarget::Message(thread, point) => return Some(Self::Passage(thread, point)),
-            LinkTarget::Thread(_) | LinkTarget::InvalidThread => return None,
+            LinkTarget::Thread(_) | LinkTarget::Goal(..) | LinkTarget::InvalidThread => return None,
             LinkTarget::Other => {}
         }
         if source.contains("://") {

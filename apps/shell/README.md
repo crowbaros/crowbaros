@@ -1985,6 +1985,24 @@ exercise the choices and verify which prompts reach the harness.
   Its source link opens your original message. Press `H` for the goal's
   history, then Up or Down to read each revision and who saved it.
   Escape returns to the list. Reading needs no Model.
+- Ask a quick question in the conversation or describe several
+  results together. With a harness that can verify the main session,
+  the Agent can record each goal and give out separate assignments.
+  The selected goal shows recent destinations, the harness, folder or
+  copy and access. Follow a message or assignment link to see the work.
+  Check which requests have yet to start.
+- Press `M` for **Message** on an open goal. The message box keeps
+  your draft and shows the goal and revision. Open that link to check
+  the goal again. **Remove goal target** keeps the text. You can also
+  pick a delegate with `@`. Send when ready. The whole message
+  belongs to the goal and waits for its own turn if the conversation
+  is busy. A lost reply prompts a receipt check without another send.
+- Press `C` for **Correct** to replace the selected goal's instructions.
+  Review the wording and conditions, then press `Ctrl+Enter`. Earlier
+  work on that goal is asked to stop, queued messages drop out and
+  earlier results need review. Check what already took effect. To
+  redirect a request, select the intended goal and press `M` to write
+  a fresh message. A correction alone sends nothing.
 - Press `N` for **New goal** from the opening message of the latest turn
   you started. Steering leaves that source unchanged. To use an earlier
   turn, open the **…** menu on its opening message and choose **Record
@@ -2004,7 +2022,7 @@ exercise the choices and verify which prompts reach the harness.
   conversation and the source with Lever before showing it again.
   To discard just the draft you're editing, press `Alt+C` for
   **Cancel draft**.
-- Enter edits the selected open goal. If someone saved a correction in
+- Enter edits the wording and keeps work running. If someone saved a correction in
   the [terminal](../../lever/client/README.md), the drawer shows the
   current wording and keeps your text available to copy. Go back with
   Escape and open the latest revision to edit it. If the reply is lost
@@ -2014,8 +2032,8 @@ exercise the choices and verify which prompts reach the harness.
   you closed the drawer or archived and restored the conversation.
   If Lever refuses the wording, edit it and save again.
 - Check the selected goal's **Stop scope**. It covers whole turns
-  [sent for this goal](../../lever/client/README.md) and the work still
-  attached to them. Press `S` for **Stop goal**, even while work is in
+  [sent for this goal](../../lever/client/README.md), its assignments
+  and their attached work. Press `S` for **Stop goal**, even while work is in
   progress. Its queued messages drop out, its waits and reports stay
   held and attached work is asked to stop. Other goals, Side work and
   independent threads continue. Check what already took effect.

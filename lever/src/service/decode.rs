@@ -1314,6 +1314,11 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                             expected_revision,
                             ..
                         }
+                        | GoalChange::Correct {
+                            goal,
+                            expected_revision,
+                            ..
+                        }
                         | GoalChange::Finish {
                             goal,
                             expected_revision,
@@ -2644,6 +2649,13 @@ mod tests {
                 expected_revision: 2,
                 text: "Check the legend".into(),
                 done_when: None,
+                stop_when: None,
+            }),
+            change_goal(GoalChange::Correct {
+                goal: "g-map".into(),
+                expected_revision: 2,
+                text: "Use the new key".into(),
+                done_when: some("No missing labels"),
                 stop_when: None,
             }),
             change_goal(GoalChange::Finish {

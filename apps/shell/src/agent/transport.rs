@@ -87,6 +87,7 @@ impl CommandSender {
     #[cfg(test)]
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
+            goal: None,
             conversation: None,
             expected_mode: None,
             draft_key: None,
@@ -862,6 +863,7 @@ pub(super) fn start_with_stream_clone(
                     delegate: None,
                 },
                 AgentCommand::Send {
+                    goal,
                     conversation,
                     expected_mode,
                     draft_key,
@@ -880,7 +882,7 @@ pub(super) fn start_with_stream_clone(
                     documents,
                     delegate,
                 } => ClientRequest::Send {
-                    goal: None,
+                    goal,
                     conversation,
                     expected_mode,
                     draft_key,

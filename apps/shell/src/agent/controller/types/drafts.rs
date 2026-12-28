@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{StagedDocument, StagedImage, StagedQuote, UnsentThreadDraft};
+use super::{StagedDocument, StagedGoal, StagedImage, StagedQuote, UnsentThreadDraft};
 use crate::agent::types::SendWorkspace;
 use crowbar_protocol::lever::{CreateProjectCopy, LaunchWorkspace, ProjectCopy, TurnDelegate};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,8 @@ pub(crate) struct Submission {
     pub(crate) documents: Vec<u64>,
     #[serde(default)]
     pub(crate) delegate: Option<TurnDelegate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) goal: Option<crowbar_protocol::lever::GoalWork>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +72,8 @@ pub(crate) struct DraftArchive {
     pub(crate) documents: HashMap<String, Vec<StagedDocument>>,
     #[serde(default)]
     pub(crate) delegates: HashMap<String, TurnDelegate>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) goals: HashMap<String, StagedGoal>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(crate) workspaces: HashMap<String, DraftWorkspace>,
     pub(crate) pending: Option<Submission>,
@@ -146,16 +150,37 @@ impl DraftArchive {
         {
             return false;
         }
+        for owner in self.followups.keys() {
+            if owner.is_empty() || owner.starts_with("draft:") || !owners.insert(owner) {
+                return false;
+            }
+        }
+        let valid_work = |work: &crowbar_protocol::lever::GoalWork| {
+            !work.goal.trim().is_empty()
+                && work.goal.len() <= 128
+                && !work.goal.contains(char::is_control)
+                && (1..=i64::MAX as u64).contains(&work.expected_revision)
+        };
         if let Some(pending) = &self.pending
             && (!owners.contains(&pending.owner)
+                || pending.goal.is_some() != self.followups.contains_key(&pending.owner)
+                || pending.goal.as_ref().is_some_and(|work| !valid_work(work))
                 || !self
                     .key()
                     .is_some_and(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit())))
         {
             return false;
         }
-        for owner in self.followups.keys() {
-            if owner.is_empty() || owner.starts_with("draft:") || !owners.insert(owner) {
+        for (thread, goal) in &self.goals {
+            if !self.followups.contains_key(thread)
+                || self.rechecks.contains_key(thread)
+                || goal.project.trim().is_empty()
+                || goal.project.len() > 128
+                || goal.project.contains(char::is_control)
+                || !valid_work(&goal.work)
+                || goal.title.chars().count() > 120
+                || goal.title.contains(char::is_control)
+            {
                 return false;
             }
         }

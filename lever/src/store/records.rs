@@ -209,6 +209,10 @@ pub(crate) enum FleetGroup {
 #[derive(serde::Serialize)]
 pub(crate) struct DelegateGroup {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crowbar_protocol::lever::GoalWork>,
+    #[serde(skip)]
+    pub inherited_goal: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet: Option<FleetGroup>,
     #[serde(skip)]
     pub thread: String,
@@ -232,6 +236,8 @@ pub(crate) struct DelegateGroup {
 impl From<DelegateRequest> for DelegateGroup {
     fn from(request: DelegateRequest) -> Self {
         Self {
+            goal: None,
+            inherited_goal: false,
             fleet: None,
             thread: request.thread,
             turn: request.turn,
@@ -285,6 +291,8 @@ impl DelegateGroup {
             key,
             purpose,
             assignments,
+            goal: None,
+            inherited_goal: false,
             fleet: Some(fleet),
             report: TaskReport::Group,
             messages: false,

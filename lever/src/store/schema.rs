@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 70;
+pub(super) const SCHEMA_VERSION: u32 = 71;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -839,6 +839,9 @@ CREATE TABLE tasks (
     last_start_failed INTEGER NOT NULL DEFAULT 0,
     person_chose INTEGER NOT NULL CHECK(person_chose IN (0,1)),
     deleted_prompt_may_have_been_sent INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1)),
+    goal_sent_turn INTEGER CHECK(goal_sent_turn>0),
+    goal_attempt_turn INTEGER CHECK(goal_attempt_turn>0),
+    goal_copy_id TEXT,
     replaced_turn INTEGER,
     return_turn INTEGER,
     read_turn INTEGER,
@@ -1041,13 +1044,23 @@ CREATE TABLE goal_revisions (
     done_when TEXT,
     stop_when TEXT,
     state TEXT NOT NULL CHECK(state IN ('open','finished','stopped','awaiting-review')),
-    actor TEXT NOT NULL CHECK(actor IN ('drawer','terminal')),
-    action TEXT NOT NULL CHECK(action IN ('add','edit','finish','reopen','stop','resume')),
+    actor TEXT NOT NULL CHECK(actor IN ('drawer','terminal','agent')),
+    action TEXT NOT NULL CHECK(action IN ('add','edit','correct','finish','reopen','stop','resume')),
     changed INTEGER NOT NULL,
     key_hash BLOB NOT NULL UNIQUE REFERENCES goal_keys(key_hash),
     digest BLOB NOT NULL,
     PRIMARY KEY(goal,revision)
 );
+CREATE TABLE goal_requests (
+    goal TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    thread TEXT NOT NULL,
+    turn INTEGER NOT NULL,
+    PRIMARY KEY(goal,revision),
+    FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE,
+    FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE
+);
+CREATE INDEX goal_requests_by_turn ON goal_requests(thread,turn);
 CREATE TABLE goal_turns (
     id INTEGER PRIMARY KEY,
     thread TEXT NOT NULL,
@@ -1055,12 +1068,40 @@ CREATE TABLE goal_turns (
     goal TEXT NOT NULL,
     revision INTEGER NOT NULL,
     assignment TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    dispatch_attempted INTEGER NOT NULL DEFAULT 0 CHECK(dispatch_attempted IN (0,1)),
+    instance TEXT,
+    copy_id TEXT,
     UNIQUE(thread,turn),
     FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE,
     FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
 );
 CREATE INDEX goal_work ON goal_turns(goal,revision);
 CREATE INDEX goal_assignments ON goal_turns(assignment) WHERE assignment IS NOT NULL;
+CREATE TRIGGER goal_destination AFTER INSERT ON goal_turns
+BEGIN
+    UPDATE goal_turns SET instance=t.harness_instance,copy_id=t.copy_id FROM threads t
+        WHERE t.id=NEW.thread AND goal_turns.id=NEW.id;
+END;
+CREATE TRIGGER goal_assignment_dispatch AFTER UPDATE OF prompted,started_from ON turns
+WHEN NEW.origin='assignment' AND (NEW.prompted OR NEW.started_from IS NOT NULL)
+BEGIN
+    UPDATE tasks SET goal_attempt_turn=NEW.turn_number,
+        goal_sent_turn=CASE WHEN NEW.prompted THEN NEW.turn_number ELSE goal_sent_turn END
+    WHERE child_thread=NEW.thread_id AND child_turn=NEW.turn_number;
+END;
+CREATE TABLE goal_routes (
+    group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
+    goal TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    FOREIGN KEY(goal,revision) REFERENCES goal_revisions(goal,revision) ON DELETE CASCADE
+);
+CREATE INDEX groups_by_goal ON goal_routes(goal,revision);
+CREATE VIEW goal_group_origins AS
+    SELECT group_id,goal,revision,NULL AS assignment FROM goal_routes
+    UNION ALL
+    SELECT g.id,w.goal,w.revision,w.assignment FROM task_groups g
+        JOIN goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
+        WHERE NOT EXISTS (SELECT 1 FROM goal_routes r WHERE r.group_id=g.id);
 CREATE TRIGGER retire_goal BEFORE DELETE ON project_goals
 BEGIN
     UPDATE queued SET state='dropped' WHERE state='queued' AND

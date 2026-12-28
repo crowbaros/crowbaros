@@ -450,15 +450,16 @@ impl AgentController {
             && self.composer.pending_key() == key.as_deref()
             && let Some(effect) = self.composer.waiting_for_save.take()
         {
+            let from = self.composer.pending_thread().map(str::to_owned);
             if !saved {
                 self.cancel_before_send(
-                    None,
+                    from,
                     "Could not save this draft. Check local storage and try again.",
                     &mut effects,
                 );
-            } else if !self.state.connected() || !self.state.sends_from(None) {
+            } else if !self.state.connected() || !self.state.sends_from(from.as_deref()) {
                 self.cancel_before_send(
-                    None,
+                    from,
                     "Lever disconnected before sending. Try again when it reconnects.",
                     &mut effects,
                 );
@@ -505,8 +506,13 @@ impl AgentController {
     }
 
     fn send_refused(&mut self, key: String, code: ErrorCode, message: String) -> Vec<AgentEffect> {
-        let from = self.state.unanswered_send(&key).and_then(|sent| sent.thread.clone());
-        if from.is_some() {
+        let keyed = self.composer.pending_key() == Some(&key);
+        let from = if keyed {
+            self.composer.pending_thread().map(str::to_owned)
+        } else {
+            self.state.unanswered_send(&key).and_then(|sent| sent.thread.clone())
+        };
+        if !keyed && from.is_some() {
             self.composer.forget_submission(from.as_deref());
         }
         let mut effects = Vec::new();
@@ -521,13 +527,18 @@ impl AgentController {
             return effects;
         }
         self.state.end_sending(from.as_deref());
-        self.composer.request_receipt(&self.state, &mut effects);
+        if keyed && code.as_str() != crate::agent::types::DISCONNECTED {
+            self.composer.request_receipt(&self.state, &mut effects);
+        }
         let title = from.map_or_default(|thread| self.thread_title(&thread));
-        self.state.show_error(if title.is_empty() {
-            format!("A message in another thread was not sent. It is still in its message box. {message}")
-        } else {
-            format!("The message in “{title}” was not sent. It is still in its message box. {message}")
-        });
+        self.state
+            .show_error(if keyed && code.as_str() == crate::agent::types::DISCONNECTED {
+                "Delivery in another conversation is unconfirmed. Lever will check when it reconnects.".into()
+            } else if title.is_empty() {
+                format!("A message in another thread was not sent. It is still in its message box. {message}")
+            } else {
+                format!("The message in “{title}” was not sent. It is still in its message box. {message}")
+            });
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
         effects
     }
@@ -585,6 +596,9 @@ impl AgentController {
             return Vec::new();
         }
         self.composer.checking_receipt = false;
+        if let Some(owner) = self.composer.pending_thread().map(str::to_owned) {
+            return self.resolve_goal_message(&owner, thread.as_deref(), retired);
+        }
         self.state.end_sending(None);
         let mut effects = Vec::new();
         let active = !self.composer.receipt_for_other_draft(&self.state);
@@ -626,6 +640,40 @@ impl AgentController {
             }
         }
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::RefreshWindows]);
+        effects
+    }
+
+    fn resolve_goal_message(&mut self, owner: &str, destination: Option<&str>, retired: bool) -> Vec<AgentEffect> {
+        let mut effects = vec![
+            AgentEffect::SyncAgentView,
+            AgentEffect::RefreshWindows,
+            AgentEffect::NotifyDrawer,
+        ];
+        self.state.end_sending(Some(owner));
+        let active = self.state.thread() == Some(owner);
+        if destination == Some(owner) || retired {
+            let current = active && self.asks.pending_question.is_none();
+            self.shares.sent(&self.state, owner, false, &mut effects);
+            if let Some(text) = self.acknowledge_message(Some(owner), owner, current)
+                && current
+            {
+                self.composer.set_composer_text_only(text, &mut effects);
+            }
+            if retired && active {
+                self.state.show_error(
+                    "Lever accepted your message. The conversation was moved or deleted. Open the project again.",
+                );
+            }
+        } else if destination.is_none() {
+            self.composer.forget_submission(Some(owner));
+            if active && self.state.error().is_none() {
+                self.state
+                    .show_error("The goal message was not sent. Check the goal before trying again.");
+            }
+        } else if active {
+            self.state
+                .show_error("Could not confirm delivery to this conversation. Check the project before sending again.");
+        }
         effects
     }
 
@@ -868,7 +916,8 @@ impl AgentController {
                 let failed = GoalsEvent::Failed {
                     request,
                     message,
-                    unconfirmed: matches!(code, ErrorCode::StorageError | ErrorCode::ProjectChanged),
+                    unconfirmed: matches!(code, ErrorCode::StorageError | ErrorCode::ProjectChanged)
+                        || code.as_str() == crate::agent::types::DISCONNECTED,
                 };
                 self.project.hear_goals(failed, &self.state, &mut effects);
                 return effects;
@@ -1291,7 +1340,7 @@ impl AgentController {
         if refuses_send && error_code == Some(ErrorCode::NoThread) && self.state.thread().is_none() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
         }
-        if connected || refuses_send {
+        if connected || (refuses_send && self.composer.pending_key() == error_request.as_deref()) {
             self.composer.request_receipt(&self.state, &mut effects);
         }
         if is_sent {
@@ -1853,7 +1902,7 @@ impl AgentController {
             AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
                 if self.composer.waiting_for_save.take().is_some() {
                     self.cancel_before_send(
-                        None,
+                        self.composer.pending_thread().map(str::to_owned),
                         "The Agent was stopped before sending. Send this message again to carry on.",
                         &mut effects,
                     );
@@ -2216,6 +2265,18 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::RemoveStagedGoal => {
+                if let Some(thread) = self.state.thread()
+                    && self.composer.goals.remove(thread).is_some()
+                {
+                    self.state.clear_error();
+                    effects.extend([
+                        AgentEffect::SyncAgentView,
+                        AgentEffect::RefreshWindows,
+                        AgentEffect::NotifyDrawer,
+                    ]);
+                }
+            }
             AgentIntent::ClearAttachments => {
                 if self.composer.clear_attachments(&self.state) {
                     effects.push(AgentEffect::SyncAgentView);
@@ -2396,6 +2457,7 @@ impl AgentController {
             self.composer.attached_images.remove(thread);
             self.composer.attached_documents.remove(thread);
             self.composer.delegates.remove(thread);
+            self.composer.goals.remove(thread);
         }
         if self.composer.sticky_quote_target.as_deref() == Some(thread) {
             self.composer.sticky_quote_target = None;

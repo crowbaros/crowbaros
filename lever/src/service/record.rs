@@ -469,6 +469,31 @@ impl<'a> Recorded<'a> {
         self.store.check_goal_work(project, thread, work)
     }
 
+    pub(super) fn is_goal_conversation(&self, thread: &str) -> bool {
+        self.store
+            .goal_conversation(thread)
+            .ok()
+            .flatten()
+            .is_some_and(|project| self.check_goal_owner(&project, thread).is_ok())
+    }
+
+    pub(super) fn routing_source(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<(String, Option<crowbar_protocol::lever::GoalWork>), ProjectError> {
+        let source = self.store.routing_source(thread, turn)?;
+        self.check_goal_owner(&source.0, thread)?;
+        Ok(source)
+    }
+
+    pub(super) fn check_goal_route(&self, request: &DelegateGroup) -> Result<(), ProjectError> {
+        if request.goal.is_some() {
+            self.routing_source(&request.thread, request.turn)?;
+        }
+        self.store.check_goal_route(request)
+    }
+
     pub(super) fn goal_turn(&self, thread: &str, turn: u64) -> Result<crate::store::GoalTurn, String> {
         self.store.goal_turn(thread, turn)
     }
@@ -2062,9 +2087,13 @@ impl<'a> Recorder<'a> {
         request: &ChangeGoal,
         idle: bool,
         actor: GoalActor,
+        agent_turn: Option<u64>,
     ) -> Result<(GoalChanged, crate::store::GoalStop), ProjectError> {
         Recorded::new(self.store, self.journal, self.turns).check_goal_owner(&request.project, &request.thread)?;
-        let (saved, stop) = self.store.change_goal(request, idle, actor, unix_now())?;
+        let (saved, stop) = match agent_turn {
+            Some(turn) => self.store.route_goal(request, turn, unix_now())?,
+            None => self.store.change_goal(request, idle, actor, unix_now())?,
+        };
         for (_, group) in &stop.groups {
             self.journal.forget_group_return(group);
         }
@@ -2730,6 +2759,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn set_side_mode(&mut self, side: &str, mode: &str, own: &str) -> Result<(), String> {
         self.store.set_side_mode(side, mode, own, unix_now())
+    }
+
+    pub(super) fn begin_goal_dispatch(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.begin_goal_dispatch(thread, turn)
     }
 
     pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64, log: &mut Log) {

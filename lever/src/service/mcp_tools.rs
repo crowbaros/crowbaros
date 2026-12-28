@@ -4,6 +4,7 @@
 mod actions;
 mod caller;
 mod discussion;
+mod goals;
 mod guidance;
 mod harnesses;
 mod images;
@@ -48,7 +49,7 @@ enum Confirmation {
     Secret(Box<secrets::PendingSecret>),
     Thread(thread_request::PendingThread),
     Note(notes::PendingNote),
-    Action(ConfirmedAction),
+    Action(Box<ConfirmedAction>),
     Image(Box<images::PendingImage>),
     Launch(Box<launch::PendingLaunch>),
     Project(Box<project_actions::PendingProjectAction>),
@@ -66,6 +67,7 @@ impl Confirmation {
 }
 
 struct AllowedWork {
+    goal: Option<crowbar_protocol::lever::GoalWork>,
     text: String,
     members: Vec<Proposed>,
     elsewhere: Option<Vec<Proposed>>,
@@ -361,16 +363,6 @@ impl Service {
                     .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
     }
 
-    pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
-        self.ordinary_slot(thread)
-            .and_then(|instance| self.instance_config(instance))
-            .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_task_caller)
-            && self
-                .thread_harness(thread)
-                .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
-            && matches!(self.recorded().read_only_thread(thread), Ok(None))
-    }
-
     /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over
     /// Lever's private tool Unix socket, returning all dynamic OS action tools
     /// discovered from `crowbar describe`.
@@ -469,6 +461,9 @@ impl Service {
                 tools.extend(mcp::discussion_tool_definitions());
             }
             if !child {
+                if self.recorded().is_goal_conversation(thread) {
+                    mcp::goals::offer(&mut tools);
+                }
                 if self.may_have_delegates(thread) {
                     tools.push(mcp::launch_tool_definition());
                 }
@@ -641,6 +636,9 @@ impl Service {
             });
         }
 
+        if tool == mcp::TOOL_PROJECT_GOAL {
+            return self.agent_goal(&owner_tid, &call, log);
+        }
         if tool == mcp::TOOL_INTEGRATE_TASK {
             return self.agent_integrate_task(peer_id, owner_tid, &call);
         }
@@ -801,6 +799,7 @@ impl Service {
                     answers.insert(1, (ELSEWHERE.into(), elsewhere.label.into()));
                 }
                 let work = proposal.map(|proposal| AllowedWork {
+                    goal: proposal.request.goal.clone(),
                     text: proposal.work.clone(),
                     members: proposal.members.clone(),
                     elsewhere: elsewhere.map(|elsewhere| elsewhere.members),
@@ -840,7 +839,7 @@ impl Service {
                     };
                 self.mcp.confirmations.insert(
                     peer_id,
-                    Confirmation::Action(ConfirmedAction {
+                    Confirmation::Action(Box::new(ConfirmedAction {
                         approval: Approval {
                             turn,
                             arrived,
@@ -853,7 +852,7 @@ impl Service {
                         meta: meta_session.map(str::to_string),
                         tool: tool.into(),
                         arguments: arguments.clone(),
-                    }),
+                    })),
                 );
                 return RequestOutcome {
                     reply: None,

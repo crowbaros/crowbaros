@@ -565,6 +565,7 @@ struct SharedState {
     reporting_background: bool,
     hooks: Value,
     last_task: Option<String>,
+    goal_receipts: HashMap<String, Value>,
     mcp_servers: Value,
     session_id: String,
     prompts: usize,
@@ -848,7 +849,12 @@ fn list_mcp_tools(servers: &Value, log: Option<&Path>) {
         .iter()
         .map(|tool| &tool["name"])
         .collect();
-    append_log(log, &json!({"event":"tools","names":names}));
+    let routes = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == "delegate" && tool["inputSchema"]["properties"]["goal"].is_object());
+    append_log(log, &json!({"event":"tools","names":names,"routes":routes}));
 }
 
 fn ask_mcp_server(servers: &Value, server: &str, method: &str, params: &Value) -> Result<Value, String> {
@@ -1156,6 +1162,25 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 if arguments["task"] == "receipt" {
                     arguments["task"] = json!(lock.lock().unwrap().last_task);
                 }
+                if let Some(from) = arguments["goal"]["receipt"].as_str() {
+                    let saved = lock
+                        .lock()
+                        .unwrap()
+                        .goal_receipts
+                        .get(from)
+                        .cloned()
+                        .unwrap_or_default();
+                    if tool == "delegate" {
+                        arguments["goal"] = if arguments["goal"]["positional"] == true {
+                            json!([saved["goal"], saved["revision"]])
+                        } else {
+                            json!({"goal":saved["goal"],"expected_revision":saved["revision"]})
+                        };
+                    } else if tool == "project_goal" {
+                        arguments["goal"] = saved["goal"].clone();
+                        arguments["expected_revision"] = saved["revision"].clone();
+                    }
+                }
                 let mut tool_msg = json!({
                     "type": "assistant",
                     "session_id":lock.lock().unwrap().session_id,
@@ -1176,6 +1201,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     tool.as_str(),
                     "delegate_targets"
                         | "delegate"
+                        | "project_goal"
                         | "cancel_task"
                         | "task_result"
                         | "launch_thread"
@@ -1218,6 +1244,33 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         && let Ok(receipt) = serde_json::from_str::<Value>(&text)
                     {
                         guard.last_task = receipt["tasks"][0]["task"].as_str().map(str::to_string);
+                    }
+                    if tool == "project_goal"
+                        && !is_error
+                        && let Ok(receipt) = serde_json::from_str::<Value>(&text)
+                    {
+                        let goal = &receipt["goal"];
+                        if goal["goal"].is_string() && goal["revision"].is_u64() {
+                            guard
+                                .goal_receipts
+                                .insert(id.clone(), json!({"goal":goal["goal"],"revision":goal["revision"]}));
+                        }
+                        let links = receipt["goals"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|goal| goal["routes"].as_array().into_iter().flatten())
+                            .filter(|route| route["link"].is_string())
+                            .count();
+                        append_log(
+                            guard.log_path.as_deref(),
+                            &json!({
+                                "event":"goal","id":id,"linked":goal["link"].is_string(),
+                                "source_included":goal.get("source").is_some()
+                                    || receipt["goals"].as_array().is_some_and(|rows| rows.iter().any(|g| g.get("source").is_some())),
+                                "replayed":receipt["replayed"],"routes":links,"targeted":receipt["target"].is_object()
+                            }),
+                        );
                     }
                     if tool == "list_waits" && !is_error {
                         append_log(guard.log_path.as_deref(), &json!({"event":"waits","text":text}));
@@ -2001,6 +2054,7 @@ fn main() -> ExitCode {
             reporting_background: false,
             hooks: Value::Null,
             last_task: None,
+            goal_receipts: HashMap::new(),
             mcp_servers,
             session_id: session_id.clone(),
             prompts: transcript.as_ref().map_or(0, |t| t.prompts),
@@ -2044,7 +2098,9 @@ fn main() -> ExitCode {
                                 thread::sleep(Duration::from_millis(10));
                             }
                         }
-                        let lists_tools = guard.hooks.is_object() && guard.script.lists_tools;
+                        let lists_tools = guard.hooks.is_object()
+                            && guard.script.lists_tools
+                            && guard.mcp_servers["mcpServers"]["crowbar"].is_object();
                         let waits_for_tools = std::env::var("MCP_CONNECTION_NONBLOCKING").is_ok_and(|v| v == "0");
                         if lists_tools && waits_for_tools {
                             list_mcp_tools(&guard.mcp_servers, guard.log_path.as_deref());

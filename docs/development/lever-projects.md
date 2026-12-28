@@ -56,6 +56,19 @@ Compare `--status` with **Stop scope** in the drawer. Press S for
 the first. Only the second goal's message goes through. R allows
 new work for the stopped goal and starts nothing. Check the earlier
 results and your draft.
+
+Try [routing work](https://github.com/crowbaros/crowbaros/issues/2020)
+in the project conversation. Ask a quick question, then ask for
+references and two endings together. Follow each assignment from its
+goal. Leave an important choice open and check that the Agent asks which
+ending to use before acting. In the drawer press C to correct just the
+endings. Check the earlier work before sending another message with M.
+Compare the destination and access with `--status`. A retry of
+`--correct-goal` with its original key must leave both goals and all
+messages unchanged. The scripted Claude Code tests check the handoff
+and receipts with predetermined choices. They cannot establish how a
+live Model interprets the request.
+
 The [desktop check](../../lab/void/README.md#check-a-desktop-change)
 uses the `project-desktop` route with a scripted harness.
 
@@ -275,7 +288,7 @@ the invoking control. Preserve the existing text editing shortcuts.
 | Ctrl+N | Start in the focused project, otherwise without a project |
 | Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
 | Ctrl+L | Focus the thread list. Enter on a project name opens its conversation |
-| Ctrl+Shift+G | Read goals in the open project conversation. N starts one from the opening message of the latest turn you started. S stops the selected goal and R resumes a stopped goal |
+| Ctrl+Shift+G | Read goals in the open project conversation. N starts one from the opening message of the latest turn you started. M targets a message, C corrects instructions, S stops the selected goal and R resumes a stopped goal |
 | Tab on a project name | Focus its disclosure. Enter folds or unfolds the list |
 | Ctrl+Shift+L | Open the waiting request or choose among several |
 | Alt+Left | Return to search results from a match, or to previous work from a request or the thread list |

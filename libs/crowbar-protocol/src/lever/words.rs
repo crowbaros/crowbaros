@@ -90,6 +90,7 @@ wire_word! {
     GoalActor {
         Drawer => "drawer",
         Terminal => "terminal",
+        Agent => "agent",
     }
 }
 
@@ -97,6 +98,7 @@ wire_word! {
     GoalChangeKind {
         Add => "add",
         Edit => "edit",
+        Correct => "correct",
         Finish => "finish",
         Reopen => "reopen",
         Stop => "stop",

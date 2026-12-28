@@ -2979,13 +2979,26 @@ You can keep several results in view in the same project conversation.
 In the drawer, open **Project goals** with `Ctrl+Shift+G`. In the
 [terminal](client/README.md), run `crowbar-agent project PROJECT --status`.
 Both show the current wording and original message. Use **History** or
-`--goal-history GOAL` for earlier revisions. Only you can record or
-correct a goal. A plain request is enough. You can also say when the
+`--goal-history GOAL` for earlier revisions. You can say when the
 work is done and where to stop.
+
+Ask in ordinary language. On a harness that lets Lever verify the
+main session, the Agent can answer a quick question in place, record
+two goals from one request and assign work to each. It can ask one
+question when choosing between them would change the work or access.
+The Agent can keep working within the access and limits you set. A
+goal gives it no permission to approve a protected request.
+
+Use **Message** or `--for-goal` to choose one goal for a whole message.
+Use **Correct** or `--correct-goal` to replace instructions and stop
+earlier work on that goal. Check the links to what was sent before
+giving a new brief. If the Agent took a request to the wrong goal,
+correct it there and select the intended goal for the new message.
+**Edit** changes wording while the work continues.
 
 Each goal stays open across replies. When the conversation is idle,
 you can mark it finished or reopen it. [Goal operations](#project-goals-and-change-goal)
-send no prompts, run no actions and leave project notes alone. Archiving
+send no prompts and leave project notes alone. Archiving
 keeps the goals for when you restore the conversation. Deleting it or
 moving it out of the project removes the goals and their history.
 
@@ -6975,6 +6988,26 @@ person started it. A shortened preview cannot stand for the whole message.
 Each goal's `turn` and `source` identify the original message and show
 its first 256 characters. Use a message link such as
 `crowbar-thread://t-01a2b3c4d5e6#turn-1` to read it in full. `changed` is the time of the change in Unix seconds.
+For a change made by the Agent, `actor` is `agent` and `changed_turn`
+names the person's request for that change. A link such as
+`crowbar-thread://t-01a2b3c4d5e6#goal-g-01a2b3c4d5e6` identifies the
+goal in its owning conversation.
+
+`routes` lists up to eight recent local destinations. A history entry
+shows just its revision. A correction receipt shows earlier work.
+Replaying a correction keeps the saved instructions and revision.
+The routes reflect what has happened since, including a task that
+has finished stopping.
+`earlier_routes` means more work is on record. Each route names the
+revision, source turn, harness instance, mode, optional access limit
+and copy ID, and the task ID for an assignment. `destination` names
+the actual thread and turn when available. After a retry, the link
+opens the last confirmed handoff. If none was confirmed, it opens the
+last possible handoff before a failed start. Deleting the child removes
+the link but keeps the delivery record. Check `sent` and `uncertain`
+before acting. `review` flags sent or possibly sent work
+that a correction superseded. `independent` puts the child outside
+the goal's control. Reread the list for current destinations.
 
 ```json
 {"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000001","change":{"kind":"add","turn":1,"text":"Check references"}}
@@ -6986,10 +7019,12 @@ its first 256 characters. Use a message link such as
 
 - `add` takes a turn begun by the person and nonempty `text`. A second
   goal can name the same turn. Use a new key for each deliberate change.
-- `edit` takes `goal`, `expected_revision` and replacement `text`. Both
-  `add` and `edit` accept `done_when` and `stop_when`. On edit omit a
-  condition to keep it or pass an empty string to clear it. Each text
-  field can hold up to 4,096 UTF-8 bytes.
+- `edit` and `correct` take `goal`, `expected_revision` and replacement
+  `text`. Both accept `done_when` and `stop_when`, as does `add`. Omit
+  a condition to keep it or pass an empty string to clear it. Each
+  text field can hold up to 4,096 UTF-8 bytes. Edit keeps work running.
+  Correct leaves the goal open and applies Stop to earlier work,
+  including pending assignments and messages. Nothing restarts.
 - `finish` and `reopen` take `goal` and `expected_revision`. Lever
   checks that the conversation and its attached work are idle when it
   commits either change. An independent Side can keep working.
@@ -7029,12 +7064,48 @@ To start work for a goal, the person includes `goal` on a
 open revision, the exact thread, the displayed folder or copy, the
 displayed access and a message key. Use the same values on retry.
 The whole turn belongs to one goal. A later message waits for its own
-turn. Omitting `goal` leaves the message separate, even if it repeats
-the original wording.
+turn. Omitting `goal` leaves the message separate. The Agent can give
+assignments for different goals from the same unscoped message.
 
 ```json
 {"op":"send","conversation":"p-book","thread":"t-01a2b3c4d5e6","draft_key":"check-index","text":"Check the index","workspace":{"type":"root","folder":"/work/Book"},"expected_mode":"ask-first","goal":{"goal":"g-01a2b3c4d5e6","expected_revision":1}}
 ```
+
+On the private tool bridge, only the verified main session answering
+the person in the bound conversation can use `project_goal`. Lever
+supplies the project, thread and turn. A read omits source excerpts
+and gives the chosen `target`, current goals and links. Pass `next`
+as `after` to continue. A helper, a child and a later report cannot
+choose a goal. While planning, the Agent can read goals and give
+read-only work within the planning limits. It cannot add or correct goals.
+
+```json
+{"action":"list"}
+```
+
+```json
+{"action":"add","key":"references","text":"Check the references"}
+```
+
+```json
+{"action":"correct","key":"revise-ending","goal":"g-01a2b3c4d5e6","expected_revision":1,"text":"Keep the second ending and restore the last sentence"}
+```
+
+Use a fresh key of up to 128 bytes for each change. Retry the same
+change with its original key. `goal-changed` gives the saved revision
+and a link to the goal. To give work, include
+`"goal":{"goal":"g-01a2b3c4d5e6","expected_revision":2}` on the
+`delegate` tool call. Give each independent outcome its own group.
+Use a fresh brief when continuing an eligible child of the same goal.
+When the person chose a goal, omitting the field keeps their choice
+through a wording edit. An explicit revision must still be current.
+If a message from the person is waiting for the same goal in
+the conversation or an attached child, Lever refuses the Agent’s
+correction and keeps the message queued.
+The usual target, access, approval and capacity checks still apply.
+Report any refusal and leave the goal open. Changing harnesses needs
+the person's choice. Only the person can stop, resume, finish or
+reopen a goal.
 
 Each open goal with attached work in a current listing has a `scope`.
 Its optional `turn` names the conversation turn the goal controls. If

@@ -275,6 +275,46 @@ impl AgentController {
                 self.state.clear_error();
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(*change)));
             }
+            ThreadAction::Goal(GoalAction::Message(target)) => {
+                let Some((project, thread)) = goal_conversation(&self.state, &self.project) else {
+                    return false;
+                };
+                let Some(row) = self
+                    .project
+                    .goals()
+                    .filter(|panel| {
+                        panel.project == project && panel.thread == thread && panel.can_change() && panel.edit.is_none()
+                    })
+                    .and_then(GoalsPanel::current)
+                    .filter(|row| target.matches(row) && row.state == crowbar_protocol::lever::GoalState::Open)
+                else {
+                    return false;
+                };
+                if !self.state.connected() || self.composer.rechecks.contains_key(thread) {
+                    return false;
+                }
+                self.composer.goals.insert(
+                    thread.to_owned(),
+                    StagedGoal {
+                        project: project.to_owned(),
+                        work: crowbar_protocol::lever::GoalWork {
+                            goal: target.id,
+                            expected_revision: target.revision,
+                        },
+                        title: row
+                            .text
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(120)
+                            .collect(),
+                    },
+                );
+                self.project.close();
+                self.state.clear_error();
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
             ThreadAction::Goal(action) => {
                 if action.opens() {
                     if !self.can_open_project_panel() {

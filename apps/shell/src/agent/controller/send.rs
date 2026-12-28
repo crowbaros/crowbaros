@@ -406,9 +406,24 @@ impl AgentController {
             self.refuse("Finish choosing the working folder before sending.".into(), effects);
             return;
         }
-        if self.state.thread().is_none() && self.composer.pending_key().is_some() {
+        let target = self.composer.current_goal(&self.state).cloned();
+        if self.composer.pending_key().is_some()
+            && (self.state.thread().is_none()
+                || target.is_some()
+                || self.composer.pending_thread() == self.state.thread())
+        {
             self.composer.retry_receipt(&mut self.state, None, effects);
             return;
+        }
+        if let Some(goal) = &target
+            && (goal_conversation(&self.state, self.project())
+                .is_none_or(|(project, thread)| project != goal.project || self.state.thread() != Some(thread))
+                || self.state.takes_text_only())
+        {
+            return self.refuse(
+                "This goal belongs to another project conversation. Check the project or remove the target.".into(),
+                effects,
+            );
         }
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
@@ -491,6 +506,7 @@ impl AgentController {
                 }))
             } else {
                 AgentCommand::Send {
+                    goal: None,
                     conversation: None,
                     expected_mode: None,
                     request: Some(self.state.begin_sending(&text, None)),
@@ -523,6 +539,7 @@ impl AgentController {
                     images: Vec::new(),
                     documents: Vec::new(),
                     delegate: None,
+                    goal: None,
                 },
                 effect,
                 effects,
@@ -643,17 +660,39 @@ impl AgentController {
                         effects,
                     );
                 }
-                self.in_hand.conversation_for(id).or_else(|| staged.map(str::to_owned))
+                self.in_hand
+                    .conversation_for(id)
+                    .or_else(|| staged.map(str::to_owned))
+                    .or_else(|| target.as_ref().map(|goal| goal.project.clone()))
             }
         };
-        let draft_key = self.composer.next_key(&key);
-        if conversation.is_some() && thread.is_none() && draft_key.is_none() {
+        if target
+            .as_ref()
+            .is_some_and(|goal| Some(&goal.project) != conversation.as_ref() || recheck.is_some())
+        {
+            return self.refuse(
+                "Check the goal and the project conversation before sending.".into(),
+                effects,
+            );
+        }
+        let draft_key = if target.is_some() {
+            self.composer.operation_key()
+        } else {
+            self.composer.next_key(&key)
+        };
+        if conversation.is_some() && (thread.is_none() || target.is_some()) && draft_key.is_none() {
             return self.refuse(
                 "The project draft could not be saved. Check local storage and try again.".into(),
                 effects,
             );
         }
         let expected_mode = conversation.as_ref().and_then(|_| self.state.shown_mode());
+        if target.is_some() && expected_mode.is_none() {
+            return self.refuse(
+                "Check the conversation’s access before sending this goal message.".into(),
+                effects,
+            );
+        }
         let workspace = if conversation.is_some() && thread.is_some() {
             let Some(place) = self.conversation_workspace(effects) else {
                 return;
@@ -702,6 +741,7 @@ impl AgentController {
             images: staged_images.iter().map(|img| img.id).collect(),
             documents: staged_documents.iter().map(|doc| doc.id).collect(),
             delegate: staged_delegate,
+            goal: target.as_ref().map(|goal| goal.work.clone()),
         };
         self.composer.forget_removed_quotes();
         self.composer.notices = Default::default();
@@ -721,6 +761,7 @@ impl AgentController {
             }
         } else {
             AgentCommand::Send {
+                goal: target.map(|goal| Box::new(goal.work)),
                 conversation,
                 expected_mode,
                 draft_key,

@@ -535,14 +535,24 @@ fn styled_segment(
             && let target = LinkTarget::parse(url)
             && target != LinkTarget::Other
         {
-            let row = target.thread_id().and_then(|id| sel.linked_thread(id));
+            let goal = target.goal_id();
+            let row = target
+                .thread_id()
+                .and_then(|id| sel.linked_thread(id))
+                .filter(|row| goal.is_none() || sel.current_conversation(row));
             let point = target.point();
             let base_title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
             let location = row.and(point);
             let base_title = &*in_reading_order(base_title);
-            let title = message_label(base_title, location, '\u{a0}');
-            let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
-            let active = row.filter(|row| sel.can_follow(row, point.is_some()));
+            let title = goal.map_or_else(|| message_label(base_title, location, '\u{a0}'), str::to_owned);
+            let (status, dot) = row.map_or(("Unavailable", p.muted), |t| {
+                if goal.is_some() {
+                    ("Goal", p.focus)
+                } else {
+                    thread_status(t, p)
+                }
+            });
+            let active = row.filter(|row| sel.can_follow(row, point.is_some() || goal.is_some()));
             let ink = if active.is_some() {
                 evidence::link_ink(p)
             } else {
@@ -571,7 +581,11 @@ fn styled_segment(
                     Link::Thread {
                         id: row.thread.clone(),
                         point,
-                        name: format!("Open thread {}, {status}", message_name(base_title, location)),
+                        goal: goal.map(str::to_owned),
+                        name: goal.map_or_else(
+                            || format!("Open thread {}, {status}", message_name(base_title, location)),
+                            |id| format!("Open goal {id}"),
+                        ),
                     },
                 ));
             }

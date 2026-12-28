@@ -32,6 +32,7 @@ impl Composer {
         self.attached_images.clone_from(&archive.images);
         self.attached_documents.clone_from(&archive.documents);
         self.delegates.clone_from(&archive.delegates);
+        self.goals.clone_from(&archive.goals);
         self.workspaces.clone_from(&archive.workspaces);
         for workspace in self.workspaces.values_mut() {
             workspace.fail(INTERRUPTED.into());
@@ -71,7 +72,14 @@ impl Composer {
         self.first_message().map(|sent| sent.owner.as_str())
     }
 
+    pub(in crate::agent::controller) fn pending_thread(&self) -> Option<&str> {
+        self.pending_owner().filter(|owner| !is_draft(owner))
+    }
+
     pub(in crate::agent::controller) fn receipt_for_other_draft(&self, state: &AgentState) -> bool {
+        if let Some(thread) = self.pending_thread() {
+            return state.thread() != Some(thread);
+        }
         self.pending_owner().is_some_and(|owner| {
             self.active_unsent.as_deref() != Some(owner) || state.thread().is_some() || state.list_view()
         })
@@ -84,7 +92,7 @@ impl Composer {
 
     pub(in crate::agent::controller) fn retryable_receipt(&self, state: &AgentState) -> Option<&str> {
         self.receipt_key(state)
-            .filter(|_| !state.is_busy() && !state.sends_from(None))
+            .filter(|_| !state.is_busy() && !state.sends_from(self.pending_thread()))
     }
 
     pub(in crate::agent::controller) fn retry_receipt(
@@ -157,6 +165,8 @@ impl Composer {
                 out.insert(key.clone());
             }
         }
+        out.extend(self.goals.keys().cloned());
+        out.extend(self.pending_thread().map(str::to_owned));
         out
     }
 
@@ -213,6 +223,7 @@ impl Composer {
                     && self.attached_images.get(id) == last.images.get(id)
                     && self.attached_documents.get(id) == last.documents.get(id)
                     && self.delegates.get(id) == last.delegates.get(id)
+                    && self.goals.get(id) == last.goals.get(id)
                     && self.workspaces.get(id) == last.workspaces.get(id)
             })
         {
@@ -237,6 +248,7 @@ impl Composer {
                     .followups
                     .insert(id.clone(), self.drafts.get(id).cloned().unwrap_or_default());
                 copy_owner(id, &self.rechecks, &mut drafts.rechecks);
+                copy_owner(id, &self.goals, &mut drafts.goals);
             }
             copy_owner(id, &self.quotes, &mut drafts.quotes);
             copy_owner(id, &self.attached_images, &mut drafts.images);

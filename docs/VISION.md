@@ -402,6 +402,19 @@ asked and how the wording changed. A reply can end while both goals stay
 open. The person can finish or reopen a goal when the conversation is
 idle. Keeping track of goals starts no work and grants no access.
 
+The Agent can answer a quick question in place and divide a longer
+request into independent goals without a planning step. It respects a
+request to plan first. When an ambiguity changes the work or the access
+it needs, it asks one focused question. It keeps the person's choices
+of goal, harness, folder or copy and access. If work cannot start, the
+person can see what remains open.
+
+“Keep the second ending, but restore the last sentence” corrects just
+the endings. A correction replaces those instructions, stops earlier
+work on that goal and flags what was sent for review. It never repeats
+an action. The person can follow links to the goal and the messages and
+assignments that carried it out.
+
 A person can send work for one goal. The whole turn, the tasks it
 gives out and their attached work belong to that goal. The drawer and
 terminal show what **Stop goal** will reach. Stopping the references

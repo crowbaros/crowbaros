@@ -123,7 +123,7 @@ pub(crate) fn bare_thread_link_at(source: &str, at: usize, start_boundary: bool)
     let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
     matches!(
         LinkTarget::parse(address),
-        LinkTarget::Thread(_) | LinkTarget::Message(_, _)
+        LinkTarget::Thread(_) | LinkTarget::Message(_, _) | LinkTarget::Goal(..)
     )
     .then_some(address)
 }

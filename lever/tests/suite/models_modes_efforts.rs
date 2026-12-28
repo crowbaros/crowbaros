@@ -898,6 +898,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
         "crowbar_request_thread",
         "crowbar_find_notes",
         "crowbar_keep_note",
+        "crowbar_project_goal",
         "crowbar_read_clipboard",
         "crowbar_read_selection",
         "crowbar_capture_window",

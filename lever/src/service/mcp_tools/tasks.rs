@@ -205,6 +205,28 @@ impl Service {
             }
             mcp::TOOL_DELEGATE => {
                 let mut args = args;
+                let mut goal = args
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("goal"))
+                    .map(|goal| {
+                        goal.is_object()
+                            .then(|| serde_json::from_value::<crowbar_protocol::lever::GoalWork>(goal).ok())
+                            .flatten()
+                            .ok_or_else(|| bad_request("Give the project goal and its current revision."))
+                    })
+                    .transpose()?;
+                let inherited = goal.is_none();
+                if goal.is_some()
+                    || (self.turns.working_turn(thread).is_some_and(|active| active.from_person)
+                        && matches!(
+                            self.recorded().goal_turn(thread, turn),
+                            Ok(crate::store::GoalTurn::Open)
+                        )
+                        && !self.began_as_delegate(thread))
+                {
+                    let (_, chosen) = self.goal_caller(thread, &caller)?;
+                    goal = goal.or(chosen);
+                }
                 if let Some(fields) = args.as_object_mut() {
                     let named = [
                         fields.insert("thread".into(), thread.into()),
@@ -217,6 +239,8 @@ impl Service {
                     }
                 }
                 let mut request: DelegateGroup = super::super::decode::delegate_request(args)?.into();
+                request.inherited_goal = inherited && goal.is_some();
+                request.goal = goal;
                 let (allowed, replaces) = approval.map_or_default(|approval| (approval.work, approval.replaces));
                 request.replaces = replaces;
                 super::super::decode::validate_group(&request)?;
@@ -228,7 +252,10 @@ impl Service {
                 let shown = allowed.as_ref().map(|allowed| allowed.members.as_slice());
                 let mut proposal = self.proposal(parent, request, shown)?;
                 if let Some(allowed) = allowed {
-                    if allowed.text != proposal.work || allowed.members != proposal.members {
+                    if allowed.goal != proposal.request.goal
+                        || allowed.text != proposal.work
+                        || allowed.members != proposal.members
+                    {
                         return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
                     }
                     proposal.allowed = true;

@@ -131,6 +131,10 @@ impl AnswerLinks {
                             out.push('#');
                             out.push_str(&fragment);
                         }
+                        if let Some(goal) = parsed.goal_id() {
+                            out.push_str("#goal-");
+                            out.push_str(goal);
+                        }
                         out.push(')');
                     } else {
                         out.push_str(&self.pending);
@@ -186,6 +190,10 @@ mod tests {
     #[test]
     fn links_render_the_same_across_every_chunk_boundary() {
         for (raw, expected) in [
+            (
+                "Review [the ending](crowbar-thread://t-book#goal-g-end) [in a copy](crowbar-thread://t-child#turn-2).",
+                "Review the ending (t-book#goal-g-end) in a copy (t-child#turn-2).",
+            ),
             (
                 "First [Résumé](crowbar-thread://t-abc) then [Two](crowbar-thread://t-2)!",
                 "First Résumé (t-abc) then Two (t-2)!",

@@ -4249,6 +4249,12 @@ impl Service {
         }) else {
             return Vec::new();
         };
+        if !matches!(
+            self.recorded().goal_turn(child, turn),
+            Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
+        ) {
+            return self.stop_turn_work(child, Some(turn), false, false, log);
+        }
         if self.parent_starting(child, active) {
             if let Some(active) = self.turns.working_turn_mut(child) {
                 active.dispatch = TurnDispatch::ReadyForFolderCheck;
@@ -4313,6 +4319,7 @@ impl Service {
                 &message,
             );
             self.turns.session_ran(child, turn);
+            self.record().prompt_sent(child, turn, log);
         }
         if let Some(active) = self.turns.working_turn_mut(child) {
             active.dispatch = TurnDispatch::PromptInFlight { session_id };

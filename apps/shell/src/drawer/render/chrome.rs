@@ -2631,13 +2631,15 @@ impl AgentSurface {
         let retry = controller.retryable_receipt.as_ref();
         let label = if retry.is_some() {
             if controller.receipt_elsewhere {
-                "Another draft’s delivery is unconfirmed."
+                "Another message’s delivery is unconfirmed."
             } else {
                 "Delivery unconfirmed."
             }
         } else if controller.checking_receipt {
             if controller.receipt_elsewhere {
-                "Checking delivery of another draft…"
+                "Checking delivery of another message…"
+            } else if controller.state.thread().is_some() {
+                "Checking whether Lever saved the goal message…"
             } else {
                 "Checking whether Lever saved the first message…"
             }
@@ -2673,7 +2675,7 @@ impl AgentSurface {
                             cx,
                         )
                         .flex_none()
-                        .aria_description("Check whether Lever saved the first message without sending it again."),
+                        .aria_description("Check whether Lever saved the message without sending it again."),
                     )
                 }),
         )

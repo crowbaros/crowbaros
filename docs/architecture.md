@@ -2363,6 +2363,16 @@ today from the deliveries that establish these guarantees.
   until restored. No operation opens a Model catalog, resumes a harness,
   starts a turn, assigns work, changes access or writes a project note.
   An independent thread, a fork and a Side have no claim on the goals.
+- **Route through the verified main session.** Offer `project_goal`
+  and the optional `goal` field of `delegate` in the bound conversation
+  to adapters that can identify that session. Claim each call against
+  the live session, turn and arguments. Derive the owner and source
+  from the turn the person started. Reject a helper, report, scheduled
+  job, child, Side or stale caller. The Agent can list the goals, add
+  an outcome and correct an open goal. Planning allows only the read.
+  Keep source excerpts, private input and shares out of tool results.
+  Use ordinary delegation checks and limits. A goal cannot approve
+  anything. Ask the person about a material ambiguity before acting.
 - **One message can be the source of several goals.** Give each goal a
   stable ID and creation order. Reference both the `project_conversations`
   binding and the person's original turn. The source is its opening
@@ -2374,7 +2384,10 @@ today from the deliveries that establish these guarantees.
   within the project keeps them.
 - **Each accepted change appends one revision.** Record the wording,
   optional completion and stopping conditions, state, action, time and
-  originating client at each revision. Take the actor from the socket.
+  actor at each revision. Take the person's client from the socket.
+  Record an Agent change with the verified source turn in
+  `goal_requests`. Scope the Agent's change keys to the conversation
+  and keep them separate from the person's keys.
   The highest revision is current. Check the expected revision of an
   existing goal at commit. A stale edit leaves every goal untouched.
   Save the change and its receipt in one transaction. A retry with the
@@ -2414,9 +2427,38 @@ today from the deliveries that establish these guarantees.
   receipt. Include the choice in the receipt digest. Keep separate
   turns for other messages. Neither a common source, a reference,
   matching words nor a shared folder transfers control.
-- **Carry the origin with each effect.** Use the giving turn and stable
+- **Each assignment group has one origin.** A turn without a goal can
+  give separate groups to different goals. Resolve all groups through
+  `goal_group_origins`. An explicit `goal_routes` row supplies the goal
+  and revision. Otherwise inherit the giving turn's `goal_turns` row,
+  including any enclosing assignment. A person’s chosen goal binds
+  the whole message, even when the Agent omits the choice. An explicit
+  route needs the current open revision. An inherited route keeps the
+  turn’s revision through a wording edit. Check the route, owner and
+  any continued child at admission and again when saving the group.
+  Continue a child only within the same goal, or when neither side
+  has a goal. Include the goal and revision in the assignment receipt
+  digest.
+- **Correct replaces instructions.** Edit keeps earlier work. Correct
+  appends an open revision and closes the earlier work in the same
+  transaction as a scoped Stop. Withdraw pending assignments for that
+  goal, including approvals and copy preparation on a shared turn.
+  Refuse an Agent correction if a newer message from the person is
+  queued for the goal. A targeted turn can take the new revision only
+  before giving work or leaving requests, waits or helpers behind,
+  including helpers whose ownership is unresolved. A correction and
+  its receipt send no new prompt. Record a targeted message’s dispatch
+  before handoff and confirm it after. Keep the actual copy and last
+  delivered turn with the assignment through retries and promotion.
+  Mark sent and uncertain work from superseded revisions for review.
+- **Keep the drawer target with the draft.** Save the project, goal
+  and displayed revision under its conversation thread. Save a
+  targeted message's key before sending. Resolve the key on reconnect
+  without replaying the message. Clear only the submitted material
+  and matching target. A reply cannot select a different thread.
+- **Carry the origin with each effect.** Use the group's origin and stable
   assignment ID for each task, including a delayed start or recovery.
-  Each return takes its origin from that group's giving turn. Later
+  Each return takes its origin from that group. Later
   groups and attached descendants follow that origin, even after the
   conversation moves on. Deliver notices and count results as read only
   within the same open goal or between two turns without a goal. Apply

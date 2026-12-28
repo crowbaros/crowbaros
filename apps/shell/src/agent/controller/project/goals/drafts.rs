@@ -145,6 +145,7 @@ impl GoalDrafts {
             draft.belongs_to(panel)
                 && draft.edit.as_ref().is_some_and(|saved| {
                     saved.target == edit.target
+                        && saved.correct == edit.correct
                         && saved.source.turn == edit.source.turn
                         && (!panel.ready || saved.confirmed(&panel.rows, panel.latest.as_ref()))
                 })

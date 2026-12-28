@@ -4,6 +4,7 @@ use super::{ForkMessage, ForkPoint};
 pub enum LinkTarget<'a> {
     Thread(&'a str),
     Message(&'a str, ForkPoint),
+    Goal(&'a str, &'a str),
     InvalidThread,
     Other,
 }
@@ -11,6 +12,17 @@ pub enum LinkTarget<'a> {
 fn valid_thread_id(id: &str) -> bool {
     id.strip_prefix("t-")
         .is_some_and(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+}
+
+fn valid_goal_id(id: &str) -> bool {
+    id.strip_prefix("g-").is_some_and(|key| {
+        !key.is_empty() && key.len() <= 126 && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+/// Formats a link to a goal in the conversation that owns it.
+pub fn goal_link(thread_id: &str, goal: &str) -> Option<String> {
+    (valid_thread_id(thread_id) && valid_goal_id(goal)).then(|| format!("crowbar-thread://{thread_id}#goal-{goal}"))
 }
 
 fn parse_positive<T: std::str::FromStr>(raw: &str) -> Option<T> {
@@ -72,6 +84,11 @@ impl<'a> LinkTarget<'a> {
         {
             if let Some((id, fragment)) = rest.split_once('#') {
                 if valid_thread_id(id)
+                    && let Some(goal) = fragment.strip_prefix("goal-").filter(|goal| valid_goal_id(goal))
+                {
+                    return Self::Goal(id, goal);
+                }
+                if valid_thread_id(id)
                     && let Some(point) = parse_fragment(fragment)
                 {
                     return Self::Message(id, point);
@@ -96,22 +113,61 @@ impl<'a> LinkTarget<'a> {
 
     pub fn thread_id(self) -> Option<&'a str> {
         match self {
-            Self::Thread(id) | Self::Message(id, _) => Some(id),
+            Self::Thread(id) | Self::Message(id, _) | Self::Goal(id, _) => Some(id),
             Self::InvalidThread | Self::Other => None,
+        }
+    }
+
+    pub fn goal_id(self) -> Option<&'a str> {
+        match self {
+            Self::Goal(_, id) => Some(id),
+            _ => None,
         }
     }
 
     pub fn point(self) -> Option<ForkPoint> {
         match self {
             Self::Message(_, point) => Some(point),
-            Self::Thread(_) | Self::InvalidThread | Self::Other => None,
+            Self::Thread(_) | Self::Goal(..) | Self::InvalidThread | Self::Other => None,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ForkMessage, ForkPoint, LinkTarget, message_link};
+    use super::{ForkMessage, ForkPoint, LinkTarget, goal_link, message_link};
+
+    #[test]
+    fn a_goal_link_selects_only_a_goal_in_its_owning_thread() {
+        for id in ["t-1", "t-abc123"] {
+            for goal in ["g-ref", "g-0", &format!("g-{}", "x".repeat(126))] {
+                let url = goal_link(id, goal).unwrap();
+                let target = LinkTarget::parse(&url);
+                assert_eq!(target, LinkTarget::Goal(id, goal));
+                assert_eq!(target.thread_id(), Some(id));
+                assert_eq!(target.goal_id(), Some(goal));
+                assert_eq!(target.point(), None);
+            }
+        }
+        assert!(goal_link("other", "g-1").is_none());
+        for invalid in [
+            "",
+            "x",
+            "g-",
+            "g-１",
+            "g-1#",
+            "g-1#turn-1",
+            "g-2?",
+            "g-%31",
+            "g-1/",
+            "g-2\n",
+            &format!("g-{}", "x".repeat(127)),
+        ] {
+            assert!(goal_link("t-1", invalid).is_none());
+            let url = format!("crowbar-thread://t-1#goal-{invalid}");
+            assert_eq!(LinkTarget::parse(&url), LinkTarget::InvalidThread);
+        }
+    }
 
     #[test]
     fn only_a_local_thread_id_is_a_thread_destination() {

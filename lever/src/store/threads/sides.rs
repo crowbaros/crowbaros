@@ -333,7 +333,8 @@ impl Store {
     pub(crate) fn prompt_sent(&self, thread: &str, turn: u64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND sent_by IS NOT NULL",
+                "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND
+                 (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2))",
                 params![thread, turn as i64],
             )
             .map(|_| ())

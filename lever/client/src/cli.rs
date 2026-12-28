@@ -20,8 +20,12 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent project PROJECT --goal-history GOAL
        crowbar-agent project PROJECT --add-goal TEXT --from THREAD TURN
        crowbar-agent project PROJECT --edit-goal GOAL --expect REV TEXT
-                     [--done-when TEXT] [--stop-when TEXT]    optional on add or edit
-       crowbar-agent project PROJECT --for-goal GOAL --expect REV [--key KEY] MESSAGE
+                                              edit wording without stopping work
+       crowbar-agent project PROJECT --correct-goal GOAL --expect REV TEXT
+                                              replace instructions and stop earlier work
+                     [--done-when TEXT] [--stop-when TEXT]    optional on add, edit or correct
+       crowbar-agent project PROJECT --for-goal GOAL --expect REV
+                     [--delegate TARGET] [--key KEY] MESSAGE
                                               send one whole turn for this goal
        crowbar-agent project PROJECT --stop-goal GOAL --expect REV
                                               stop this goal and its attached work
@@ -2299,6 +2303,37 @@ mod tests {
             &["--add-goal", "Review", "--from", "t-1", "1"],
             &["--edit-goal", "g-1", "--expect", "2", "Edit", "--stop-when", ""],
             &[
+                "--correct-goal",
+                "g-1",
+                "--expect",
+                "2",
+                "Revise",
+                "--done-when",
+                "Read",
+            ],
+            &[
+                "--for-goal",
+                "g-1",
+                "--expect",
+                "6",
+                "--delegate",
+                "Reviewer",
+                "--key",
+                "chapter",
+                "Check",
+            ],
+            &[
+                "--for-goal",
+                "g-1",
+                "--expect",
+                "6",
+                "--key",
+                "chapter",
+                "--delegate",
+                "Reviewer",
+                "Check",
+            ],
+            &[
                 "--finish-goal",
                 "g-1",
                 "--expect",
@@ -2332,6 +2367,29 @@ mod tests {
             &["--add-goal", "Review"],
             &["--add-goal", "Review", "--from", "t-1", "0"],
             &["--edit-goal", "g-1", "Review"],
+            &["--correct-goal", "g-1", "--expect", "0", "Revise"],
+            &["--correct-goal", "g-1", "--expect", "2", "  "],
+            &[
+                "--correct-goal",
+                "g-1",
+                "--expect",
+                "2",
+                "Revise",
+                "--delegate",
+                "Reviewer",
+            ],
+            &["--for-goal", "g-1", "--expect", "6", "--delegate", "Reviewer"],
+            &[
+                "--for-goal",
+                "g-1",
+                "--expect",
+                "6",
+                "--delegate",
+                "First",
+                "--delegate",
+                "Second",
+                "Check",
+            ],
             &[
                 "--edit-goal",
                 "g-1",

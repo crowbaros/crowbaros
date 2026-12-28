@@ -8,8 +8,7 @@ use super::closing::End;
 use super::decode::ThreadEnd;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
-    Broadcast, Effects, PROJECTS_SUBSCRIPTION, RequestOutcome, ThreadChange, error_outcome, error_reply, store_failed,
-    thread_updated,
+    Broadcast, Effects, RequestOutcome, ThreadChange, error_outcome, error_reply, store_failed, thread_updated,
 };
 use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
@@ -17,8 +16,8 @@ use crate::project::ProjectError;
 use crate::service::harness_gone::ProcessEnd;
 use crate::store::FleetContact;
 use crowbar_protocol::lever::{
-    ChangeGoal, ErrorCode, Event as WireEvent, GOAL_VERSION, GeneratedImageLaunchStatus, GoalActor, ProjectGoals,
-    Reply as WireReply, ViewedImageCopy, ViewedImageLaunch, ViewedImageRequest,
+    ChangeGoal, ErrorCode, Event as WireEvent, GeneratedImageLaunchStatus, GoalActor, ProjectGoals, Reply as WireReply,
+    ViewedImageCopy, ViewedImageLaunch, ViewedImageRequest,
 };
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -123,26 +122,11 @@ impl Service {
             }
             _ => Ok(false),
         };
-        let (saved, stop) = match idle.and_then(|idle| self.record().change_goal(request, idle, actor)) {
+        let (saved, stop) = match idle.and_then(|idle| self.record().change_goal(request, idle, actor, None)) {
             Ok(saved) => saved,
             Err(error) => return goal_refused(error, log),
         };
-        let mut broadcasts = if !saved.replayed && saved.goal.change == crowbar_protocol::lever::GoalChangeKind::Stop {
-            self.stop_goal(stop, log)
-        } else {
-            Vec::new()
-        };
-        if !saved.replayed {
-            broadcasts.push(Broadcast {
-                thread_id: PROJECTS_SUBSCRIPTION.to_owned(),
-                message: WireEvent::GoalsChanged {
-                    version: GOAL_VERSION,
-                    project: saved.project.clone(),
-                    thread: saved.thread.clone(),
-                }
-                .into(),
-            });
-        }
+        let broadcasts = self.publish_goal_change(&saved, stop, log);
         RequestOutcome {
             reply: Some(WireReply::GoalChanged(Box::new(saved)).into()),
             broadcasts,

@@ -7,7 +7,7 @@ mod notes;
 pub(crate) use drafts::{
     DraftArchive, DraftPlace, DraftWorkspace, LinkedDraft, LinkedSubmission, RecheckDraft, Submission,
 };
-pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalTarget, GoalWords};
+pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalTarget, GoalWords, StagedGoal};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;
@@ -1401,6 +1401,7 @@ pub(crate) enum AgentIntent {
     RemoveStagedDocument(u64),
     /// Remove the staged delegate target chip from the current thread.
     RemoveStagedDelegate,
+    RemoveStagedGoal,
     /// Remove all staged draft images and documents from the current thread.
     ClearAttachments,
     /// Dismiss any inline attachment notice banner.

@@ -379,5 +379,10 @@ fn goal_ordering_claude_a_report_taking_the_prompt_mid_command_cannot_use_its_ac
     let prompt = turn_events(&mut book.peer, &book.thread, 3);
     assert_eq!(prompt.last().unwrap()["event"], "done", "{prompt:?}");
     assert_eq!(json!(calls(&dir.0)), json!([["late", false]]));
-    assert_eq!(text_of(&prompt), "Read: Compare endings \n\nReviewed.");
+    let chosen = book.goals[1].as_str().unwrap();
+    let response = text_of(&prompt);
+    let (instructions, answer) = response.split_once("\n\n").unwrap();
+    assert!(instructions.starts_with(&format!("Read: The person chose project goal {chosen} at revision 1 ")));
+    assert!(!instructions.contains(book.goals[0].as_str().unwrap()));
+    assert_eq!(answer, "Compare endings \n\nReviewed.");
 }

@@ -26,7 +26,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Videos in a reply](#review-videos-in-a-reply) | `lab/void/project_gallery.py --videos` | 36 frames of recordings with and without a still, a long name, keyboard focus and a failed opening in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
-| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 47 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
+| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 51 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
@@ -406,6 +406,8 @@ them with `results.json`.
 | Press Esc, Up and F, then R. Run `crowbar-agent project Atlas --status`, press Esc and type more. | 27–29 | Only the first goal finishes and reopens. Check both current revisions against terminal output, no new turn, and typing in the original draft. |
 | Use `--for-goal` in the terminal for the labels. Hold a scripted tool call and queue one message for each goal. Run `--status`, press Ctrl+Shift+G in the drawer, then S. | 30–31 | **Stop scope** shows the working turn and one queued message. Check the warning and **Resume goal** on the stopped revision. |
 | Release the late tool call. Check terminal status, press R in the drawer, then Esc and type again. | 32–33 | The key has an answer and the labels turn is stopped. The second labels message never reached the Model, no wait was set and Resume started nothing. Check the original draft and keyboard focus. |
+| Press Ctrl+Shift+G, Down and C. Replace the south key with the east key, save with Ctrl+Enter and press M. Type in the draft, then open the goal from the message box. | 34–35 | Check the warning, the earlier turn marked for review, the selected goal and revision, and typing in the original draft. The terminal links the goal and the earlier message. Correct sends nothing. |
+| Press M, replace the draft with “Describe the east map key” and send. Type another draft. Run `--correct-goal` twice with one key, then open the goal and follow the link to the sent message. | 36–37 | Both earlier turns need review. Check the harness, folder and access, the exact destination and the unsent draft. Only the new brief reached the scripted Model. |
 
 Before requesting the window move, stop typing for five seconds and
 click **Send**. Fulcrum leaves the keyboard where it is while the
@@ -415,6 +417,9 @@ The check matches the saved project IDs and working folders, counts
 requests before and after Send, and checks every scripted Model request
 for the unshared terminal line and unselected file contents. It also
 checks the refusal in the tool result and that no share remains active.
+This route checks explicit targeting. The scripted Claude Code suite
+exercises the main session's routing tools. Neither measures a live
+Model's judgment about which goal to choose.
 
 ### Review project archives
 

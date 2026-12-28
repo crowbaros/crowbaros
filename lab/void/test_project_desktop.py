@@ -318,6 +318,32 @@ class ProjectDesktop(unittest.TestCase):
         self.assertEqual(json.loads(active['arguments']), dict(on='notification_arrived', repeat=True))
         self.assertEqual(decision(projects.KEY)['text'], 'South map key ready')
         self.assertEqual(decision(projects.LABELS + '\n' + projects.KEY)['text'], 'South map key ready')
+        self.assertEqual(decision(projects.KEY + '\n' + projects.EAST_KEY)['text'], 'East map key ready')
+        self.assertTrue(qmp_keys_for_text(projects.EAST_KEY))
+
+    def test_routed_work_must_keep_the_actual_destination_and_review_every_superseded_turn(self):
+        place = dict(thread='t-maps', instance='reviewer', mode='ask-first')
+
+        def route(revision, turn):
+            return dict(destination=dict(thread=place['thread'], turn=turn), source_turn=turn, state='done',
+                        revision=revision, sent=True, instance=place['instance'], mode=place['mode'])
+
+        new = route(3, 9)
+        old = dict(route(2, 8), review=True)
+
+        def matches(routes, earlier=False):
+            return projects.goal_routes_match(dict(routes=routes, earlier_routes=earlier), place,
+                                              [(3, 9, False), (2, 8, True)])
+
+        self.assertTrue(matches([new, old]))
+        self.assertFalse(matches([new, old], True))
+        for routes in [[], [old], [old, new], [new, old, old], [dict(new, review=True), old]]:
+            self.assertFalse(matches(routes))
+        for change in [dict(destination=dict(thread='t-other', turn=8)), dict(destination=new['destination']),
+                       dict(revision=1), dict(source_turn=7), dict(instance='other'), dict(mode='full-access'),
+                       dict(copy='c-1'), dict(independent=True), dict(task='task-1'), dict(review=False),
+                       dict(state='working'), dict(sent=False), dict(uncertain=True)]:
+            self.assertFalse(matches([new, {**old, **change}]), change)
 
     def test_the_scoped_stop_requires_exactly_the_expected_prompts_without_private_or_late_work(self):
         active = dict(prompt=projects.LABELS, decision='tool_call', forbidden_found=False, tool_output=None)
