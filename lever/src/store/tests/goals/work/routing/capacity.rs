@@ -14,7 +14,7 @@ fn waiting() -> DelegatePlan {
     }
 }
 
-fn occupied(tree: &Tree) -> String {
+fn assigned(tree: &Tree) -> String {
     tree.store
         .conn
         .execute(
@@ -23,6 +23,12 @@ fn occupied(tree: &Tree) -> String {
         )
         .unwrap();
     tree.give("top", &["index"]).remove(0)
+}
+
+fn occupied(tree: &Tree) -> String {
+    let task = assigned(tree);
+    tree.store.prompt_sent("index", 1).unwrap();
+    task
 }
 
 fn one_place() -> Admission {
@@ -270,6 +276,7 @@ fn an_attached_parent_waiting_for_its_delegates_yields_its_place_without_losing_
     unscoped(&tree);
     let owner = assign(&tree, &for_goal(&tree, &goal, 1), "reader").unwrap();
     let nested = tree.give("reader", &["citation"]).remove(0);
+    tree.store.prompt_sent("citation", 1).unwrap();
     tree.end("reader", &TurnState::Done);
     let queue = tree
         .store
@@ -326,7 +333,7 @@ fn project_capacity_checks_the_whole_line_of_work_before_naming_a_task() {
 #[test]
 fn project_capacity_an_unsent_retry_has_a_place_and_its_own_reason() {
     let (tree, query, _) = setup("goal-place-backoff");
-    occupied(&tree);
+    assigned(&tree);
     tree.store
         .start_failed("index", 1, None, &crowbar_protocol::lever::StartFailure::Exited)
         .unwrap();
@@ -395,5 +402,54 @@ fn project_capacity_defers_only_the_current_check_and_rebuilds_order_after_resta
     assert_eq!(queue.tasks[0].position, Some(1));
     assert_eq!(queue.tasks[1].position, Some(2));
     assert_eq!(queue.tasks[1].waiting_for, Some(project_wait(1)));
+    tree.close();
+}
+
+#[test]
+fn project_capacity_only_the_delegate_asking_a_question_waits_for_the_person() {
+    let (tree, query, _) = setup("goal-place-question");
+    let parent = occupied(&tree);
+    let child = tree.give("index", &["citation"]).remove(0);
+    tree.store.prompt_sent("citation", 1).unwrap();
+    let read = || tree.store.project_queue(&query.project, None, &[]).unwrap();
+    assert_eq!(read().running, 2);
+    tree.store
+        .conn
+        .execute_batch(
+            "INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
+         VALUES ('ask','citation',1,'command','Private request','[]','waiting',1);",
+        )
+        .unwrap();
+    let held = read();
+    assert_eq!((held.running, held.waiting, held.waiting_with_place), (1, 1, 1));
+    assert_eq!(held.tasks[0].task, parent);
+    assert_eq!(held.tasks[0].waiting_for, None);
+    assert_eq!(held.tasks[1].task, child);
+    assert_eq!(
+        held.tasks[1].waiting_for.as_deref(),
+        Some("Holding a project place · Waiting for you")
+    );
+    assert_eq!(held.tasks[1].position, None);
+    assert!(!format!("{held:?}").contains("Private request"));
+    tree.store
+        .conn
+        .execute("UPDATE requests SET state='answered' WHERE id='ask'", [])
+        .unwrap();
+    assert_eq!(read().running, 2);
+    tree.close();
+}
+
+#[test]
+fn project_capacity_sending_the_assignment_refreshes_the_task_once() {
+    let (tree, query, _) = setup("goal-place-prompt");
+    let id = assigned(&tree);
+    tree.store.take_changed_waits().unwrap();
+    tree.store.prompt_sent("index", 1).unwrap();
+    let changed = tree.store.take_changed_waits().unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].1.id, id);
+    assert_eq!(tree.store.project_queue(&query.project, None, &[]).unwrap().running, 1);
+    tree.store.prompt_sent("index", 1).unwrap();
+    assert!(tree.store.take_changed_waits().unwrap().is_empty());
     tree.close();
 }

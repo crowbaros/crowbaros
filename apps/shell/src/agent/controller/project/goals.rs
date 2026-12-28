@@ -431,7 +431,7 @@ impl GoalsPanel {
             return;
         }
         if query.after.is_some() && page.capacity != self.incoming.capacity {
-            if self.incoming.retried {
+            if self.incoming.retried && !self.dirty {
                 self.clear_rows();
                 self.error = Some("Project work changed while reading its status. Reopen Goals.".into());
             } else {

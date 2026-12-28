@@ -97,11 +97,12 @@ fn project_places_and_waits_refresh_around_the_selected_goal_and_preserve_the_dr
 
 #[test]
 fn a_capacity_change_between_pages_retries_once_and_never_combines_the_two_queues() {
-    for settles in [true, false] {
+    for (settles, event) in [(true, false), (false, false), (true, true)] {
         let mut agent = conversation();
         let first = read(act(&mut agent, GoalAction::Open));
         let mut query = first;
-        for attempt in 0..2 {
+        let last = if event { 2 } else { 1 };
+        for attempt in 0..=last {
             assert!(query.after.is_none());
             let mut start = page(&query, 1);
             start["next"] = json!(32);
@@ -112,11 +113,20 @@ fn a_capacity_change_between_pages_retries_once_and_never_combines_the_two_queue
             let mut end = page(&next, 1);
             end["goals"].as_array_mut().unwrap().remove(0);
             end["capacity"] = start["capacity"].clone();
-            if !settles || attempt == 0 {
+            if event && attempt == 1 {
+                let change = json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1"});
+                let sent = agent.handle_event(parse_agent_event(&change).unwrap());
+                assert!(
+                    !sent
+                        .iter()
+                        .any(|e| matches!(e, AgentEffect::SendLeverCommand(AgentCommand::ProjectGoals(_))))
+                );
+            }
+            if !settles || attempt < last {
                 end["capacity"]["waiting"] = json!(0);
             }
             let effects = agent.handle_event(parse_agent_event(&end).unwrap());
-            if attempt == 0 {
+            if attempt < last {
                 query = read(effects);
                 continue;
             }

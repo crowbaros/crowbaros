@@ -651,11 +651,15 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     assert!(changed[0].1.copy.as_ref().unwrap().preparing);
     assert_eq!(copies.saved(&changed[0].1), before);
     assert_eq!(queued(), 1);
-    store.set_preparing_copies(&preparing, &preparing).unwrap();
-    assert_eq!(queued(), 0);
-    store.set_preparing_copies(&preparing, &none).unwrap();
-    assert_eq!(queued(), 1);
-    assert!(store.take_changed_waits().unwrap().is_empty());
+    for (rest, expected) in [(&preparing, 0), (&none, 1)] {
+        store.set_preparing_copies(&preparing, rest).unwrap();
+        assert_eq!(queued(), expected);
+        let events = store.take_changed_waits().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].1.id, waiting);
+        store.set_preparing_copies(&preparing, rest).unwrap();
+        assert!(store.take_changed_waits().unwrap().is_empty());
+    }
     assert!(
         store
             .begin_waiting(&waiting, &plan("b", None, None), 20, PROJECT_LIMIT)

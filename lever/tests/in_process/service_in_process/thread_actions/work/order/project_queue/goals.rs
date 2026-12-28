@@ -101,6 +101,16 @@ fn finish_next(plan: &mut Plan, book: &Conversation, id: &str, left: usize) {
         false
     });
     let child = child_of(&plan.working, id);
+    let before = book.status(plan);
+    let starting = &before["capacity"];
+    assert_eq!(starting["running"], 0, "{before}");
+    assert_eq!(starting["waiting"], left + 1);
+    assert_eq!(starting["waiting_with_place"], 1);
+    assert_eq!(starting["tasks"][0]["task"], id);
+    assert_eq!(
+        starting["tasks"][0]["waiting_for"],
+        "Holding a project place · Waiting to start"
+    );
     plan.working.opens(&child, 1, MODEL);
     let status = book.status(plan);
     let queue = &status["capacity"];
@@ -330,4 +340,32 @@ fn the_project_queue_and_next_step_use_the_same_limit_during_a_change() {
     assert_ne!(current["next"], old, "{page}");
     assert_eq!(current["next"], page["capacity"]["tasks"][1]["waiting_for"]);
     assert_eq!(current["tasks"][0]["waiting"], current["next"]);
+}
+
+#[test]
+fn a_full_check_pool_leaves_the_start_waiting_without_a_position() {
+    let mut plan = limited(&[assign("fake")]);
+    let book = Conversation::open(&mut plan);
+    let waiting = book.admit(&mut plan, 0, 1, "references");
+    plan.rest();
+    settings(&mut plan.working, json!({"per_project":2}));
+    let pair = &mut plan.working.pair;
+    let open = json!({"op":"open-project","path":pair.project});
+    for peer in 100..108 {
+        let check = pair.service.handle_request(peer, true, false, &open, &mut pair.log);
+        assert!(check.reply.is_none(), "{:?}", check.reply);
+    }
+    pair.service.advance_waiting_tasks_after(Duration::ZERO, &mut pair.log);
+    let page = book.status(&mut plan);
+    let row = &page["capacity"]["tasks"][1];
+    assert_eq!(row["task"], waiting);
+    assert_eq!(row["waiting_for"], "Waiting to try the start again", "{row}");
+    assert!(row.get("position").is_none());
+    assert!(child_of(&plan.working, &waiting).is_empty());
+    plan.until("the start proceeds once there is room for the check", |plan| {
+        !child_of(&plan.working, &waiting).is_empty()
+    });
+    let child = child_of(&plan.working, &waiting);
+    plan.working.opens(&child, 1, MODEL);
+    assert_eq!(book.status(&mut plan)["capacity"]["running"], 2);
 }

@@ -129,6 +129,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              DELETE FROM resting_task_copies WHERE task=NEW.id;
              DELETE FROM project_start_checks WHERE task=NEW.id;
          END;
+         CREATE TEMP TRIGGER assignment_sent AFTER UPDATE OF prompted ON main.turns
+         WHEN NEW.origin='assignment' AND NEW.prompted AND NOT OLD.prompted
+         BEGIN
+             INSERT INTO changed_waits SELECT t.id FROM main.tasks t
+             WHERE t.child_thread=NEW.thread_id AND t.child_turn=NEW.turn_number AND t.ended_at IS NULL
+             ON CONFLICT(id) DO NOTHING;
+         END;
          CREATE TEMP TRIGGER prerequisite_changed AFTER UPDATE OF state ON main.tasks
          WHEN NEW.state<>OLD.state
          BEGIN

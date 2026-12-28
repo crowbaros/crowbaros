@@ -2998,7 +2998,8 @@ work is done and where to stop.
 waiting across all goals and other parents in the project. Check the
 [project limit](#waiting-for-a-project-place), where it comes from and
 each task's reason for waiting. A task can hold a place while it waits
-for a retry or a reply from another machine. The count says how many do.
+for its first prompt, a retry, your answer or a reply from another
+machine. The count says how many do.
 Only tasks ready to start have a queue position. You can still send a
 message when every place is in use.
 

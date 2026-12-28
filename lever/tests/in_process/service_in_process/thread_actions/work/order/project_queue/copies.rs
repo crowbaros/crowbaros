@@ -519,6 +519,7 @@ fn retry_while_another_copy_is_in_progress(checking: bool) {
         plan.wake();
     }
     assert_eq!(plan.row(2)["copy"]["preparing"], true);
+    plan.told.clear();
     let pair = &mut plan.working.pair;
     pair.service.advance_waiting_tasks_after(hour, &mut pair.log);
     pair.service.advance_waiting_tasks_after(Duration::ZERO, &mut pair.log);
@@ -537,6 +538,12 @@ fn retry_while_another_copy_is_in_progress(checking: bool) {
             .as_str()
             .unwrap()
             .contains("place in this project")
+    );
+    plan.wake();
+    assert!(
+        plan.told.iter().any(|task| task["id"] == plan.ids[1]),
+        "{:?}",
+        plan.told
     );
     plan.working.pair.service.hold_copies_for_test(false);
     plan.open(2);

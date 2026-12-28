@@ -113,9 +113,6 @@ impl Service {
                     return Ok(None);
                 }
                 place = self.project_place(waiting, &mut remaining, !resting_copy)?;
-                if place && !resting_copy {
-                    checks.insert(task.to_owned(), None);
-                }
                 if !place && self.start_copy_of(task).is_some() {
                     self.end_start_copies(|copied| copied == task);
                     return Ok(None);
@@ -142,8 +139,17 @@ impl Service {
                     self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
                 }
             }
-            if place && waiting.task.copy.is_some() && (resting_copy || self.start_in_progress(task)) {
-                preparing.insert(task.to_owned());
+            if place {
+                let submitted = checking || self.task_start_check(task).is_some();
+                if !resting_copy {
+                    checks.insert(
+                        task.to_owned(),
+                        (!submitted).then_some("Waiting to try the start again"),
+                    );
+                }
+                if waiting.task.copy.is_some() && (resting_copy || self.start_in_progress(task)) {
+                    preparing.insert(task.to_owned());
+                }
             }
         }
         if let Err(err) = self

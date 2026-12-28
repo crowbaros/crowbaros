@@ -47,7 +47,10 @@ impl Store {
                     EXISTS(SELECT 1 FROM resting_task_copies c WHERE c.task=t.id) AS resting,
                     EXISTS(SELECT 1 FROM project_start_checks c WHERE c.task=t.id AND c.waiting_for IS NULL) AS checking,
                     (SELECT waiting_for FROM project_start_checks WHERE task=t.id) AS deferred,
-                    t.last_start_failed OR t.child_thread IS NULL AS check_progress
+                    t.last_start_failed OR t.child_thread IS NULL AS check_progress,
+                    t.child_thread IS NOT NULL AND EXISTS (SELECT 1 FROM tasks_asking a WHERE a.task=t.id) AS asking,
+                    EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                         AND c.origin='assignment' AND c.state='working' AND NOT c.prompted) AS unsent
              {PROJECT_TASKS}
                AND (({ATTACHED}) OR t.id IN (SELECT task FROM waiting_tasks))
              ORDER BY g.seq,t.position"
@@ -72,8 +75,14 @@ impl Store {
             }
             let has_place: bool = row.get("running").map_err(failed)?;
             let task = row.get::<_, String>(2).map_err(failed)?;
-            let held_place = if has_place && row.get::<_, bool>("check_progress").map_err(failed)? {
+            let held_place = if !has_place {
+                None
+            } else if row.get::<_, bool>("asking").map_err(failed)? {
+                Some("Waiting for you".into())
+            } else if row.get::<_, bool>("check_progress").map_err(failed)? {
                 self.occupied_wait(&task)?
+            } else if row.get::<_, bool>("unsent").map_err(failed)? {
+                Some("Waiting to start".into())
             } else {
                 None
             };
@@ -100,17 +109,19 @@ impl Store {
             *count += 1;
             let held: String = row.get("held").map_err(failed)?;
             let waiting_for = if has_place {
-                held_place
+                held_place.map(|why| format!("Holding a project place · {why}"))
             } else if held != "free" {
                 Some(self.held_work(&task, &held, limit)?)
             } else if row.get::<_, bool>("resting").map_err(failed)? {
                 Some("Waiting to try the copy again".into())
             } else if !eligible {
                 Some(self.held_work(&task, &held, limit)?)
-            } else if row.get::<_, bool>("preparing").map_err(failed)? {
-                Some(PREPARING_COPY.into())
-            } else {
+            } else if deferred.is_some() {
                 deferred
+            } else {
+                row.get::<_, bool>("preparing")
+                    .map_err(failed)?
+                    .then(|| PREPARING_COPY.into())
             };
             if ready && !reserved {
                 behind.push(tasks.len());
@@ -166,7 +177,7 @@ impl Store {
             Some(state) => Some(state.label().into()),
             None => task.retry_reason(),
         };
-        Ok(reason.map(|why| format!("Holding a project place · {why}")))
+        Ok(reason)
     }
 
     fn visible_parent(&self, parent: &str, project: &str, unavailable: &[&str]) -> Result<bool, String> {

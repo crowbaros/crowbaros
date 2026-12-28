@@ -498,6 +498,9 @@ impl Store {
                     "DELETE FROM resting_task_copies WHERE task=?1"
                 };
                 self.conn.execute(sql, [task]).map_err(failed)?;
+                self.conn
+                    .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                    .map_err(failed)?;
             }
             for task in current.symmetric_difference(preparing) {
                 let sql = if preparing.contains(task) {
