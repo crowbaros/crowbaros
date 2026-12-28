@@ -4804,10 +4804,12 @@ that had Full access when Lever began to copy and has less when it is done.
 **What it gets.** The brief stays as approved. The child's instructions also
 hold up to 16 KiB of each answer from the tasks it waited for, and the files
 that a child with its parent's access changed, together with those of the delegates
-under it. They are quoted as untrusted
-evidence. `truncated` marks an answer that was cut. A missing one means that its
-thread was deleted. For more than that, have the first task write a file and
-name it in the next brief. The parent still gets each result as usual.
+under it. They are quoted as untrusted evidence. `truncated` marks an
+answer that was cut. A completed task that returned no text has an empty
+`answer`. The `note` field explains why Lever withheld an answer. A missing
+answer without a note means the thread was deleted. For longer answers,
+have the first task write a file and name it in the next brief. The parent
+still gets each result as usual.
 
 **What Lever checks again.** The task starts with the access, harness, Model and
 effort in the receipt, never with others. More access in the parent since then

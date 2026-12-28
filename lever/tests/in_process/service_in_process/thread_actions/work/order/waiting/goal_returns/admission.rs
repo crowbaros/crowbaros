@@ -177,11 +177,23 @@ fn goal_handoff_delivery_an_empty_answer_does_not_bind_its_lookup_to_a_prerequis
     let later = work.text("SELECT child_thread FROM tasks WHERE id=?1", second);
     let prompt = work.opens(&later, 1, MODEL);
     assert!(!prompt.contains(ENTRY), "{prompt}");
-    let after_prerequisite = work.pair.count("goal_note_readers");
+    assert_eq!(work.pair.count("goal_note_readers"), 1);
+    let before = prompt
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Vec<Value>>(line).ok())
+        .flatten()
+        .find(|row| row["task"] == tasks[0]["task"])
+        .unwrap_or_else(|| panic!("{prompt}"));
+    assert_eq!(before["answer"], "", "{before}");
+    assert!(before.get("note").is_none(), "{before}");
     let page = work.calls_tool(&thread, "task_result", json!({"task":tasks[0]["task"]}));
     assert_eq!(page["ok"], true, "{page}");
+    assert_eq!(work.pair.count("goal_note_readers"), 1);
     let result: Value = serde_json::from_str(page["text"].as_str().unwrap()).unwrap();
     assert_eq!(result["id"], tasks[0]["task"]);
     assert_eq!(result["answer"], "", "{result}");
-    assert_eq!((after_prerequisite, work.pair.count("goal_note_readers")), (1, 1));
+    assert!(
+        result.get("partial").is_none() && result.get("next_task_result").is_none(),
+        "{result}"
+    );
 }
