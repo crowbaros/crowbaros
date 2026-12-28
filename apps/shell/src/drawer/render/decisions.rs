@@ -12,10 +12,57 @@ fn context(decision: &Decision, controller: &AgentRenderSnapshot) -> String {
     )
 }
 
-pub(super) fn request_context(controller: &AgentRenderSnapshot, available: Pixels, p: Palette) -> Option<Div> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestLayout {
+    InPanel,
+    Compact,
+    Full,
+}
+
+fn request_layout<'a>(
+    controller: &'a AgentRenderSnapshot,
+    window: &Window,
+    p: Palette,
+) -> Option<(&'a Decision, RequestLayout)> {
     let decision = controller.decision.as_ref()?;
     let ask = controller.pending_ask.as_ref()?;
     if !decision.link.matches_request(&ask.link) {
+        return None;
+    }
+    let available = attachments::decision_area(controller, window, p);
+    let layout = if available < p.grow(240.) {
+        RequestLayout::InPanel
+    } else if available < p.grow(376.) {
+        RequestLayout::Compact
+    } else {
+        RequestLayout::Full
+    };
+    Some((decision, layout))
+}
+
+pub(super) fn request_space(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
+    let lines = match request_layout(controller, window, p) {
+        Some((_, RequestLayout::Full)) => 5.,
+        Some((_, RequestLayout::Compact)) => 2.,
+        _ => return px(0.),
+    };
+    p.interface.line(18.) * lines + px(6.)
+}
+
+pub(super) fn panel_context(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Option<String> {
+    let (decision, RequestLayout::InPanel) = request_layout(controller, window, p)? else {
+        return None;
+    };
+    Some(format!(
+        "{} · {}",
+        decision.reason.label(),
+        context(decision, controller)
+    ))
+}
+
+pub(super) fn request_context(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Option<Div> {
+    let (decision, layout) = request_layout(controller, window, p)?;
+    if layout == RequestLayout::InPanel {
         return None;
     }
     let project = rows::decision_context(decision, &controller.project);
@@ -25,7 +72,7 @@ pub(super) fn request_context(controller: &AgentRenderSnapshot, available: Pixel
         "{} · {project} · {source} · {consequence}",
         decision.link.target.status()
     );
-    let compact = available < p.grow(320.);
+    let compact = layout == RequestLayout::Compact;
     let heading = if compact {
         format!("{source} · {project}")
     } else {
@@ -55,7 +102,9 @@ pub(super) fn request_context(controller: &AgentRenderSnapshot, available: Pixel
                     .child(
                         div()
                             .w_full()
-                            .when_else(compact, gpui::Styled::truncate, gpui::Styled::whitespace_normal)
+                            .when_else(compact, gpui::Styled::truncate, |line| {
+                                line.whitespace_normal().line_clamp(3)
+                            })
                             .child(consequence),
                     )
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()),

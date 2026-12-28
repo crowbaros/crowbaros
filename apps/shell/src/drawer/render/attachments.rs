@@ -50,6 +50,10 @@ pub(super) fn notice_beside_threads(controller: &AgentRenderSnapshot, window: &W
 }
 
 pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
+    decision_area(controller, window, p) - decisions::request_space(controller, window, p)
+}
+
+pub(super) fn decision_area(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
     let height = beside_tray(controller, window, p);
     if notice_beside_threads(controller, window, p) {
         height - p.grow(48.)

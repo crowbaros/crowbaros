@@ -224,7 +224,9 @@ impl AgentController {
                 if !self.apply_action(ThreadAction::List, effects) {
                     return false;
                 }
-                self.in_hand.before_list = Some(last.as_ref().map_or(ThreadAction::List, Selection::open));
+                self.in_hand.before_list = Some(Origin::target(
+                    last.as_ref().map_or(ThreadAction::List, Selection::open),
+                ));
                 let history = &mut self.in_hand.history;
                 history.selected = last;
                 history.visit(&id);
@@ -585,7 +587,7 @@ impl AgentController {
             }
             ThreadAction::WorkFolder(action) => return self.folder_action(action, effects),
             ThreadAction::List => {
-                let previous = self.current_destination();
+                let previous = self.current_origin();
                 self.unfolded.changes = None;
                 self.unfolded.open_subagent = None;
                 self.composer.put_away_blank(&self.state);
@@ -805,7 +807,12 @@ impl AgentController {
                     self.restore_thread_view(effects);
                     effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
                 } else {
-                    return self.apply_action(previous, effects);
+                    let saved = self
+                        .in_hand
+                        .before_list
+                        .as_ref()
+                        .and_then(|origin| origin.input.clone());
+                    return self.restore_destination(previous, saved, effects);
                 }
             }
             ThreadAction::BackFromVisit => {
@@ -864,39 +871,29 @@ impl AgentController {
                 if self.project.saving && input.is_some() {
                     return false;
                 }
-                if matches!(previous, ThreadAction::New | ThreadAction::NewInProject(_))
-                    && let Some(saved) = input
+                let destination = if self.visiting_history()
+                    && input.is_some()
+                    && matches!(previous, ThreadAction::NewInProject(_))
                 {
-                    self.composer.forget_blank(&saved.id);
-                    self.open_draft(*saved, effects);
+                    Some(previous.clone())
                 } else {
-                    let Some(previous) = self.previous_destination(&previous) else {
-                        let listed = self.apply_action(ThreadAction::List, effects);
-                        self.in_hand.before_list = None;
-                        return listed;
-                    };
-                    let thread = match &previous {
-                        ThreadAction::Open(thread) | ThreadAction::OpenConversation { thread, .. } => {
-                            Some(thread.clone())
-                        }
-                        _ => None,
-                    };
-                    if let (Some(thread), Some(place)) = (thread, place) {
-                        self.in_hand.remember(thread, place);
-                    }
-                    let returned = self.apply_action(previous, effects);
-                    if returned
-                        && let Some(saved) = input
-                        && self.state.thread().is_none()
-                        && !self.state.list_view()
-                        && self.current_draft_key() == saved.id
-                        && self.current_draft().is_empty()
-                    {
-                        self.set_composer_text(saved.text, effects);
-                        self.reconcile_ui(effects);
-                    }
-                    return returned;
+                    self.previous_destination(&previous)
+                };
+                let Some(destination) = destination else {
+                    let listed = self.apply_action(ThreadAction::List, effects);
+                    self.in_hand.before_list = input.map(|saved| Origin {
+                        destination: previous,
+                        place,
+                        input: Some(saved),
+                    });
+                    return listed;
+                };
+                if let (ThreadAction::Open(thread) | ThreadAction::OpenConversation { thread, .. }, Some(place)) =
+                    (&destination, place)
+                {
+                    self.in_hand.remember(thread.clone(), place);
                 }
+                return self.restore_destination(destination, input, effects);
             }
             ThreadAction::OpenDraft(draft_id) => {
                 if self.project.saving {
@@ -926,8 +923,13 @@ impl AgentController {
                     if self.in_hand.history.selected.as_ref() == Some(&discarded) {
                         self.in_hand.history.selected = None;
                     }
-                    if self.in_hand.before_list == Some(ThreadAction::OpenDraft(draft_id)) {
-                        self.in_hand.before_list = Some(ThreadAction::List);
+                    if self
+                        .in_hand
+                        .before_list
+                        .as_ref()
+                        .is_some_and(|origin| origin.destination == ThreadAction::OpenDraft(draft_id))
+                    {
+                        self.in_hand.before_list = Some(Origin::target(ThreadAction::List));
                     }
                 }
             }
@@ -1887,6 +1889,38 @@ impl AgentController {
         effects.push(AgentEffect::Focus(FocusTarget::Composer));
     }
 
+    fn restore_destination(
+        &mut self,
+        destination: ThreadAction,
+        input: Option<Box<UnsentThreadDraft>>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        if matches!(destination, ThreadAction::New | ThreadAction::NewInProject(_))
+            && let Some(saved) = input
+        {
+            if self.project.draft_in_archive(&saved) {
+                return self.apply_action(ThreadAction::List, effects);
+            }
+            self.composer.forget_blank(&saved.id);
+            self.open_draft(*saved, effects);
+            self.reconcile_ui(effects);
+            effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+            return true;
+        }
+        let returned = self.apply_action(destination, effects);
+        if returned
+            && let Some(saved) = input
+            && self.state.thread().is_none()
+            && !self.state.list_view()
+            && self.current_draft_key() == saved.id
+            && self.current_draft().is_empty()
+        {
+            self.set_composer_text(saved.text, effects);
+            self.reconcile_ui(effects);
+        }
+        returned
+    }
+
     fn open_draft(&mut self, saved: UnsentThreadDraft, effects: &mut Vec<AgentEffect>) {
         self.composer.put_away_blank(&self.state);
         self.asks.put_away(&mut self.composer.drafts);
@@ -2143,17 +2177,25 @@ impl AgentController {
         {
             return None;
         }
-        self.previous_destination(self.in_hand.before_list.as_ref()?)
+        self.previous_destination(&self.in_hand.before_list.as_ref()?.destination)
             .filter(|action| {
                 !matches!(action, ThreadAction::Open(_) | ThreadAction::OpenConversation { .. })
                     || self.state.connected()
             })
     }
 
-    fn current_destination(&self) -> ThreadAction {
+    fn current_origin(&self) -> Origin {
         if self.state.list_view() {
-            return self.in_hand.before_list.clone().unwrap_or(ThreadAction::List);
+            return self
+                .in_hand
+                .before_list
+                .clone()
+                .unwrap_or_else(|| Origin::target(ThreadAction::List));
         }
+        self.origin_at(self.current_destination())
+    }
+
+    fn current_destination(&self) -> ThreadAction {
         if let Some(thread) = self.state.thread() {
             return self.in_hand.conversation_for(thread).map_or_else(
                 || ThreadAction::Open(thread.to_owned()),
@@ -2187,7 +2229,7 @@ impl AgentController {
             .as_ref()
             .map(Visit::first_origin)
             .cloned()
-            .unwrap_or_else(|| self.origin_at(self.current_destination()))
+            .unwrap_or_else(|| self.current_origin())
     }
 
     pub(super) fn visit_history(

@@ -871,7 +871,12 @@ impl AgentController {
                 if let Some(notes) = self.project.notes_mut() {
                     notes.ask(&mut effects);
                 }
-                let visiting = self.in_hand.before_visit.as_mut().and_then(Visit::draft_mut);
+                let visiting = self
+                    .in_hand
+                    .before_visit
+                    .as_mut()
+                    .and_then(Visit::draft_mut)
+                    .or_else(|| self.in_hand.before_list.as_mut()?.input.as_deref_mut());
                 self.composer.refresh_projects(&self.project, &self.state, visiting);
                 self.refresh_project_start(&mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);

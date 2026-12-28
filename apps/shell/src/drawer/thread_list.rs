@@ -35,6 +35,7 @@ pub(super) struct Navigation {
     pub(super) thread_menu: Option<ThreadMenu>,
     search: Option<menu::search::Search>,
     return_focus: Option<menu::search::ReturnFocus>,
+    before_visit: Option<position::DraftSelection>,
     pressed_activity: Option<(requests::Kind, std::rc::Rc<[rows::ActivityTarget]>)>,
     activity_focus: [Option<FocusHandle>; requests::Kind::ALL.len()],
     activity_height: std::rc::Rc<std::cell::Cell<Pixels>>,

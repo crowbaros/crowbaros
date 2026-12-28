@@ -1694,10 +1694,25 @@ impl AgentSurface {
             }
             self.close_picker(false, window, cx);
         }
+        let agent = &self.model.read(cx).agent;
+        let input = self.input.read(cx);
+        self.navigation_mut().remember_draft(&intent, agent, input);
+        let returning = matches!(
+            intent,
+            AgentIntent::Action(ThreadAction::BackFromVisit | ThreadAction::BackFromList)
+        );
         let list_hidden = !self.navigation().list_shown;
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         let had_effects = !effects.is_empty();
         self.apply_effects(effects, Some(window), cx);
+        if returning && had_effects {
+            let agent = &self.model.read(cx).agent;
+            let input = self.input.read(cx);
+            if let Some(selection) = self.navigation_mut().returning_selection(agent, input) {
+                self.input
+                    .update(cx, |input, cx| input.restore_selection(selection, cx));
+            }
+        }
         if list_hidden && self.model.read(cx).agent.state().list_view() {
             let effects = self
                 .model

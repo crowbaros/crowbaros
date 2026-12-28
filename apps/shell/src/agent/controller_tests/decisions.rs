@@ -278,3 +278,37 @@ fn decision_holds_leave_active_window_use_and_capture_visible() {
     assert_eq!(ctrl.state().mark(), Mark::Waiting);
     assert!(!ctrl.state().mark_shows_stop());
 }
+
+#[test]
+fn a_decision_cannot_reopen_a_new_composer_in_a_project_that_left_the_list() {
+    for hidden in [
+        json!([]),
+        json!([{"id":"one","name":"Work","primary":"/work"}]),
+        json!([{"id":"one","name":"Work","primary":"/work","archive":"archive-one"}]),
+    ] {
+        for text in ["", "/review Check my notes"] {
+            let mut ctrl = waiting();
+            ctrl.handle_event(
+                parse_agent_event(&json!({"event":"projects","projects":[
+                    {"id":"one","name":"Work","primary":"/work"}
+                ]}))
+                .unwrap(),
+            );
+            act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+            ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
+            assert_eq!(ctrl.selected_project(), Some("one"));
+            act(&mut ctrl, ThreadAction::OpenDecision(held()));
+            ctrl.handle_event(source(&held(), parent()));
+            assert_eq!(ctrl.state().thread(), Some("parent"));
+            ctrl.handle_event(parse_agent_event(&json!({"event":"projects","projects":[],"hidden":hidden})).unwrap());
+            let effects = act(&mut ctrl, ThreadAction::BackFromVisit);
+            assert!(ctrl.state().list_view(), "{hidden}, {text}");
+            assert!(ctrl.state().draft_project().is_none());
+            assert!(!ctrl.render_snapshot().back_from_list);
+            assert!(!has_command(&effects, |cmd| matches!(
+                cmd,
+                AgentCommand::Send { .. } | AgentCommand::Select { .. }
+            )));
+        }
+    }
+}

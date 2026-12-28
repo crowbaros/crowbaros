@@ -74,6 +74,16 @@ pub(super) struct Origin {
     pub(super) input: Option<Box<UnsentThreadDraft>>,
 }
 
+impl Origin {
+    pub(super) fn target(destination: ThreadAction) -> Self {
+        Self {
+            destination,
+            place: None,
+            input: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Visit {
     Activity(Origin),
@@ -148,7 +158,7 @@ pub(super) struct ThreadsInHand {
     pub(super) history: super::types::DrawerHistory,
     pub(super) opening_request: Option<DecisionLink>,
     pub(super) before_visit: Option<Visit>,
-    pub(super) before_list: Option<ThreadAction>,
+    pub(super) before_list: Option<Origin>,
     pub(super) covered: bool,
     delete_target: Option<String>,
     /// The threads the person asked to copy, whose Markdown has yet to come.

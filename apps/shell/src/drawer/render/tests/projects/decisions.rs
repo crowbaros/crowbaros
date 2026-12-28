@@ -109,6 +109,12 @@ fn choose_the_exact_decision_across_projects_then_return_to_the_unrelated_draft(
         win.simulate_keystrokes("escape");
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
         deliver(&view, win, inventory(true));
+        win.update(|_, cx| {
+            view.read(cx)
+                .input
+                .clone()
+                .update(cx, |input, cx| input.restore_selection((9, 5), cx));
+        });
         win.simulate_keystrokes("ctrl-shift-l down enter");
         let opened = commands
             .try_iter()
@@ -135,9 +141,9 @@ fn choose_the_exact_decision_across_projects_then_return_to_the_unrelated_draft(
         assert_ne!(focused(win), reached);
         win.simulate_keystrokes("alt-left");
         win.run_until_parked();
-        win.simulate_input(" here");
+        win.simulate_input("that");
         model.read_with(win, |m, _| {
-            assert_eq!(m.agent.current_draft(), "Keep this paragraph here");
+            assert_eq!(m.agent.current_draft(), "Keep that paragraph");
             assert_eq!(m.agent.state().draft_project().unwrap().id, "notes");
             assert_eq!(m.agent.render_snapshot().active_unsent, before);
             assert!(!m.agent.render_snapshot().back_from_visit);
@@ -240,6 +246,156 @@ fn a_direct_visit_keeps_the_consequence_visible_below_a_long_goal(cx: &mut TestA
         assert_eq!(
             model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
             "Keep my draft here"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_command_behind_the_list_keeps_its_destination_and_input_after_a_decision(cx: &mut TestAppContext) {
+    bind(cx);
+    for visit_decision in [true, false] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&inventory(true)).unwrap());
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::NewInProject("notes".into())));
+            m.agent_tx = Some(tx);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(720.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let text = "/review Check the migration plan";
+        win.simulate_input(text);
+        win.simulate_keystrokes("end shift-left shift-left shift-left shift-left");
+        let key = model.read_with(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), text);
+            assert!(m.agent.unsent_drafts().iter().all(|draft| draft.text != text));
+            m.agent.current_draft_key()
+        });
+        deliver(&view, win, json!({"event":"threads","threads":[holder()]}));
+        win.simulate_keystrokes("ctrl-l");
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        let mut renamed = inventory(true);
+        renamed["projects"][0]["name"] = json!("New name");
+        deliver(&view, win, renamed);
+        if visit_decision {
+            win.simulate_keystrokes("ctrl-shift-l");
+            deliver(&view, win, visit());
+            assert!(has(win, Role::Button, "Resume · Check the list"));
+        }
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let agent = &model.read(cx).agent;
+            assert_eq!(agent.current_draft(), text);
+            assert_eq!(agent.current_draft_key(), key);
+            assert_eq!(agent.state().draft_project().unwrap().name, "New name");
+            assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+        });
+        win.simulate_input("outline");
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "/review Check the migration outline"
+        );
+        assert!(
+            !commands
+                .try_iter()
+                .any(|cmd| matches!(cmd, AgentCommand::Send { .. } | AgentCommand::RecoverTasks(_)))
+        );
+    }
+}
+
+#[gpui::test]
+fn the_shortest_decision_visits_leave_room_to_answer(cx: &mut TestAppContext) {
+    bind(cx);
+    for (width, height) in [
+        (320., 200.),
+        (320., 180.),
+        (340., 224.),
+        (340., 240.),
+        (360., 299.),
+        (340., 320.),
+        (213., 133.),
+        (256., 160.),
+    ] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        let link = json!({"thread":"parent","turn":1,"request":"ask"});
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[{
+                "thread":"parent","title":"Run","project":"one","turns":1,"working":true,"waiting":true,
+                "pending":[{"link":link,"title":"Check the build"}],
+                "decisions":[{"link":{"thread":"parent","turn":1,"target":{"kind":"request","id":"ask"}},
+                    "origin":"thread","reason":"command","project":"one","project_name":"Books"}]
+            }]}),
+        );
+        win.simulate_keystrokes("ctrl-shift-l");
+        let mut record = super::super::asks::compact_permission(false);
+        record.as_object_mut().unwrap().remove("reply");
+        deliver(
+            &view,
+            win,
+            json!({"reply":"request-source","link":link,"source":record}),
+        );
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.render_snapshot().decision.is_some()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let bounds = |role, label: Option<&str>| {
+            tree.nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.role() == role && label.is_none_or(|text| node.label() == Some(text)))
+                .unwrap()
+                .bounds()
+                .unwrap()
+        };
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label().is_some_and(|label| label.contains("Books")
+                    && label.contains("Thread parent")
+                    && label.contains("run the command shown"))),
+            "missing decision at {width} × {height}"
+        );
+        let details = bounds(Role::Group, Some("Request details"));
+        let field = bounds(Role::MultilineTextInput, None);
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        assert!(
+            details.height() >= 24. * scale && details.y0 >= 0.,
+            "{width} × {height}, {details:?}"
+        );
+        for key in ["answer:ask:once", "answer:ask:always", "answer:ask:no"] {
+            let b = control_bounds(&view, win, key).unwrap();
+            assert!(
+                b.left() >= px(0.)
+                    && b.right() <= px(width)
+                    && b.size.height >= px(24.)
+                    && f64::from(f32::from(b.top())) * scale >= details.y1 - 1.
+                    && f64::from(f32::from(b.bottom())) * scale <= field.y0 + 1.,
+                "{key} at {width} × {height}, {b:?}, {details:?}, {field:?}"
+            );
+        }
+        let stop = control_bounds(&view, win, "stop").unwrap();
+        assert!(stop.bottom() <= px(height) && stop.right() <= px(width));
+        win.simulate_keystrokes("alt-3");
+        win.run_until_parked();
+        assert!(
+            commands
+                .try_iter()
+                .any(|cmd| matches!(cmd, AgentCommand::Answer { thread, request, answer }
+            if thread == "parent" && request == "ask" && answer == "no")),
+            "{width} × {height}"
         );
     }
 }

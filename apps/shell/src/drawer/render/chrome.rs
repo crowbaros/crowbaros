@@ -3118,6 +3118,16 @@ impl AgentSurface {
                                 })
                                 .child(
                                     self.pending_ask_panel(controller, ask, p, window, cx)
+                                        .when_some(decisions::panel_context(controller, window, p), |panel, label| {
+                                            panel
+                                                .when(
+                                                    !matches!(ask.kind, agent::PendingAskKind::QuestionPrompt { .. }),
+                                                    |panel| panel.role(Role::Group).aria_label(label.clone()),
+                                                )
+                                                .tooltip(move |_, cx| {
+                                                    cx.new(|_| style::Tip::new(label.clone(), p)).into()
+                                                })
+                                        })
                                         .when(minimal, |d| d.flex_1().min_h_0()),
                                 )
                         })

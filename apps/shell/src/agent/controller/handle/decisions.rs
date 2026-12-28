@@ -37,7 +37,7 @@ impl AgentController {
         };
         let origin = self.visit_origin();
         self.project.close();
-        self.show_thread(ThreadSource::Conversation(link.thread.clone()), true, effects);
+        self.show_visited_thread(ThreadSource::Conversation(link.thread.clone()), effects);
         if self.menu().is_some() {
             self.slash_menu.dismiss_for(self.composer.current_draft.clone());
         }

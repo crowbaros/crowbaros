@@ -2,7 +2,55 @@
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 
+pub(super) struct DraftSelection {
+    key: String,
+    text: u64,
+    selection: (usize, usize),
+}
+
 impl Navigation {
+    pub(in crate::drawer) fn remember_draft(
+        &mut self,
+        intent: &AgentIntent,
+        agent: &agent::AgentController,
+        input: &crate::composer::Composer,
+    ) {
+        let leaving = match intent {
+            AgentIntent::Action(ThreadAction::List) => true,
+            AgentIntent::VisitHistory { .. }
+            | AgentIntent::Action(
+                ThreadAction::OpenRequest(_)
+                | ThreadAction::OpenDecision(_)
+                | ThreadAction::VisitActivity(_)
+                | ThreadAction::Goal(agent::controller::GoalAction::Follow(_)),
+            ) => !agent.visiting_activity(),
+            _ => false,
+        };
+        if !leaving || agent.state().list_view() || agent.pending_question().is_some() {
+            return;
+        }
+        self.before_visit = Some(DraftSelection {
+            key: agent.current_draft_key(),
+            text: gpui::hash(&input.text()),
+            selection: input.selection(),
+        });
+    }
+
+    pub(in crate::drawer) fn returning_selection(
+        &mut self,
+        agent: &agent::AgentController,
+        input: &crate::composer::Composer,
+    ) -> Option<(usize, usize)> {
+        if agent.visiting_activity() || agent.state().list_view() {
+            return None;
+        }
+        let saved = self.before_visit.take()?;
+        (agent.pending_question().is_none()
+            && saved.key == agent.current_draft_key()
+            && saved.text == gpui::hash(&input.text()))
+        .then_some(saved.selection)
+    }
+
     pub(in crate::drawer) fn from_place(place: agent::controller::ListPlace) -> Self {
         Self {
             expanded: place.expanded,
