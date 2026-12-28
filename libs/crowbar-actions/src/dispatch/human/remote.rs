@@ -69,11 +69,7 @@ pub(super) fn pair(output: &Value) -> String {
     let Ok(grant) = serde_json::from_value::<PairingGrant>(output.clone()) else {
         return "Could not read the pairing code. Run crowbar remote pair again.".into();
     };
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("host", &grant.origin)
-        .append_pair("code", grant.grant.as_str())
-        .finish();
-    let link = format!("crowbar://pair?{query}");
+    let link = crate::remote::pairing_link(&grant);
     let mut text = String::new();
     if let Ok(qr) = QrCode::new(&link) {
         let terminal = std::io::stdout().is_terminal();

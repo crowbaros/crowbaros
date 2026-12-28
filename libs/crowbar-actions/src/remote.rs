@@ -137,6 +137,15 @@ pub fn pair(args: &RemotePairArgs) -> Result<PairingGrant, ActionError> {
     }
 }
 
+/// Build the private, single-use link for a pairing QR code or the clipboard.
+pub fn pairing_link(grant: &PairingGrant) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("host", &grant.origin)
+        .append_pair("code", grant.grant.as_str())
+        .finish();
+    format!("crowbar://pair?{query}")
+}
+
 /// List paired devices without their credentials.
 pub fn devices(_: &RemoteArgs) -> Result<DeviceList, ActionError> {
     match ask(Request::Devices)? {

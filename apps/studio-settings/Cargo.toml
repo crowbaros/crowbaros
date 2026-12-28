@@ -20,6 +20,7 @@ crowbar-theme = { path = "../../libs/crowbar-theme" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
 env_logger = { workspace = true }
 log = { workspace = true }
+qrcode = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
