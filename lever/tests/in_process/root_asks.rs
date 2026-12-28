@@ -740,6 +740,51 @@ fn parked_question() -> TempDir {
 }
 
 #[test]
+fn project_capacity_a_thread_stop_recovers_an_unreadable_parked_question() {
+    unreadable_parked_question(false);
+}
+
+#[test]
+fn project_capacity_stop_all_recovers_unreadable_parked_questions() {
+    unreadable_parked_question(true);
+}
+
+fn unreadable_parked_question(all: bool) {
+    use std::os::unix::net::UnixListener;
+    let dir = parked_question();
+    let later = dir.0.join("later.sock");
+    let (mut svc, _, mut log) = service(&dir.0, &later);
+    svc.on_wake(&mut log);
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    let thread: String = db
+        .query_row("SELECT thread_id FROM root_asks", [], |row| row.get(0))
+        .unwrap();
+    db.execute_batch("ALTER TABLE root_asks RENAME TO parked").unwrap();
+    let request = if all {
+        json!({"op":"stop-all"})
+    } else {
+        json!({"op":"stop","thread":thread})
+    };
+    let stopped = svc.handle_request(1, true, false, &request, &mut log);
+    db.execute_batch("ALTER TABLE parked RENAME TO root_asks").unwrap();
+    let helper = UnixListener::bind(&later).unwrap();
+    helper.set_nonblocking(true).unwrap();
+    svc.retry_parked_questions_for_test();
+    svc.on_wake(&mut log);
+    let stored: i64 = db
+        .query_row("SELECT count(*) FROM root_asks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        stored,
+        0,
+        "an unrecorded Stop was dropped: {stopped:?}",
+        stopped = stopped.reply
+    );
+    assert_eq!(stopped.reply.unwrap()["code"], "storage-error");
+    assert_eq!(helper.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[test]
 fn project_capacity_a_question_cannot_return_with_the_helper_while_storage_refuses_stop() {
     let dir = parked_question();
     let later = dir.0.join("later.sock");
