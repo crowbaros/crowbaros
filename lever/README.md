@@ -2129,13 +2129,19 @@ ACP today:
     and bounded as the in-turn wait's is. With `repeat: true` it comes each
     time; otherwise once. Lever reads the service report while such a wait
     is set, and watches a wait's files between turns. After a restart it
-    watches them again, and what changed while Lever was not running is not
-    known. When the folder a wait watches goes, as a build folder removed
+    watches them again. For a one-time wait on a named file in a
+    [goal](#project-goals), Lever compares the saved state with the
+    file in the same folder when watching resumes. A change in presence,
+    identity, size or timestamps can recover a missed event. Lever
+    reads no file contents for this check and follows no links. A change
+    that leaves the same metadata can go unseen. Folder and repeating
+    waits have no record of changes during the gap.
+    When the folder a wait watches goes, as a build folder removed
     and made again, the wait comes, `removed`, and Lever watches the folder
     again at once (the folder it would be in, until it is made again), and
     every 5 s until it can; when its thread moves to
-    another project, Lever watches the same `path` under the new folder. What
-    changed while it was not watched is not known. What changes while the
+    another project, ordinary waits watch the same `path` under the new folder.
+    What changes while the
     turn a file wait started is working, including on Retry, adds nothing
     to that wait. Its own edits would otherwise start the next turn. The
     wait comes again for what changes after.
@@ -2231,6 +2237,12 @@ ACP today:
   **Stopping a goal holds its own waits.** A wait held for a stopped goal
   (`"held":"goal"`) stays held across messages, restarts and Resume.
   End that wait and set a new one for any work you still want.
+
+  A linked wait also stays held when the folder or access changed
+  (`goal-folder`, `goal-access`), a request was declined (`goal-denied`),
+  the work was interrupted (`goal-interrupted`) or a limit was reached
+  (`goal-limit`, `goal-retries`). Check the linked turn and any effects
+  before ending the wait and sending fresh instructions.
 
   **Stopping a thread holds its saved waits.** A `stop` holds the saved waits of the
   thread it stops, whether or not a turn works, and `stop-all` holds every
@@ -3003,6 +3015,15 @@ drawer and terminal use the same saved records and pending requests
 with every harness offline. In the drawer press `O` for a request or
 result, `I` for the original instruction and `Alt+Left` to return.
 
+For work that depends on a result, the Agent can give assignments
+in order, wait for one group report or leave a wait with its turn.
+For example, ask “Check the proof when proof.pdf changes. Leave it
+for review before printing.” The Agent can end its turn. Lever
+watches the file without running a Model to poll it. Read the goal
+to see what will wake it. Open the return to see what the Agent
+made of the event. Check the current file in the named folder. A
+report of success in a copy leaves the original to be checked.
+
 Each goal stays open across replies. When the conversation is idle,
 you can mark it finished or reopen it. [Goal operations](#project-goals-and-change-goal)
 send no prompts and leave project notes alone. Archiving
@@ -3772,7 +3793,30 @@ release a held report, through the person or surface socket.
 | **Report and close group** or **Return saved results** | `crowbar-agent recover THREAD --return GROUP` | When all work has ended, send the results and partial progress the parent has yet to get, once. This closes the group to further recovery and ends tasks that [wait to start](#starting-after-other-tasks). |
 
 Each summary in a held group includes `recovery` with a common `revision` and a
-`state`. Only `unsent` can resume in a batch. A saved observation before
+`state`. When a goal blocks the report, `recovery.return_hold` names the
+reason. Both clients explain the hold and leave out the action to return
+results. A new message for that goal can clear the limit on automatic
+turns. Lever sends the updated task summaries when the reason changes
+and checks the goal again when it receives a choice. If the parent's
+harness is unavailable, the report stays on hold. Lever checks again
+when the harness or its sign-in changes.
+
+If Lever cannot verify the working folder, a second folder in the same
+project cannot take its place. Opening the goals or watching projects
+checks the original folder again without sending anything. After restoring
+that folder, choose **Return saved results** or use
+`crowbar-agent recover THREAD --return GROUP` in the terminal. That command
+checks the original folder before sending, even if the task list still
+shows the folder hold. Every other hold still prevents the return.
+
+Making a child independent or deleting it keeps the fact that a request
+was declined on the assignment. Deleting the child discards the request
+itself. The dependent work and the declined assignment’s report stay on
+hold. Reading an interrupted assignment can release the other results
+without returning the declined one. A refusal on a later, independent
+turn belongs to that turn alone.
+
+Only `unsent` can resume in a batch. A saved observation before
 dispatch or evidence of work makes an eligible task `uncertain`. A repeat
 needs a fresh individual decision after every interruption. A child with its
 parent's access can have changed files, so Lever never sends its brief again and
@@ -7070,6 +7114,46 @@ Lever checks the revision and destination on each read. The
 saved thread snapshot or a null `source` for an unavailable link.
 Reading neither answers a request nor starts the harness.
 
+`continuations` lists up to twelve dependencies, giving work awaiting
+delivery priority. `earlier_continuations` indicates more on record.
+The current listing includes earlier revisions. History groups the
+entries by the revision that gave the work. Each entry names a
+`wait` or `task`, `revision`, `thread`, `source_turn`, `folder`, optional
+`copy` ID and the exact `return_turn` once claimed or read. A group
+report can give several tasks the same return. The optional `plan`
+is the Agent's wait note. `observed` describes the recorded event
+or the task's state and file comparison. Follow the turn link for
+the Agent's answer. A missing comparison, failed check or stale
+result cannot verify the goal.
+
+| `state` | How to read `reason` |
+| --- | --- |
+| `waiting` | The event, assignment or prerequisite still needed. |
+| `pending` | A match or result is ready, or its turn is in progress. Queued messages come first. |
+| `blocked` | A check or prerequisite failed. Check what still needs doing. |
+| `held` | Delivery stopped or is uncertain. Inspect the turn, files and access before continuing. |
+| `returned` | The result reached the thread. The goal stays open for the person. |
+
+Lever keeps a one-time wait's first match through restart. It checks a
+named file under its original folder before taking the match and again
+before sending the prompt. A link at that path holds the return. A safe
+later edit leaves the first observation intact. A wait on a folder can
+report an entry changing without following the entry or reading its
+contents.
+
+Lever creates the return turn and consumes the match together. The
+current instructions and stopping point travel with the result. If a
+process ended while Lever was down, read the outcome again. For a pull
+request, check the current head and its checks before deciding what
+remains. An event gives no permission to push, publish or merge.
+An interrupted return stays on record even when Lever cannot confirm
+delivery. Check what took effect before sending more work.
+
+Lever holds a linked dependency after three failed starts. In one
+thread a goal can start twelve automatic returns between messages
+from the person for that goal. Review the results and send a new
+message for work that remains. The usual wait limits still apply.
+
 ```json
 {"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000001","change":{"kind":"add","turn":1,"text":"Check references"}}
 ```
@@ -9544,7 +9628,10 @@ Reply:
 
 Lists the waits that outlast their turn: every thread's, or one thread's with
 `thread`. With `"watch":true`, the connection is told of each change after,
-in `wait` events. The Agent's surface lists them from this.
+in `wait` events. The Agent's surface lists them from this. The watch
+covers all threads even for a filtered list. If Lever cannot restore
+all watches at startup, it returns a storage error for a subscription
+until it can read the full list.
 
 Request:
 

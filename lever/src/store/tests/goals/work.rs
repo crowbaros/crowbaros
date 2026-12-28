@@ -3,6 +3,7 @@ use super::super::limits::{limited, ordinary};
 use super::*;
 use crowbar_protocol::lever::{DelegateAccess, GoalWork, QueuedState, RecoveryAction, TaskReport};
 
+mod continuations;
 mod ordering;
 mod routing;
 mod scope;
@@ -221,13 +222,15 @@ fn stop_closes_a_ready_start_and_queued_messages_without_consuming_another_goals
     let tasks = tree
         .try_give_in_order("book", &["source", "after"], &[&[], &[1]], &TaskReport::Group)
         .unwrap();
-    let waiting = queue(&tree, Some(&message(&first, 1, "waiting")));
-    let kept = queue(&tree, Some(&message(&second, 1, "kept")));
-    let personal = queue(&tree, None);
     let page = tree.store.project_goals(&query, true).unwrap();
     assert_eq!(page.goals[0].scope.as_ref().unwrap().starting, 1);
     tree.end("source", &TurnState::Done);
     assert_eq!(tree.store.due_tasks().unwrap()[0].task.id, tasks[1]);
+    let waiting = queue(&tree, Some(&message(&first, 1, "waiting")));
+    let kept = queue(&tree, Some(&message(&second, 1, "kept")));
+    let personal = queue(&tree, None);
+    assert_eq!(tree.state(&tasks[1]), "starting");
+    assert!(tree.store.due_tasks().unwrap().is_empty());
     let scope = tree.store.project_goals(&query, true).unwrap().goals;
     assert_eq!(scope[0].scope.as_ref().unwrap().starting, 1);
     assert_eq!(scope[0].scope.as_ref().unwrap().queued, 1);

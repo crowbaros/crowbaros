@@ -595,11 +595,29 @@ impl Store {
             })
     }
 
+    fn add_task_details<'a>(&self, tasks: impl IntoIterator<Item = &'a mut TaskSummary>) -> Result<(), String> {
+        let mut holds = HashMap::new();
+        for task in tasks {
+            if let Some(recovery) = task.recovery.as_mut().filter(|r| r.state.held()) {
+                recovery.return_hold = match holds.get(&task.group) {
+                    Some(reason) => *reason,
+                    None => {
+                        let reason = self.goal_report_hold(&task.group)?;
+                        holds.insert(task.group.clone(), reason);
+                        reason
+                    }
+                };
+            }
+            self.add_file_changes(task)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn with_changes<T>(&self, mut tasks: T) -> Result<T, String>
     where
         for<'a> &'a mut T: IntoIterator<Item = &'a mut (String, TaskSummary)>,
     {
-        self.add_changes((&mut tasks).into_iter().map(|(_, task)| task))?;
+        self.add_task_details((&mut tasks).into_iter().map(|(_, task)| task))?;
         Ok(tasks)
     }
 
@@ -919,7 +937,7 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
-        self.add_changes(&mut tasks)?;
+        self.add_task_details(&mut tasks)?;
         Ok(tasks)
     }
 
@@ -938,7 +956,7 @@ impl Store {
             .map_err(failed)?;
         for row in rows {
             let mut task = row.map_err(failed)?;
-            self.add_changes([&mut task])?;
+            self.add_task_details([&mut task])?;
             if let Ok(index) = turns.binary_search_by_key(&task.turn, |turn| turn.turn) {
                 turns[index].tasks.push(task);
             }
@@ -1004,7 +1022,7 @@ impl Store {
             }
             page.tasks.push(task_summary(row).map_err(failed)?);
         }
-        self.add_changes(&mut page.tasks)?;
+        self.add_task_details(&mut page.tasks)?;
         Ok(page)
     }
 
@@ -3480,6 +3498,8 @@ impl Store {
             self.conn.execute(
                 "UPDATE tasks SET progress_turn=NULL,deleted_prompt_may_have_been_sent=(
                     SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=tasks.id
+                ),retained_goal_denial=retained_goal_denial OR EXISTS (
+                    SELECT 1 FROM declined_assignments WHERE task=tasks.id
                 ) WHERE child_thread=?1",
                 [thread],
             ).map_err(|e| format!("could not preserve the assignment's dispatch history: {e}"))?;

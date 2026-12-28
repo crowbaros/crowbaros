@@ -2700,6 +2700,75 @@ fn waits_follow_the_persons_saved_format_while_lever_runs_and_intervals_stay_in_
 }
 
 #[test]
+fn goal_continuation_the_terminal_explains_a_declined_report_without_offering_to_return_it() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    for args in [&["tasks", "book"][..], &["recover", "book", "--return", "proof"]] {
+        let mut client = Running::start(lab.agent(args));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut peer), json!({"version":1}));
+        write_framed(&mut peer, &json!({"version":1}));
+        assert_eq!(read_framed(&mut peer), json!({"op":"tasks","thread":"book"}));
+        write_framed(
+            &mut peer,
+            &json!({"reply":"tasks","thread":"book","tasks":[{
+                "access":"files-only","id":"read","group":"proof","turn":1,"position":0,"state":"done",
+                "instance":"work","model":"example","started":1,"ended":2,
+                "recovery":{"revision":2,"state":"held","return_hold":"declined"}
+            }]}),
+        );
+        drop(peer);
+        let listing = args[0] == "tasks";
+        assert_eq!(client.ended(), if listing { 0 } else { 1 });
+        let text = if listing { &client.out } else { &client.err }.lock().unwrap();
+        assert!(
+            text.contains("You declined a request.") && !text.contains("--return"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn goal_continuation_the_terminal_only_rechecks_a_held_folder_for_an_explicit_return() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    for args in [&["tasks", "book"][..], &["recover", "book", "--return", "proof"]] {
+        let mut client = Running::start(lab.agent(args));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut peer), json!({"version":1}));
+        write_framed(&mut peer, &json!({"version":1}));
+        assert_eq!(read_framed(&mut peer), json!({"op":"tasks","thread":"book"}));
+        write_framed(
+            &mut peer,
+            &json!({"reply":"tasks","thread":"book","tasks":[{
+                "access":"files-only","id":"read","group":"proof","turn":1,"position":0,"state":"done",
+                "instance":"work","model":"example","started":1,"ended":2,
+                "recovery":{"revision":2,"state":"held","return_hold":"folder"}
+            }]}),
+        );
+        if args[0] == "recover" {
+            assert_eq!(
+                read_framed(&mut peer),
+                json!({"op":"recover-tasks","thread":"book","group":"proof","revision":2,"action":{"kind":"return-results"}})
+            );
+            write_framed(&mut peer, &json!({"reply":"ok"}));
+        }
+        drop(peer);
+        assert_eq!(client.ended(), 0);
+        let out = client.out.lock().unwrap();
+        if args[0] == "tasks" {
+            assert!(out.contains("original folder") && !out.contains("--return"), "{out}");
+        } else {
+            assert!(out.contains("Report requested"), "{out}");
+        }
+    }
+}
+
+#[test]
 fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     let lab = Lab::with_script(json!({"turns":[{"steps":[{"kind":"text","text":"ready"}]}]}));
     assert_eq!(lab.run(&["hello"], "").status, 0);

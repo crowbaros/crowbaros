@@ -29,6 +29,7 @@ pub enum GoalDestination {
     Source,
     Instruction,
     Route { index: usize, history: bool },
+    Continuation { id: String, wait: bool, history: bool },
     Work,
     Result { reply: bool },
     Task { id: String },
@@ -95,6 +96,10 @@ impl GoalLink {
                         .destination
                         .as_ref()
                         .is_some_and(|dest| at(&dest.thread, dest.turn))
+            }),
+            GoalDestination::Continuation { id, wait, .. } => goal.continuations.iter().any(|entry| {
+                let key = if *wait { &entry.wait } else { &entry.task };
+                key.as_ref() == Some(id) && at(&entry.thread, entry.return_turn.unwrap_or(entry.source_turn))
             }),
             GoalDestination::Work => goal.scope.as_ref().is_some_and(|scope| {
                 thread == self.thread && (scope.turn == Some(self.turn) || scope.waiting_turn == Some(self.turn))

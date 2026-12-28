@@ -116,6 +116,22 @@ fn a_task_that_ended_before_it_started_says_why_and_claims_no_access_or_missing_
 }
 
 #[gpui::test]
+fn goal_continuation_a_report_on_hold_explains_the_decision_that_blocks_it(cx: &mut TestAppContext) {
+    for (reason, expected) in [
+        ("declined", "You declined a request."),
+        ("interrupted", "Work was interrupted."),
+    ] {
+        let mut drawer = Drawer::open(cx, 360.);
+        let mut ended = api("done");
+        ended["recovery"] = json!({"state":"held","revision":2,"return_hold":reason});
+        drawer.hear(&parent(&[ended]));
+        let labels = drawer.labels();
+        assert!(labels.iter().any(|label| label.starts_with(expected)), "{labels:?}");
+        assert!(!drawer.shows("Return saved results") && !drawer.shows("Report and close group"));
+    }
+}
+
+#[gpui::test]
 fn a_held_group_says_that_closing_it_ends_what_has_not_started(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 440.);
     let progress = "You can return progress to the parent without repeating any work.";

@@ -410,6 +410,7 @@ them with `results.json`.
 | Press I, Alt+Left, Esc and type more. | 36–37 | Check the original message, then keyboard focus on its **Source** link in the same goal. Typing continues the draft. No extra prompt reached the scripted Model. |
 | Press Ctrl+Shift+G and C. Replace the south key with the east key, save with Ctrl+Enter and press M. Type in the draft, then open the goal from the message box. | 38–39 | Check the warning, the earlier turn marked for review, the selected goal and revision, and typing in the original draft. The terminal links the goal and the earlier message. Correct sends nothing. |
 | Press M, replace the draft with “Describe the east map key” and send. Type another draft. Run `--correct-goal` twice with one key, then open the goal and follow the link to the sent message. Press Alt+Left, Esc and type again. | 40–41 | Both earlier turns need review. Check the harness, folder and access, the exact destination and the unsent draft. Only the new brief reached the scripted Model. |
+| Send “Check the east key when proof.txt changes” from the terminal for revision 4. Press Ctrl+Shift+G, replace the proof, then open the return. | 42–44 | Check the waiting condition and plan, then the separate observation of 9 bytes in Atlas. Compare the link with `--status`. One return leaves the goal open for review and preserves the draft. |
 
 Before requesting the window move, stop typing for five seconds and
 click **Send**. Fulcrum leaves the keyboard where it is while the

@@ -550,50 +550,45 @@ impl Store {
         Ok(files.shown_from(&folder))
     }
 
-    pub(in crate::store) fn add_changes<'a>(
-        &self,
-        tasks: impl IntoIterator<Item = &'a mut TaskSummary>,
-    ) -> Result<(), String> {
-        for task in tasks {
-            let Some(child) = task.child.as_ref().filter(|_| !task.access.limited()) else {
-                continue;
-            };
-            let folder = self.task_folder(&child.thread, child.turn)?;
-            let files = self.touched_files(&child.thread, child.turn)?;
-            let told: HashSet<&String> = task
-                .overlaps
+    pub(in crate::store) fn add_file_changes(&self, task: &mut TaskSummary) -> Result<(), String> {
+        let Some(child) = task.child.as_ref().filter(|_| !task.access.limited()) else {
+            return Ok(());
+        };
+        let folder = self.task_folder(&child.thread, child.turn)?;
+        let files = self.touched_files(&child.thread, child.turn)?;
+        let told: HashSet<&String> = task
+            .overlaps
+            .iter()
+            .filter(|overlap| overlap.evidence != OverlapEvidence::Expected)
+            .flat_map(|overlap| &overlap.files)
+            .collect();
+        let named = |files: BTreeSet<String>| {
+            let mut files: Vec<_> = files
                 .iter()
-                .filter(|overlap| overlap.evidence != OverlapEvidence::Expected)
-                .flat_map(|overlap| &overlap.files)
+                .map(|file| shown_path(Path::new(file), &folder))
+                .filter(|file| !told.contains(file))
                 .collect();
-            let named = |files: BTreeSet<String>| {
-                let mut files: Vec<_> = files
-                    .iter()
-                    .map(|file| shown_path(Path::new(file), &folder))
-                    .filter(|file| !told.contains(file))
-                    .collect();
-                files.sort();
-                let count = files.len() as u32;
-                files.truncate(TaskOverlap::NAMED);
-                (files, count)
-            };
-            let (reported, reported_count) = named(files.reported);
-            let (unattributed, unattributed_count) = named(files.unattributed);
-            let copy = task.copy.as_ref().and_then(|copy| copy.made.as_ref());
-            let alone = match copy.filter(|_| unattributed_count > 0) {
-                Some(copy) => self.alone_in(&copy.copy_path, &child.thread, files.compared_at)?,
-                None => false,
-            };
-            task.changes = (reported_count + unattributed_count > 0).then(|| {
-                Box::new(TaskChanges {
-                    reported,
-                    reported_count,
-                    unattributed,
-                    unattributed_count,
-                    alone,
-                })
-            });
-        }
+            files.sort();
+            let count = files.len() as u32;
+            files.truncate(TaskOverlap::NAMED);
+            (files, count)
+        };
+        let (reported, reported_count) = named(files.reported);
+        let (unattributed, unattributed_count) = named(files.unattributed);
+        let copy = task.copy.as_ref().and_then(|copy| copy.made.as_ref());
+        let alone = match copy.filter(|_| unattributed_count > 0) {
+            Some(copy) => self.alone_in(&copy.copy_path, &child.thread, files.compared_at)?,
+            None => false,
+        };
+        task.changes = (reported_count + unattributed_count > 0).then(|| {
+            Box::new(TaskChanges {
+                reported,
+                reported_count,
+                unattributed,
+                unattributed_count,
+                alone,
+            })
+        });
         Ok(())
     }
 

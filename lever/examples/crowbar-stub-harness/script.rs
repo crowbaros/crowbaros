@@ -302,6 +302,7 @@ pub(super) struct TurnScript {
     /// If set, matches prompts whose text contains this substring.
     #[serde(default)]
     pub(super) r#match: Option<String>,
+    pub(super) when_file: Option<(std::path::PathBuf, String)>,
     #[serde(default)]
     pub(super) steps: Vec<Step>,
     /// If true, holds the turn open until `session/cancel` arrives.
@@ -691,11 +692,12 @@ pub(super) struct ScriptPicker {
 
 impl ScriptPicker {
     pub(super) fn pick(&mut self, prompt_text: &str) -> TurnScript {
-        if let Some(found) = self
-            .turns
-            .iter()
-            .find(|t| t.r#match.as_deref().is_some_and(|m| prompt_text.contains(m)))
-        {
+        if let Some(found) = self.turns.iter().find(|t| {
+            t.r#match.as_deref().is_some_and(|m| prompt_text.contains(m))
+                && t.when_file
+                    .as_ref()
+                    .is_none_or(|(path, expected)| std::fs::read_to_string(path).is_ok_and(|text| text == *expected))
+        }) {
             return found.clone();
         }
         while self.next_unmatched < self.turns.len() {
@@ -708,6 +710,7 @@ impl ScriptPicker {
         TurnScript {
             wait_for_prompt: false,
             r#match: None,
+            when_file: None,
             steps: vec![Step::Text {
                 text: format!("stub echo: {prompt_text}"),
             }],

@@ -29,12 +29,27 @@ impl Details<'_> {
             selection: None,
         };
         let id = place.control();
+        let focus_id = match &place.link.target {
+            GoalDestination::Continuation { id: key, wait, .. }
+                if !wait
+                    || self
+                        .goal
+                        .continuations
+                        .iter()
+                        .filter(|c| c.wait.as_ref() == Some(key))
+                        .count()
+                        == 1 =>
+            {
+                format!("goal-dependency:{}:{}:{key}", self.goal.goal, self.goal.revision)
+            }
+            _ => id.clone(),
+        };
         let scroll = self.surface.project_review_scroll();
-        let button = relation(&id, label, true, self.p)
+        let button = relation(&focus_id, label, true, self.p)
             .aria_description(format!("{} · Turn {}", place.link.thread, place.link.turn))
             .child(self.surface.visible_control(id.clone()));
         let handle = window
-            .use_keyed_state(("goal-link", gpui::hash(&id)), cx, |_, cx| {
+            .use_keyed_state(("goal-link", gpui::hash(&focus_id)), cx, |_, cx| {
                 cx.focus_handle().tab_stop(true)
             })
             .read(cx)

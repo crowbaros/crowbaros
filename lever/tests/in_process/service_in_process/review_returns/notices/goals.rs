@@ -60,6 +60,15 @@ fn attached_tasks(dir: &TempDir, count: usize, steers: bool) -> (Scene, Value) {
             [goal["goal"].as_str().unwrap()],
         )
         .unwrap();
+    scene
+        .db
+        .execute(
+            "INSERT INTO goal_wakes(group_id,instance,mode,model,cwd,copy_id)
+             SELECT g.id,p.harness_instance,p.mode,p.model,p.cwd,p.copy_id
+             FROM task_groups g JOIN threads p ON p.id=g.parent_thread",
+            [],
+        )
+        .unwrap();
     (scene, goal)
 }
 
@@ -84,6 +93,8 @@ fn goal_continuation_a_notice_counts_only_running_and_waiting_tasks_of_its_own_g
         scene.db.execute_batch(
             "INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id,report)
              SELECT 'next',parent_thread,2,'next','next','collecting',5,folder_id,'each' FROM task_groups WHERE id='group';
+             INSERT INTO goal_wakes(group_id,instance,mode,model,cwd,copy_id)
+             SELECT 'next',harness_instance,mode,model,cwd,copy_id FROM threads WHERE id='parent';
              UPDATE tasks SET group_id='next' WHERE id='first';
              UPDATE goal_turns SET goal=(SELECT goal FROM goal_turns WHERE thread='parent' AND turn=2)
                WHERE assignment='first';

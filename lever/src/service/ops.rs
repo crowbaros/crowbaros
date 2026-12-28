@@ -76,6 +76,13 @@ pub(super) enum Drain<'a> {
     },
 }
 
+fn instance_unavailable(reply: Option<&ReplyFrame>) -> bool {
+    matches!(
+        reply.and_then(ReplyFrame::refusal_code),
+        Some(ErrorCode::Locked | ErrorCode::InstanceOff | ErrorCode::NotInstalled | ErrorCode::UnsupportedVersion)
+    )
+}
+
 fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
     SendDelegate::Exact {
         access: delegate.access,
@@ -1178,6 +1185,17 @@ impl Service {
         broadcasts.extend(outcome.broadcasts);
     }
 
+    fn defer_report(&mut self, target: TaskReturn, retry: bool, log: &mut Log) {
+        match self.record().failed_goal_return(&target, retry) {
+            Ok(true) => {}
+            Ok(false) => self.record().keep_return(target, retry),
+            Err(err) => {
+                store_failed(log, &err);
+                self.record().keep_return(target, true);
+            }
+        }
+    }
+
     fn return_results(
         &mut self,
         ready: Vec<TaskReturn>,
@@ -1200,13 +1218,35 @@ impl Service {
                 self.record().keep_return(target, false);
                 continue;
             }
-            let delivery = match self.task_delivery(&target) {
+            let mut hold = match self
+                .recorded()
+                .goal_wake_hold(parent, crate::store::GoalWake::Report(&target.group))
+            {
+                Ok(reason) => reason,
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.record().keep_return(target, true);
+                    continue;
+                }
+            };
+            let delivery = match if hold.is_some() {
+                Ok(TaskDelivery::Hold)
+            } else {
+                self.task_delivery(&target)
+            } {
                 Ok(TaskDelivery::Send(text, tasks)) => {
                     match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
                         StartFolder::Ready(folder) => Some((text, tasks, folder)),
-                        StartFolder::Changed => None,
+                        StartFolder::Changed => {
+                            hold = Some("goal-folder");
+                            None
+                        }
                         status => {
-                            self.record().keep_return(target, matches!(status, StartFolder::Retry));
+                            if matches!(status, StartFolder::Retry) {
+                                self.defer_report(target, true, log);
+                            } else {
+                                self.record().keep_return(target, false);
+                            }
                             continue;
                         }
                     }
@@ -1235,7 +1275,7 @@ impl Service {
                 }
             };
             let Some((text, tasks, folder)) = delivery else {
-                if let Err(err) = self.record().hold_group(&target) {
+                if let Err(err) = self.record().hold_group(&target, hold.unwrap_or("goal-access")) {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
                 }
@@ -1252,9 +1292,11 @@ impl Service {
             let reply = outcome.reply.as_ref();
             if reply.and_then(ReplyFrame::sent_turn).is_some() {
                 started.insert(target.parent);
+            } else if instance_unavailable(reply) {
+                self.record().keep_return(target, false);
             } else {
                 let retry = matches!(reply.and_then(ReplyFrame::refusal_code), Some(ErrorCode::StorageError));
-                self.record().keep_return(target, retry);
+                self.defer_report(target, retry, log);
             }
             broadcasts.extend(outcome.broadcasts);
         }
@@ -1276,9 +1318,22 @@ impl Service {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
             };
-            let outcome = match self.automatic_folder(&start.record.thread_id, None, None, checked) {
+            let mut hold = None;
+            let folder = match self.automatic_folder(&start.record.thread_id, None, None, checked) {
+                StartFolder::Ready(folder)
+                    if !self.matches_wait_target(&start.record.thread_id, &start.record.spec, folder) =>
+                {
+                    StartFolder::Changed
+                }
+                status => status,
+            };
+            let outcome = match folder {
                 StartFolder::Checking => continue,
-                StartFolder::Retry | StartFolder::Changed => RequestOutcome::default(),
+                StartFolder::Retry => RequestOutcome::default(),
+                StartFolder::Changed => {
+                    hold = Some("goal-folder");
+                    RequestOutcome::default()
+                }
                 StartFolder::Ready(folder) => match SendRequest::to_thread(&start.record.thread_id, &start.text) {
                     Ok(mut request) => {
                         request.catalog_folder = folder;
@@ -1287,6 +1342,20 @@ impl Service {
                     Err(outcome) => outcome,
                 },
             };
+            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none()
+                && !instance_unavailable(outcome.reply.as_ref())
+            {
+                let reason = outcome
+                    .reply
+                    .as_ref()
+                    .and_then(ReplyFrame::refusal_code)
+                    .filter(|code| **code != ErrorCode::StorageError)
+                    .map(|_| "goal-access");
+                if self.hold_goal_wait(&start.record.id, hold.or(reason), &mut broadcasts, log) {
+                    broadcasts.extend(outcome.broadcasts);
+                    continue;
+                }
+            }
             if let Some(thread_id) = self.later_turn_sent(start.record, outcome, &mut broadcasts) {
                 started_threads.insert(thread_id);
             }
@@ -3764,7 +3833,7 @@ impl Service {
             match self.resolve_harness_config(plan.instance_id()) {
                 Ok(cfg) => {
                     if self.instances.keyring_was_locked(plan.instance_id()) {
-                        self.apply_unlocked_secret_probe(plan.instance_id(), &[], None);
+                        self.apply_unlocked_secret_probe(plan.instance_id(), &[], None, log);
                         self.request_keyring_probe();
                     }
                     Some(cfg)
@@ -4055,6 +4124,15 @@ impl Service {
         })
     }
 
+    fn returning_to_goal(&self, thread: &str, active: &WorkingTurn) -> bool {
+        active.wait_spec.is_some()
+            || active.task_context == Some(TaskContext::Report)
+                && !matches!(
+                    self.recorded().goal_turn(thread, active.turn),
+                    Ok(crate::store::GoalTurn::Unscoped)
+                )
+    }
+
     pub(super) fn check_prompt_folders(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let ready: Vec<_> = self
             .ready_for_folder_check()
@@ -4065,11 +4143,12 @@ impl Service {
                     active.cwd.clone(),
                     active.task_context,
                     active.launch.is_some(),
+                    self.returning_to_goal(thread, active),
                 )
             })
             .collect();
         let mut events = Vec::new();
-        for (child, turn, cwd, context, launch) in ready {
+        for (child, turn, cwd, context, launch, continuation) in ready {
             let project = if launch && context != Some(TaskContext::Delegate) {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(
@@ -4086,7 +4165,7 @@ impl Service {
                     session: session.to_owned(),
                     folders: self.folder_rules(cwd),
                 }
-            } else if context.is_some_and(|context| context != TaskContext::Delegate) {
+            } else if continuation || context.is_some_and(|context| context != TaskContext::Delegate) {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(&child, turn, "The parent session ended before the handoff.", log));
                     continue;
@@ -4096,6 +4175,7 @@ impl Service {
                     turn,
                     cwd,
                     session: session.to_owned(),
+                    continuation,
                 }
             } else {
                 if !self.has_project_check_room() && self.recovery_parent_instance(&child, turn).is_none() {
@@ -4127,6 +4207,59 @@ impl Service {
         events
     }
 
+    pub(super) fn checked_goal_prompt(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        session: String,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn(thread).filter(|active| {
+            active.turn == turn
+                && matches!(active.dispatch, TurnDispatch::CheckingFolder)
+                && active.stop_asked.is_none()
+        }) else {
+            return Vec::new();
+        };
+        let checked = result.launch_folders().and_then(|folders| {
+            let current = result.folder()?;
+            if !folders.first()?.is(&current.cwd, &current.identity)
+                || active.folder != Some(FolderFingerprint::checked(folders))
+                || !self.session_matches_folders(thread, folders)
+            {
+                return None;
+            }
+            self.checked_thread_folder(thread, &active.cwd, folders, result.checked_copy.as_ref())
+                .ok()
+        });
+        let hold = match checked {
+            None => "goal-folder",
+            Some(meta)
+                if meta.working_turn == Some(turn)
+                    && meta.harness_session_id.as_ref() == Some(&session)
+                    && meta.session_instance.as_ref() == Some(&meta.harness_instance)
+                    && meta.mode == active.mode
+                    && !self.recorded().being_deleted(thread)
+                    && !self.recorded().stop_pending(Some(thread))
+                    && self.is_thread_instance_runnable(thread)
+                    && self.thread_harness(thread).is_some_and(|h| {
+                        h.session_for_thread(thread) == Some(session.as_str())
+                            && h.thread_for_session(&session) == Some(thread)
+                            && !h.is_subagent_session(&session)
+                    }) =>
+            {
+                if active.task_context.is_some() {
+                    return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
+                }
+                return self.send_ready_prompt(thread, session, None, log);
+            }
+            Some(_) => "goal-access",
+        };
+        let error = self.record().hold_goal_dispatch(thread, turn, hold);
+        self.fail_turn(thread, turn, error, log)
+    }
+
     pub(super) fn checked_parent_prompt(
         &mut self,
         thread: &str,
@@ -4151,6 +4284,10 @@ impl Service {
             Some(TaskContext::Delegate) | None => return Vec::new(),
         };
         if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
+            if self.returning_to_goal(thread, active) {
+                let reason = self.record().hold_goal_dispatch(thread, turn, "goal-access");
+                return self.fail_turn(thread, turn, reason, log);
+            }
             return self.fail_turn(thread, turn, &message, log);
         }
         let tasks = if active.task_context == Some(TaskContext::Handoff)
@@ -4274,12 +4411,11 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        if !matches!(
-            self.recorded().goal_turn(child, turn),
-            Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
-        ) {
-            return self.stop_turn_work(child, Some(turn), false, false, log);
-        }
+        let scoped = match self.recorded().goal_turn(child, turn) {
+            Ok(crate::store::GoalTurn::Open) => true,
+            Ok(crate::store::GoalTurn::Unscoped) => false,
+            _ => return self.stop_turn_work(child, Some(turn), false, false, log),
+        };
         if self.parent_starting(child, active) {
             if let Some(active) = self.turns.working_turn_mut(child) {
                 active.dispatch = TurnDispatch::ReadyForFolderCheck;
@@ -4289,8 +4425,28 @@ impl Service {
         if active.task_context == Some(TaskContext::Delegate) {
             return self.checked_delegate_prompt(child, turn, folders, result, log);
         }
+        let continuation = if scoped && !active.from_person {
+            match self.recorded().goal_return_prompt(child, turn, true) {
+                Ok(prompt) => prompt,
+                Err(reason) => return self.fail_turn(child, turn, reason, log),
+            }
+        } else {
+            None
+        };
         let session_id = match self.verified_limited_session(child, active, folders, result) {
             Ok(Some(sid)) => sid,
+            _ if continuation.is_some() => {
+                let hold = if result
+                    .folder()
+                    .is_some_and(|folder| matches!(self.given_folder_matches(child, turn, folder), Ok(true)))
+                {
+                    "goal-access"
+                } else {
+                    "goal-folder"
+                };
+                let reason = self.record().hold_goal_dispatch(child, turn, hold);
+                return self.fail_turn(child, turn, reason, log);
+            }
             Ok(None) => return self.interrupt_recovery_prompt(child, turn, log),
             Err(_) if self.recovery_verification_incomplete(child, active, result) => {
                 return self.interrupt_recovery_prompt(child, turn, log);
@@ -4330,6 +4486,18 @@ impl Service {
                 return self.fail_turn(child, turn, &err, log);
             }
         }
+        let guide = if let Some(context) = continuation {
+            let combined = match guide {
+                Some(guide) => format!("{guide}\n\n{context}"),
+                None => context,
+            };
+            if let Err(error) = self.begin_goal_prompt(child, turn, true) {
+                return self.fail_turn(child, turn, error, log);
+            }
+            Some(combined)
+        } else {
+            guide
+        };
         self.begin_process_tracking(child, turn);
         if let Some(harness) = self.thread_harness_mut(child) {
             harness.send_prompt(
@@ -4896,6 +5064,17 @@ impl Service {
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
                 given_by_person,
+                wait_spec: match origin {
+                    SendOrigin::Wait(wait)
+                        if !matches!(
+                            self.recorded().goal_turn(&target.thread_id, turn),
+                            Ok(crate::store::GoalTurn::Unscoped)
+                        ) =>
+                    {
+                        Some(wait.spec.clone())
+                    }
+                    _ => None,
+                },
                 recovery: target.recovery,
                 delivery: match origin {
                     SendOrigin::Action { permit, peer } => Some(Box::new(ThreadDelivery {

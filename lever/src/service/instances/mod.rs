@@ -59,6 +59,7 @@ pub(super) struct InstanceCoordinator {
     match_projects: bool,
     project_watchers: HashSet<u64>,
     next_project_scan: Option<std::time::Instant>,
+    last_report_folder: String,
     /// Most recent probe generation completed.
     completed_gen: u64,
     /// Latest probe generation requested.
@@ -181,6 +182,7 @@ impl InstanceCoordinator {
             match_projects: true,
             project_watchers: HashSet::new(),
             next_project_scan: None,
+            last_report_folder: String::new(),
             completed_gen: 0,
             requested_gen,
             settings_probe_gen,
@@ -586,6 +588,9 @@ impl Service {
             }
         }
         if changed {
+            if let Err(err) = self.refresh_report_harnesses() {
+                store_failed(log, &err);
+            }
             let _ = log.write(Event::Harness, "updated harness instance states after keyring change");
             Effects {
                 broadcasts: vec![self.instances_broadcast()],
@@ -756,7 +761,7 @@ impl Service {
             self.resume_deferred_discovery_for(&id);
         }
         if changed || had_unlocked {
-            self.rearm_threads_for_runnable_instances();
+            self.rearm_threads_for_runnable_instances(log);
         }
         if let Some(generation) = self.ask_sign_ins(&unasked_signins) {
             self.instances.requested_gen = generation;
@@ -964,7 +969,7 @@ impl Service {
         if self.instances.dynamic_discovery {
             self.reconcile_discovery();
         }
-        self.rearm_threads_for_runnable_instances();
+        self.rearm_threads_for_runnable_instances(log);
         self.sync_system_skills_if_changed(prev, &next, log);
 
         Effects {

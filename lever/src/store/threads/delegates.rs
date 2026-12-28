@@ -412,7 +412,7 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
-        self.add_changes(&mut tasks)?;
+        self.add_task_details(&mut tasks)?;
         Ok(tasks)
     }
 
@@ -962,6 +962,14 @@ impl Store {
                 )
                 .map_err(|e| format!("could not save the group: {e}"))?;
             self.bind_goal_route(request, &group)?;
+            self.conn
+                .execute(
+                    "INSERT INTO goal_wakes(group_id,instance,mode,model,cwd,copy_id)
+                 SELECT ?1,harness_instance,mode,model,cwd,copy_id FROM threads
+                 WHERE id=?2 AND EXISTS(SELECT 1 FROM goal_group_origins WHERE group_id=?1)",
+                    params![group, request.thread],
+                )
+                .map_err(|e| format!("could not record the goal’s return destination: {e}"))?;
             if request.alternatives {
                 let version = plans
                     .first()
@@ -1421,8 +1429,35 @@ impl Store {
             }
             snapshot.push(progress);
         }
-        self.add_changes(snapshot.iter_mut().map(|progress| &mut progress.result.task))?;
+        self.add_task_details(snapshot.iter_mut().map(|progress| &mut progress.result.task))?;
         Ok(snapshot)
+    }
+
+    pub(crate) fn hold_goal_return(&self, target: &TaskReturn, reason: &str) -> Result<(), String> {
+        self.all_or_none("hold the goal’s report", || {
+            self.conn
+                .execute(
+                    "UPDATE goal_wakes SET held=?2 WHERE group_id=?1",
+                    params![target.group, reason],
+                )
+                .map_err(|e| format!("could not record why the report is held: {e}"))?;
+            self.hold_group(target)
+        })
+    }
+
+    pub(crate) fn failed_goal_return(&self, target: &TaskReturn, retry: bool) -> Result<bool, String> {
+        self.all_or_none("check the goal’s report", || {
+            let reason = (!retry).then_some("goal-access");
+            if self
+                .goal_wake_failed(crate::store::GoalWake::Group(&target.group), reason)?
+                .is_some()
+            {
+                self.hold_group(target)?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
     }
 
     pub(crate) fn hold_group(&self, target: &TaskReturn) -> Result<(), String> {
@@ -1437,6 +1472,7 @@ impl Store {
 
     pub(crate) fn begin_result_turn(&self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("return the results", || {
+            self.check_goal_wake(&target.parent, crate::store::GoalWake::Report(&target.group))?;
             let turn = self.create_turn(&target.parent, message, Some(TurnOrigin::TaskResult), now)?;
             let tasks = serde_json::to_string(&target.tasks).map_err(|e| e.to_string())?;
             let claimed = self.conn.execute(
@@ -1462,13 +1498,15 @@ impl Store {
             self.heard_of(&target.parent, turn, &[&target.group])?;
             self.carry_assignment(&target.group, turn)?;
             self.conn.execute(
-                "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
-                 SELECT g.parent_thread,?3,w.goal,w.revision,w.assignment FROM task_groups g
+                "INSERT INTO goal_turns(thread,turn,goal,revision,assignment,wake_turn)
+                 SELECT g.parent_thread,?3,w.goal,w.revision,w.assignment,g.parent_turn FROM task_groups g
                  JOIN goal_group_origins w ON w.group_id=g.id
                  WHERE g.id=?1 AND g.parent_thread=?2",
                 params![target.group, target.parent, turn as i64],
             ).map_err(|e| format!("could not keep the report’s origin: {e}"))?;
             self.check_goal_turn(&target.parent, turn)?;
+            self.conn.execute("UPDATE goal_wakes SET failures=0,held=NULL WHERE group_id=?1", [&target.group])
+                .map_err(|e| format!("could not reset the goal’s report: {e}"))?;
             Ok(turn)
         })
     }

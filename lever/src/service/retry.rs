@@ -100,7 +100,10 @@ impl Recorded<'_> {
 
     pub(super) fn offered_retry(&self, thread: &ThreadRecord, number: u64) -> Option<RetryOffer> {
         let turn = thread.turns.iter().rev().find(|turn| turn.turn == number)?;
-        if self.goal_turn(&thread.id, turn.turn).ok()? == crate::store::GoalTurn::Closed {
+        let goal = self.goal_turn(&thread.id, turn.turn).ok()?;
+        if goal == crate::store::GoalTurn::Closed
+            || goal == crate::store::GoalTurn::Open && turn.origin == Some(TurnOrigin::Wait)
+        {
             return None;
         }
         retry_offer(thread, turn, self.comparing_turn(&thread.id, turn.turn))

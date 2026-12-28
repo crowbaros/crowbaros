@@ -4,7 +4,7 @@ use super::*;
 fn goal_review_result_read_only_delivers_to_the_giving_goal() {
     for reader in ["ordinary", "other", "same"] {
         let (tree, query, [first, second]) = setup("goal-reader");
-        start(&tree, &message(&first, 1, "one")).unwrap();
+        let source = start(&tree, &message(&first, 1, "one")).unwrap();
         let task = tree.give("book", &["reader"]).remove(0);
         tree.end("book", &TurnState::Done);
         let turn = match reader {
@@ -21,6 +21,19 @@ fn goal_review_result_read_only_delivers_to_the_giving_goal() {
         tree.end("book", &TurnState::Done);
         if reader == "same" {
             assert_eq!(tree.delivery(&task), "manual");
+            let stale = TaskReturn {
+                parent: "book".into(),
+                group: tree.group_of(&task),
+                turn: source,
+                tasks: vec![task.clone()],
+                recovered: false,
+                cwd: "/tmp".into(),
+                instance: "desk".into(),
+            };
+            tree.store.hold_goal_return(&stale, "goal-access").unwrap();
+            assert_eq!(tree.delivery(&task), "manual");
+            let page = tree.store.project_goals(&query, false).unwrap();
+            assert_eq!(page.goals[0].continuations[0].return_turn, Some(turn));
             assert!(tree.deliver("book").is_none());
         } else {
             let (report, tasks) = tree.deliver("book").unwrap();

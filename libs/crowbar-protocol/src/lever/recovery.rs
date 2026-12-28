@@ -18,8 +18,8 @@ impl RecoverTasks {
                 || task.recovery.is_none_or(|r| {
                     r.revision > self.revision
                         || r.revision == self.revision
-                            && self.action.task() == Some(&task.id)
-                            && !self.action.selects(task)
+                            && (self.action.task() == Some(&task.id) && !self.action.selects(task)
+                                || matches!(self.action, RecoveryAction::ReturnResults {}) && r.return_hold.is_some())
                 }))
     }
 }
@@ -51,6 +51,14 @@ impl RecoveryAction {
     }
 
     pub fn request(&self, thread: &str, tasks: &[TaskSummary]) -> Option<RecoverTasks> {
+        self.checked_request(thread, tasks, false)
+    }
+
+    pub fn return_rechecking_folder(thread: &str, tasks: &[TaskSummary]) -> Option<RecoverTasks> {
+        Self::ReturnResults {}.checked_request(thread, tasks, true)
+    }
+
+    fn checked_request(&self, thread: &str, tasks: &[TaskSummary], recheck_folder: bool) -> Option<RecoverTasks> {
         let first = tasks.first()?;
         let revision = first.recovery?.revision;
         if revision == 0
@@ -66,9 +74,11 @@ impl RecoveryAction {
             return None;
         }
         let allowed = match self {
-            Self::ReturnResults {} => tasks
-                .iter()
-                .all(|t| t.waits_to_start() || t.ended.is_some() && !t.state.is_active()),
+            Self::ReturnResults {} => tasks.iter().all(|t| {
+                let hold = t.recovery.and_then(|r| r.return_hold);
+                (hold.is_none() || recheck_folder && hold == Some(super::GoalHold::Folder))
+                    && (t.waits_to_start() || t.ended.is_some() && !t.state.is_active())
+            }),
             _ => tasks.iter().any(|t| self.selects(t)),
         };
         allowed.then(|| RecoverTasks {
@@ -157,7 +167,11 @@ mod proofs {
             group_stopped,
             return_pending,
             report: TaskReport::Group,
-            recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            recovery: recovery.map(|state| TaskRecovery {
+                return_hold: None,
+                revision: 1,
+                state,
+            }),
             retry: None,
             waiting: false,
             delegates: None,

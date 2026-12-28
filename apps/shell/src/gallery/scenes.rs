@@ -2488,7 +2488,11 @@ fn delegates(name: &str) -> Scene {
                 .filter(|changes| *changes != TaskChanges::default())
                 .map(Box::new),
             discussion: None,
-            recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            recovery: recovery.map(|state| TaskRecovery {
+                return_hold: None,
+                revision: 1,
+                state,
+            }),
             retry,
             waiting: row.waiting,
             delegates: None,
@@ -2877,6 +2881,7 @@ fn waiting_delegates(name: &str) -> Scene {
         let started = now - if turn == 1 { 600 } else { 80 };
         let begun = after.is_empty();
         let recovery = (turn == 2 && (held || writes && begun)).then_some(TaskRecovery {
+            return_hold: None,
             revision: u64::from(held),
             state: if held && id == "restart" {
                 RecoveryState::Unsent

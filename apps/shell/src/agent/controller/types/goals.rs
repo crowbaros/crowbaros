@@ -58,6 +58,9 @@ impl GoalPlace {
             GoalDestination::Route { index, .. } => {
                 format!("goal-route:{}:{}:{index}", self.target.id, self.target.revision)
             }
+            GoalDestination::Continuation { id, .. } => {
+                format!("goal-return:{}:{}:{id}:{turn}", self.target.id, self.target.revision)
+            }
             GoalDestination::Work => format!("goal-work:{thread}:{turn}"),
             GoalDestination::Result { .. } => format!("goal-result:{thread}:{turn}"),
             GoalDestination::Task { id } => format!("goal-task:{id}"),

@@ -295,17 +295,19 @@ fn correction_discards_a_ready_start_and_an_old_queued_message_without_repeating
         .store
         .begin_group(&group, &folder(), &[run, wait], admission(false, 12))
         .unwrap();
-    let old = queue(&tree, Some(&message(&first, 1, "obsolete")));
-    let kept = queue(&tree, Some(&message(&second, 1, "current")));
     tree.store.prompt_sent("t-first", 1).unwrap();
     tree.end("t-first", &TurnState::Done);
     assert_eq!(tree.store.due_tasks().unwrap()[0].task.id, tasks[1].id);
+    let old = queue(&tree, Some(&message(&first, 1, "obsolete")));
+    let kept = queue(&tree, Some(&message(&second, 1, "current")));
+    assert!(tree.store.due_tasks().unwrap().is_empty());
     let change = correct(&query, &first, 1);
     assert!(matches!(
         tree.store.route_goal(&change, turn, 21),
         Err(ProjectError::Refused(_))
     ));
-    assert_eq!(tree.store.due_tasks().unwrap()[0].task.id, tasks[1].id);
+    assert_eq!(tree.state(&tasks[1].id), "starting");
+    assert!(tree.store.due_tasks().unwrap().is_empty());
     assert_eq!(tree.store.project_goals(&query, false).unwrap().goals[0].revision, 1);
     assert_eq!(tree.store.queued_of("book", false).unwrap().len(), 2);
     let (receipt, stop) = tree.store.change_goal(&change, false, GoalActor::Drawer, 21).unwrap();
@@ -313,6 +315,7 @@ fn correction_discards_a_ready_start_and_an_old_queued_message_without_repeating
     assert!(receipt.goal.routes[0].review && receipt.goal.routes[0].sent);
     assert!(!receipt.goal.routes[1].sent && receipt.goal.routes[1].destination.is_none());
     assert_eq!(stop.queued[0].1[0].1.id, old.id);
+    assert_eq!(tree.state(&tasks[1].id), "stopped");
     assert!(tree.store.due_tasks().unwrap().is_empty());
     assert!(
         tree.store
