@@ -13,7 +13,7 @@ use crate::{
 use crowbar_protocol::launcher::OriginalArtwork;
 use crowbar_theme::{
     ActiveTheme, builtin_theme, contrast_ratio,
-    lock_screen::{LockScreenLayout, LockWallpaper},
+    lock_screen::{ClockDim, LockScreenLayout, LockWallpaper},
     wallpaper::{Adjustments, Dim, Fit, Info, Origin, Plain, PlainWallpaper, Setup, Source},
 };
 use crowbar_ui::lock_screen::{Face, Geometry};
@@ -208,6 +208,31 @@ fn a_lock_screen_that_follows_shows_what_the_desktop_shows_after_every_change(cx
     cx.update(|cx| super::prepare(&model, cx));
     cx.run_until_parked();
     assert_eq!(shown(&ready(&model, cx)), Some(builtin.id));
+}
+
+#[gpui::test]
+fn dimming_the_clock_only_changes_its_ink_and_backing_on_either_wallpaper(cx: &mut TestAppContext) {
+    let model = start(cx);
+    for own in [false, true] {
+        let mut choice = update(Some(picture(1, [12, 16, 24])), own.then(|| picture(2, [250, 250, 245])));
+        active(&mut choice).wallpaper = adjusted(Fit::Fill, 60, true);
+        active(&mut choice).lock_screen.wallpaper = own.then(|| LockWallpaper {
+            setup: adjusted(Fit::Fit, 10, false),
+            ..LockWallpaper::default()
+        });
+        show(&model, &choice, cx);
+        let normal = ready(&model, cx);
+        let dim = ClockDim::new(ClockDim::MAX).unwrap();
+        active(&mut choice).lock_screen.clock_dim = dim;
+        show(&model, &choice, cx);
+        let soft = ready(&model, cx);
+        assert_eq!(soft.clock_dim, dim);
+        assert_ne!(soft.backing.ink, normal.backing.ink);
+        assert_eq!(soft.wallpaper, normal.wallpaper);
+        assert_eq!(soft.geometry, normal.geometry);
+        assert_eq!(soft.palette, normal.palette);
+        assert_eq!(soft.style, normal.style);
+    }
 }
 
 #[gpui::test]

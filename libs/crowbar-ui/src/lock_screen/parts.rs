@@ -5,7 +5,7 @@ use super::{
     geometry::{Along, Area, Geometry, Line},
 };
 use crate::{FONT_UI, Icon, SampleWallpaper, UiPalette};
-use crowbar_theme::{accessibility::ContrastMode, icons::Treatment, style::SurfaceStyle};
+use crowbar_theme::{accessibility::ContrastMode, icons::Treatment, lock_screen::ClockDim, style::SurfaceStyle};
 use gpui::{AnyElement, BoxShadow, Div, FontWeight, SharedString, Svg, div, prelude::*, px, rgb, rgba};
 
 /// The most characters of a password the field shows, each as a dot.
@@ -52,6 +52,7 @@ pub struct Face {
     pub geometry: Geometry,
     pub palette: UiPalette,
     pub style: SurfaceStyle,
+    pub clock_dim: ClockDim,
     pub backing: Backing,
     pub wallpaper: SampleWallpaper,
     /// The size it is drawn at. A preview of a display shrinks it.
@@ -72,9 +73,16 @@ fn at(area: Area) -> Div {
 impl Face {
     /// The lock screen of a display over `wallpaper`. This reads the pixels behind the clock and the
     /// date, so it belongs off the frame path.
-    pub fn new(geometry: Geometry, palette: UiPalette, style: SurfaceStyle, wallpaper: SampleWallpaper) -> Self {
+    pub fn new(
+        geometry: Geometry,
+        palette: UiPalette,
+        style: SurfaceStyle,
+        wallpaper: SampleWallpaper,
+        clock_dim: ClockDim,
+    ) -> Self {
         Self {
-            backing: Backing::behind(&geometry, &wallpaper, &palette),
+            clock_dim,
+            backing: Backing::behind(&geometry, &wallpaper, &palette, clock_dim),
             geometry,
             palette,
             style,
@@ -85,9 +93,10 @@ impl Face {
     }
 
     /// The lock screen on the plain canvas color, which needs no reading.
-    pub fn plain(geometry: Geometry, palette: UiPalette, style: SurfaceStyle) -> Self {
+    pub fn plain(geometry: Geometry, palette: UiPalette, style: SurfaceStyle, clock_dim: ClockDim) -> Self {
         Self {
-            backing: Backing::plain(&palette),
+            clock_dim,
+            backing: Backing::plain(&palette, clock_dim),
             geometry,
             palette,
             style,
@@ -138,6 +147,12 @@ impl Face {
 
     /// The whole display: the wallpaper, the clock, the date and the card around `controls`.
     pub fn around(&self, words: Words, controls: impl IntoIterator<Item = AnyElement>) -> Div {
+        let card = self.card().child(self.person(words.person.clone())).children(controls);
+        self.clock_only(words).child(card)
+    }
+
+    /// The wallpaper, clock and date in their usual places while the sign-in card is hidden.
+    pub fn clock_only(&self, words: Words) -> Div {
         let geometry = self.drawn();
         let time = self
             .line(geometry.time, words.time)
@@ -157,7 +172,6 @@ impl Face {
             .children(self.backing.layer(self.scale))
             .child(time)
             .children(date)
-            .child(self.card().child(self.person(words.person)).children(controls))
     }
 
     fn card(&self) -> Div {

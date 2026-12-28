@@ -4,8 +4,10 @@ use super::geometry::{Area, Geometry};
 use crate::{SampleWallpaper, UiPalette, placed_picture};
 use crowbar_theme::{
     accessibility::ContrastMode,
-    color::from_rgb,
-    contrast_ratio, relative_luminance, rgb_components,
+    color::{from_rgb, mix},
+    contrast_ratio,
+    lock_screen::ClockDim,
+    relative_luminance, rgb_components,
     wallpaper::{Fit, Ground, Veil},
 };
 use gpui::{Div, RenderImage, div, prelude::*, px};
@@ -87,6 +89,24 @@ impl Tone {
         });
         strength
     }
+}
+
+fn dimmed(ink: u32, toward: u32, dim: ClockDim, least: f64) -> u32 {
+    if dim.percent() == 0 {
+        return ink;
+    }
+    let target = (contrast_ratio(ink, toward) * (1. - f64::from(dim.percent()) / 100.)).max(least);
+    let at = |amount: u8| mix(ink, toward, f64::from(amount) / 255.);
+    let (mut enough, mut faint) = (0_u8, u8::MAX);
+    while faint - enough > 1 {
+        let middle = enough.midpoint(faint);
+        if contrast_ratio(at(middle), toward) >= target {
+            enough = middle;
+        } else {
+            faint = middle;
+        }
+    }
+    at(enough)
 }
 
 fn shaded(color: [u8; 3], light_ink: bool, strength: u8) -> u32 {
@@ -225,9 +245,14 @@ impl<'a> Texels<'a> {
 
 impl Backing {
     /// The theme's own text color, for its plain canvas.
-    pub fn plain(palette: &UiPalette) -> Self {
+    pub fn plain(palette: &UiPalette, dim: ClockDim) -> Self {
+        let least = if palette.contrast == ContrastMode::High {
+            HIGH
+        } else {
+            TEXT
+        };
         Self {
-            ink: palette.text,
+            ink: dimmed(palette.text, palette.canvas, dim, least),
             shade: None,
         }
     }
@@ -236,7 +261,7 @@ impl Backing {
     /// shade there. It is the theme's text color unless another needs clearly less. The shade is as
     /// strong as each part of the wallpaper needs. This reads every pixel behind the words, so it
     /// belongs off the frame path.
-    pub fn behind(geometry: &Geometry, wallpaper: &SampleWallpaper, palette: &UiPalette) -> Self {
+    pub fn behind(geometry: &Geometry, wallpaper: &SampleWallpaper, palette: &UiPalette, dim: ClockDim) -> Self {
         let (time, date) = if palette.contrast == ContrastMode::High {
             (HIGH, HIGH)
         } else {
@@ -274,10 +299,17 @@ impl Backing {
                 chosen = (other, others);
             }
         }
-        let (tone, needs) = chosen;
+        let (tone, normal) = chosen;
+        let toward = if tone.light { 0 } else { 0xff_ffff };
+        let ink = dimmed(tone.ink, toward, dim, date * ROUNDING);
+        let shade = if ink == tone.ink {
+            normal
+        } else {
+            needs(Tone::new(ink, tone.light, date))
+        };
         Self {
-            ink: tone.ink,
-            shade: Shade::over(&needs, geometry.time.size, tone.light),
+            ink,
+            shade: Shade::over(&shade, geometry.time.size, tone.light),
         }
     }
 

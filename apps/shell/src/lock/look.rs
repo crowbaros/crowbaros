@@ -174,6 +174,7 @@ pub(crate) fn plain(m: &Model, display: (f32, f32), cx: &App) -> Face {
         geometry(&active, m, display),
         UiPalette::from_active(&active),
         style(&active),
+        active.lock_screen.clock_dim,
     )
 }
 
@@ -220,6 +221,7 @@ pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
             geometry: geometry(active, m, screen.logical),
             palette: UiPalette::from_active(active),
             style: style(active),
+            clock_dim: active.lock_screen.clock_dim,
             wallpaper,
         });
     }

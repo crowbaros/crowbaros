@@ -176,12 +176,13 @@ proptest! {
         display in (213_f32..2600., 133_f32..1500.),
         (mut wallpaper, adjustments) in wallpapers(),
         (theme, _) in colors(),
+        percent in 0..=ClockDim::MAX,
     ) {
         let (palette, colors) = palette(&theme);
         let plain = wallpaper.ground.map(|ground| PlainWallpaper { kind: Plain::Gradient, kept: Some(ground) });
         wallpaper.veil = Setup { adjustments, plain, ..Setup::default() }.veil(&colors);
         let geometry = Geometry::new(layout, display, TimeFormat::TwelveHour);
-        let backing = Backing::behind(&geometry, &wallpaper, &palette);
+        let backing = Backing::behind(&geometry, &wallpaper, &palette, ClockDim::new(percent).unwrap());
         let high = palette.contrast == ContrastMode::High;
         let words = [
             Some((geometry.time.ink(), if high { 7. } else { 3. })),
@@ -207,7 +208,7 @@ proptest! {
             image: Some((render_wallpaper(64, 36, checks).unwrap(), (64, 36))),
             ..SampleWallpaper::default()
         };
-        let shade = Backing::behind(&geometry, &checked, &UiPalette::default()).shade.unwrap();
+        let shade = Backing::behind(&geometry, &checked, &UiPalette::default(), ClockDim::default()).shade.unwrap();
         let size = shade.image.size(0);
         let (columns, rows) = (size.width.0 as usize, size.height.0 as usize);
         let (nodes, _) = shade.image.as_bytes(0).unwrap().as_chunks::<4>();
@@ -239,10 +240,10 @@ fn a_quiet_picture_that_reads_gets_no_shade_and_the_ink_of_the_theme_when_it_can
     let geometry = Geometry::new(LockScreenLayout::Centered, (1920., 1080.), TimeFormat::TwelveHour);
     for theme in builtin_themes() {
         let palette = UiPalette::from_theme(&theme);
-        let own = Backing::behind(&geometry, &solid(palette.canvas, 1920.), &palette);
+        let own = Backing::behind(&geometry, &solid(palette.canvas, 1920.), &palette, ClockDim::default());
         assert_eq!((own.ink, own.shade.is_none()), (palette.text, true), "{}", theme.id);
         for (color, light_ink) in [(0x10_1418, true), (0xf4_f1ea, false)] {
-            let backing = Backing::behind(&geometry, &solid(color, 1920.), &palette);
+            let backing = Backing::behind(&geometry, &solid(color, 1920.), &palette, ClockDim::default());
             assert!(backing.shade.is_none(), "{} on {color:06x}", theme.id);
             assert_eq!(
                 relative_luminance(backing.ink) > 0.3,
@@ -250,6 +251,36 @@ fn a_quiet_picture_that_reads_gets_no_shade_and_the_ink_of_the_theme_when_it_can
                 "{} on {color:06x}",
                 theme.id
             );
+        }
+    }
+}
+
+#[test]
+fn dimming_softens_both_light_and_dark_ink_without_changing_between_them() {
+    let geometry = Geometry::new(LockScreenLayout::Centered, (1920., 1080.), TimeFormat::TwelveHour);
+    for theme in [
+        crowbar_theme::builtin::nullkeel_dark(),
+        crowbar_theme::builtin::high_contrast_light(),
+    ] {
+        let palette = UiPalette::from_theme(&theme);
+        let least = if palette.contrast == ContrastMode::High {
+            7.
+        } else {
+            4.5
+        };
+        for color in [0, 0xff_ffff] {
+            let wallpaper = solid(color, 1920.);
+            let mut previous = f64::MAX;
+            for percent in 0..=ClockDim::MAX {
+                let dim = ClockDim::new(percent).unwrap();
+                let backing = Backing::behind(&geometry, &wallpaper, &palette, dim);
+                let ratio = contrast_ratio(backing.ink, color);
+                assert!(backing.shade.is_none());
+                assert!(ratio >= least && ratio <= previous, "{percent}% on {color:06x}");
+                previous = ratio;
+            }
+            let normal = Backing::behind(&geometry, &wallpaper, &palette, ClockDim::default());
+            assert!(previous < contrast_ratio(normal.ink, color));
         }
     }
 }
@@ -269,12 +300,15 @@ fn only_the_picture_behind_the_words_decides() {
         ..SampleWallpaper::default()
     };
     let palette = UiPalette::default();
-    let backing = Backing::behind(&geometry, &bright_below, &palette);
+    let backing = Backing::behind(&geometry, &bright_below, &palette, ClockDim::default());
     assert_eq!((backing.ink, backing.shade.is_none()), (palette.text, true));
     let mut lower = Geometry::new(LockScreenLayout::Centered, (1920., 1080.), TimeFormat::TwelveHour);
     lower.time.area.y = 700.;
     lower.date.as_mut().unwrap().area.y = 860.;
-    assert_ne!(Backing::behind(&lower, &bright_below, &palette).ink, palette.text);
+    assert_ne!(
+        Backing::behind(&lower, &bright_below, &palette, ClockDim::default()).ink,
+        palette.text
+    );
 }
 
 #[test]
@@ -293,7 +327,7 @@ fn a_calm_part_of_the_picture_keeps_its_look_beside_one_that_needs_a_shade() {
         ..SampleWallpaper::default()
     };
     let palette = UiPalette::from_theme(&crowbar_theme::builtin::nullkeel_light());
-    let backing = Backing::behind(&geometry, &half, &palette);
+    let backing = Backing::behind(&geometry, &half, &palette, ClockDim::default());
     let over = |x: f32| shown((x, words.y + 40.), &geometry, &half, palette.canvas, &backing);
     assert_eq!(backing.ink, palette.text);
     assert!(relative_luminance(over(words.x + 10.)) > relative_luminance(0x28_2828) + 0.05);
