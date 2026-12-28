@@ -1,4 +1,5 @@
 mod lifecycle;
+mod settlement;
 
 use super::*;
 use crate::agent::controller::{FolderPicker, IntegrationChoice as Choice};

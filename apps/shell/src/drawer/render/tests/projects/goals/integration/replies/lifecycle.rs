@@ -102,7 +102,7 @@ fn goal_integration_losing_the_project_cancels_the_inspection_when_the_panel_clo
     closed(agent, key, effects);
 }
 
-fn continued_status(applied: &str) -> String {
+fn continued_status(applied: &str, earlier: Option<&str>) -> String {
     let mut agent = conversation();
     let query = read(act(&mut agent, GoalAction::Open));
     let mut page = goal_page(&query);
@@ -122,26 +122,47 @@ fn continued_status(applied: &str) -> String {
     inspection["type"] = json!("inspection");
     inspection["receipt"]["sources"] = json!([{"copy":"c-map","folder":{"path":"/copies/map","identity":"copy"},
         "start":"initial","task":applied,"thread":"t-copy","revision":"saved"}]);
+    if let Some(task) = earlier {
+        inspection["receipt"]["other_applications"] = json!({"c-left":"applied"});
+        inspection["receipt"]["other_application_tasks"] = json!({"c-left":task});
+    }
     agent.handle_event(reply(key, inspection, None));
     let status = agent.project().goals().unwrap().destination.as_deref().unwrap();
     assert!(
         status.contains("Verified in project") && status.contains("From copy c-map"),
         "{status}"
     );
-    assert_eq!(status.matches("Proposed in copy c-left").count(), 1, "{status}");
+    assert_eq!(
+        status.matches("Proposed in copy c-left").count(),
+        usize::from(earlier != Some("k-left-2")),
+        "{status}"
+    );
     status.to_owned()
 }
 
 #[test]
 fn goal_integration_the_drawer_shows_a_newer_proposal_alongside_a_verified_selection() {
-    let status = continued_status("k-first");
+    let status = continued_status("k-first", None);
     assert_eq!(status.matches("Proposed in copy c-map").count(), 1, "{status}");
 }
 
 #[test]
 fn goal_integration_the_drawer_lists_each_proposal_once_and_omits_already_applied_tasks() {
-    let status = continued_status("k-next");
+    let status = continued_status("k-next", None);
     assert!(!status.contains("Proposed in copy c-map"), "{status}");
+}
+
+#[test]
+fn goal_integration_the_drawer_distinguishes_later_proposals_in_either_of_two_applied_copies() {
+    for (applied, earlier, pending) in [("k-next", "k-left-1", "c-left"), ("k-first", "k-left-2", "c-map")] {
+        let status = continued_status(applied, Some(earlier));
+        assert!(
+            status.contains("Applied in another selection · copy c-left"),
+            "{status}"
+        );
+        assert_eq!(status.matches("Proposed in copy").count(), 1, "{status}");
+        assert!(status.contains(&format!("Proposed in copy {pending}")), "{status}");
+    }
 }
 
 #[test]

@@ -166,3 +166,52 @@ fn goal_integration_review_clears_a_recovery_that_stopped_before_its_first_swap(
     );
     after_restart(work, "applied", json!(["map"]));
 }
+
+#[test]
+fn goal_integration_the_drawer_can_match_both_settlement_notices_to_the_review_that_made_them() {
+    let mut work = Selection::new();
+    let request = work.apply_request(&work.first.clone());
+    let journal = rusqlite::Connection::open(work.book.state.0.join("recovery.db")).unwrap();
+    journal
+        .execute_batch(
+            "CREATE TRIGGER stop_after_swap BEFORE UPDATE OF written ON restore_steps
+         WHEN NEW.path='map' AND NEW.written BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let failed = work.book.call_as(TERMINAL, &request);
+    assert_eq!(failed["reply"], "error", "{failed}");
+    journal.execute_batch("DROP TRIGGER stop_after_swap;").unwrap();
+    drop(journal);
+    let page = work.page();
+    let point = &page["status"][work.first["goal"].as_str().unwrap()]["integration"]["point"];
+    let (before, initial) = observe(&mut work, TERMINAL, point, "inspect");
+    assert_eq!(before["receipt"]["state"], "interrupted", "{before}");
+    assert!(initial.is_empty(), "{initial:?}");
+    let (review, notices) = observe(&mut work, DRAWER, point, "review");
+    assert_eq!(review["receipt"]["state"], "applied", "{review}");
+    assert_eq!(review["current"], true, "{review}");
+    assert!(review["recovery"]["digest"].is_string(), "{review}");
+    assert!(
+        notices.iter().any(|event| event["event"] == "files-edited"),
+        "{notices:?}"
+    );
+    assert!(
+        notices.iter().any(|event| event["event"] == "goals-changed"
+            && event["project"] == work.book.project
+            && event["thread"] == work.thread),
+        "{notices:?}"
+    );
+    let (other, repeated) = observe(&mut work, TERMINAL, point, "review");
+    assert_eq!(other["receipt"], review["receipt"], "{other}");
+    assert!(repeated.is_empty(), "{repeated:?}");
+    let id = &review["review_id"];
+    assert!(
+        id.as_str().is_some_and(|id| !id.is_empty()) && id != point,
+        "The review was indistinguishable from another client’s review of this point: {notices:?}"
+    );
+    assert!(notices.iter().all(|event| event["review_id"] == *id), "{notices:?}");
+    assert_ne!(
+        other["review_id"], *id,
+        "A second client cannot inherit the first review’s exemption"
+    );
+}

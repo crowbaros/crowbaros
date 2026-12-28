@@ -1,6 +1,163 @@
 use super::*;
 
 #[test]
+fn goal_integration_terminal_status_tracks_the_edits_left_in_a_continued_copy() {
+    let mut lab = Lab::empty();
+    let root = lab.directory.join("home/Notes");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("chapter"), "North\n").unwrap();
+    let chapter = lab.directory.join("chapter-ready");
+    let image = lab.directory.join("image-ready");
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"writer","name":"Writer","efforts":["high"]}],
+            "default_model":"writer","modes":true,
+            "turns":[
+                {"match":"Draw the coast","steps":[{"kind":"await_file","path":image},{"kind":"text","text":"Drawn."}]},
+                {"match":"Revise the route","steps":[{"kind":"await_file","path":chapter},{"kind":"text","text":"Revised."}]},
+                {"steps":[{"kind":"text","text":"Ready."}]}
+            ]
+        })),
+    );
+    let mut query = person(&lab);
+    let project = query(json!({"op":"open-project","path":root}))["project"].clone();
+    let command = |args: &[&str]| {
+        let mut client = lab.agent(args);
+        client.current_dir(&root);
+        let result = Ran::of(run(client, ""));
+        assert_eq!(result.status, 0, "{args:?}: {result:?}");
+        result.out
+    };
+    command(&["project", "Notes", "--mode", "full-access", "Plan the guide"]);
+    let thread = only_thread(&lab);
+    command(&[
+        "project",
+        "Notes",
+        "--add-goal",
+        "Check the guide",
+        "--from",
+        &thread,
+        "1",
+    ]);
+    let read = json!({"op":"project-goals","version":1,"project":project,"thread":thread});
+    let page = query(read.clone());
+    let goal = page["goals"][0]["goal"].as_str().unwrap();
+    command(&[
+        "project",
+        "Notes",
+        "--for-goal",
+        goal,
+        "--expect",
+        "1",
+        "Prepare the guide",
+    ]);
+    command(&["models"]);
+    command(&["efforts", "writer"]);
+    let give = |option: &str, value: &str, brief: &str| {
+        command(&[
+            "delegate",
+            &thread,
+            "2",
+            "--harness",
+            "opencode",
+            "--model",
+            "writer",
+            "--effort",
+            "high",
+            option,
+            value,
+            brief,
+        ]);
+        wait_for(brief, || lab.rpc_messages().contains(brief));
+    };
+    give("--copy", "current", "Revise the route");
+    let page = query(json!({"op":"review-copies","type":"project","project":project}));
+    let source = &page["copies"][0]["copy"];
+    let copy = source["id"].as_str().unwrap();
+    let folder = Path::new(source["working"]["path"].as_str().unwrap());
+    let page = query(read.clone());
+    let child = page["status"][goal]["tasks"][0]["child"]["thread"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{page}"));
+    let finish = |query: &mut dyn FnMut(Value) -> Value, turn: u64, path: Option<&str>| {
+        wait_for("the task and its comparison", || {
+            let page = query(read.clone());
+            let task = &page["status"][goal]["tasks"][0];
+            task["state"] == "done"
+                && task["copy"] == copy
+                && task["child"]["turn"] == turn
+                && query(json!({"op":"read-changes","thread":child,"turn":turn}))["files"].is_array()
+        });
+        let changes = query(json!({"op":"read-changes","thread":child,"turn":turn}));
+        let paths: Vec<_> = changes["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, path.into_iter().collect::<Vec<_>>(), "{changes}");
+    };
+    fs::write(folder.join("chapter"), "South\n").unwrap();
+    fs::write(chapter, "").unwrap();
+    finish(&mut query, 1, Some("chapter"));
+    give("--child", child, "Draw the coast");
+    let blue = b"P6\n1 1\n255\n\0\0\xff";
+    fs::write(folder.join("map.ppm"), blue).unwrap();
+    fs::write(image, "").unwrap();
+    finish(&mut query, 2, Some("map.ppm"));
+    let apply = |query: &mut dyn FnMut(Value) -> Value, file: &str| {
+        let compared = query(json!({"op":"integrate-copies","project":project,
+            "goal":{"goal":goal,"expected_revision":1},"action":{"type":"compare","copies":[copy]}}));
+        assert_eq!(compared["type"], "compared", "{compared}");
+        let change = compared["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|change| change["path"] == file)
+            .unwrap();
+        let mut args = vec![
+            "integrate",
+            "Notes",
+            copy,
+            "--for-goal",
+            goal,
+            "--expect",
+            "1",
+            "--keep",
+            change["id"].as_str().unwrap(),
+        ];
+        let preview = command(&args);
+        args.extend(["--apply", preview.split("--apply ").nth(1).unwrap().trim()]);
+        assert!(command(&args).contains("Applied · no project check"));
+    };
+    let proposals = || {
+        let status = command(&["project", "Notes", "--status"]);
+        assert!(
+            status
+                .lines()
+                .any(|line| line.contains("From copy") && line.contains(copy)),
+            "{status}"
+        );
+        status
+            .lines()
+            .filter(|line| line.contains("Proposed in copy") && line.contains(copy))
+            .count()
+    };
+    apply(&mut query, "chapter");
+    assert_eq!(fs::read(root.join("chapter")).unwrap(), b"South\n");
+    assert!(!root.join("map.ppm").exists());
+    assert_eq!(fs::read(folder.join("map.ppm")).unwrap(), blue);
+    let partial = proposals();
+    apply(&mut query, "map.ppm");
+    assert_eq!(fs::read(root.join("map.ppm")).unwrap(), blue);
+    let applied = proposals();
+    give("--child", child, "Explain the route without editing");
+    finish(&mut query, 3, None);
+    assert_eq!((partial, applied, proposals()), (1, 0, 0));
+}
+
+#[test]
 fn goal_integration_in_a_plain_folder_keeps_the_selected_document_and_image_distinct_from_a_check() {
     let lab = books();
     let mut query = person(&lab);

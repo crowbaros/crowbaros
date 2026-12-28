@@ -1,0 +1,77 @@
+use super::*;
+
+fn compare_sibling_turn(edit: bool) {
+    let (mut work, owner, saved, check) = ready_to_check("grep -qx 'from task' text && grep -qx original dependency");
+    let dependency = work.pair.project.join("dependency");
+    fs::write(&dependency, "original\n").unwrap();
+    verify(&mut work.pair, &saved, &check);
+    let review = json!({"op":"integrate-copies","project":saved["project"],
+        "action":{"type":"review","point":saved["point"]}});
+    let visible = person(&mut work.pair, &review);
+    assert_eq!(visible["verified"], true, "{visible}");
+    let request = json!({"op":"send","text":"Check the dependency","project":saved["project"],
+        "cwd":work.pair.project,"mode":FULL,"instance":"fake"});
+    let sent = by_person(&mut work.pair, &request);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let sibling = sent["thread"].as_str().unwrap();
+    assert_ne!(sibling, owner);
+    work.opens(sibling, 1, MODEL);
+    assert_eq!(
+        work.text("SELECT count(*)||'' FROM goal_turns WHERE thread=?1", sibling),
+        "0"
+    );
+    if edit {
+        fs::write(&dependency, "different\n").unwrap();
+    }
+    let pair = &mut work.pair;
+    pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: sibling.into(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let deadline = Instant::now() + LIMIT;
+    let mut events = pair.service.on_harness_readable(&mut pair.log).broadcasts;
+    let summary = loop {
+        if let Some(event) = events.iter().find(|event| {
+            event.thread_id == sibling && event.message["event"] == "turn-changes" && event.message["turn"] == 1
+        }) {
+            break event.message["changes"].clone();
+        }
+        assert!(Instant::now() < deadline, "The sibling’s comparison never finished");
+        events.extend(pair.service.on_wake(&mut pair.log).broadcasts);
+        std::thread::yield_now();
+    };
+    assert_eq!(summary["incomplete"], false, "{summary}");
+    assert_eq!(summary["files"], usize::from(edit), "{summary}");
+    let observed = by_person(pair, &json!({"op":"read-changes","thread":sibling,"turn":1}));
+    if edit {
+        assert_eq!(observed["files"][0]["path"], "dependency", "{observed}");
+        assert_eq!(observed["files"][0]["kind"], "modified", "{observed}");
+    }
+    let current = inspect(pair, &saved);
+    assert_eq!(current["receipt"]["check"], visible["receipt"]["check"], "{current}");
+    assert_eq!(current["current"], true, "{current}");
+    assert_eq!(current["check_current"], !edit, "{current}");
+    assert_eq!(current["verified"], !edit, "{current}");
+    let invalidated = events.iter().any(|event| {
+        event.thread_id == "@projects"
+            && (event.message["event"] == "files-edited"
+                || event.message["event"] == "goals-changed"
+                    && event.message["project"] == saved["project"]
+                    && event.message["thread"] == owner)
+    });
+    assert_eq!(
+        invalidated, edit,
+        "A visible check and the recorded comparison disagree: {summary}"
+    );
+}
+
+#[test]
+fn goal_integration_a_siblings_comparison_invalidates_a_checked_dependency_without_a_harness_edit_event() {
+    compare_sibling_turn(true);
+}
+
+#[test]
+fn goal_integration_a_siblings_complete_empty_comparison_leaves_the_verified_result_alone() {
+    compare_sibling_turn(false);
+}

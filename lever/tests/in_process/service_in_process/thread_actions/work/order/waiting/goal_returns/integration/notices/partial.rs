@@ -1,0 +1,213 @@
+use super::*;
+
+const IMAGE: &[u8] = b"P6\n1 1\n255\n\0\0\xff";
+
+fn draw_map(work: &mut Working, child: &str, folder: &str) {
+    let path = Path::new(folder).join("map.ppm");
+    fs::write(&path, IMAGE).unwrap();
+    work.pair.harness.push_event(HarnessEvent::FilesEdited {
+        thread_id: child.into(),
+        paths: vec![path],
+    });
+    work.pair.service.on_harness_readable(&mut work.pair.log);
+}
+
+fn follow_up(work: &mut Working, thread: &str, child: &str, turn: u64, image: bool) -> Value {
+    let (copy, folder) = work.copy_of(child);
+    let brief = if image {
+        "Draw the map"
+    } else {
+        "Explain the route without changing files"
+    };
+    let assignment = with("fake", &json!({"continue_child":child,"brief":brief}));
+    let again = receipt(&work.passes_on(thread, &format!("follow-{turn}"), &assignment));
+    let task = &again["tasks"][0];
+    assert_eq!(task["child"], child, "{again}");
+    assert_eq!(task["copy"]["copy_id"], copy, "{again}");
+    assert!(task["task"].is_string(), "{again}");
+    work.prompt_in(child, turn).unwrap();
+    if image {
+        draw_map(work, child, &folder);
+    }
+    work.done(child, turn);
+    let compared = format!(
+        "SELECT EXISTS(SELECT 1 FROM turn_changes c JOIN turns t ON t.id=c.turn_id
+         WHERE t.thread_id=?1 AND t.turn_number={turn} AND c.compared_at IS NOT NULL AND NOT c.incomplete)||''"
+    );
+    work.rows_until(|work| work.text(&compared, child) == "1");
+    let observed = by_person(&mut work.pair, &json!({"op":"read-changes","thread":child,"turn":turn}));
+    let expected = if image {
+        json!([{"path":"map.ppm","kind":"added","detail":"binary"}])
+    } else {
+        json!([])
+    };
+    assert_eq!(observed["files"], expected, "{observed}");
+    task["task"].clone()
+}
+
+fn preview(pair: &mut Pair, project: &Value, goal: &Value, copy: &str, paths: &[&str]) -> (Value, Value) {
+    let request = |action| json!({"op":"integrate-copies","project":project,"goal":goal,"action":action});
+    let compared = by_person(pair, &request(json!({"type":"compare","copies":[copy]})));
+    assert_eq!(compared["type"], "compared", "{compared}");
+    assert_eq!(compared["incomplete"], false, "{compared}");
+    let selected: Vec<_> = compared["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|change| paths.contains(&change["path"].as_str().unwrap()))
+        .map(|change| &change["id"])
+        .collect();
+    assert_eq!(selected.len(), paths.len(), "{compared}");
+    let shown = by_person(
+        pair,
+        &request(json!({"type":"preview","copies":[copy],"selected":selected})),
+    );
+    assert_eq!(shown["type"], "preview", "{shown}");
+    let apply = request(json!({"type":"apply","copies":[copy],"selected":selected,"preview":shown["digest"]}));
+    (shown, apply)
+}
+
+fn apply_one(pair: &mut Pair, project: &Value, goal: &Value, copy: &str, file: &str) -> Value {
+    let (shown, request) = preview(pair, project, goal, copy, &[file]);
+    assert!(shown["digest"].is_string(), "{shown}");
+    let saved = by_person(pair, &request);
+    assert_eq!(saved["state"], "applied", "{saved}");
+    assert_eq!(saved["written"], json!([file]), "{saved}");
+    assert_eq!(saved["selected"].as_array().unwrap().len(), 1, "{saved}");
+    assert_eq!(saved["selected"][0]["path"], file, "{saved}");
+    saved
+}
+
+#[test]
+fn goal_integration_verifying_the_selected_chapter_leaves_the_unselected_image_proposed() {
+    let (mut work, thread) = linked(&MemoryKeyring::unlocked());
+    let goal = work.text("SELECT goal FROM goal_turns WHERE thread=?1 AND turn=2", &thread);
+    fs::write(work.pair.project.join("text"), "start\nsame\nlast\n").unwrap();
+    let mut assignment = proposed();
+    assignment["files"] = json!(["text", "map.ppm"]);
+    let (child, _) = work.child_of(&thread, "book", &assignment);
+    let (copy, folder) = work.copy_of(&child);
+    draw_map(&mut work, &child, &folder);
+    report(&mut work, &child, Path::new(&folder));
+    let (mut work, _, saved, check) = ready_with_chapter(
+        (work, thread, goal, child),
+        json!([{"id":"proof","name":"Proof","command":"grep -qx 'from task' text && test ! -e map.ppm"}]),
+    );
+    let pair = &mut work.pair;
+    assert_eq!(saved["written"], json!(["text"]), "{saved}");
+    assert_eq!(saved["selected"].as_array().unwrap().len(), 1, "{saved}");
+    verify(pair, &saved, &check);
+    assert_eq!(fs::read(Path::new(&folder).join("map.ppm")).unwrap(), IMAGE);
+    assert!(!pair.project.join("map.ppm").exists());
+    let owner = json!({"goal":saved["goal"]["goal"],"expected_revision":1});
+    let (shown, _) = preview(pair, &saved["project"], &owner, &copy, &["map.ppm"]);
+    assert!(shown["digest"].is_string(), "{shown}");
+    assert_eq!(proposals(pair, &saved, 1), [copy]);
+}
+
+#[test]
+fn goal_integration_a_complete_no_edit_follow_up_leaves_no_proposal_in_a_verified_copy() {
+    let (mut work, thread, saved, check) = ready_to_check("grep -qx 'from task' text");
+    verify(&mut work.pair, &saved, &check);
+    let source = &saved["sources"][0];
+    let child = source["thread"].as_str().unwrap();
+    let next = follow_up(&mut work, &thread, child, 2, false);
+    assert_ne!(next, source["task"]);
+    let owner = json!({"goal":saved["goal"]["goal"],"expected_revision":1});
+    let (shown, _) = preview(
+        &mut work.pair,
+        &saved["project"],
+        &owner,
+        source["copy"].as_str().unwrap(),
+        &["text"],
+    );
+    assert!(shown["digest"].is_null(), "{shown}");
+    assert_eq!(shown["files"][0]["unchanged"], true, "{shown}");
+    let current = inspect(&mut work.pair, &saved);
+    assert_eq!(current["verified"], true, "{current}");
+    let remaining = proposals(&mut work.pair, &saved, 2);
+    assert!(
+        remaining.is_empty(),
+        "The comparison and preview found no new edits: {remaining:?}"
+    );
+}
+
+#[test]
+fn goal_integration_a_no_edit_follow_up_keeps_an_earlier_unapplied_image_proposed() {
+    let (mut work, thread, saved, check) = ready_to_check("grep -qx 'from task' text && test ! -e map.ppm");
+    verify(&mut work.pair, &saved, &check);
+    let source = &saved["sources"][0];
+    let child = source["thread"].as_str().unwrap();
+    let copy = source["copy"].as_str().unwrap();
+    let with_image = follow_up(&mut work, &thread, child, 2, true);
+    let unchanged = follow_up(&mut work, &thread, child, 3, false);
+    assert_ne!(with_image, unchanged);
+    let owner = json!({"goal":saved["goal"]["goal"],"expected_revision":1});
+    let (shown, _) = preview(&mut work.pair, &saved["project"], &owner, copy, &["map.ppm"]);
+    assert!(shown["digest"].is_string(), "{shown}");
+    assert_eq!(inspect(&mut work.pair, &saved)["verified"], true);
+    assert!(!work.pair.project.join("map.ppm").exists());
+    assert_eq!(proposals(&mut work.pair, &saved, 3), [copy]);
+}
+
+#[test]
+fn goal_integration_selecting_the_older_chapter_leaves_the_newer_image_proposed_until_applied() {
+    let (mut work, thread, goal, child) = assigned_copy();
+    let (copy, folder) = work.copy_of(&child);
+    let first = work.task_id(&child);
+    let next = follow_up(&mut work, &thread, &child, 2, true);
+    assert_ne!(next, first);
+    let project = json!(work.text("SELECT project_id FROM threads WHERE id=?1", &thread));
+    let owner = json!({"goal":goal,"expected_revision":1});
+    let pair = &mut work.pair;
+    let chapter = apply_one(pair, &project, &owner, &copy, "text");
+    assert_eq!(fs::read(pair.project.join("text")).unwrap(), b"from task\nsame\nlast\n");
+    assert!(!pair.project.join("map.ppm").exists());
+    assert_eq!(fs::read(Path::new(&folder).join("map.ppm")).unwrap(), IMAGE);
+    let partial = proposals(pair, &chapter, 2);
+    let image = apply_one(pair, &project, &owner, &copy, "map.ppm");
+    assert_ne!(image["point"], chapter["point"]);
+    assert_eq!(fs::read(pair.project.join("map.ppm")).unwrap(), IMAGE);
+    let (complete, _) = preview(pair, &project, &owner, &copy, &["text", "map.ppm"]);
+    assert!(complete["digest"].is_null(), "{complete}");
+    assert!(
+        complete["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["unchanged"] == true)
+    );
+    let together = proposals(pair, &image, 2);
+    let review = by_person(
+        pair,
+        &json!({"op":"integrate-copies","project":project,
+        "action":{"type":"review","point":image["point"]}}),
+    );
+    assert!(review["recovery"]["digest"].is_string(), "{review}");
+    let back = by_person(
+        pair,
+        &json!({"op":"integrate-copies","project":project,
+        "action":{"type":"recover","point":image["point"],"preview":review["recovery"]["digest"]}}),
+    );
+    assert_eq!(back["state"], "recovered", "{back}");
+    assert!(!pair.project.join("map.ppm").exists());
+    assert_eq!(fs::read(pair.project.join("text")).unwrap(), b"from task\nsame\nlast\n");
+    assert_eq!(fs::read(Path::new(&folder).join("map.ppm")).unwrap(), IMAGE);
+    let recovered = proposals(pair, &back, 2);
+    let (other, _) = work.child_of(&thread, "ending", &proposed());
+    let (second, folder) = work.copy_of(&other);
+    report_text(
+        &mut work,
+        &other,
+        1,
+        Path::new(&folder),
+        "from task\nsame\nnew ending\n",
+    );
+    let latest = apply_one(&mut work.pair, &project, &owner, &second, "text");
+    let older = proposals(&mut work.pair, &latest, 3);
+    assert_eq!(
+        (partial, together, recovered, older),
+        (vec![copy.clone()], vec![], vec![copy.clone()], vec![copy]),
+        "Only the image remains proposed after selecting the chapter or recovering the image"
+    );
+}

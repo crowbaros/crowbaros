@@ -1,4 +1,6 @@
+mod comparison;
 mod continued;
+mod partial;
 mod settlement;
 
 use super::*;

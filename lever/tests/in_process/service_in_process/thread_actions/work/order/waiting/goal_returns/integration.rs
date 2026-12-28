@@ -79,7 +79,13 @@ fn prepare_script_group(pair: &Pair, thread: &str) {
 }
 
 fn ready_with_scripts(scripts: Value) -> (Working, String, Value, Value) {
-    let (mut work, thread, goal, child) = assigned_copy();
+    ready_with_chapter(assigned_copy(), scripts)
+}
+
+fn ready_with_chapter(
+    (mut work, thread, goal, child): (Working, String, String, String),
+    scripts: Value,
+) -> (Working, String, Value, Value) {
     let task = work.task_id(&child);
     let session = work.turn_to(&thread);
     let pair = &mut work.pair;
@@ -90,7 +96,13 @@ fn ready_with_scripts(scripts: Value) -> (Working, String, Value, Value) {
         serde_json::from_str::<Value>(answer["text"].as_str().unwrap()).unwrap()
     };
     let changes = integrate(json!({"task":task}));
-    let selected = json!([changes["changes"][0]["id"]]);
+    let chapter = changes["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["path"] == "text")
+        .unwrap_or_else(|| panic!("{changes}"));
+    let selected = json!([chapter["id"]]);
     let preview = integrate(json!({"task":task,"selected":selected}));
     let saved = integrate(json!({"task":task,"selected":selected,"preview":preview["digest"]}));
     assert_eq!(saved["state"], "applied", "{saved}");
