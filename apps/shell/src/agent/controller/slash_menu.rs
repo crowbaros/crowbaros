@@ -206,10 +206,10 @@ impl SlashMenu {
             slash::menu_for_draft(draft, caret, state, provider, choices.is_some(), stale)?
         };
         menu.caret_only = self.caret_only && menu.kind == MenuKind::Commands;
-        menu.enter_sends &= !self.navigated;
         if let Some(choices) = choices {
             choices.keep_order(&mut menu);
         }
+        menu.enter_sends &= !self.navigated && (menu.inline.is_some() || menu.items.is_empty());
         Some(menu)
     }
 

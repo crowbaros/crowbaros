@@ -454,6 +454,9 @@ impl AgentSurface {
             .when_some(menu.note.clone(), |d, note| {
                 d.child(
                     div()
+                        .id("command-note")
+                        .role(Role::Label)
+                        .aria_label(note.clone())
                         .px(px(10.))
                         .py(px(6.))
                         .text_size(p.interface.px(style::SMALL))

@@ -915,11 +915,7 @@ fn command_lookup_filling_a_leading_choice_reuses_its_argument_separator() {
     }
 }
 
-#[test]
-fn command_lookup_reconnecting_retires_both_lists_from_the_previous_lever() {
-    let mut ctrl = resumed_with_quote();
-    ctrl.handle_event(command_catalog(None, true, &["old"]));
-    ctrl.handle_event(command_catalog(Some("t-1"), true, &[]));
+fn reconnect(ctrl: &mut AgentController) {
     ctrl.handle_event(AgentEvent::Disconnected);
     let AgentEvent::Resumed(record) = crate::agent::wire::parse_agent_event(&serde_json::json!({
         "reply":"resumed","thread":"t-1","title":"First","cwd":"/home/person/Code/site","turns":[]
@@ -933,6 +929,14 @@ fn command_lookup_reconnecting_retires_both_lists_from_the_previous_lever() {
         preserved_thread: None,
         resume_error: None,
     });
+}
+
+#[test]
+fn command_lookup_reconnecting_retires_both_lists_from_the_previous_lever() {
+    let mut ctrl = resumed_with_quote();
+    ctrl.handle_event(command_catalog(None, true, &["old"]));
+    ctrl.handle_event(command_catalog(Some("t-1"), true, &[]));
+    reconnect(&mut ctrl);
     assert!(!ctrl.state().commands_reported());
     assert!(ctrl.state().harness_commands().is_empty());
     ctrl.handle_event(command_catalog(None, true, &["review"]));
@@ -955,6 +959,54 @@ fn command_lookup_reconnecting_retires_both_lists_from_the_previous_lever() {
         "{effects:?}"
     );
     assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+}
+
+fn check_withdrawn_command(withdraw: impl FnOnce(&mut AgentController)) {
+    let mut ctrl = drawer();
+    ctrl.handle_intent(AgentIntent::DraftChanged("/rev".into()));
+    let menu = ctrl.menu().unwrap();
+    assert_eq!(menu.items.len(), 1);
+    assert_eq!(menu.items[0].id, "command:review");
+    withdraw(&mut ctrl);
+    let menu = ctrl.menu().unwrap();
+    assert_eq!(menu.items.len(), 1);
+    assert_eq!(menu.items[0].take, crate::agent::slash::Take::Unavailable);
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        !has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })),
+        "{effects:?}"
+    );
+    assert_eq!(ctrl.current_draft(), "/rev");
+    assert!(!menu.enter_sends);
+    assert!(menu.note.is_none());
+    ctrl.handle_event(command_catalog(Some("t-1"), true, &["review"]));
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert_eq!(ctrl.current_draft(), "/review ");
+}
+
+#[test]
+fn command_lookup_withdrawn_row_blocks_enter_after_reconnecting() {
+    check_withdrawn_command(reconnect);
+}
+
+#[test]
+fn command_lookup_withdrawn_row_blocks_enter_after_an_empty_report() {
+    check_withdrawn_command(|ctrl| {
+        ctrl.handle_event(command_catalog(Some("t-1"), true, &[]));
+    });
+}
+
+#[test]
+fn command_lookup_enter_sends_a_search_that_never_had_a_match() {
+    let mut ctrl = drawer();
+    ctrl.handle_intent(AgentIntent::DraftChanged("/zzzzzz".into()));
+    let menu = ctrl.menu().unwrap();
+    assert!(menu.items.is_empty() && menu.enter_sends);
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == "/zzzzzz")
+    ));
 }
 
 #[test]

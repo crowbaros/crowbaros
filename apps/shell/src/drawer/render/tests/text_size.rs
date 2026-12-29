@@ -883,7 +883,11 @@ fn staged_material_and_the_quote_popover_follow_the_text_size_and_keep_their_row
 
 #[test]
 fn command_lookup_an_empty_standalone_command_search_offers_send() {
-    check_command_hints("/zzzzzz", &["Enter send", "Esc close"], &["↑↓ move", "Enter pick"]);
+    let nodes = check_command_hints("/zzzzzz", &["Enter send", "Esc close"], &["↑↓ move", "Enter pick"]);
+    nodes.named(
+        Role::Label,
+        "No command by that name. Enter sends it to the Agent as it is.",
+    );
 }
 
 #[test]
@@ -895,7 +899,17 @@ fn command_lookup_a_nested_search_offers_arrows_but_never_send() {
     );
 }
 
-fn check_command_hints(draft: &str, expected: &[&str], absent: &[&str]) {
+#[test]
+fn command_lookup_an_empty_nested_search_does_not_promise_to_send_the_draft() {
+    let nodes = check_command_hints(
+        "/side ask about /zzzzzz",
+        &["Esc close"],
+        &["Enter send", "↑↓ move", "Tab pick"],
+    );
+    nodes.named(Role::Label, "No command by that name.");
+}
+
+fn check_command_hints(draft: &str, expected: &[&str], absent: &[&str]) -> Nodes {
     let (mut cx, model) = super::large_text_drawer(super::child_drawer);
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
@@ -909,7 +923,7 @@ fn check_command_hints(draft: &str, expected: &[&str], absent: &[&str]) {
         let (_, hint, bounds) = nodes
             .0
             .iter()
-            .find(|(role, text, _)| *role == Role::Label && text.contains(key))
+            .find(|(role, text, _)| *role == Role::Label && text.split("  ").any(|part| part == key))
             .unwrap_or_else(|| panic!("{draft} missing {key}"));
         assert_hint_fits(&view, win, hint, *bounds);
     }
@@ -922,4 +936,5 @@ fn check_command_hints(draft: &str, expected: &[&str], absent: &[&str]) {
             "{draft} {key}"
         );
     }
+    nodes
 }

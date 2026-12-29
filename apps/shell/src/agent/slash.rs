@@ -404,13 +404,17 @@ pub(super) fn menu_for_draft(
         if let Some(own) = standalone_drawer_command(text) {
             return Some(commands(own.name(), state, stale_stop));
         }
-        if range.start == 0 && is_drawer_command(text.trim_end()) {
+        let drawer_command = is_drawer_command(text.trim_end());
+        if range.start == 0 && drawer_command {
             return None;
         }
         let mut menu = commands(query, state, stale_stop);
         if range != (0..text.len()) || caret != text.len() {
             menu.inline = Some(range);
             menu.enter_sends = true;
+            if drawer_command && menu.items.is_empty() {
+                menu.note = Some("No command by that name.".into());
+            }
         }
         return Some(menu);
     }
