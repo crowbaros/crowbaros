@@ -288,3 +288,57 @@ fn an_unshared_capture_saves_words_that_arrived_while_the_worker_was_busy() {
         .unwrap();
     assert_eq!(saved, "Read the notes.");
 }
+
+fn words_and_ends(events: &[crowbar_lever::service::Broadcast]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|b| match b.message["event"].as_str()? {
+            "text" => b.message["text"].as_str(),
+            "interrupted" => Some("interrupted"),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn words_written_between_the_last_read_and_the_exit_reach_the_drawer_before_the_turn_ends() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"Look"}), &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "session", "ask-first");
+    handle.buffer_events(
+        &thread,
+        ["Found ", "it."].map(|text| HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: text.into(),
+        }),
+    );
+    handle.mark_exited(&thread);
+    let events = svc
+        .on_harness_readable_for(&crowbar_lever::service::HarnessKey::Thread(thread.clone()), &mut log)
+        .broadcasts;
+    assert_eq!(words_and_ends(&events), ["Found ", "it.", "interrupted"]);
+    let saved = svc.handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log);
+    let turn = &saved.reply.unwrap()["turns"][0];
+    assert_eq!(turn["answer"], "Found it.");
+    assert_eq!(turn["state"], "interrupted");
+}
+
+#[test]
+fn words_a_harness_wrote_before_it_closed_its_input_reach_the_drawer_before_the_turn_ends() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"Look"}), &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "session", "ask-first");
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "Found it.".into(),
+    });
+    handle.close_input(&thread);
+    let events = svc
+        .on_harness_writable_for(&crowbar_lever::service::HarnessKey::Thread(thread.clone()), &mut log)
+        .broadcasts;
+    assert_eq!(words_and_ends(&events), ["Found it.", "interrupted"]);
+}
