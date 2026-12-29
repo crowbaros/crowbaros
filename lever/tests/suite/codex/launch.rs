@@ -224,6 +224,133 @@ fn codex_source_on_launch_follows_the_file_or_a_saved_mode_even_under_a_single_m
     assert!(record.get("access_source").is_none());
 }
 
+enum HomeRetry {
+    LiveLaunch,
+    ReopenedLaunch,
+    Replaced,
+}
+
+fn retry_at_home(case: HomeRetry) {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    fs::create_dir(&home).unwrap();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 3600;
+    let error = json!({"message":"Try later","codexErrorInfo":"usageLimitExceeded"});
+    let limits = json!({"primary":{"usedPercent":100,"resetsAt":at}});
+    fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+    fs::write(dir.0.join("turn-limits"), limits.to_string()).unwrap();
+    fs::write(dir.0.join("record-parent"), "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let message = "refused by the Model";
+    let id = if matches!(case, HomeRetry::Replaced) {
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","instance":"fixture","mode":"read-only","text":message}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        sent["thread"].as_str().unwrap().to_owned()
+    } else {
+        let launch = request(json!({"plain_talk":true,"instance":"fixture","mode":"read-only","message":message}));
+        let receipt = call(&mut peer, launch);
+        assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+        assert!(receipt.get("project_id").is_none());
+        receipt["thread_id"].as_str().unwrap().to_owned()
+    };
+    wait_until("the first refusal", || {
+        resume(&mut peer, &id)["turns"][0]["state"] != "working"
+    });
+    let record = resume(&mut peer, &id);
+    assert_eq!(record["cwd"], json!(home));
+    assert_eq!(record["turns"][0]["failure"]["resets_at"], at, "{record}");
+    if matches!(case, HomeRetry::ReopenedLaunch) {
+        drop(peer);
+        lever.kill_and_wait();
+        lever = start(&dir.0);
+        peer = handshake(&lever.person);
+    }
+    let retry = json!({"op":"send","thread":id,"retry":{"turn":1,"at":at,"repeat":true}});
+    let accepted = call(&mut peer, retry);
+    assert_eq!(accepted["reply"], "ok", "{accepted}");
+    let waits = json!({"op":"waits","thread":id});
+    assert_eq!(call(&mut peer, waits.clone())["waits"][0]["retry_turn"], 1);
+    drop(peer);
+    lever.kill_and_wait();
+    if matches!(case, HomeRetry::Replaced) {
+        fs::rename(&home, dir.0.join("old-home")).unwrap();
+        fs::create_dir(&home).unwrap();
+    }
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let due = at - 3601;
+    assert_eq!(
+        db.execute(
+            "UPDATE waits SET next_at=?1,spec=json_set(spec,'$.retry.retry.at',?1)
+         WHERE retry_after_stop IS NOT NULL AND thread_id=?2",
+            (due, &id)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.execute(
+            "UPDATE turns SET failure=json_set(failure,'$.resets_at',?1) WHERE thread_id=?2 AND turn_number=1",
+            (due, &id)
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    wait_until("the reset decision", || {
+        call(&mut peer, waits.clone())["waits"] == json!([])
+    });
+    let record = resume(&mut peer, &id);
+    let prompts = || {
+        fs::read_to_string(dir.0.join("parent-prompts"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    assert!(list(&mut peer)[0]["project"].is_null());
+    if matches!(case, HomeRetry::Replaced) {
+        assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+        assert!(
+            record["turns"][0]["notes"].to_string().contains("folder changed"),
+            "{record}"
+        );
+        assert_eq!(prompts(), 1);
+    } else {
+        assert_eq!(record["turns"].as_array().unwrap().len(), 2, "{record}");
+        wait_until("the repeated prompt to finish", || {
+            resume(&mut peer, &id)["turns"][1]["state"] != "working"
+        });
+        let retry = &resume(&mut peer, &id)["turns"][1];
+        assert_eq!(retry["message"], message);
+        assert_eq!(retry["failure"]["cause"], "usage-limit", "{retry}");
+        assert_eq!(prompts(), 2);
+    }
+}
+
+#[test]
+fn usage_limit_home_retry_accepts_a_plain_talk_launch_with_its_session_open() {
+    retry_at_home(HomeRetry::LiveLaunch);
+}
+
+#[test]
+fn usage_limit_home_retry_sends_the_first_plain_talk_message_after_restart() {
+    retry_at_home(HomeRetry::ReopenedLaunch);
+}
+
+#[test]
+fn usage_limit_home_retry_refuses_a_replacement_at_the_same_path_after_restart() {
+    retry_at_home(HomeRetry::Replaced);
+}
+
 #[test]
 fn person_launches_an_idle_project_and_a_fresh_plain_turn_once_across_restart() {
     let dir = TempDir::new();
