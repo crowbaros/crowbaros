@@ -395,6 +395,67 @@ fn a_cancelled_submission_is_erased_and_its_loss_reaches_only_the_next_prompt() 
 }
 
 #[test]
+fn a_mode_change_cannot_settle_an_uncertain_steer_as_unsent() {
+    for change_first in [true, false] {
+        let mut s = Session::new("ask-first");
+        let event = s.deferred();
+        s.fill(&event);
+        let steer = s.steers()[0].0;
+        let path = s.only_file();
+        let reader = File::open(&path).unwrap();
+        if change_first {
+            s.report_mode("full-access");
+            assert!(!path.exists());
+        }
+        s.handle.push_event(HarnessEvent::SteerUncertain { steer });
+        s.service.on_harness_readable(&mut s.log);
+        if !change_first {
+            s.report_mode("full-access");
+        }
+        s.finish();
+        s.wake();
+        assert_erased(&path, reader);
+        assert_eq!(s.steers().len(), 1);
+        assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "uncertain");
+        s.later_result(&event, 2, "uncertain");
+    }
+}
+
+fn reuse_in_a_later_turn() -> (Session, Value) {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.finish();
+    s.person_message(2);
+    s.call["arguments"]["clientRequestId"] = json!("second");
+    let again = s.service.handle_request(4, false, true, &s.call, &mut s.log);
+    assert!(again.broadcasts.is_empty());
+    assert_pending(&again.reply.unwrap(), &event);
+    (s, event)
+}
+
+#[test]
+fn a_reused_card_keeps_its_later_callers_key_bound_to_one_form() {
+    let (mut s, _) = reuse_in_a_later_turn();
+    s.call["arguments"]["label"] = json!("Phone");
+    let other = s.service.handle_request(5, false, true, &s.call, &mut s.log);
+    assert!(other.broadcasts.is_empty());
+    let reply = other.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("different prompt"));
+}
+
+#[test]
+fn a_reused_card_preserves_its_decline_for_the_later_caller() {
+    let (mut s, event) = reuse_in_a_later_turn();
+    assert_eq!(s.submit(&event, Value::Null)["reply"], "ok");
+    let other = s.service.handle_request(5, false, true, &s.call, &mut s.log);
+    assert!(other.broadcasts.is_empty());
+    let reply = other.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("declined"));
+}
+
+#[test]
 fn an_uncertain_steer_is_reported_once_even_across_a_restart() {
     for action in ["uncertain", "restart", "shutdown", "harness exit"] {
         let mut s = Session::new("ask-first");
