@@ -6,6 +6,7 @@
 
 mod changes;
 mod closing;
+mod commands;
 mod copies;
 mod decisions;
 mod delegate;

@@ -1677,7 +1677,11 @@ impl AgentSurface {
             ) => true,
             AgentIntent::Enter | AgentIntent::TakeMenuRow | AgentIntent::ClickMenuRow(_) => {
                 let agent = &self.model.read(cx).agent;
-                agent.current_draft().starts_with('/') && agent.pending_question().is_none()
+                agent.pending_question().is_none()
+                    && (agent.current_draft().starts_with('/')
+                        || agent.menu().is_some_and(|menu| {
+                            menu.inline.is_some() && (!matches!(intent, AgentIntent::Enter) || !menu.enter_sends)
+                        }))
             }
             AgentIntent::Dismiss => self.model.read(cx).agent.dismiss_returns_to_parent(),
             _ => false,
@@ -1914,9 +1918,15 @@ impl AgentSurface {
                 cx.notify();
             }
             ViewEffect::SetComposerText(text) => {
-                if self.input.read(cx).text() != text {
-                    self.input.update(cx, |input, cx| input.set_text(text, cx));
-                }
+                let caret = self.model.read(cx).agent.draft_caret();
+                self.input.update(cx, |input, cx| {
+                    input.set_text(text, cx);
+                    if let Some(at) = caret
+                        && input.selection() != (at, at)
+                    {
+                        input.restore_selection((at, at), cx);
+                    }
+                });
             }
             ViewEffect::SetComposerPlaceholder(text) => {
                 self.input.update(cx, |input, cx| input.set_placeholder(text, cx));
@@ -3489,16 +3499,25 @@ impl AgentSurface {
     }
 
     fn sync_input(&mut self, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).text();
-        if text == self.model.read(cx).agent.current_draft() {
+        let input = self.input.read(cx);
+        let text = input.text();
+        let (anchor, head) = input.selection();
+        let caret = (anchor == head).then_some(head);
+        let agent = &self.model.read(cx).agent;
+        let changed = text != agent.current_draft();
+        if changed {
+            self.question_advance_task = None;
+            self.scroll.keyboard = false;
+        } else if caret == agent.draft_caret() {
             cx.notify();
             return;
         }
-        self.question_advance_task = None;
-        self.scroll.keyboard = false;
-        let effects = self
-            .model
-            .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DraftChanged(text)));
+        let intent = if changed && caret == Some(text.len()) {
+            AgentIntent::DraftChanged(text)
+        } else {
+            AgentIntent::DraftAt { text, caret }
+        };
+        let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         self.apply_effects(effects, None, cx);
     }
 

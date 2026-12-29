@@ -45,7 +45,7 @@ impl AgentController {
             *returning = None;
         }
         self.asks.drawer_reset(&mut self.composer.drafts);
-        self.composer.current_draft.clear();
+        self.composer.replace_draft("");
         self.in_hand.clear_results();
         self.in_hand.cancel_delete();
         self.in_hand.child.promotion = None;
@@ -1368,7 +1368,7 @@ impl AgentController {
             self.shares.sent(&self.state, &new_key, from.is_none(), &mut effects);
             if let Some(next) = self.acknowledge_message(from.as_deref(), &new_key, self.drawer_up) {
                 self.slash_menu.forget_dismissal_unless_for(&next);
-                self.composer.current_draft.clone_from(&next);
+                self.composer.replace_draft(&next);
                 effects.push(AgentEffect::SetComposerText(next));
             }
             if let Some(project) = self.in_hand.conversation_for(&new_key) {
@@ -1542,6 +1542,20 @@ impl AgentController {
 
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        if let AgentIntent::DraftAt { text, caret } = &intent
+            && text == &self.composer.current_draft
+        {
+            let mut effects = Vec::new();
+            if self.composer.caret != *caret {
+                self.composer.caret = *caret;
+                self.slash_menu.input_changed();
+                if self.slash_menu.last_menu_kind.is_some() || self.menu().is_some() {
+                    self.reconcile_ui(&mut effects);
+                }
+                effects.push(AgentEffect::NotifyDrawer);
+            }
+            return effects;
+        }
         if self.state.stopping(self.stopping_threads())
             && matches!(
                 intent,
@@ -1587,10 +1601,60 @@ impl AgentController {
         }
     }
 
+    fn edit_draft(&mut self, caret: Option<usize>, text: String, effects: &mut Vec<AgentEffect>) {
+        let text_changed = text != self.composer.current_draft;
+        if self.composer.caret != caret || text_changed {
+            self.slash_menu.input_changed();
+            self.composer.caret = caret;
+        }
+        if !text_changed {
+            self.reconcile_ui(effects);
+            effects.push(AgentEffect::NotifyDrawer);
+            return;
+        }
+        effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+        if !self.inserting_text() {
+            self.clear_input_notice();
+        }
+        if let Some(pq) = &mut self.asks.pending_question {
+            let active_qid = self
+                .state
+                .turns()
+                .iter()
+                .find(|t| t.turn == pq.link.turn)
+                .and_then(|t| t.requests.iter().find(|r| r.id == pq.link.request))
+                .and_then(|r| r.questions.get(pq.question_index))
+                .map(|q| q.id.clone());
+            self.composer.current_draft.clone_from(&text);
+            if let Some(qid) = active_qid {
+                let answer = pq.drafts.entry(qid).or_default();
+                if text.trim().is_empty() {
+                    answer.ignored = Default::default();
+                }
+                answer.custom = text;
+            }
+            effects.push(AgentEffect::SyncAgentView);
+            effects.push(AgentEffect::NotifyDrawer);
+            return;
+        }
+        self.composer.current_draft.clone_from(&text);
+        self.slash_menu.forget_dismissal_unless_for(&text);
+        if !self.state.list_view() {
+            if self.composer.said_of.as_deref() != Some(text.as_str()) {
+                self.composer.said_of = None;
+                self.state.clear_error();
+            }
+            self.composer.sync_current_text(&self.state, &text);
+        }
+        self.reconcile_ui(effects);
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
     fn update_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
         if matches!(
             intent,
             AgentIntent::DraftChanged(_)
+                | AgentIntent::DraftAt { .. }
                 | AgentIntent::BrowseCommands
                 | AgentIntent::Enter
                 | AgentIntent::PickerOpened
@@ -1671,7 +1735,7 @@ impl AgentController {
                     .get(&self.composer.active_key(&self.state))
                     .cloned()
                     .unwrap_or_default();
-                self.composer.current_draft.clone_from(&draft);
+                self.composer.replace_draft(&draft);
                 if !draft.is_empty() {
                     effects.push(AgentEffect::SetComposerText(draft));
                 }
@@ -1739,45 +1803,8 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
-            AgentIntent::DraftChanged(text) => {
-                effects.push(AgentEffect::ScrollToBottomIfNearBottom);
-                let text_changed = text != self.composer.current_draft;
-                if text_changed && !self.inserting_text() {
-                    self.clear_input_notice();
-                }
-                if let Some(pq) = &mut self.asks.pending_question {
-                    let active_qid = self
-                        .state
-                        .turns()
-                        .iter()
-                        .find(|t| t.turn == pq.link.turn)
-                        .and_then(|t| t.requests.iter().find(|r| r.id == pq.link.request))
-                        .and_then(|r| r.questions.get(pq.question_index))
-                        .map(|q| q.id.clone());
-                    self.composer.current_draft.clone_from(&text);
-                    if let Some(qid) = active_qid {
-                        let answer = pq.drafts.entry(qid).or_default();
-                        if text.trim().is_empty() {
-                            answer.ignored = Default::default();
-                        }
-                        answer.custom = text;
-                    }
-                    effects.push(AgentEffect::SyncAgentView);
-                    effects.push(AgentEffect::NotifyDrawer);
-                    return effects;
-                }
-                self.composer.current_draft.clone_from(&text);
-                self.slash_menu.forget_dismissal_unless_for(&text);
-                if !self.state.list_view() {
-                    if text_changed && self.composer.said_of.as_deref() != Some(text.as_str()) {
-                        self.composer.said_of = None;
-                        self.state.clear_error();
-                    }
-                    self.composer.sync_current_text(&self.state, &text);
-                }
-                self.reconcile_ui(&mut effects);
-                effects.push(AgentEffect::NotifyDrawer);
-            }
+            AgentIntent::DraftChanged(text) => self.edit_draft(Some(text.len()), text, &mut effects),
+            AgentIntent::DraftAt { text, caret } => self.edit_draft(caret, text, &mut effects),
             AgentIntent::Linked(action) => {
                 if let ProjectPanel::Inspect(id) = &self.project.panel
                     && (self.project.get(id).is_some() || matches!(action, super::LinkedAction::Back))
@@ -1815,7 +1842,7 @@ impl AgentController {
             AgentIntent::HoverMenuRow(at) => {
                 if self.slash_menu.highlight != at {
                     self.slash_menu.highlight = at;
-                    self.slash_menu.navigated = true;
+                    self.slash_menu.navigated = self.menu().is_some_and(|menu| menu.inline.is_none());
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -2317,7 +2344,7 @@ impl AgentController {
                 }
             }
             AgentIntent::ModelPickerFreeModels { instance, enabled } => {
-                self.run(
+                self.pick(
                     crate::agent::slash::Run::SetFreeModels { instance, enabled },
                     &mut effects,
                 );
@@ -2360,7 +2387,7 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Pick(run) => {
-                self.run_with(run, false, &mut effects);
+                self.pick(run, &mut effects);
                 effects.push(AgentEffect::SyncAgentView);
                 effects.push(AgentEffect::NotifyDrawer);
             }

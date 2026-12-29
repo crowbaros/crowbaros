@@ -1222,6 +1222,10 @@ pub(crate) enum AgentIntent {
     TakeKeyboard,
     BrowseCommands,
     DraftChanged(String),
+    DraftAt {
+        text: String,
+        caret: Option<usize>,
+    },
     AcceptSuggestion(String),
     Linked(LinkedAction),
     ProjectNameChanged(String),

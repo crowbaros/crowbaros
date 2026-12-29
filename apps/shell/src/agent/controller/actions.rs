@@ -1882,7 +1882,12 @@ impl AgentController {
         true
     }
 
-    pub(super) fn choose_launch_destination(&mut self, message: String, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn choose_launch_destination(
+        &mut self,
+        message: String,
+        inline: Option<std::ops::Range<usize>>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         if !self.can_open_project_panel() || self.project_form_open() || !self.state.configured() {
             return;
         }
@@ -1892,6 +1897,7 @@ impl AgentController {
         self.project.open(
             ProjectPanel::Launch {
                 message: (!message.is_empty()).then(|| message.into()),
+                inline: inline.map(|range| (self.current_draft().into(), range)),
             },
             effects,
         );
@@ -1903,7 +1909,7 @@ impl AgentController {
         project: Option<Box<crowbar_protocol::lever::ProjectSummary>>,
         effects: &mut Vec<AgentEffect>,
     ) {
-        let ProjectPanel::Launch { message } = &self.project.panel else {
+        let ProjectPanel::Launch { message, inline } = &self.project.panel else {
             return;
         };
         if !self.can_open_project_panel() || self.in_hand.launch.blocker().is_some() {
@@ -1944,8 +1950,14 @@ impl AgentController {
             request_id: Some(key),
             ..Default::default()
         });
+        if let Some((original, range)) = inline {
+            if original.as_ref() == self.current_draft() {
+                self.replace_command(range.clone(), "", effects);
+            }
+        } else {
+            self.set_composer_text("", effects);
+        }
         self.project.close();
-        self.set_composer_text("", effects);
         self.in_hand
             .launch
             .start(request, project, self.current_draft_key(), effects);

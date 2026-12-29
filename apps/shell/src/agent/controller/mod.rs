@@ -325,6 +325,10 @@ impl AgentController {
         &self.composer.current_draft
     }
 
+    pub(crate) fn draft_caret(&self) -> Option<usize> {
+        self.composer.caret
+    }
+
     pub(crate) fn current_draft_key(&self) -> String {
         self.composer.active_key(&self.state)
     }
@@ -752,6 +756,7 @@ impl AgentController {
         {
             return None;
         }
-        self.slash_menu.open_for(&self.composer.current_draft, &self.state)
+        self.slash_menu
+            .open_for(&self.composer.current_draft, self.composer.caret?, &self.state)
     }
 }

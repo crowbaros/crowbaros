@@ -386,6 +386,8 @@ impl AgentSurface {
         body = body.child(rows.flex_1());
         let narrow_targets = menu.kind == MenuKind::Targets && column < f32::from(p.grow(400.));
         let keys = match menu.items.get(highlight).map(|item| &item.take) {
+            Some(_) if menu.enter_sends => "↑↓ move  Tab pick  Enter send  Esc close",
+            None if menu.enter_sends => "Enter send  Esc close",
             None if menu.empty_completion(&controller.draft) => "Esc close and keep text",
             Some(agent::slash::Take::Run(_)) if narrow_targets => "↑↓  Enter pick  Esc close",
             Some(agent::slash::Take::Refuse(_)) if narrow_targets => "↑↓  Enter info  Esc close",

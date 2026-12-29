@@ -16,6 +16,7 @@ mod attachments;
 mod briefs;
 mod changes;
 mod closing;
+mod commands;
 mod copies;
 mod delegates;
 mod discussion;
@@ -5326,6 +5327,7 @@ fn send_explains_its_action_as_the_draft_changes_under_the_pointer(cx: &mut gpui
         ("", "Tip: Write a message first", None),
         ("Hello", "Tip: Send message · Enter", Some("Enter")),
         ("/", "Tip: Choose an item or press Escape", None),
+        ("Mention /stop", "Tip: Send message · Enter", Some("Enter")),
         ("Hello", "Tip: Send message · Enter", Some("Enter")),
     ] {
         win.update(|_, cx| {

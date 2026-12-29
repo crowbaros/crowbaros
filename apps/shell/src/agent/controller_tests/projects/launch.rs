@@ -33,6 +33,7 @@ fn launch_requires_a_destination_before_any_message_leaves_the_drawer() {
         "/launch Check the ending",
         "/launch Read\n@reader",
         "/launch Use $check",
+        "/launch Mention /stop",
     ] {
         let mut ctrl = drawer();
         ctrl.handle_intent(AgentIntent::DraftChanged(command.into()));
@@ -494,4 +495,25 @@ fn a_launch_link_goes_away_when_its_thread_opens_or_leaves_the_list() {
         ctrl.handle_event(event);
         assert!(ctrl.render_snapshot().launch.is_none());
     }
+}
+
+#[test]
+fn inline_commands_launch_only_after_choosing_a_destination_and_keep_the_parent_message() {
+    let mut ctrl = drawer();
+    ctrl.handle_intent(AgentIntent::DraftAt {
+        text: "Keep /lau this".into(),
+        caret: Some("Keep /lau".len()),
+    });
+    let opened = ctrl.handle_intent(AgentIntent::TakeMenuRow);
+    assert!(ctrl.project().picking_destination());
+    assert!(!has_command(&opened, |cmd| matches!(
+        cmd,
+        AgentCommand::Send { .. } | AgentCommand::Launch(_)
+    )));
+    ctrl.handle_intent(AgentIntent::Dismiss);
+    assert_eq!(ctrl.current_draft(), "Keep /lau this");
+    ctrl.handle_intent(AgentIntent::TakeMenuRow);
+    let launch = request(act(&mut ctrl, ThreadAction::LaunchIn(None)));
+    assert_eq!(launch.message, None);
+    assert_eq!(ctrl.current_draft(), "Keep  this");
 }

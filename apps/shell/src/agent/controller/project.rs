@@ -41,6 +41,7 @@ pub(crate) enum ProjectPanel {
     },
     Launch {
         message: Option<Arc<str>>,
+        inline: Option<(Arc<str>, std::ops::Range<usize>)>,
     },
     Move {
         thread: String,

@@ -5,7 +5,7 @@ use crate::agent::slash::MenuKind;
 impl AgentController {
     pub(super) fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
         let text = text.into();
-        self.composer.current_draft.clone_from(&text);
+        self.composer.replace_draft(&text);
         self.slash_menu.forget_dismissal_unless_for(&text);
         self.composer.sync_current_text(&self.state, &text);
         if let Some(prev) = effects

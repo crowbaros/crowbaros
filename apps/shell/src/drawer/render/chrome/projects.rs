@@ -1113,7 +1113,7 @@ impl AgentSurface {
                         Some("search"),
                     )));
                 }
-                if let ProjectPanel::Launch { message } = &proj.panel {
+                if let ProjectPanel::Launch { message, .. } = &proj.panel {
                     source_keys = &["↑↓ move", "Enter start", "Esc close"];
                     let hint = if message.is_some() {
                         "Only the text after /launch goes to the new thread."

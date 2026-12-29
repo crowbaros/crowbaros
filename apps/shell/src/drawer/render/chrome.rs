@@ -2707,14 +2707,13 @@ impl AgentSurface {
         } = view;
         let state = &controller.state;
         let is_child = state.task_parent().is_some();
-        // Enter takes a row of an open list, so the send control is quiet then.
         let has_message = !controller.draft.trim().is_empty()
             || !controller.staged_quotes.is_empty()
             || !controller.staged_images.is_empty()
             || !controller.staged_documents.is_empty();
         let blocked = if let Some(reason) = self.quote_send_blocker(cx) {
             Some(reason)
-        } else if controller.menu.is_some() {
+        } else if controller.menu.as_ref().is_some_and(|menu| !menu.enter_sends) {
             Some("Choose an item or press Escape")
         } else {
             controller
@@ -2758,7 +2757,7 @@ impl AgentSurface {
                 cx,
             )
         });
-        let ordinary_message = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
+        let ordinary_message = !agent::slash::is_command(&controller.draft, state);
         let check_folder = can_send
             && ordinary_message
             && checks_folder_on_send(controller)
