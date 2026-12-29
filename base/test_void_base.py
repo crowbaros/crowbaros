@@ -1290,6 +1290,7 @@ class Desktop(BuildFixture):
             self.assertIn(term, recipe)
         for phrase in ('end the turn', 'restart', 'unknown', 'kill -TERM "-$pid"'):
             self.assertIn(phrase, ' '.join(recipe.split()))
+        self.assertLess(recipe.index('`end_wait`'), recipe.index('kill -TERM'))
 
     @unittest.skipUnless(shutil.which('jq'), 'needs jq to check the GitHub filter')
     def test_github_watcher_ignores_transient_states_and_detects_a_change_to_report(self):
@@ -1309,10 +1310,21 @@ class Desktop(BuildFixture):
         changed = [snapshot(mergeable='CONFLICTING'), snapshot(status='COMPLETED', result='SUCCESS'),
                    snapshot(status='COMPLETED', result='FAILURE'), snapshot(legacy='FAILURE'),
                    snapshot(review='DISMISSED'), snapshot(review='PENDING')]
-        output = subprocess.check_output(['jq', '-c', query], text=True, input='\n'.join(same + changed)).splitlines()
-        self.assertEqual(len(output), len(same + changed))
-        self.assertEqual(output[:len(same)], [output[0]] * len(same))
-        self.assertEqual(len(set(output)), 1 + len(changed))
+        empty = json.loads(snapshot())
+        empty['statusCheckRollup'] = []
+        same.append(json.dumps(empty))
+        more = json.loads(snapshot())
+        more['statusCheckRollup'].append({'name': 'Deploy', 'status': 'QUEUED'})
+        same.append(json.dumps(more))
+        output = subprocess.check_output(['jq', '-rc', query], text=True, input='\n'.join(same + changed)).splitlines()
+        self.assertEqual(len(output), 3 * (len(same) + len(changed)))
+        results, conflicts, pending = output[::3], output[1::3], output[2::3]
+        self.assertEqual(results[:len(same)], [results[0]] * len(same))
+        self.assertEqual(len(set(results)), len(changed))
+        self.assertEqual(conflicts[1], 'UNKNOWN')
+        self.assertEqual(conflicts[len(same)], 'CONFLICTING')
+        self.assertNotIn('Deploy', results[len(same) - 1])
+        self.assertIn('Deploy', pending[len(same) - 1])
 
     def test_github_watcher_ends_on_the_first_change_read_error_or_limit(self):
         self.install_skills()
@@ -1325,14 +1337,23 @@ class Desktop(BuildFixture):
 [ "$1 $2" = "pr view" ] || exit 1
 echo read >> calls
 case "$result-$(wc -l < calls)" in
-  changed-3) echo merged ;;
+  conflict-1|conflict-3) printf 'pending\\nCONFLICTING\\n' ;;
+  conflict-2) printf 'pending\\nUNKNOWN\\n' ;;
+  conflict-4) printf 'pending\\nMERGEABLE\\n' ;;
+  pending-1) printf 'pending\\nUNKNOWN\\n[]\\n' ;;
+  pending-2) printf 'pending\\nMERGEABLE\\n[Tests]\\n' ;;
+  pending-3) printf 'pending\\nMERGEABLE\\n[Tests,Deploy]\\n' ;;
+  pending-4|changed-3) echo merged ;;
   failed-3|unavailable-1) exit 1 ;;
   *) echo pending ;;
 esac
 ''')
         gh.chmod(0o755)
         reads = self.work / 'calls'
-        for result, count, code in [('changed', 3, 0), ('failed', 3, 1), ('unavailable', 1, 1), ('unchanged', 31, 8)]:
+        for result, count, code in [
+            ('changed', 3, 0), ('failed', 3, 1), ('unavailable', 1, 1), ('unchanged', 31, 8),
+            ('conflict', 4, 0), ('pending', 4, 0),
+        ]:
             with self.subTest(result=result):
                 reads.write_text('')
                 ran = subprocess.run(['bash', '-o', 'pipefail', '-c', wait_for_exit], cwd=self.work,
@@ -1343,7 +1364,8 @@ esac
                 if count == 1:
                     self.assertEqual(ran.stdout, '')
                 else:
-                    self.assertRegex(ran.stdout, r'^pending\npid=\d+\n$')
+                    self.assertEqual(ran.stdout.splitlines()[0], 'pending')
+                    self.assertRegex(ran.stdout.splitlines()[-1], r'^pid=\d+$')
 
     def test_installed_guide_covers_visible_edits_with_and_without_viewer(self):
         self.install_skills()

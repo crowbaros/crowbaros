@@ -37,32 +37,44 @@ return as soon as the watcher prints the first result and its own PID.
 ```sh
 setsid -f sh -s -- https://github.com/OWNER/REPO/pull/123 \
   --json headRefOid,state,mergeable,statusCheckRollup,reviews,comments \
-  --jq '{headRefOid,state,conflict:(.mergeable=="CONFLICTING"),comment:.comments[-1].id,
-         reviews:([.reviews[]? | [.id,.state]] | sort),
-         checks:([.statusCheckRollup[]? | [.name // .context,
-           if .status=="COMPLETED" then .conclusion else .state // "PENDING" end]] | sort)}' <<'WATCH' | cat
+  --jq '[.statusCheckRollup[]? | [.name // .context,
+           if .status=="COMPLETED" then .conclusion else .state // "PENDING" end]] as $checks |
+         ({headRefOid,state,comment:.comments[-1].id,
+           reviews:([.reviews[]? | [.id,.state]] | sort),
+           checks:([$checks[] | select(.[1]!="PENDING")] | sort)} | @json),
+         (.mergeable // "UNKNOWN"),
+         ({pending:[$checks[] | select(.[1]=="PENDING")]} | @json)' <<'WATCH' | cat
+snapshot_line() { printf '%s\n' "$1" | sed -n "${2}p"; }
 before=$(gh pr view "$@" </dev/null) || exit 1
 printf "%s\npid=%s\n" "$before" "$$"
 exec >/dev/null 2>&1
+initial=$(snapshot_line "$before" 1)
+mergeable=$(snapshot_line "$before" 2)
 for _ in $(seq 30); do
   sleep 60 || exit 1
   now=$(gh pr view "$@" </dev/null) || exit 1
-  [ "$now" = "$before" ] || exit 0
+  [ "$(snapshot_line "$now" 1)" = "$initial" ] || exit 0
+  case "$mergeable:$(snapshot_line "$now" 2)" in
+    CONFLICTING:MERGEABLE|MERGEABLE:CONFLICTING|UNKNOWN:CONFLICTING) exit 0 ;;
+  esac
 done
 exit 8
 WATCH
 ```
 
-The watcher checks once a minute. A queued check starting or GitHub
-finishing a conflict check with no conflict leaves the watcher running.
-If there's no PID, check the error.
+The watcher checks once a minute. It prints finished checks, mergeability
+and pending checks on separate lines. A new pending check or a queued
+check starting leaves it running. An unknown mergeability result cannot
+clear a known conflict. If there's no PID, check the error.
 If the first read already answers the request, stop the watcher.
 Otherwise call `set_wait` with `on="process_exited"`, the printed numeric
 `pid` and a `note` giving the URL, the starting state and when to stop.
 Once Lever returns a wait ID, end the turn. If it refuses the PID,
 check whether the watcher ended and stop it if still running.
 
-To stop it, set `pid` to the positive number it printed. Check that
+To stop watching, first end any saved wait with `end_wait` and its
+`wait` ID. Otherwise stopping the watcher can wake the thread.
+Set `pid` to the positive number it printed. Check that
 `ps -p "$pid" -o pgid=,args=` still shows that group ID and the watcher
 for this URL. Only then run `kill -TERM "-$pid"` to stop the whole
 group, including a sleep or a read in progress.
