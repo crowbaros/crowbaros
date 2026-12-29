@@ -140,7 +140,10 @@ mod tests {
                     Some(point)
                 });
                 for index in order {
-                    prop_assert!(pastes.insert(points[index].take().unwrap(), &mut field, &words[index]));
+                    let point = points[index].take().unwrap();
+                    let public = point.preview(&field, &words[index]).unwrap();
+                    prop_assert!(pastes.insert(point, &mut field, &words[index]));
+                    prop_assert_eq!(field.text(), public.as_str());
                 }
                 prop_assert_eq!(field.selected_range(), expected.len()..expected.len());
                 prop_assert_eq!(field.text(), format!("{expected}{suffix}"));
@@ -196,6 +199,11 @@ mod tests {
             let mut pastes = Pastes::default();
             let paste = pastes.begin(&field);
             assert!(field.paste_text(" here"));
+            let preview = paste.preview(&field, "éé");
+            assert_eq!(
+                preview.as_ref().map(crowbar_protocol::lever::SecretValue::as_str),
+                changed.then_some(expected)
+            );
             assert_eq!(pastes.insert(paste, &mut field, "éé"), changed);
             assert_eq!(field.text(), expected);
             assert_eq!(field.cursor_offset(), expected.len());

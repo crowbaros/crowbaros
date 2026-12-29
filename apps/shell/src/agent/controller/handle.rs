@@ -393,23 +393,6 @@ impl AgentController {
         Ok(())
     }
 
-    pub(crate) fn check_public_text(&self, text: &str) -> Result<(), &'static str> {
-        if self.composer.secrets.contains_value(text) {
-            return Err("Keep the secret value out of the message.");
-        }
-        Ok(())
-    }
-
-    pub(super) fn accept_draft_text(&mut self, text: &str, effects: &mut Vec<AgentEffect>) -> bool {
-        let Err(message) = self.check_public_text(text) else {
-            return true;
-        };
-        self.composer.notices.text = Some(message.into());
-        effects.push(AgentEffect::SetComposerText(self.current_draft().to_owned()));
-        effects.push(AgentEffect::NotifyDrawer);
-        false
-    }
-
     fn clear_ended_secrets(&mut self, event: &AgentEvent) {
         match event {
             AgentEvent::Stopped { thread, .. } if self.in_hand.stopping.contains(thread) => {}

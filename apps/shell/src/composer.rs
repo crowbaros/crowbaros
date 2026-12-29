@@ -317,9 +317,9 @@ impl Composer {
         self.writing = Writing::default();
         self.state.set_text(text);
         self.scroll_y = px(0.);
+        self.after_edit(cx);
         self.writing
             .enable(&self.state, |_| Some(Prose::Markdown), IgnoredWords::default(), cx);
-        self.after_edit(cx);
     }
 
     pub(crate) fn begin_note(&mut self, text: String, cx: &mut Context<Self>) {
@@ -368,8 +368,8 @@ impl Composer {
     }
 
     fn edited(&mut self, source: Input, cx: &mut Context<Self>) {
-        self.writing.changed(&self.state, source, cx);
         self.after_edit(cx);
+        self.writing.changed(&self.state, source, cx);
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
@@ -421,14 +421,22 @@ impl Composer {
     }
 
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
-        if let Some(guard) = &mut self.comment_guard
-            && (crate::agent::private_paste::contains_key(text)
-                || point
-                    .preview(&self.state, text)
-                    .is_some_and(|result| crate::agent::private_paste::contains_key(result.as_str())))
-        {
-            guard.notice = Some("This looks like a key. Paste it in the message to choose.");
-            return false;
+        if let Some(guard) = &mut self.comment_guard {
+            let Some(result) = point.preview(&self.state, text) else {
+                return false;
+            };
+            if crate::agent::private_paste::contains_key(text)
+                || crate::agent::private_paste::contains_key(result.as_str())
+            {
+                guard.notice = Some("This looks like a key. Paste it in the message to choose.");
+                return false;
+            }
+            if let Some(model) = guard.model.upgrade()
+                && model.read(cx).agent.check_public_text(result.as_str()).is_err()
+            {
+                guard.notice = Some("Keep the secret out of the comment.");
+                return false;
+            }
         }
         if self.whole_paste && point.exceeds_limit(&self.state, text) {
             self.comment_paste_error = Some(PasteFailure::TooLong);

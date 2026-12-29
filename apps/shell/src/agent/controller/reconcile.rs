@@ -3,6 +3,23 @@ use super::*;
 use crate::agent::slash::MenuKind;
 
 impl AgentController {
+    pub(crate) fn check_public_text(&self, text: &str) -> Result<(), &'static str> {
+        if self.composer.secrets.contains_value(text) {
+            return Err("Keep the secret value out of the message.");
+        }
+        Ok(())
+    }
+
+    pub(super) fn accept_draft_text(&mut self, text: &str, effects: &mut Vec<AgentEffect>) -> bool {
+        let Err(message) = self.check_public_text(text) else {
+            return true;
+        };
+        self.composer.notices.text = Some(message.into());
+        effects.push(AgentEffect::SetComposerText(self.current_draft().to_owned()));
+        effects.push(AgentEffect::NotifyDrawer);
+        false
+    }
+
     pub(super) fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
         let text = text.into();
         if !self.accept_draft_text(&text, effects) {

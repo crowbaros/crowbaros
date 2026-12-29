@@ -2322,3 +2322,38 @@ fn private_draft_quote_comments_refuse_key_pastes_before_insertion(cx: &mut Test
         }));
     }
 }
+
+#[gpui::test]
+fn private_draft_comment_edits_and_pastes_cannot_repeat_an_attached_value(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    let sample = "example-value";
+    let field = view.read_with(win, |v, _| v.quote_comment_entity());
+    win.update(|_, cx| {
+        view.read(cx).model.clone().update(cx, |model, _| {
+            model.agent.handle_intent(AgentIntent::StageSecrets(
+                [("Service".into(), crowbar_protocol::lever::SecretValue::new(sample))].into(),
+            ));
+            assert_eq!(model.agent.staged_secrets().len(), 1);
+        });
+    });
+    field.update(win, |field, cx| field.paste_text("See ", cx));
+    for paste in [false, true] {
+        if paste {
+            field.update(win, |field, cx| {
+                field.receive_comment_paste(gpui::Task::ready(Some(sample.into())), cx);
+            });
+        } else {
+            win.simulate_input(sample);
+        }
+        win.run_until_parked();
+        view.read_with(win, |_, cx| {
+            assert_eq!(field.read(cx).text(), "See ");
+            assert!(
+                field
+                    .read(cx)
+                    .comment_paste_status()
+                    .is_some_and(|notice| notice.contains("secret"))
+            );
+        });
+    }
+}
