@@ -189,11 +189,22 @@ impl CaptureCoordinator {
         );
     }
 
-    pub(in super::super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
+    fn pending_for_thread(&self, thread_id: &str) -> impl Iterator<Item = &PendingCapture> {
         self.pending
             .values()
-            .any(|p| p.cancelled_reason.is_none() && p.thread_id() == thread_id)
-            || self.recordings.has_work_for_thread(thread_id)
+            .filter(move |p| p.cancelled_reason.is_none() && p.thread_id() == thread_id)
+    }
+
+    pub(in super::super) fn has_work_for_thread(&self, thread_id: &str) -> bool {
+        self.pending_for_thread(thread_id).next().is_some() || self.recordings.has_work_for_thread(thread_id)
+    }
+
+    pub(in super::super) fn has_turn_work_for_thread(&self, thread_id: &str) -> bool {
+        self.pending_for_thread(thread_id).any(|p| p.turn().is_some()) || self.recordings.has_work_for_thread(thread_id)
+    }
+
+    pub(in super::super) fn attaching_to_send(&self, thread_id: &str) -> bool {
+        self.pending_for_thread(thread_id).any(|p| p.turn().is_none())
     }
 
     pub(super) fn recordings_mut(&mut self) -> &mut Recordings {
@@ -209,9 +220,7 @@ impl CaptureCoordinator {
     }
 
     pub(in super::super) fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
-        self.pending
-            .values()
-            .any(|p| p.cancelled_reason.is_none() && p.thread_id() == thread_id && p.turn() == Some(turn))
+        self.pending_for_thread(thread_id).any(|p| p.turn() == Some(turn))
             || self.recordings.has_waiter_in(thread_id, turn)
     }
 

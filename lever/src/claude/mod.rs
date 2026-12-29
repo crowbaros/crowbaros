@@ -420,7 +420,7 @@ pub(crate) struct ClaudeHarness {
     own_turn: OwnTurn,
     schedule: schedule::Schedule,
     background_work: bool,
-    had_background_work: bool,
+    background_work_changed_at: Option<std::time::Instant>,
     suggestion_source: Option<(u64, String)>,
     deferred_turn_finish: Option<(u64, String, TurnOutcome)>,
     stop_requested: bool,
@@ -530,7 +530,7 @@ impl ClaudeHarness {
             own_turn: OwnTurn::None,
             schedule: schedule::Schedule::default(),
             background_work: false,
-            had_background_work: false,
+            background_work_changed_at: None,
             suggestion_source: None,
             deferred_turn_finish: None,
             stop_requested: false,
@@ -594,6 +594,10 @@ impl ClaudeHarness {
 }
 
 impl Harness for ClaudeHarness {
+    fn keeps_model_connection(&self) -> bool {
+        true
+    }
+
     fn pid(&self) -> Option<u32> {
         self.transport.as_ref().map(|t| t.process.pid())
     }
@@ -919,8 +923,8 @@ impl Harness for ClaudeHarness {
         self.background_work || self.own_turn != OwnTurn::None
     }
 
-    fn had_background_work(&self) -> bool {
-        self.had_background_work
+    fn background_work_changed_at(&self) -> Option<std::time::Instant> {
+        self.background_work_changed_at
     }
 
     fn is_subagent_session(&self, session_id: &str) -> bool {

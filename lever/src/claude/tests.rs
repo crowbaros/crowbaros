@@ -3003,20 +3003,31 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
     };
     let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
     harness.thread_to_session.insert("t".into(), "s".into());
-    assert!(!harness.had_background_work());
+    assert!(harness.background_work_changed_at().is_none());
     for (tasks, holds) in [
         (json!([{"task_id":"a"},{"task_id":"b"}]), true),
         (json!([{"task_id":"b"}]), true),
         (json!([{"task_id":"watch","ambient":true}]), false),
         (json!([{"task_id":"c"}]), true),
         (json!([]), false),
+        (json!([]), false),
     ] {
+        let previous = harness.background_work_changed_at();
+        let changed = harness.has_background_work() != holds;
+        let before = std::time::Instant::now();
         harness.handle_message(
             json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks}),
             &mut Vec::new(),
         );
         assert_eq!(harness.has_background_work(), holds, "{tasks}");
-        assert!(harness.had_background_work(), "{tasks}");
+        if changed {
+            assert!(
+                harness.background_work_changed_at().is_some_and(|at| at >= before),
+                "{tasks}"
+            );
+        } else {
+            assert_eq!(harness.background_work_changed_at(), previous, "{tasks}");
+        }
     }
 }
 

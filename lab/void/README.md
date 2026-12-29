@@ -251,6 +251,71 @@ With the drawer closed, the terminal tries the ambiguous name and launches
 in Garden twice with one key. Check for one new thread, the same link on
 both attempts, and focus in the same terminal.
 
+### Time a message after a network change
+
+Run [network_timing.py](network_timing.py) with a built Lever and the native
+Claude Code and Codex executables. It needs Linux with unprivileged user
+and network namespaces, Python 3.12 or later, bubblewrap, util-linux and
+iproute2. It opens no guest and needs no account.
+
+```sh
+lab/void/network_timing.py --lever target/debug/crowbar-lever \
+    --claude "$CROWBAR_CLAUDE" --codex "$CROWBAR_CODEX" --runs 3
+```
+
+Each trial runs Lever with an empty home and a scripted Model across two
+private links. Only the disposable namespaces get new addresses or routes.
+The default is IPv4. Add `--ipv6` to repeat the check over IPv6.
+The check times each send on Lever's person socket through the end of its
+answer. Compare `elapsed_ms` after two idle seconds with `startup_ms` for
+the first send. A timeout fails the check. Set `--limit 150` to observe a
+long stall or `--case route` to try just the loss of the old route.
+
+Claude Code and Codex over WebSocket should keep their connection while
+idle and when a changed default route still carries it. Codex should also
+keep it when only its spare WebSocket loses its route. Removing the old
+address or blocking its route should start one replacement harness.
+Codex over HTTP opens a fresh connection itself. The check counts each
+question at the Model, looks for the first answer on a new connection
+and reads both exchanges back from Lever.
+
+Use `--case split` and `--case split-source` to remove the address and
+replace the default route with a route to the Model. Linux has no route
+to the old address in the first case. In the second it prefers a different
+source for that address than for the Model. With `--ipv6`, both cases
+check that Linux can still route a packet from the old address.
+The `policy` control leaves the old address assigned and hides it from a
+local route lookup. Packets from the Model can still reach it. Both
+clients should keep the connection.
+
+For `--case child-route` and `--case child-survives`, a parent gives both
+questions to the same ordinary child. The times cover each assignment
+through the child's saved answer. Only loss of the route should start a
+second harness for that child.
+
+Four Codex checks give the first thread process a second TCP socket.
+The launcher passes a copy to the check before it runs Codex. For an
+open peer the check closes its copy and verifies that Codex still holds
+the connection.
+
+- `peers` cuts the routes to both peers. `closed` closes the extra peer
+  before cutting the route to the Model. Both should restart the harness.
+- `mixed` keeps a route to the second peer. `joined` connects the idle
+  socket to that peer over the new link just before the next send. Both
+  should keep the harness until the Model's route returns.
+
+Two controls keep work running in the isolated home. `--case command`
+starts a background command in each program and `--case scheduled`
+asks Claude Code for a session job. The check cuts the route before the
+second send and restores it 750 ms after Lever accepts the send. These
+answers include the outage. Check that each keeps the original harness,
+connection and job or command. One more control, `--case offline`, leaves
+no route for a new connection either. Both programs should keep their
+original connection until its route returns.
+
+See the [first measurements](../../docs/development/lever-network-changes-2026-12-29.md)
+and the [follow-up for split routes, multiple peers and child assignments](../../docs/development/lever-idle-connections-2026-12-29.md).
+
 ### Review a drawer change
 
 ```sh

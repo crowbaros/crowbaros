@@ -770,6 +770,10 @@ fn input(context: Option<&str>, attachments: PromptAttachments<'_>, message: &st
 }
 
 impl Harness for Codex {
+    fn keeps_model_connection(&self) -> bool {
+        true
+    }
+
     fn pid(&self) -> Option<u32> {
         Some(self.process.pid())
     }

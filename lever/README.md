@@ -279,12 +279,12 @@ Harness instances are never passed on Lever's command line.
     or disabled auto-compaction in Claude prevents an automatic request.
     Lever checks for pending work and a matching thread, session, Model and
     turn before sending `/compact` alone. It never starts a harness to do
-    this. If the thread is busy when the timer expires, Lever skips that
-    attempt. Stop cancels a pending request or stops one in progress. A new
-    message during compaction waits for it to finish. Before scheduling
-    another compaction on that session, Lever waits for a usage report
-    below the threshold. Lever records the attempt with the session in
-    SQLite so this hold survives a restart.
+    this. If the thread is busy or Lever can tell that its idle connection
+    is lost, it skips that attempt. Stop cancels a pending request or
+    stops one in progress. A new message during compaction waits for it
+    to finish. Before scheduling another compaction on that session,
+    Lever waits for a usage report below the threshold. Lever records
+    the attempt with the session in SQLite so this hold survives a restart.
 - **Antigravity.** Select Antigravity in Lever Settings. If you already have
   `agy`, set the program path if needed and switch the instance on. Otherwise
   choose **Install** and confirm the download. The
@@ -653,6 +653,35 @@ change. Lever stops it after `--idle-timeout-ms` (default `120000`,
 Changing the view leaves the clock
 where it was. On the next message Lever starts a fresh harness if needed
 and picks the session up again via `session/load`.
+
+Claude Code and Codex can keep TCP connections open between turns.
+Before sending the next message, including another assignment to the
+same ordinary child, Lever asks Linux about each remote connection the
+harness held while idle. It restarts the harness only when every
+established connection has lost its route out or its local address for
+replies, and each peer has a replacement route from a different address.
+For a display or window Share, Lever checks whether the harness is
+idle again after the capture finishes. Time spent waiting for a late
+report still counts during the capture. New work restarts that wait
+when it ends. Lever verifies the live endpoints
+before stopping the harness. It keeps the harness if any connection
+survives, a new one appears, work is still underway or the evidence
+is incomplete. It never resends a message for a network change.
+
+Lever checks up to eight established remote connections and 256 file
+descriptors. Reading both TCP tables together gets one second in the
+background and 15 ms at each check before a send. Lever checks the
+clock between rows and rejects tables larger than 256 KiB. If the IPv6
+table is missing, Lever checks IPv4 alone only when Linux confirms
+`ipv6.disable=1`.
+
+A VPN or split route can leave the old address and route usable as far
+as Linux can tell while dropping packets elsewhere. Lever cannot detect
+that loss. The harness may still wait for the connection to time out.
+See the [first measurements](../docs/development/lever-network-changes-2026-12-29.md),
+the [follow-up with multiple peers and split routes](../docs/development/lever-idle-connections-2026-12-29.md)
+at `870ba44cfc` and `bc4f884cc7` (15 ms per scan, including in the background)
+and [how to repeat the check](../lab/void/README.md#time-a-message-after-a-network-change).
 
 On the surface socket, `{"op":"drawer-thread","thread":"t-..."}` tells Lever
 which thread the drawer shows. It replies `{"reply":"ok"}`. Send `null` for

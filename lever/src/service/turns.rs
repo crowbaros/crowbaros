@@ -2156,6 +2156,7 @@ impl Service {
             || meta.needs_handoff
             || meta.needs_history
             || meta.has_pending_move()
+            || self.lost_idle_connection(key, &instance, &session)
         {
             return Vec::new();
         }
