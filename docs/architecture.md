@@ -3035,7 +3035,10 @@ today from the deliveries that establish these guarantees.
   before sending the next prompt on that thread. Apply the same folder
   identity and file exclusions used for copies. Leave the working files
   and Git index alone. Keep the snapshots in memory and save only the
-  bounded result with the turn. Edits by other writers count too.
+  bounded result with the turn. The second snapshot shares equal text with
+  the first. It holds large contents only when the turn has a recovery point,
+  and skips those the first snapshot already has the same digest for. Edits by
+  other writers count too.
   The drawer asks for [the file list and individual diffs](../lever/README.md#read-changes)
   separately. Lever checks the thread's current project on every read.
 - **A request belongs to one turn.** The surface list carries a

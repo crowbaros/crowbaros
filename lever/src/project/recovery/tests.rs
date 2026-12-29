@@ -4,7 +4,7 @@ use super::keep::{Book, Change, insert_file, keep};
 use super::restore::{Swapped, put_back};
 use super::*;
 use crate::project::Folder;
-use crate::project::history::Snapshot;
+use crate::project::history::{Holding, Snapshot};
 use crowbar_protocol::lever::DirectoryIdentity;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -126,8 +126,12 @@ impl Kit {
     }
 
     fn end(&self, point: &str, before: &Snapshot) {
-        let mut after = history::capture(&self.scope, &[], UNHURRIED);
-        assert!(self.keeper.save_end(point.into(), Ending::new(before, &mut after)));
+        let holding = Holding {
+            large: true,
+            earlier: Some(before),
+        };
+        let after = history::capture_holding(&self.scope, &[], UNHURRIED, holding);
+        assert!(self.keeper.save_end(point.into(), Ending::new(before, after)));
     }
 
     /// One turn whose harness reports each file it is given.
@@ -281,6 +285,76 @@ fn a_document_an_image_and_uncommitted_work_come_back_after_a_restart() {
         assert_eq!(kit.text("extra/new.txt"), "new\n");
         assert_eq!(kit.read("run.sh"), None);
     }
+}
+
+#[test]
+fn a_large_turn_saved_by_a_slow_writer_comes_back_whole_after_a_restart() {
+    const PAGES: usize = 135;
+    let large = |last: u8| {
+        let mut bytes = vec![0; 700 * 1024];
+        bytes.push(last);
+        bytes
+    };
+    let mut kit = Kit::new();
+    let names: Vec<_> = (0..PAGES).map(|number| format!("part/{number:03}")).collect();
+    let mode_of = |number: usize| [0o600, 0o644, 0o750][number % 3];
+    let mode = |kit: &Kit, name: &str| fs::metadata(kit.root.join(name)).unwrap().permissions().mode() & 0o777;
+    for (number, name) in names.iter().enumerate() {
+        kit.write(name, format!("before {}\n", number % 7));
+        fs::set_permissions(kit.root.join(name), fs::Permissions::from_mode(mode_of(number))).unwrap();
+    }
+    for (name, last) in [("same.bin", 1), ("edited.bin", 1), ("gone.bin", 1), ("map.bin", 2)] {
+        kit.write(name, large(last));
+    }
+    assert!(kit.keeper.settled());
+    let keeper = kit.keeper.clone();
+    let writing = keeper.restoring.lock().unwrap();
+    assert!(keeper.prune(BTreeSet::from(["point".into()])));
+    let before = kit.begin("point");
+    for (number, name) in names.iter().enumerate() {
+        kit.write(name, format!("after! {}\n", number % 7));
+    }
+    kit.write("edited.bin", large(3));
+    kit.write("map.bin", large(1));
+    kit.write("copy.bin", large(3));
+    fs::remove_file(kit.root.join("gone.bin")).unwrap();
+    kit.end("point", &before);
+    drop(before);
+    assert!(kit.book().point("point").unwrap().is_none());
+    drop(writing);
+    kit.restart();
+
+    let everything = names
+        .iter()
+        .map(String::as_str)
+        .chain(["edited.bin", "map.bin", "copy.bin", "gone.bin"]);
+    let everything: Vec<_> = everything.collect();
+    kit.reported.own = everything.iter().map(|name| kit.full(name)).collect();
+    let seen = kit.preview();
+    assert!(!seen.incomplete);
+    assert_eq!(seen.files.len(), PAGES + 4);
+    let done = kit.restore(&seen, &[]);
+    assert_eq!((done.restored.len(), done.left.len()), (PAGES + 4, 0));
+    for (number, name) in names.iter().enumerate() {
+        assert_eq!(kit.text(name), format!("before {}\n", number % 7));
+        assert_eq!(mode(&kit, name), mode_of(number));
+    }
+    for (name, last) in [("same.bin", 1), ("edited.bin", 1), ("gone.bin", 1), ("map.bin", 2)] {
+        assert_eq!(kit.read(name).unwrap(), large(last));
+    }
+    assert_eq!(kit.read("copy.bin"), None);
+
+    kit.restart();
+    let undo = kit.preview_of(done.restore.as_deref());
+    assert_eq!(kit.restore(&undo, &[]).restored.len(), PAGES + 4);
+    for (number, name) in names.iter().enumerate() {
+        assert_eq!(kit.text(name), format!("after! {}\n", number % 7));
+        assert_eq!(mode(&kit, name), mode_of(number));
+    }
+    for (name, last) in [("edited.bin", 3), ("map.bin", 1), ("copy.bin", 3)] {
+        assert_eq!(kit.read(name).unwrap(), large(last));
+    }
+    assert_eq!(kit.read("gone.bin"), None);
 }
 
 #[test]

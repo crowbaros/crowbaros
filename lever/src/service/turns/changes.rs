@@ -1,4 +1,4 @@
-use crate::project::history::{self, Comparison, Large, Snapshot, TIME_LIMITS};
+use crate::project::history::{self, Comparison, Holding, Large, Snapshot, TIME_LIMITS};
 use crate::project::recovery::{Ending, Keeper, KeeperNotice, Start};
 use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
@@ -12,6 +12,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
+
+#[cfg(test)]
+mod memory;
 
 const MAX_CAPTURES: usize = 6;
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -57,7 +60,7 @@ impl<T: Send + 'static> Worker<T> {
 enum Phase {
     Starting(Worker<(Snapshot, Large)>),
     Watching(Arc<Snapshot>),
-    Finishing(Worker<(Comparison, i64, Ending)>),
+    Finishing(Worker<(Comparison, i64, Option<Ending>)>),
     Unavailable,
 }
 
@@ -84,9 +87,9 @@ impl Capture {
     fn keep_ending(
         &self,
         keeper: Option<&Keeper>,
-        (comparison, at, ending): (Comparison, i64, Ending),
+        (comparison, at, ending): (Comparison, i64, Option<Ending>),
     ) -> (Comparison, i64) {
-        if let (Some(keeper), Some((point, _))) = (keeper, &self.point) {
+        if let (Some(keeper), Some((point, _)), Some(ending)) = (keeper, &self.point, ending) {
             keeper.save_end(point.clone(), ending);
         }
         (comparison, at)
@@ -212,8 +215,12 @@ impl History {
             && slots < MAX_CAPTURES
         {
             let scope = target.scope.clone();
+            let holding = Holding {
+                large: point.is_some(),
+                earlier: None,
+            };
             Worker::start(&self.workers, move || {
-                let mut snapshot = history::capture_project(&scope, &identities, TIME_LIMITS);
+                let mut snapshot = history::capture_holding(&scope, &identities, TIME_LIMITS, holding);
                 let large = snapshot.take_large();
                 (snapshot, large)
             })
@@ -251,11 +258,16 @@ impl History {
             && let Phase::Watching(before) = capture.phase
         {
             let scope = capture.target.scope.clone();
+            let recoverable = capture.point.is_some();
             if let Some(worker) = Worker::start(&self.workers, move || {
-                let mut after = history::capture_project(&scope, &identities, TIME_LIMITS);
+                let holding = Holding {
+                    large: recoverable,
+                    earlier: Some(&before),
+                };
+                let after = history::capture_holding(&scope, &identities, TIME_LIMITS, holding);
                 let compared_at = unix_now();
                 let mut comparison = history::compare(&before, &after, TIME_LIMITS);
-                let ending = Ending::new(&before, &mut after);
+                let ending = recoverable.then(|| Ending::new(&before, after));
                 for (_, patch) in &mut comparison.files {
                     if let Some(text) = patch
                         && let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_png_payloads(text)
@@ -299,15 +311,17 @@ impl History {
                     if let Poll::Ready(result) = worker.poll(now) {
                         capture.phase = result.map_or(Phase::Unavailable, |(snapshot, large)| {
                             let snapshot = Arc::new(snapshot);
-                            if let (Some(keeper), Some((point, at))) = (keeper, &capture.point) {
-                                keeper.save_start(Start {
+                            if let (Some(keeper), Some((point, at))) = (keeper, &capture.point)
+                                && !keeper.save_start(Start {
                                     point: point.clone(),
                                     project: capture.target.project.clone(),
                                     at: *at,
                                     scope: capture.target.scope.clone(),
                                     snapshot: snapshot.clone(),
                                     large,
-                                });
+                                })
+                            {
+                                capture.point = None;
                             }
                             Phase::Watching(snapshot)
                         });
@@ -364,6 +378,118 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::Folder;
+    use crate::project::history::Scope;
+    use crowbar_protocol::lever::DirectoryIdentity;
+    use std::fs;
+    use std::path::PathBuf;
+
+    struct Project {
+        outer: PathBuf,
+        target: ChangeTarget,
+        history: History,
+    }
+
+    impl Project {
+        fn new() -> Self {
+            let outer = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("lever-changes-{}", crate::sys::random_hex(8)));
+            let root = outer.join("book");
+            fs::create_dir_all(&root).unwrap();
+            fs::create_dir(outer.join("state")).unwrap();
+            fs::write(root.join("map.bin"), vec![0; 600 * 1024]).unwrap();
+            fs::write(root.join("page"), "before\n").unwrap();
+            let cwd = root.to_str().unwrap().to_owned();
+            let folder = Folder {
+                path: cwd.clone(),
+                identity: DirectoryIdentity::at(&root).unwrap().0,
+            };
+            Self {
+                target: ChangeTarget {
+                    id: 1,
+                    project: "p".into(),
+                    scope: Scope {
+                        cwd,
+                        folders: vec![folder],
+                        excluded: BTreeSet::new(),
+                        excluded_identities: BTreeSet::new(),
+                    },
+                    compared: true,
+                },
+                outer,
+                history: History::default(),
+            }
+        }
+
+        fn start(&mut self, point: Option<(String, i64)>) {
+            let target = self.target.clone();
+            assert!(self.history.start("t", 1, target, point, Some(Vec::new())));
+        }
+
+        fn started(&self) -> (Snapshot, Large) {
+            let Phase::Starting(worker) = &self.history.active["t"].phase else {
+                panic!("the capture did not start");
+            };
+            worker.answer.recv().unwrap()
+        }
+
+        fn ended(&mut self) -> (Comparison, i64, Option<Ending>) {
+            fs::write(self.outer.join("book/page"), "after!\n").unwrap();
+            assert!(
+                self.history
+                    .finish("t", 1, Some(&self.target), Some(Vec::new()))
+                    .is_none()
+            );
+            let Phase::Finishing(worker) = &self.history.active["t"].phase else {
+                panic!("the comparison did not start");
+            };
+            worker.answer.recv().unwrap()
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.outer);
+        }
+    }
+
+    #[test]
+    fn a_turn_without_a_recovery_point_is_compared_and_prepares_no_recovery_data() {
+        for point in [None, Some(("point".to_owned(), 1))] {
+            let kept = point.is_some();
+            let mut p = Project::new();
+            p.start(point);
+            let (snapshot, large) = p.started();
+            assert_eq!(large.len(), usize::from(kept));
+            p.history.active.get_mut("t").unwrap().phase = Phase::Watching(Arc::new(snapshot));
+            let (comparison, _, ending) = p.ended();
+            assert_eq!(ending.is_some(), kept);
+            let changed: Vec<_> = comparison.files.iter().map(|(file, _)| file.path.as_str()).collect();
+            assert_eq!(changed, ["page"]);
+        }
+    }
+
+    #[test]
+    fn a_start_the_writer_cannot_take_prepares_no_ending() {
+        let mut p = Project::new();
+        let state = p.outer.join("state");
+        let keeper = p.history.keeper(&state).unwrap().clone();
+        assert!(keeper.prune(BTreeSet::new()) && keeper.settled());
+        let writer = rusqlite::Connection::open(Keeper::file(&state)).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        p.start(Some(("point".into(), 1)));
+        while p.history.pending("t") {
+            while keeper.prune(BTreeSet::new()) {}
+            p.history.advance();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (comparison, _, ending) = p.ended();
+        assert!(ending.is_none());
+        assert_eq!(comparison.files.len(), 1);
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
 
     #[test]
     fn timed_out_workers_hold_their_slots_until_they_stop() {

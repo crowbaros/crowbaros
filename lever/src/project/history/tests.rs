@@ -201,6 +201,28 @@ fn real_content_at_a_watcher_probe_path_still_counts_as_an_edit() {
     }
 }
 
+fn scan_with_no_text_left<'a>(p: &'a Project, holding: Holding<'a>) -> Scan<'a> {
+    Scan {
+        holding,
+        scope: &p.scope,
+        registered: &[],
+        others: HashSet::new(),
+        base: &p.root,
+        track_project: true,
+        snapshot: Snapshot::default(),
+        tracked: BTreeSet::new(),
+        tracked_root: PathBuf::new(),
+        ignores: Ignores::default(),
+        entries: 0,
+        paths: 0,
+        read: 0,
+        hashed: 0,
+        hash_left: UNHURRIED.hash,
+        text: MAX_TEXT,
+        deadline: Instant::now() + UNHURRIED.capture,
+    }
+}
+
 #[test]
 fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
     let p = Project::new();
@@ -208,24 +230,7 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
     let mut before = Snapshot::default();
     for state in ["", "0", "1"] {
         p.write(&path, state);
-        let mut scan = Scan {
-            scope: &p.scope,
-            registered: &[],
-            others: HashSet::new(),
-            base: &p.root,
-            track_project: true,
-            snapshot: Snapshot::default(),
-            tracked: BTreeSet::new(),
-            tracked_root: PathBuf::new(),
-            ignores: Ignores::default(),
-            entries: 0,
-            paths: 0,
-            read: 0,
-            hashed: 0,
-            hash_left: UNHURRIED.hash,
-            text: MAX_TEXT,
-            deadline: Instant::now() + UNHURRIED.capture,
-        };
+        let mut scan = scan_with_no_text_left(&p, ALL);
         scan.folder(&p.root, &p.scope.folders[0]).unwrap();
         assert_eq!(scan.read, state.len());
         assert_eq!(scan.text, MAX_TEXT);
@@ -609,7 +614,7 @@ fn streamed_files_distinguish_binary_data_after_a_text_header_from_split_unicode
     let Contents::Digest(hash) = &snapshot.files[Path::new("pages")] else {
         panic!("split Unicode was treated as binary");
     };
-    assert_eq!(*hash, Contents::Text(pages).digest());
+    assert_eq!(*hash, Contents::Text(pages.into()).digest());
 }
 
 #[test]
@@ -659,10 +664,10 @@ fn a_comparison_that_runs_out_of_time_is_incomplete() {
 fn the_diff_budget_counts_each_line_once_for_all_line_endings() {
     for ending in ["\r\n", "\n", "\r"] {
         let text = ending.repeat(MAX_DIFF_LINES);
-        let diff = |body| {
+        let diff = |body: String| {
             difference(
                 None,
-                Some(&Contents::Text(body)),
+                Some(&Contents::Text(body.into())),
                 MAX_DIFF,
                 Instant::now() + UNHURRIED.compare,
             )
@@ -706,4 +711,283 @@ fn change_and_diff_budgets_apply_to_utf8_and_many_small_files() {
             <= MAX_DIFFS
     );
     assert_eq!(result.files[4].0.detail, ChangeDetail::Unavailable);
+}
+
+#[test]
+fn a_later_capture_shares_equal_text_and_holds_only_large_contents_that_changed() {
+    let p = Project::new();
+    p.write("same", "page\n");
+    p.write("edited", "first\n");
+    p.write("same.bin", vec![0; MAX_TEXT_FILE + 1]);
+    p.write("edited.bin", vec![1; MAX_TEXT_FILE + 1]);
+    let before = p.capture();
+    p.write("edited", "other\n");
+    p.write("edited.bin", vec![2; MAX_TEXT_FILE + 1]);
+    p.write("copy.bin", vec![0; MAX_TEXT_FILE + 1]);
+    let holding = |large| Holding {
+        large,
+        earlier: Some(&before),
+    };
+    let after = capture_holding(&p.scope, &[], UNHURRIED, holding(true));
+    let shared = |path: &str| {
+        let text = |snapshot: &Snapshot| snapshot.files[Path::new(path)].text().unwrap().as_ptr();
+        text(&before) == text(&after)
+    };
+    assert!(shared("same") && !shared("edited"));
+    let changed: BTreeSet<_> = ["edited.bin", "copy.bin"]
+        .map(|path| after.files[Path::new(path)].digest())
+        .into();
+    assert_eq!(after.large.keys().copied().collect::<BTreeSet<_>>(), changed);
+    let unkept = capture_holding(&p.scope, &[], UNHURRIED, holding(false));
+    assert!(unkept.large.is_empty());
+    assert!(!unkept.incomplete && unkept.files.len() == after.files.len());
+}
+
+#[test]
+fn an_earlier_text_is_not_hashed_to_see_whether_a_large_file_changed() {
+    let p = Project::new();
+    p.write("page", "page\n");
+    let before = p.capture();
+    let holding = Holding {
+        large: true,
+        earlier: Some(&before),
+    };
+    let mut scan = scan_with_no_text_left(&p, holding);
+    scan.folder(&p.root, &p.scope.folders[0]).unwrap();
+    let after = scan.snapshot;
+    let digest = after.files[Path::new("page")].known_digest().unwrap();
+    assert_eq!(after.large[&digest], b"page\n");
+    assert!(changed_paths(&before, &after).is_empty());
+}
+
+mod sharing {
+    use super::*;
+    use crate::project::recovery::{Ending, Keeper, Start};
+    use proptest::prelude::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[derive(Clone, Debug)]
+    enum Held {
+        Nothing,
+        Text(u8),
+        Binary(u8),
+        LargeText(u8),
+        LargeBinary(u8),
+        Link,
+        Unreadable(u8),
+    }
+
+    type Tree = Vec<(Held, u32)>;
+    type Kept = Vec<(String, Option<[u8; 32]>, u32, Option<Vec<u8>>)>;
+
+    fn paths() -> Vec<String> {
+        let probe = format!("claude-{}/fswatch-probe-0123456789ab/probe", crate::sys::current_uid());
+        [
+            ".gitignore",
+            "0",
+            "1",
+            "a/0",
+            "a/page",
+            "b/page",
+            "run.sh",
+            probe.as_str(),
+        ]
+        .map(str::to_owned)
+        .into()
+    }
+
+    fn small(variant: u8) -> String {
+        match variant {
+            0 | 1 => variant.to_string(),
+            _ => format!("first\nvariant {variant}\nlast\n"),
+        }
+    }
+
+    fn large(first: u8, variant: u8) -> Vec<u8> {
+        let mut bytes = vec![first; MAX_TEXT_FILE + 1];
+        bytes[MAX_TEXT_FILE] = b'0' + variant;
+        bytes
+    }
+
+    fn tree() -> impl Strategy<Value = Tree> {
+        let held = prop_oneof![
+            3 => Just(Held::Nothing),
+            8 => (0u8..4).prop_map(Held::Text),
+            2 => (0u8..2).prop_map(Held::Binary),
+            1 => (0u8..2).prop_map(Held::LargeText),
+            2 => (0u8..2).prop_map(Held::LargeBinary),
+            1 => Just(Held::Link),
+            1 => (0u8..2).prop_map(Held::Unreadable),
+        ];
+        let mode = prop::sample::select(vec![0o600, 0o644, 0o750]);
+        prop::collection::vec((held, mode), paths().len())
+    }
+
+    fn put(p: &Project, tree: &Tree) {
+        for (path, (held, mode)) in paths().iter().zip(tree) {
+            let full = p.root.join(path);
+            let _ = fs::remove_file(&full);
+            match held {
+                Held::Nothing => continue,
+                Held::Text(variant) | Held::Unreadable(variant) => p.write(path, small(*variant)),
+                Held::Binary(variant) => p.write(path, [0, *variant]),
+                Held::LargeText(variant) => p.write(path, large(b'x', *variant)),
+                Held::LargeBinary(variant) => p.write(path, large(0, *variant)),
+                Held::Link => {
+                    fs::create_dir_all(full.parent().unwrap()).unwrap();
+                    symlink("run.sh", &full).unwrap();
+                    continue;
+                }
+            }
+            let mode = if matches!(held, Held::Unreadable(_)) { 0 } else { *mode };
+            fs::set_permissions(full, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    fn stop_after(snapshot: &mut Snapshot, count: Option<usize>) {
+        let Some(count) = count else { return };
+        let left_out: Vec<_> = snapshot.files.keys().skip(count).cloned().collect();
+        for path in left_out {
+            snapshot.files.remove(&path);
+            snapshot.modes.remove(&path);
+            snapshot.groups.remove(&path);
+            snapshot.entries.remove(&path);
+        }
+        snapshot.stopped = true;
+        snapshot.stopped_in = Some(PathBuf::new());
+    }
+
+    fn kept_by_copying(before: &Snapshot, after: &Snapshot) -> Kept {
+        changed_paths(before, after)
+            .into_iter()
+            .map(|path| {
+                let left = after
+                    .files
+                    .get(path)
+                    .filter(|file| !matches!(file, Contents::WatcherProbe(_)));
+                let digest = left.map(Contents::digest);
+                let bytes = left.map(|file| match file.text() {
+                    Some(text) => text.as_bytes().to_vec(),
+                    None => after.large[&file.digest()].clone(),
+                });
+                let mode = left.map_or(0, |_| after.modes[path]);
+                (path.to_str().unwrap().to_owned(), digest, mode, bytes)
+            })
+            .collect()
+    }
+
+    fn kept_in(state: &Path) -> (Kept, bool, BTreeSet<PathBuf>) {
+        let conn = rusqlite::Connection::open(Keeper::file(state)).unwrap();
+        let rows = conn
+            .prepare(
+                "SELECT path,f.digest,mode,data FROM files f LEFT JOIN contents c ON c.digest=f.digest
+                 WHERE after ORDER BY path",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let (partial, missing): (_, String) = conn
+            .query_row("SELECT partial,missing FROM points WHERE ended", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        (rows, partial, serde_json::from_str(&missing).unwrap())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn sharing_with_the_earlier_snapshot_changes_no_comparison_and_no_recovery_entry(
+            trees in (tree(), tree()),
+            unedited in prop::collection::vec(any::<bool>(), 8),
+            stops in (prop::option::weighted(0.2, 0usize..6), prop::option::weighted(0.2, 0usize..6)),
+        ) {
+            let (start, mut end) = trees;
+            for (place, _) in unedited.iter().enumerate().filter(|(_, same)| **same) {
+                end[place] = start[place].clone();
+            }
+            let p = Project::new();
+            let state = p.outer.join("state");
+            fs::create_dir(&state).unwrap();
+            put(&p, &start);
+            let mut before = p.capture();
+            stop_after(&mut before, stops.0);
+            put(&p, &end);
+            let mut plain = p.capture();
+            let holding = Holding { large: true, earlier: Some(&before) };
+            let mut shared = capture_holding(&p.scope, &[], UNHURRIED, holding);
+            let holding = Holding { large: false, earlier: Some(&before) };
+            let mut unkept = capture_holding(&p.scope, &[], UNHURRIED, holding);
+            for after in [&mut plain, &mut shared, &mut unkept] {
+                stop_after(after, stops.1);
+            }
+
+            let seen = |snapshot: &Snapshot| -> Vec<_> {
+                snapshot
+                    .files
+                    .iter()
+                    .map(|(path, file)| (path.clone(), std::mem::discriminant(file), file.digest()))
+                    .collect()
+            };
+            prop_assert_eq!(seen(&plain), seen(&shared));
+            prop_assert_eq!(seen(&plain), seen(&unkept));
+            prop_assert!(unkept.large.is_empty());
+            prop_assert_eq!(&plain.entries, &shared.entries);
+            prop_assert_eq!(&plain.modes, &shared.modes);
+            prop_assert_eq!(&plain.folders, &shared.folders);
+            prop_assert_eq!(&plain.groups, &shared.groups);
+            prop_assert_eq!(&plain.git_heads, &shared.git_heads);
+            prop_assert_eq!((&plain.skipped, &plain.ignored), (&shared.skipped, &shared.ignored));
+            prop_assert_eq!(plain.is_partial(), shared.is_partial());
+
+            let text_or_digest = |file: &&Contents| !matches!(file, Contents::WatcherProbe(_));
+            let changed = changed_paths(&before, &shared);
+            for (path, file) in before.files.iter().filter(|(_, file)| text_or_digest(file)) {
+                let later = shared.files.get(path).filter(text_or_digest);
+                let edited = later.is_some_and(|later| later.digest() != file.digest());
+                let covered = before.covers(path) && shared.covers(path);
+                prop_assert!(!edited || !covered || changed.contains(path.as_path()), "{path:?} was edited");
+            }
+
+            let expected = super::super::compare(&before, &plain, UNHURRIED);
+            let found = super::super::compare(&before, &shared, UNHURRIED);
+            prop_assert_eq!(&expected.files, &found.files);
+            prop_assert_eq!(expected.incomplete, found.incomplete);
+            prop_assert_eq!(expected.same_metadata, found.same_metadata);
+            prop_assert_eq!(&super::super::compare(&before, &unkept, UNHURRIED).files, &expected.files);
+            for path in changed_paths(&before, &shared) {
+                let large = shared.files.get(path).and_then(Contents::known_digest);
+                prop_assert!(large.is_none_or(|digest| shared.large.contains_key(&digest)), "{path:?}");
+            }
+            for (file, _) in &found.files {
+                let gone = fs::symlink_metadata(p.root.join(&file.path)).is_err();
+                prop_assert!(file.kind != ChangeKind::Deleted || (gone && !shared.stopped));
+                prop_assert!(file.kind != ChangeKind::Added || !before.stopped);
+            }
+
+            let expected = (
+                kept_by_copying(&before, &plain),
+                before.is_partial() || plain.is_partial(),
+                before.skipped.union(&plain.skipped).cloned().collect(),
+            );
+            let keeper = Keeper::start(&state).unwrap().0;
+            let large = before.take_large();
+            let before = Arc::new(before);
+            let start = Start {
+                point: "point".into(),
+                project: "p".into(),
+                at: 1,
+                scope: p.scope.clone(),
+                snapshot: before.clone(),
+                large,
+            };
+            prop_assert!(keeper.save_start(start));
+            prop_assert!(keeper.save_end("point".into(), Ending::new(&before, shared)));
+            prop_assert!(keeper.settled());
+            prop_assert_eq!(kept_in(&state), expected);
+        }
+    }
 }

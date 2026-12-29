@@ -596,8 +596,8 @@ fn only_an_assigned_reported_edit_with_matching_turn_evidence_can_be_selected_by
     kit.edit(0, "run", "exit 0");
     fs::set_permissions(kit.copy(0).join("run"), fs::Permissions::from_mode(0o700)).unwrap();
     fs::remove_file(kit.copy(0).join("deleted")).unwrap();
-    let mut after = history::capture(&folder, &[], LOOK_LIMITS);
-    assert!(kit.keeper.save_end("turn".into(), Ending::new(&before, &mut after)));
+    let after = history::capture(&folder, &[], LOOK_LIMITS);
+    assert!(kit.keeper.save_end("turn".into(), Ending::new(&before, after)));
     let path = |name: &&str| kit.copy(0).join(name).to_string_lossy().into_owned();
     let mut task = Assignment {
         task: "child-work".into(),
