@@ -62,6 +62,11 @@ Otherwise call `set_wait` with `on="process_exited"`, the printed numeric
 Once Lever returns a wait ID, end the turn. If it refuses the PID,
 check whether the watcher ended and stop it if still running.
 
+To stop it, set `pid` to the positive number it printed. Check that
+`ps -p "$pid" -o pgid=,args=` still shows that group ID and the watcher
+for this URL. Only then run `kill -TERM "-$pid"` to stop the whole
+group, including a sleep or a read in progress.
+
 On wake or an early exit, read the pull request again with `gh pr view`
 and the same JSON fields. After a restart the exit status may be unknown.
 Zero means something changed, 1 an error and 8 no change in 30 tries.

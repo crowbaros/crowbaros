@@ -1288,7 +1288,7 @@ class Desktop(BuildFixture):
         for term in ('gh pr view', 'process_exited', 'set_wait'):
             self.assertNotIn(term, entry)
             self.assertIn(term, recipe)
-        for phrase in ('end the turn', 'restart', 'unknown'):
+        for phrase in ('end the turn', 'restart', 'unknown', 'kill -TERM "-$pid"'):
             self.assertIn(phrase, ' '.join(recipe.split()))
 
     @unittest.skipUnless(shutil.which('jq'), 'needs jq to check the GitHub filter')

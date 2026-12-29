@@ -93,8 +93,7 @@ def reply(request):
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]
     if CALLS == "github":
         from github_wait import step
-        call, answer = step("codex", json.dumps(request["input"]), [said(item) for item in outputs],
-                            list(names(request.get("tools", []))))
+        call, answer = step("codex", request, [said(item) for item in outputs], list(names(request.get("tools", []))))
         if not call:
             return message(answer)
         return {"type": "function_call", "id": call["id"], "call_id": call["id"],

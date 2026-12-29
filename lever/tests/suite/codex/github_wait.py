@@ -25,7 +25,9 @@ def explain(snapshot):
     return f"Pull request #42 {change}."
 
 
-def step(style, body, said, tools):
+def step(style, request, said, tools):
+    body = json.dumps(request)
+
     def shell(name, command):
         command = 'export PATH="$PWD/bin:$PATH"\n' + command
         if style == "codex":

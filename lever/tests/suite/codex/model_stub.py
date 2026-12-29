@@ -184,10 +184,10 @@ def opencode_report(messages):
 def step(request):
     """The next call to make, or the text to answer with."""
     tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
-    body = json.dumps(request["messages"])
     if tools and CALLS == "github":
         from github_wait import step as watch
-        return watch(STYLE, body, list(results(request["messages"])), tools)
+        return watch(STYLE, request, list(results(request["messages"])), tools)
+    body = json.dumps(request["messages"])
     if STYLE == "opencode" and tools:
         if any(asked(m, "Find reviewers after the helper reports.") for m in request["messages"]):
             return opencode_report(request["messages"])

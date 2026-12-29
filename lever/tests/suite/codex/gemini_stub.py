@@ -11,7 +11,7 @@ def next_part(request):
     messages = request["contents"]
     said = [part["functionResponse"]["response"].get("output", "").replace("\r\n", "\n")
             for message in messages for part in message["parts"] if "functionResponse" in part]
-    call, answer = github_wait.step("antigravity", json.dumps(messages), said, [])
+    call, answer = github_wait.step("antigravity", request, said, [])
     if not call:
         return {"text": answer}
     name, args = call["name"], call["arguments"]
