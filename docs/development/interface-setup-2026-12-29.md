@@ -77,7 +77,7 @@ builds to put in the archive.
 
 | Leg | Cold | After a Lever message edit | Compile, cold | Compile, after the edit |
 | --- | ---: | ---: | ---: | ---: |
-| `Lint` | 1,450 on `main`, 1,006 on a pull request | 65 | 219 to 317 s | 136 s |
+| `Lint` | 1,450 on `main`, 1,006 on a pull request | 65 | 279 to 401 s | 173 s |
 | `Apps` | 637 | 13 | 219 to 262 s | 72 s |
 | `Shell` | 595 | 4 | 229 s | 115 s |
 | `Viewer` | 584 | 4 | 248 s | 46 s |
@@ -142,13 +142,14 @@ The archive stays as it is.
   rebuilt every app, so they restored about 3 GB of test programs for nothing.
   On the 20 `main` runs whose dependencies had not changed, preparing and saving
   the archive took 4,613 s that such an archive would not need. The jobs that
-  did reuse the programs would have compiled for about 2,913 s more, taking each
-  leg's median after a protocol edit as the cost. That leaves about 1,700 s, or
+  did reuse the programs would have compiled for about 2,949 s more, taking each
+  leg's median after a protocol edit as the cost. That leaves about 1,660 s, or
   2% of the GitHub runner time in the sample. If unpacking also halved, as in
-  the container, 247 restores would save about 4,900 s more. Both are estimates.
+  the container, 247 restores would save about 4,440 s more. Both are estimates.
   Against that, a pull request that changes one app would wait 15 to 78 s longer
   on each leg that reuses the archive's programs. Shell and Viewer do not when
-  they run on Depot.
+  they run on Depot. Lint would wait up to about 37 s more for the four apps it
+  also builds without GPUI.
 - **A crate boundary for Lever's messages: not from this.** No push in the
   sample shows the edit alone, and apps outside Lever read those messages, and these logs do not
   say which apps could have been left alone.
