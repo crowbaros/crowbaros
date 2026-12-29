@@ -209,6 +209,14 @@ const AT_WORK: &str = "NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t
       OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
           AND q.state IN ('queued','steering','confirming')))";
 
+const ACCESS_THREADS: &str = "WITH saved AS (
+    SELECT t.id,t.baseline_instance,t.mode,t.baseline,t.archived,coalesce(t.access_cwd,t.cwd) AS folder
+    FROM threads t LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
+        (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed'
+         AND (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END)
+    WHERE t.baseline IS NOT NULL AND json_extract(c.setup,'$') IS NOT 'removed'
+      AND t.baseline_instance IN (SELECT value FROM json_each(?1)))";
+
 const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
 pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
@@ -2902,38 +2910,57 @@ impl Store {
             .map_err(|e| format!("could not read thread access: {e}"))
     }
 
-    pub(crate) fn instance_access_folders(&self, instance: &str) -> Result<Vec<(String, String)>, String> {
-        self.conn
-            .prepare(
-                "SELECT DISTINCT folder, CASE
-                 WHEN folder = work OR instr(folder, work || '/') = 1 THEN source || substr(folder, length(work) + 1)
-                 ELSE folder END
-             FROM (SELECT coalesce(t.access_cwd,t.cwd) AS folder, c.details->>'$.working.path' AS work,
-                          c.details->>'$.source.path' AS source
-                   FROM threads t LEFT JOIN project_copies c ON c.id=t.copy_id
-                   WHERE t.baseline_instance=?1 AND t.baseline IS NOT NULL)",
-            )
-            .and_then(|mut query| {
-                query
-                    .query_map([instance], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect()
+    pub(crate) fn instance_access_folders(&self, instance: &str) -> Result<Vec<crate::harness::AccessFolder>, String> {
+        let mut query = self
+            .conn
+            .prepare(&format!(
+                "{ACCESS_THREADS} SELECT folder, min(archived) FROM saved GROUP BY folder"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([serde_json::json!([instance]).to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get(1)?))
             })
-            .map_err(|e| format!("could not read thread folders: {e}"))
+            .map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            let (folder, archived) = row.map_err(|e| e.to_string())?;
+            let source = match self.delegates_copy(&folder).map_err(|e| e.message().to_owned())? {
+                Some(copy) => {
+                    let below = std::path::Path::new(&folder)
+                        .strip_prefix(&copy.working.path)
+                        .map_err(|_| "The working folder no longer matches its copy.")?;
+                    if below.as_os_str().is_empty() {
+                        copy.source.path
+                    } else {
+                        std::path::Path::new(&copy.source.path)
+                            .join(below)
+                            .to_string_lossy()
+                            .into_owned()
+                    }
+                }
+                None => folder.clone(),
+            };
+            Ok(crate::harness::AccessFolder {
+                folder,
+                source,
+                archived,
+            })
+        })
+        .collect()
     }
 
     pub(crate) fn keep_instance_access(
         &self,
         instances: &[String],
         baselines: &crate::harness::AccessBaselines,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut updates = HashMap::new();
         let mut missing = false;
         let mut query = self
             .conn
-            .prepare(
-                "SELECT id,baseline_instance,coalesce(access_cwd,cwd),mode,baseline FROM threads
-             WHERE baseline_instance IN (SELECT value FROM json_each(?1)) AND baseline IS NOT NULL",
-            )
+            .prepare(&format!(
+                "{ACCESS_THREADS} SELECT id,baseline_instance,folder,mode,baseline FROM saved"
+            ))
             .map_err(|e| e.to_string())?;
         let mut rows = query
             .query([serde_json::json!(instances).to_string()])
@@ -2960,10 +2987,7 @@ impl Store {
                 [serde_json::json!(updates).to_string()],
             )
             .map_err(|e| format!("could not keep thread access: {e}"))?;
-        if missing {
-            return Err("A thread started in a new folder while saving access.".into());
-        }
-        Ok(())
+        Ok(!missing)
     }
 
     pub(crate) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {

@@ -168,11 +168,9 @@ fn read(probe: &mut Probe, path: &Path, store: &str, cwd: &str) -> Result<Curren
 
 fn projected_access(mut config: Value, cwd: &str, edits: &[Value], path: &Path) -> Option<(String, String)> {
     let before = Access::read(&config).ok()?.for_cwd(cwd).configured_id();
-    let layer_origins = config["origins"].take();
-    let origins = layer_origins.as_object()?;
     for edit in edits {
         let key = edit["keyPath"].as_str()?;
-        if let Some(origin) = origins.get(key) {
+        if let Some(origin) = config["origins"].as_object()?.get(key) {
             let name = &origin["name"];
             if name["type"] != "packagedDefaults"
                 && !(name["type"] == "user"
@@ -187,6 +185,7 @@ fn projected_access(mut config: Value, cwd: &str, edits: &[Value], path: &Path) 
             setting = &mut setting[part];
         }
         *setting = edit["value"].clone();
+        config["origins"][key] = json!({"name":{"type":"user","file":path}});
     }
     let after = Access::read(&config).ok()?.for_cwd(cwd).configured_id();
     Some((before, after))
@@ -198,6 +197,7 @@ pub(crate) fn instance_access(
     change: Option<AccessChange>,
     targets: Vec<crate::harness::AccessTarget>,
     current: impl Fn() -> bool,
+    deadline: Instant,
 ) -> crate::harness::InstanceAccessResult {
     let home = configured_home(config);
     let resolved = home
@@ -206,7 +206,12 @@ pub(crate) fn instance_access(
     let path = resolved.join("config.toml");
     file_version(&path)?;
     let store = configured_store(config).map_err(|_| UNREADABLE)?;
-    let mut probe = Probe::start(config, Duration::from_secs(10)).map_err(|_| UNREADABLE)?;
+    let check_by = if change.is_some() {
+        deadline - Duration::from_secs(6)
+    } else {
+        deadline
+    };
+    let mut probe = Probe::start_until(config, check_by).map_err(|_| UNREADABLE)?;
     let mut before = read(&mut probe, &path, &store, cwd)?;
     let Some(change) = change else {
         return Ok((Ok(before.settings), None));
@@ -231,8 +236,6 @@ pub(crate) fn instance_access(
     const FOLDERS: &str =
         "Lever couldn’t check access in an existing thread’s folder. Restore access to the folder and try again.";
     let mut baselines = crate::harness::AccessBaselines::new();
-    let deadline = Instant::now() + Duration::from_secs(8);
-    probe.reset_timeout(deadline.saturating_duration_since(Instant::now()));
     for target in targets {
         if configured_home(&target.config).canonicalize().ok().as_ref() != Some(&resolved) {
             return Err(CHANGED);
@@ -241,25 +244,39 @@ pub(crate) fn instance_access(
         let reader = if target.config.id == config.id {
             &mut probe
         } else {
-            other = Probe::start(&target.config, deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| FOLDERS)?;
+            other = Probe::start_until(&target.config, check_by).map_err(
+                |_| "Lever couldn’t start another instance using this Codex folder. Check that instance and try again.",
+            )?;
             &mut other
         };
-        for (folder, source) in target.folders {
-            if !Path::new(&folder).is_dir() || !Path::new(&source).is_dir() {
-                return Err(FOLDERS);
+        'folders: for crate::harness::AccessFolder {
+            folder,
+            source,
+            archived,
+        } in target.folders
+        {
+            for dir in [&folder, &source] {
+                match std::fs::metadata(dir) {
+                    Ok(meta)
+                        if meta.is_dir()
+                            && std::fs::read_dir(dir).is_ok()
+                            && Path::new(dir).join(".git").try_exists().is_ok()
+                            && Path::new(dir).join(".codex/config.toml").try_exists().is_ok() => {}
+                    Err(error) if archived && error.kind() == std::io::ErrorKind::NotFound => continue 'folders,
+                    _ => return Err(FOLDERS),
+                }
             }
             let layer = reader
                 .request("config/read", json!({"cwd":source,"includeLayers":true}))
-                .map_err(|_| FOLDERS)?;
-            let change = projected_access(layer, &source, &edits, &path).ok_or(FOLDERS)?;
+                .map_err(|_| "Codex couldn’t check all the thread folders. Try again.")?;
+            let change = projected_access(layer, &source, &edits, &path)
+                .ok_or("An existing thread uses custom permissions. Check access in Codex.")?;
             baselines
                 .entry(target.config.id.clone())
                 .or_default()
                 .insert(folder, change);
         }
     }
-    probe.reset_timeout(Duration::from_secs(3));
     let params = json!({"filePath":path, "expectedVersion":before.version, "edits":edits});
     if !current() || home.canonicalize().ok().as_ref() != Some(&resolved) {
         return Err(CHANGED);
@@ -270,15 +287,36 @@ pub(crate) fn instance_access(
         return Ok((Ok(latest.settings), None));
     }
     writable(&path)?;
+    if Instant::now() >= check_by {
+        return Err("Checking access took too long. Try again.");
+    }
+    probe.set_deadline(Instant::now() + Duration::from_secs(3));
     let written = probe.request("config/batchWrite", params);
     let saved = written.as_ref().is_ok_and(|r| r["status"] == "ok");
-    probe.reset_timeout(Duration::from_secs(3));
-    let mut after = match read(&mut probe, &path, &store, cwd) {
+    let uncertain = written
+        .as_ref()
+        .is_err_and(|error| error.kind() != std::io::ErrorKind::InvalidData);
+    let checked = if uncertain {
+        drop(probe);
+        Probe::start_until(config, deadline)
+            .map_err(|_| UNREADABLE)
+            .and_then(|mut fresh| read(&mut fresh, &path, &store, cwd))
+    } else {
+        probe.set_deadline(deadline);
+        read(&mut probe, &path, &store, cwd)
+    };
+    let mut after = match checked {
         Ok(after) => after,
         Err(_) if saved => {
             return Ok((
                 Err("Codex saved access. Check it again to see the current settings."),
                 Some(baselines),
+            ));
+        }
+        Err(_) if uncertain => {
+            return Ok((
+                Err("Codex didn’t confirm the save. Check access before continuing."),
+                None,
             ));
         }
         Err(error) => return Err(error),
@@ -291,6 +329,12 @@ pub(crate) fn instance_access(
     if after.settings.version == before.settings.version {
         return Err(NOT_SAVED);
     }
+    let matches = uncertain
+        && after.version != before.version
+        && after.settings.version.is_some()
+        && after.settings.complete
+        && after.settings.mode == mode.id()
+        && (change.choice != AccessChoice::Auto || after.resets.is_empty());
     after.settings.conflict = true;
-    Ok((Ok(after.settings), None))
+    Ok((Ok(after.settings), matches.then_some(baselines)))
 }

@@ -1089,6 +1089,64 @@ mod removal {
     }
 
     #[test]
+    fn access_in_a_persons_copy_uses_the_working_folder() {
+        let copies = Copies::new("copies-access-direct");
+        let store = &copies.tree.store;
+        let (request, copy) = copies.unheld("c-direct");
+        store.save_copy(&request, &copy).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE threads SET cwd=?1,copy_id=?2,baseline_instance='one',baseline='read-only' WHERE id='top'",
+                params![copy.working.path, copy.id],
+            )
+            .unwrap();
+        let folders = store.instance_access_folders("one").unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].source, copy.working.path);
+        copies.tree.close();
+    }
+
+    #[test]
+    fn access_saves_leave_removed_copies_and_their_subfolder_history_alone() {
+        let copies = Copies::new("copies-access");
+        let task = attached(&copies, "c-access", "a");
+        let store = &copies.tree.store;
+        copies.tree.end("a", &TurnState::Done);
+        let target = ReviewCopies::Group { group: task.group };
+        let plan = store.removal_plan(target.clone(), None).unwrap();
+        let cwd = &plan.review.copies[0].copy.working.path;
+        begin_thread(store, "b", "Other");
+        copies.tree.end("b", &TurnState::Done);
+        store
+            .conn
+            .execute("UPDATE threads SET cwd=?1 WHERE id='b'", [format!("{cwd}/sub")])
+            .unwrap();
+        store
+            .conn
+            .execute_batch("UPDATE threads SET baseline_instance='one',baseline='read-only' WHERE id IN ('a','b')")
+            .unwrap();
+        let folders = store.instance_access_folders("one").unwrap();
+        assert_eq!(folders.len(), 2);
+        assert!(folders.iter().any(|f| f.folder == *cwd && f.source == "/work"));
+        assert!(
+            folders
+                .iter()
+                .any(|f| f.folder == format!("{cwd}/sub") && f.source == "/work/sub")
+        );
+        let plan = store.removal_plan(target, None).unwrap();
+        let intent = store.begin_removal(&plan, None, &["seal".into()]).unwrap();
+        store.settle_removals(&intent, &[Outcome::Removed]).unwrap();
+        assert!(store.instance_access_folders("one").unwrap().is_empty());
+        assert!(
+            store
+                .keep_instance_access(&["one".into()], &Default::default())
+                .unwrap()
+        );
+        copies.tree.close();
+    }
+
+    #[test]
     fn mismatched_copy_records_block_their_whole_batch_but_leave_an_unrelated_recovery_intact() {
         let copies = Copies::new("copies-recovery-batches");
         let store = &copies.tree.store;

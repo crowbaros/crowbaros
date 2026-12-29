@@ -229,6 +229,13 @@ pub(super) struct Probe {
 
 impl Probe {
     pub(super) fn start(config: &HarnessConfig, timeout: Duration) -> io::Result<Self> {
+        Self::start_until(config, Instant::now() + timeout)
+    }
+
+    pub(super) fn start_until(config: &HarnessConfig, deadline: Instant) -> io::Result<Self> {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         prepare_home(&config.env)?;
         let mut worker = WorkerChild::spawn(super::command(config))?;
         let input = worker
@@ -247,7 +254,7 @@ impl Probe {
             input,
             output: BufReader::new(output),
             _worker: worker,
-            deadline: Instant::now() + timeout,
+            deadline,
             id: 0,
         };
         probe.exchange(super::initialize())?;
@@ -255,8 +262,8 @@ impl Probe {
         Ok(probe)
     }
 
-    pub(super) fn reset_timeout(&mut self, timeout: Duration) {
-        self.deadline = Instant::now() + timeout;
+    pub(super) fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = deadline;
     }
 
     pub(super) fn account(&mut self) -> io::Result<AccountResponse> {
@@ -270,6 +277,9 @@ impl Probe {
     }
 
     fn exchange(&mut self, message: Value) -> io::Result<Value> {
+        if Instant::now() >= self.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         writeln!(self.input, "{message}")?;
         let mut line = Vec::new();
         loop {

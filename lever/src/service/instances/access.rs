@@ -1,5 +1,5 @@
+use super::super::Service;
 use super::super::wire::{Effects, PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
-use super::super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::{factory, settings};
 use crowbar_protocol::lever::{AccessChange, ErrorCode, HarnessInstanceConfig, Reply};
@@ -27,6 +27,7 @@ pub(in super::super) fn handle_instance_access(
     id: String,
     change: Option<AccessChange>,
 ) -> RequestOutcome {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(13);
     if service.instances.access.is_some() {
         return error_outcome(ErrorCode::Working, "Lever is checking access. Try again in a moment.");
     }
@@ -61,7 +62,9 @@ pub(in super::super) fn handle_instance_access(
                         "Lever couldn’t check existing threads. Try again.",
                     );
                 };
-                targets.push((candidate.clone(), folders));
+                if candidate.enabled || !folders.is_empty() {
+                    targets.push((candidate.clone(), folders));
+                }
             }
         }
     }
@@ -109,7 +112,14 @@ pub(in super::super) fn handle_instance_access(
             let other = if candidate.id == id {
                 config.clone()
             } else {
-                let other = resolve(&candidate)?;
+                let other = match resolve(&candidate) {
+                    Ok(other) => other,
+                    Err(_) if folders.is_empty() => {
+                        ids.push(candidate.id);
+                        continue;
+                    }
+                    Err(message) => return Err(message),
+                };
                 if home.is_none() || folder(&other) != home {
                     continue;
                 }
@@ -123,7 +133,7 @@ pub(in super::super) fn handle_instance_access(
                 affected.push(crate::harness::AccessTarget { config: other, folders });
             }
         }
-        let (access, changes) = factory::instance_access(&config, "/", change, affected, current)?;
+        let (access, changes) = factory::instance_access(&config, "/", change, affected, current, deadline)?;
         Ok((access, changes, ids))
     }) else {
         return error_outcome(ErrorCode::HarnessError, FAILED);
@@ -147,30 +157,31 @@ pub(in super::super) fn collect_instance_access(service: &mut Service, log: &mut
     };
     let message = match result {
         Ok((settings, before, ids)) => {
-            if before.is_some() || settings.as_ref().is_ok_and(|access| access.conflict) {
+            if before.is_some() || settings.as_ref().ok().is_none_or(|access| access.conflict) {
                 for id in &ids {
                     service.forget_catalogs(id, log);
-                    let key = HarnessKey::Probe(id.clone());
-                    if service.slot_has_active_work(&key) {
-                        service.harnesses.mark_env_stale(&key);
-                    } else if service.probe_harness(id).is_some() {
-                        service.stop_harness_slot(&key, "to check access", log);
-                    }
+                    service.invalidate_access_probe(id, log);
                 }
             }
-            if let Some(previous) = before
-                && let Err(err) = service.store.keep_instance_access(&ids, &previous)
-            {
-                store_failed(log, &err);
-                error_reply(
-                    ErrorCode::StorageError,
-                    "Codex saved access. Check existing threads before continuing.",
-                )
-            } else {
-                match settings {
+            let kept = before.map_or(Ok(true), |baselines| {
+                service.store.keep_instance_access(&ids, &baselines)
+            });
+            match kept {
+                Err(err) => {
+                    store_failed(log, &err);
+                    error_reply(
+                        ErrorCode::StorageError,
+                        "Codex saved access. Check existing threads before continuing.",
+                    )
+                }
+                Ok(false) => error_reply(
+                    ErrorCode::Refused,
+                    "Codex saved access. Check access in threads whose folders were unavailable before continuing.",
+                ),
+                Ok(true) => match settings {
                     Ok(settings) => Reply::InstanceAccess(settings).into(),
                     Err(message) => error_reply(ErrorCode::HarnessError, message),
-                }
+                },
             }
         }
         Err(message) => error_reply(ErrorCode::Refused, message),

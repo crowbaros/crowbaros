@@ -1670,9 +1670,15 @@ pub struct AccountProbe {
     pub version: Option<String>,
 }
 
+pub(crate) struct AccessFolder {
+    pub folder: String,
+    pub source: String,
+    pub archived: bool,
+}
+
 pub(crate) struct AccessTarget {
     pub config: HarnessConfig,
-    pub folders: Vec<(String, String)>,
+    pub folders: Vec<AccessFolder>,
 }
 
 pub(crate) type AccessBaselines = HashMap<String, HashMap<String, (String, String)>>;
