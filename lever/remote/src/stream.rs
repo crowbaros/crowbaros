@@ -2,7 +2,7 @@
 
 use async_channel::{Receiver, Sender};
 use crowbar_protocol::remote::{
-    Cursor, Frame,
+    Cursor, Features, Frame, decode,
     lever::{Event, QueuedState, Row, Snapshot, State, SubagentItem, Turn},
 };
 use std::{
@@ -41,7 +41,7 @@ impl Feed {
         receiver
     }
 
-    pub(crate) fn next(&self, after: Option<&Cursor>) -> Option<Encoded> {
+    pub(crate) fn next(&self, after: Option<&Cursor>, features: Features) -> Option<Encoded> {
         let history = self.history();
         if !history.online || after == Some(&history.cursor) {
             return None;
@@ -49,17 +49,29 @@ impl Feed {
         if let Some(previous) = after
             && let Some(entry) = history.events.iter().find(|(cursor, _)| cursor.follows(previous))
         {
-            return Some(entry.clone());
+            let entry = entry.clone();
+            drop(history);
+            return readable(entry, features);
         }
         let cursor = history.cursor.clone();
         let snapshot = Arc::clone(&history.snapshot);
         drop(history);
-        let frame = Frame::Resync {
+        let mut frame = Frame::Resync {
             cursor: cursor.clone(),
             snapshot: Arc::unwrap_or_clone(snapshot),
         };
+        frame.keep(features);
         Some((cursor, serde_json::to_string(&frame).ok()?.into()))
     }
+}
+
+fn readable((cursor, json): Encoded, features: Features) -> Option<Encoded> {
+    if features == Features::ALL {
+        return Some((cursor, json));
+    }
+    let mut frame: Frame = decode(json.as_bytes()).ok()?;
+    frame.keep(features);
+    Some((cursor, serde_json::to_string(&frame).ok()?.into()))
 }
 
 impl History {

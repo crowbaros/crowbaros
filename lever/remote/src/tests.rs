@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::proof::signing::Key;
-use crowbar_protocol::remote::{Capabilities, Negotiate, auth::RevokeRequest, routes};
+use crowbar_protocol::remote::{Capabilities, Feature, Negotiate, auth::RevokeRequest, routes};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::{fs, net::Ipv4Addr, os::unix::fs::PermissionsExt};
@@ -315,3 +315,19 @@ fn only_a_fresh_ticket_and_its_key_can_open_a_socket_once() {
 mod policy;
 
 pub(crate) mod host;
+
+#[test]
+fn negotiated_features_survive_a_restart_with_their_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::READ_ONLY);
+    assert_eq!(client.connect(&mut auth, START).features, Features::default());
+    let offer = br#"{"versions":["v1"],"scopes":["lever:read"],"features":["details"]}"#;
+    client.call(&mut auth, routes::NEGOTIATE, offer, START).unwrap();
+    drop(auth);
+    let mut auth = open(&dir);
+    assert_eq!(
+        client.connect(&mut auth, START).features,
+        [Feature::Details].into_iter().collect()
+    );
+}

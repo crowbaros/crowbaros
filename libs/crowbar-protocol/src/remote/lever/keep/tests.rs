@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crate::remote::{Cursor, Frame, lever::Request};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+const V1: &str = include_str!("../../../../fixtures/remote/v1/lever.json");
+const FEATURES: [(Feature, &str); Feature::ALL.len()] = [(
+    Feature::Details,
+    include_str!("../../../../fixtures/remote/v1/details.json"),
+)];
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Examples {
+    requests: BTreeMap<String, Vec<Request>>,
+    replies: Vec<Reply>,
+    events: Vec<Event>,
+}
+
+fn shapes(value: &Value, path: &str, found: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            let kind = fields.get("type").and_then(Value::as_str).unwrap_or_default();
+            for (name, value) in fields {
+                let path = format!("{path}<{kind}>.{name}");
+                shapes(value, &path, found);
+                found.insert(path);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| shapes(item, path, found)),
+        _ => {}
+    }
+}
+
+fn shape(value: impl Serialize) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    shapes(&serde_json::to_value(value).unwrap(), "", &mut found);
+    found
+}
+
+fn event(event: Event, features: Features) -> Event {
+    let mut frame = Frame::Event {
+        cursor: Cursor::start().unwrap(),
+        event,
+    };
+    frame.keep(features);
+    let Frame::Event { event, .. } = frame else { panic!() };
+    event
+}
+
+#[test]
+fn each_feature_adds_to_v1_only_for_a_session_that_reads_it() {
+    let golden: Examples = serde_json::from_str(V1).unwrap();
+    let replies = shape(&golden.replies);
+    let events = shape(&golden.events);
+    let v1 = |reply: &Reply| {
+        golden
+            .replies
+            .iter()
+            .any(|known| std::mem::discriminant(known) == std::mem::discriminant(reply))
+    };
+    for (feature, json) in FEATURES {
+        let examples: Examples = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            serde_json::to_value(&examples).unwrap(),
+            serde_json::from_str::<Value>(json).unwrap()
+        );
+        for (scope, requests) in &examples.requests {
+            for request in requests {
+                assert_eq!(request.required_scope().as_str(), scope);
+                let mut extra = serde_json::to_value(request).unwrap();
+                extra["surface"] = true.into();
+                assert!(serde_json::from_value::<Request>(extra).is_err());
+            }
+        }
+        for example in examples.replies {
+            let mut kept = example.clone();
+            kept.keep(Features::from_iter([feature]));
+            assert_eq!(kept, example);
+            kept.keep(Features::default());
+            if v1(&kept) {
+                assert!(shape(&kept).is_subset(&replies), "{kept:?}");
+            }
+        }
+        for example in examples.events {
+            assert_eq!(event(example.clone(), Features::from_iter([feature])), example);
+            let kept = event(example, Features::default());
+            assert!(shape(&kept).is_subset(&events), "{kept:?}");
+        }
+    }
+}

@@ -160,6 +160,10 @@ pub(crate) fn thread(summary: &local::ThreadSummary, status: &local::RemoteStatu
         working: summary.working,
         pending,
         desktop_waiting,
+        details: Some(wire::ThreadDetails {
+            finished: summary.finished,
+            titling: summary.titling,
+        }),
     }
 }
 

@@ -32,7 +32,7 @@ proptest! {
             }
         }
         for value in values.iter().skip(skip) {
-            let (cursor, json) = feed.next(Some(&position)).unwrap();
+            let (cursor, json) = feed.next(Some(&position), Features::ALL).unwrap();
             prop_assert!(cursor.follows(&position));
             prop_assert_eq!(decode::<Frame>(json.as_bytes()).unwrap(), Frame::Event {
                 cursor: cursor.clone(), event: update(value.to_string())
@@ -40,7 +40,7 @@ proptest! {
             position = cursor;
         }
         prop_assert_eq!(position.clone(), stream.cursor());
-        prop_assert!(feed.next(Some(&position)).is_none());
+        prop_assert!(feed.next(Some(&position), Features::ALL).is_none());
     }
 }
 
@@ -50,7 +50,7 @@ fn a_gap_a_future_cursor_or_a_restart_replaces_the_whole_view() {
     let feed = stream.feed();
     let one = feed.subscribe();
     let two = feed.subscribe();
-    assert!(feed.next(None).is_none());
+    assert!(feed.next(None, Features::ALL).is_none());
     stream.reset(empty()).unwrap();
     let start = stream.cursor();
     for n in 0..=EVENTS {
@@ -61,11 +61,11 @@ fn a_gap_a_future_cursor_or_a_restart_replaces_the_whole_view() {
         assert!(listener.try_recv().is_err());
     }
     assert_eq!(
-        feed.next(Some(&start.next().unwrap())).unwrap().0,
+        feed.next(Some(&start.next().unwrap()), Features::ALL).unwrap().0,
         start.next().unwrap().next().unwrap()
     );
     for cursor in [None, Some(start), stream.cursor().next()] {
-        let (end, json) = feed.next(cursor.as_ref()).unwrap();
+        let (end, json) = feed.next(cursor.as_ref(), Features::ALL).unwrap();
         let Frame::Resync { cursor, snapshot } = decode(json.as_bytes()).unwrap() else {
             panic!()
         };
@@ -74,9 +74,9 @@ fn a_gap_a_future_cursor_or_a_restart_replaces_the_whole_view() {
     }
     let last = stream.cursor();
     stream.offline();
-    assert!(feed.next(None).is_none());
+    assert!(feed.next(None, Features::ALL).is_none());
     stream.reset(empty()).unwrap();
-    let (end, json) = feed.next(Some(&last)).unwrap();
+    let (end, json) = feed.next(Some(&last), Features::ALL).unwrap();
     assert_eq!(end.is_after(&last), None);
     assert_eq!(
         decode::<Frame>(json.as_bytes()).unwrap(),

@@ -237,6 +237,7 @@ impl Session<'_> {
                 effort,
                 mode,
                 unread,
+                titling,
                 ..
             } => {
                 if let Some(t) = self.threads.get_mut(&thread) {
@@ -257,6 +258,9 @@ impl Session<'_> {
                     }
                     if let Some(unread) = unread {
                         t.unread = unread;
+                    }
+                    if let Some(titling) = titling {
+                        t.titling = titling;
                     }
                     let updated = project::thread(t, &self.status);
                     self.publish(Update::Threads {

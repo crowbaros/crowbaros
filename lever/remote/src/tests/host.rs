@@ -111,6 +111,46 @@ fn two_devices_share_desktop_activity_and_replay_exactly_the_missing_events() {
 }
 
 #[test]
+fn a_session_receives_only_the_features_it_negotiated() {
+    let host = start();
+    let threads = json!({"type":"threads","archived":false});
+    let offer = json!({"versions":["v1"],"scopes":["lever:read"],"features":["details","later"]});
+    assert_eq!(host.phone.negotiate(offer)["features"], json!(["details"]));
+    let mut old = host.reader.subscribe(None);
+    let mut new = host.phone.subscribe(None);
+    let (start, view) = new.snapshot();
+    let details = json!({"finished":false,"titling":false});
+    assert_eq!(view["threads"][0]["details"], details);
+    assert_eq!(host.phone.lever(threads.clone())["threads"][0]["details"], details);
+    let (same, view) = old.snapshot();
+    assert_eq!(same, start);
+    assert!(view["threads"][0].get("details").is_none());
+    assert!(
+        host.reader.lever(threads.clone())["threads"][0]
+            .get("details")
+            .is_none()
+    );
+    host.person
+        .event(json!({"event":"thread-updated","thread":"t","titling":true}));
+    let read = |socket: &mut client::Socket| {
+        let Frame::Event {
+            cursor,
+            event: Event::Threads { threads, .. },
+        } = socket.read()
+        else {
+            panic!()
+        };
+        assert!(cursor.follows(&start));
+        threads[0].details.as_ref().map(|details| details.titling)
+    };
+    assert_eq!(read(&mut new), Some(true));
+    assert_eq!(read(&mut old), None);
+    let plain = host.phone.negotiate(json!({"versions":["v1"],"scopes":["lever:read"]}));
+    assert!(plain.get("features").is_none());
+    assert!(host.phone.lever(threads)["threads"][0].get("details").is_none());
+}
+
+#[test]
 fn a_lost_mutation_reply_is_never_retried_after_lever_restarts() {
     let host = start();
     let mut ws = host.phone.subscribe(None);

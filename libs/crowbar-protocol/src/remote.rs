@@ -3,11 +3,13 @@
 pub mod auth;
 pub mod control;
 mod cursor;
+mod features;
 pub mod lever;
 mod scopes;
 
 pub use crate::lever::SecretValue as Secret;
 pub use cursor::{Cursor, Resume};
+pub use features::{Feature, Features};
 pub use scopes::{Scope, Scopes};
 
 use serde::{Deserialize, Serialize};
@@ -121,6 +123,9 @@ pub struct Machine {
 pub struct Negotiate {
     pub versions: Vec<String>,
     pub scopes: Scopes,
+    /// Left out, the session receives v1 records alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<Features>,
 }
 
 impl Negotiate {
@@ -129,6 +134,7 @@ impl Negotiate {
             Capabilities::V1 {
                 machine,
                 scopes: granted.narrow(self.scopes),
+                features: self.features,
             }
         } else {
             Capabilities::Unsupported {}
@@ -144,6 +150,8 @@ pub enum Capabilities {
         machine: Machine,
         #[serde(with = "scopes::v1")]
         scopes: Scopes,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        features: Option<Features>,
     },
     Unsupported {},
 }
@@ -163,6 +171,16 @@ pub enum Frame {
         #[serde(deserialize_with = "object")]
         snapshot: lever::Snapshot,
     },
+}
+
+impl Frame {
+    /// Leave out what a session with these features cannot read.
+    pub fn keep(&mut self, features: Features) {
+        match self {
+            Self::Event { event, .. } => event.keep(features),
+            Self::Resync { snapshot, .. } => snapshot.keep(features),
+        }
+    }
 }
 
 mod decimal {

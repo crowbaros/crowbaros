@@ -2,7 +2,7 @@
 
 use crate::{Auth, Connection, Error, Error::Unauthorized, State, digest, proof};
 use crowbar_protocol::remote::{
-    Capabilities, Negotiate, Scope,
+    Capabilities, Features, Negotiate, Scope,
     auth::{DeviceList, ExchangeRequest, RevokeRequest, Session, Ticket},
     decode, lever, routes,
 };
@@ -28,7 +28,7 @@ pub enum Outcome {
     Devices(DeviceList),
     Revoked,
     Ticket(Ticket),
-    Lever(lever::Request),
+    Lever(lever::Request, Features),
     Upgrade(Connection),
 }
 
@@ -196,7 +196,10 @@ impl Auth {
         binding.device.last_used_at = binding.device.last_used_at.max(now);
         let outcome = match op {
             Operation::Renew => Outcome::Session(binding.session(token.into())),
-            Operation::Negotiate(request) => Outcome::Capabilities(request.select(self.machine(), scopes)),
+            Operation::Negotiate(request) => {
+                binding.features = request.features.unwrap_or_default();
+                Outcome::Capabilities(request.select(self.machine(), scopes))
+            }
             Operation::Devices => Outcome::Devices(next.devices()),
             Operation::Revoke(request) => {
                 self.state = next;
@@ -204,13 +207,14 @@ impl Auth {
                 return Ok(Outcome::Revoked);
             }
             Operation::Ticket => Outcome::Ticket(next.ticket(hash, jkt, now)?),
-            Operation::Lever(operation) => Outcome::Lever(operation),
+            Operation::Lever(operation) => Outcome::Lever(operation, binding.features),
             Operation::Upgrade => {
                 let session = next.tickets.remove(&hash).ok_or(Unauthorized)?.session;
                 let (_, close) = binding.sockets.get_or_insert_with(|| async_channel::bounded(1));
                 Outcome::Upgrade(Connection {
                     session,
                     close: close.clone(),
+                    features: binding.features,
                 })
             }
         };

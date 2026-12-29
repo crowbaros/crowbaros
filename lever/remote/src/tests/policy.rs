@@ -10,6 +10,7 @@ fn every_scope_combination_checks_each_v1_route_and_lever_operation_independentl
     let negotiate = serde_json::to_vec(&Negotiate {
         versions: vec!["v1".into()],
         scopes: scopes(63),
+        features: None,
     })
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -55,7 +56,7 @@ fn every_scope_combination_checks_each_v1_route_and_lever_operation_independentl
                 let body = serde_json::to_vec(op).unwrap();
                 let result = call(&mut auth, routes::LEVER, &body);
                 if granted.contains(scope) {
-                    let Outcome::Lever(authorized) = result.unwrap() else {
+                    let Outcome::Lever(authorized, _) = result.unwrap() else {
                         panic!()
                     };
                     assert_eq!(authorized, decode(&body).unwrap());
@@ -186,7 +187,7 @@ fn storage_device_lists_and_diagnostics_exclude_credentials_proofs_and_private_a
     let answer = "sensitive-answer";
     let body = json!({"type":"answer_secret","thread":"t1","prompt":"p1","answer":{"type":"provide","values":{"code":answer}}});
     let jti = "sensitive-proof-id";
-    let Outcome::Lever(authorized) = send(
+    let Outcome::Lever(authorized, _) = send(
         &mut auth,
         &client.key,
         Some(&client.session.access_token),

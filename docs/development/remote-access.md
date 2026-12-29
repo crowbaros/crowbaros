@@ -69,6 +69,8 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   reserving `/api/v1/system/*` for v2 OS controls—with explicit capability
   negotiation and an explicit v1 Lever operation allowlist rather than
   tunneling raw `crowbar_protocol::lever` frames directly over WebSocket.
+  Later additions to v1 records travel as named features that a session
+  negotiates, so an installed client keeps working when the host is newer.
 - **R06. Transport is separate from authentication.** Treat Tailscale HTTPS
   strictly as the encrypted private network route, never as device identity or
   authorization. Every mobile device pairs explicitly and can be revoked
@@ -197,7 +199,10 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   2. **Phase 2 (`crowbar-mobile`):** Build `packages/contracts`,
      `packages/client-runtime` and `apps/mobile` against the running bridge.
 
-  Desktop Settings UI follows in v1.1. Deferred to v2: sending file/image
+  Desktop Settings UI follows in v1.1.
+  [Tracker #2107](https://github.com/crowbaros/crowbaros/issues/2107) then
+  extends the host toward desktop parity, one feature at a time. Deferred
+  from v1: sending file/image
   attachments, interactive code diffs, destructive thread deletion,
   Fork/Side/Branch, creating or browsing new project folders, worktree copies,
   council setup, undo/rollback, Lever Settings, background push, unified

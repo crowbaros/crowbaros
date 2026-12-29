@@ -98,6 +98,10 @@ impl Phone {
         assert!(body.is_empty());
     }
 
+    pub(crate) fn negotiate(&self, request: Value) -> Value {
+        serde_json::from_slice(&self.call(routes::NEGOTIATE, request.to_string().as_bytes(), 200)).unwrap()
+    }
+
     pub(crate) fn refused(&self, request: Value, status: u16) {
         assert!(
             self.call(routes::LEVER, &serde_json::to_vec(&request).unwrap(), status)

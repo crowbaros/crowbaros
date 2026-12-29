@@ -36,7 +36,8 @@ fn v1_selects_only_offered_and_granted_capabilities() {
         examples.negotiate.select(machine.clone(), Scopes::READ_ONLY),
         Capabilities::V1 {
             machine: machine.clone(),
-            scopes: Scopes::READ_ONLY
+            scopes: Scopes::READ_ONLY,
+            features: None
         }
     );
     examples.negotiate.versions = vec!["v2".into()];
