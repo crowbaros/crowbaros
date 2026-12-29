@@ -585,6 +585,43 @@ fn shared_mcp_review_common_values_leave_ids_envelopes_and_schema_identifiers_in
 }
 
 #[test]
+fn shared_mcp_preserves_structured_fields_advertised_in_the_tool_schema() {
+    let values = [
+        ("LOG_LEVEL".into(), "error".into()),
+        ("OUTPUT_FORMAT".into(), "text".into()),
+        ("API_KEY".into(), "example-private".into()),
+    ]
+    .into();
+    let mut list = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
+        "name":"list_books","inputSchema":{"type":"object"},
+        "outputSchema":{"type":"object","required":["text","error"],
+            "properties":{"text":{"type":"string"},"error":{"type":"boolean"}}}
+    }]}});
+    let schema = list.clone();
+    redact(&mut list, &values).unwrap();
+    assert_eq!(list, schema);
+    let mut reply = json!({"jsonrpc":"2.0","id":2,"result":{
+        "content":[], "structuredContent":{"text":"Dune example-private","error":false}
+    }});
+    redact(&mut reply, &values).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"],
+        json!({"text":"Dune [redacted]","error":false})
+    );
+}
+
+#[test]
+fn shared_mcp_a_log_level_survives_masking_the_log_message() {
+    let values = [("LOG_LEVEL".into(), "error".into())].into();
+    let mut log = json!({"jsonrpc":"2.0","method":"notifications/message","params":{
+        "level":"error","data":"An error occurred"
+    }});
+    redact(&mut log, &values).unwrap();
+    assert_eq!(log["params"]["level"], "error");
+    assert_eq!(log["params"]["data"], "An [redacted] occurred");
+}
+
+#[test]
 fn shared_mcp_keeps_negotiation_fields_and_masks_private_paths_in_returned_text() {
     let values = [
         ("ROOT".into(), "/srv/library".into()),
@@ -607,6 +644,9 @@ fn shared_mcp_keeps_negotiation_fields_and_masks_private_paths_in_returned_text(
 fn shared_mcp_common_arguments_have_no_general_exemption_for_matching_values() {
     for (key, value, args, allowed) in [
         ("MCP_TRANSPORT", "stdio", vec!["--transport", "stdio"], true),
+        ("MCP_TRANSPORT", "stdio", vec!["--transport=stdio"], true),
+        ("MCP_TRANSPORT", "stdio", vec!["--other=stdio"], false),
+        ("KEY", "stdio", vec!["--transport=stdio"], false),
         ("MCP_TRANSPORT", "stdio", vec!["--other", "stdio"], false),
         ("KEY", "stdio", vec!["--transport", "stdio"], false),
         (

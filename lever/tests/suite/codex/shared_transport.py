@@ -17,6 +17,7 @@ if case == "server":
 started = threading.Event()
 cancelled = threading.Event()
 answered = threading.Event()
+release = threading.Event()
 initialized = 0
 seen = []
 capabilities = {}
@@ -68,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         assert method == "tools/call"
         seen.append(request["id"])
-        if case == "expired" and session == "1":
+        if case == "expired" and session == "1" or case == "late" and request["id"] == 3:
             self.reply(404)
             return
         if case in ("cancel", "cancel-close") and request["id"] == 2:
@@ -77,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
             if case == "cancel-close":
                 return
         result = {"jsonrpc": "2.0", "id": request["id"], "result": {"content": []}}
-        if case in ("question", "unsupported"):
+        if case in ("question", "unsupported") or case == "late" and request["id"] == 2:
             question = {"jsonrpc": "2.0", "id": "question", "method": "elicitation/create",
                         "params": {"message": "Choose", "requestedSchema": {"type": "object"}}}
             initial = f"id: start\ndata: \n\ndata: {json.dumps(question)}\n\n".encode()
@@ -87,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(initial) + len(final)))
             self.end_headers()
             self.wfile.write(initial)
-            assert answered.wait(6)
+            assert (release if case == "late" else answered).wait(8)
             self.wfile.write(final)
             return
         self.reply(200, json.dumps(result).encode())
@@ -143,6 +144,18 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                     answer = receive()
                     assert answer["id"] == 3 and "result" in answer
                     assert initialized == 2 and seen == [2, 3]
+                elif case == "late":
+                    question = receive()
+                    assert question["method"] == "elicitation/create"
+                    send(3, "tools/call", name="expired")
+                    assert "session" in receive()["error"]["message"].lower()
+                    send(4, "tools/call", name="next")
+                    assert receive()["id"] == 4 and initialized == 2
+                    write({"jsonrpc": "2.0", "id": question["id"], "result": {"action": "decline"}})
+                    child.stdin.close()
+                    release.set()
+                    assert child.wait(timeout=4) == 0
+                    assert not answered.is_set(), "sent the old answer to the new session"
                 elif case in ("cancel", "cancel-close"):
                     assert started.wait(4)
                     send(None, "notifications/cancelled", requestId=2)

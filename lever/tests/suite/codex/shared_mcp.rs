@@ -321,6 +321,11 @@ fn shared_mcp_transport_recovers_a_lost_session_without_replaying_a_call() {
 }
 
 #[test]
+fn shared_mcp_transport_keeps_a_late_answer_out_of_a_replacement_session() {
+    transport("late");
+}
+
+#[test]
 fn shared_mcp_transport_answers_server_questions_during_an_event_stream() {
     transport("question");
     transport("unsupported");
