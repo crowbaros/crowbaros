@@ -22,8 +22,8 @@ REMOVED = ("address", "split", "split-source")
 CASES = ("idle", "survives", *REMOVED, "route")
 CHILD = ("child-route", "child-survives")
 PEERS = ("peers", "joined", "closed", "mixed")
-TRIALS = {"claude": (*CASES, "offline", "scheduled", "command", *CHILD),
-          "codex": (*CASES, *PEERS, "partial", "offline", "command", *CHILD),
+TRIALS = {"claude": (*CASES, "policy", "offline", "scheduled", "command", *CHILD),
+          "codex": (*CASES, *PEERS, "partial", "policy", "offline", "command", *CHILD),
           "codex-http": CASES}
 PROMPTS = ("First question.", "Second question.")
 ANSWERS = ("First answer.", "Second answer.")
@@ -262,9 +262,17 @@ class Network:
             self.ip("route", "del", "default")
         elif case != "idle":
             self.ip("route", "replace", "default", "via", self.links[1][0])
-        if case in ("survives", "partial"):
+        if case in ("survives", "partial") or (case == "policy" and not self.ipv6):
             self.ip("rule", "add", "from", self.links[0][1], "table", "100")
             self.ip("route", "add", "default", "via", self.links[0][0], "table", "100")
+        if case == "policy":
+            self.ip("rule", "add", "priority", "100", "table", "local")
+            self.ip("rule", "del", "priority", "0", "table", "local")
+            self.ip("rule", "add", "priority", "10", "iif", "lo", "to", self.links[0][1], "blackhole")
+            query = ["ip", self.family, "route", "get", self.links[0][1], "ipproto", str(socket.IPPROTO_TCP),
+                     "dport", str(first.getpeername()[1])]
+            if subprocess.run(query, capture_output=True).returncode != 2:
+                raise RuntimeError("the local lookup still sees the old address")
         if case == "partial":
             spare = [c for c in server.websockets if c is not first and established(c)]
             if len(spare) != 1:

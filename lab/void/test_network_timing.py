@@ -70,7 +70,7 @@ class NetworkTiming(unittest.TestCase):
         first = lab.Delivery(0, object(), links[0][1], "websocket", False)
         second = first._replace(index=1)
         new = second._replace(connection=object(), source=links[1][1], first_answer=True)
-        preserved = ("idle", "partial", "survives", "command", "offline", "child-survives", "mixed", "joined")
+        preserved = ("idle", "partial", "policy", "survives", "command", "offline", "child-survives", "mixed", "joined")
         replaced = ("route", "address", "split", "split-source", "child-route", "peers", "closed")
         self.assertEqual(set(lab.TRIALS["codex"]), set(preserved + replaced))
         for case in preserved + replaced:

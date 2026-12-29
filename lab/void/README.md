@@ -284,6 +284,9 @@ replace the default route with a route to the Model. Linux has no route
 to the old address in the first case. In the second it prefers a different
 source for that address than for the Model. With `--ipv6`, both cases
 check that Linux can still route a packet from the old address.
+The `policy` control leaves the old address assigned and hides it from a
+local route lookup. Packets from the Model can still reach it. Both
+clients should keep the connection.
 
 For `--case child-route` and `--case child-survives`, a parent gives both
 questions to the same ordinary child. The times cover each assignment
