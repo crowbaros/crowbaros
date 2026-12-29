@@ -186,7 +186,7 @@ proptest! {
         for (old, new) in before.split(['\r', '\n']).zip(after.split(['\r', '\n'])) {
             prop_assert_eq!(marker(old), marker(new));
             let content = &new[marker(new).map_or(0, char::len_utf8)..];
-            prop_assert!(!contains_base64_png_plain(content), "{}", new);
+            prop_assert!(!content.split('=').any(contains_base64_png_plain), "{}", new);
             if old.len() < MIN_WRAPPED_LINE {
                 let start = find_next_image_magic(old).is_some();
                 prop_assert!(start || old == new);
@@ -210,6 +210,8 @@ fn a_picture_goes_on_only_in_lines_that_plainly_belong_to_it() {
         (format!("+ {full}"), false),
         (format!("+{full};"), false),
         (format!("+{full}(1)"), false),
+        (format!("+{}", "a_long_name_".repeat(7)), false),
+        (format!("+{}", r"hello\nworld\n".repeat(7)), false),
         (format!("+{}", "-".repeat(76)), false),
         (format!("+KEY={full}"), false),
         (format!("+\n+{full}"), false),
@@ -273,5 +275,19 @@ fn a_mention_of_how_a_picture_starts_leaves_the_next_line() {
             let patch = format!("+{start}\n+{next}\n+foo\n");
             assert_eq!(strip_base64_images_from_patch(&patch), patch);
         }
+    }
+}
+
+#[test]
+fn words_after_padding_stay_on_the_line() {
+    let short = "A".repeat(35);
+    for (line, stored) in [
+        (format!("+iVBORw0KGgo={}", "value".repeat(12)), None),
+        (format!("+iVBORw0KGgo{short}=foo"), None),
+        (format!("+iVBORw0KGgo{}", "=".repeat(60)), None),
+        (format!("+iVBORw0KGgo{short}AA======"), Some(format!("+{PNG}===="))),
+    ] {
+        let stored = stored.unwrap_or_else(|| line.clone());
+        assert_eq!(strip_base64_images_from_patch(&line), stored);
     }
 }

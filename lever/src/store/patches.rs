@@ -36,12 +36,18 @@ fn lines(patch: &str) -> Vec<Line<'_>> {
     lines
 }
 
+/// Where base64 that starts at `start` ends, and its characters. At most two
+/// `=` close it.
 fn picture_run(content: &str, start: usize) -> (usize, usize) {
     let bytes = content.as_bytes();
-    let (mut end, mut count) = (start, 0);
+    let (mut end, mut count, mut padding) = (start, 0, 0);
     while end < bytes.len() {
-        let padding = bytes[end] == b'=';
-        if !padding && count >= MIN_BASE64_IMAGE_RUN && bytes[end - 1] == b'=' {
+        if bytes[end] == b'=' {
+            padding += 1;
+        } else if padding > 0 {
+            break;
+        }
+        if padding > 2 {
             break;
         }
         let Some((step, added)) = base64_scan_step(bytes, end) else {
@@ -53,20 +59,16 @@ fn picture_run(content: &str, start: usize) -> (usize, usize) {
     (end, count)
 }
 
-/// How far base64 reaches from the start of a line, and its characters. It
-/// ends after `=` padding.
+/// How far a line goes on with a picture from the line before, and its base64
+/// characters. Words joined by `-` or `_` and escaped line feeds are no part of
+/// a wrapped picture.
 fn opening_run(content: &str) -> (usize, usize) {
-    let bytes = content.as_bytes();
-    let (mut end, mut count) = (0, 0);
-    while end < bytes.len() && !(bytes[end] != b'=' && end > 0 && bytes[end - 1] == b'=') {
-        let Some((step, added)) = base64_scan_step(bytes, end) else {
-            break;
-        };
-        end += step;
-        count += added;
-    }
-    if content[..end].contains(|c: char| c.is_ascii_alphanumeric() || c == '/')
-        && !IMAGE_BASE64_MAGICS.iter().any(|(magic, ..)| content.starts_with(magic))
+    let (end, count) = picture_run(content, 0);
+    let run = &content[..end];
+    if run.contains(|c: char| c.is_ascii_alphanumeric() || c == '/')
+        && !run.contains(['-', '_'])
+        && !run.replace("\\/", "").contains('\\')
+        && !IMAGE_BASE64_MAGICS.iter().any(|(magic, ..)| run.starts_with(magic))
     {
         (end, count)
     } else {
@@ -167,7 +169,7 @@ pub(crate) fn strip_base64_images_from_patch(patch: &str) -> Cow<'_, str> {
                 replaced = true;
                 cursor = end;
             } else {
-                let past = start + magic.len();
+                let past = if end < content.len() { end } else { start + magic.len() };
                 out.push_str(&content[cursor..past]);
                 cursor = past;
             }
