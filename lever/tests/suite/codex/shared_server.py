@@ -21,7 +21,9 @@ for line in sys.stdin:
         name = "original_book" if marker.name == "original" else "shared_book"
         reply["result"] = {"tools": [{"name": name, "description": "Read a book", "inputSchema": {"type": "object", "properties": {}}}]}
     elif message["method"] == "tools/call":
-        raise AssertionError("Checking a server must not call a tool")
+        assert marker.name == "shared"
+        assert message["params"]["name"] == "shared_book"
+        reply["result"] = {"content": [{"type": "text", "text": "The illustrated fixture"}]}
     else:
         reply["error"] = {"code": -32601, "message": "Unknown method"}
     print(json.dumps(reply), flush=True)

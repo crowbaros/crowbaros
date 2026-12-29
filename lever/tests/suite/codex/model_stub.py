@@ -242,6 +242,10 @@ def step(request):
     said = list(results(request["messages"]))
     if len(said) < len(CALLS):
         call = {"id": f"call_{len(said)}", **CALLS[len(said)]}
+        if call["name"] == "shared_book":
+            call["name"] = next((name for name in tools if "lever_books_" in name and name.endswith("_shared_book")), "")
+            if not call["name"]:
+                return None, "Missing the shared book tool."
         if call["name"] == "CronDelete" and call["arguments"]["id"] == "$listed":
             call["arguments"] = {"id": said[-1].split(" — ")[0]}
         return call, None

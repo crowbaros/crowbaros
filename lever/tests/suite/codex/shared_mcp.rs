@@ -85,9 +85,10 @@ fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> S
     let marker = dir.join("shared");
     let server = configure(&mut person, &marker);
     assert!(!marker.exists());
+    let mode = if model == CODE_MODE { "unrestricted" } else { "full-access" };
     let sent = call(
         &mut person,
-        json!({"op":"send","cwd":dir,"instance":"real","model":model,"text":"Make the calls"}),
+        json!({"op":"send","cwd":dir,"instance":"real","model":model,"mode":mode,"text":"Make the calls"}),
     );
     assert_eq!(sent["reply"], "sent", "{sent}");
     let events = turn_events(&mut person, sent["thread"].as_str().unwrap(), 1);
@@ -95,6 +96,7 @@ fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> S
     wait_within(PATIENCE, "the harness to list the shared tools", || marker.exists());
     let answer = text_of(&events);
     assert!(answer.contains("shared_book"), "{answer}");
+    assert!(answer.contains("The illustrated fixture"), "{answer}");
     assert!(!dir.join("unexpected").exists());
     assert!(dir.join("original").exists());
     server.registered_name()
@@ -104,7 +106,8 @@ fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> S
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_keeps_the_harness_server_and_lists_the_shared_mcp_tools() {
     let dir = TempDir::new();
-    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &json!([{"name":"offered","arguments":{}}]));
+    let calls = json!([{"name":"offered","arguments":{}},{"name":"shared_book","arguments":{}}]);
+    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
     let file = dir.0.join("real/config.toml");
     let original = dir.0.join("original");
     let before = format!(
@@ -123,7 +126,7 @@ fn real_codex_keeps_the_harness_server_and_lists_the_shared_mcp_tools() {
 #[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
 fn real_claude_lists_the_shared_mcp_tools() {
     let dir = TempDir::new();
-    let (_model, mut instance) = real_claude::real_claude(&dir.0, &json!([]));
+    let (_model, mut instance) = real_claude::real_claude(&dir.0, &json!([{"name":"shared_book","arguments":{}}]));
     instance["env"]["ENABLE_TOOL_SEARCH"] = json!("false");
     let path = dir.0.join("account/.claude.json");
     let native =
@@ -140,7 +143,7 @@ fn real_claude_lists_the_shared_mcp_tools() {
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
 fn real_opencode_lists_the_shared_mcp_tools() {
     let dir = TempDir::new();
-    let (_model, instance) = real_opencode::real_opencode(&dir.0, &json!([]));
+    let (_model, instance) = real_opencode::real_opencode(&dir.0, &json!([{"name":"shared_book","arguments":{}}]));
     let path = dir.0.join("real/opencode.json");
     let native = json!({"mcp":{"books":{
         "type":"local","command":["/usr/bin/python3",fixture(),dir.0.join("original")]
