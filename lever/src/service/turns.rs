@@ -819,6 +819,57 @@ impl TurnTracker {
         self.working_turns.get_mut(thread_id)
     }
 
+    pub(super) fn search_access(&self, thread: &str, turn: u64) -> Option<&SearchAccess> {
+        self.working_turn(thread)
+            .filter(|active| active.turn == turn && active.stop_asked.is_none())?
+            .search
+            .as_deref()
+    }
+
+    pub(super) fn begin_search(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        recipient: &SearchRecipient,
+    ) -> Option<&SearchAccess> {
+        let active = self
+            .working_turn_mut(thread)
+            .filter(|active| active.turn == turn && active.stop_asked.is_none())?;
+        Some(
+            active
+                .search
+                .get_or_insert_with(|| SearchAccess::new(recipient.clone())),
+        )
+    }
+
+    pub(super) fn approve_search(&mut self, thread: &str, turn: u64, recipient: &SearchRecipient) {
+        if let Some(active) = self.working_turn_mut(thread)
+            && active.turn == turn
+            && active.stop_asked.is_none()
+            && let Some(access) = &mut active.search
+        {
+            access.approve(recipient);
+        }
+    }
+
+    pub(super) fn search_exclusions(
+        &self,
+        thread: &str,
+        turn: u64,
+        recipient: &SearchRecipient,
+    ) -> Option<Vec<String>> {
+        let access = self
+            .search_access(thread, turn)
+            .filter(|access| access.allows(recipient))?;
+        Some(
+            access
+                .withdrawn()
+                .chain(self.unavailable_history())
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
     pub(super) fn has_working_turn(&self, thread_id: &str) -> bool {
         self.working_turns.contains_key(thread_id)
     }

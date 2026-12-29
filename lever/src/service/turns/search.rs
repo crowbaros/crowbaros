@@ -1,4 +1,4 @@
-use super::{Broadcast, TurnTracker};
+use super::Broadcast;
 use crate::store::ThreadPlace;
 use crowbar_protocol::lever::{HistoryCursor, HistoryMatch};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -30,46 +30,26 @@ pub(in crate::service) struct SearchAccess {
     cursors: VecDeque<(String, String, HistoryCursor)>,
 }
 
-impl TurnTracker {
-    pub(in crate::service) fn search_access(&self, thread: &str, turn: u64) -> Option<&SearchAccess> {
-        self.working_turn(thread)
-            .filter(|active| active.turn == turn && active.stop_asked.is_none())?
-            .search
-            .as_deref()
-    }
-
-    pub(in crate::service) fn start_search(
-        &mut self,
-        thread: &str,
-        turn: u64,
-        recipient: &SearchRecipient,
-        allowed: bool,
-    ) -> Option<Vec<String>> {
-        let active = self
-            .working_turn_mut(thread)
-            .filter(|active| active.turn == turn && active.stop_asked.is_none())?;
-        let access = active
-            .search
-            .get_or_insert_with(|| SearchAccess::decision(recipient.clone(), allowed));
-        if !allowed || !access.allows(recipient) {
-            return None;
-        }
-        let mut excluded = access.withdrawn.iter().cloned().collect::<Vec<_>>();
-        excluded.extend(self.unavailable_history().into_iter().map(str::to_owned));
-        Some(excluded)
-    }
-}
-
 impl SearchAccess {
-    fn decision(recipient: SearchRecipient, allowed: bool) -> Box<Self> {
+    pub(super) fn new(recipient: SearchRecipient) -> Box<Self> {
         Box::new(Self {
+            allowed: recipient.full,
             recipient,
-            allowed,
             found: HashMap::new(),
             opened: HashSet::new(),
             withdrawn: HashSet::new(),
             cursors: VecDeque::new(),
         })
+    }
+
+    pub(super) fn approve(&mut self, recipient: &SearchRecipient) {
+        if self.recipient == *recipient {
+            self.allowed = true;
+        }
+    }
+
+    pub(super) fn withdrawn(&self) -> impl Iterator<Item = &str> {
+        self.withdrawn.iter().map(String::as_str)
     }
 
     pub(in crate::service) fn allows(&self, recipient: &SearchRecipient) -> bool {

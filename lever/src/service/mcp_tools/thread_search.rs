@@ -154,9 +154,7 @@ impl Service {
         let Some((turn, recipient)) = self.search_recipient(thread, call) else {
             return refused(RESTRICTED);
         };
-        if self.mcp.confirmations.contains_key(&peer) || self.pending_thread_calls().any(|other| other == peer)
-            || self.mcp.confirmations.values().any(|held| matches!(held, Confirmation::Search(pending) if pending.search.thread == thread && pending.search.turn == turn))
-        {
+        if self.mcp.confirmations.contains_key(&peer) || self.pending_thread_calls().any(|other| other == peer) {
             return refused(BUSY);
         }
         let Some((text, limit, token)) = crate::thread_read::parse_search(call.arguments) else {
@@ -198,8 +196,11 @@ impl Service {
             },
             limit,
         };
-        if search.recipient.full || active.is_some() {
-            return self.start_search(peer, search, true, Vec::new());
+        let Some(access) = self.turns.begin_search(thread, turn, &search.recipient) else {
+            return refused(RESTRICTED);
+        };
+        if access.allows(&search.recipient) {
+            return self.start_search(peer, search, Vec::new());
         }
         let detail = format!(
             "Allow the Agent to search all projects and read matching threads for this turn. {}\n\nSearch for “{text}”",
@@ -240,7 +241,13 @@ impl Service {
         if id != pending.id || pending.deadline <= boottime() || !pending.search.current(self) {
             return refused(RESTRICTED);
         }
-        self.start_search(peer, pending.search, accepted, Vec::new())
+        if !accepted {
+            return refused(DECLINED);
+        }
+        let search = pending.search;
+        self.turns
+            .approve_search(&search.thread, search.turn, &search.recipient);
+        self.start_search(peer, search, Vec::new())
     }
 
     pub(super) fn expire_search(&mut self, peer: u64, log: &mut Log) -> Vec<Broadcast> {
@@ -256,10 +263,10 @@ impl Service {
             .request_ended(&pending.id, RequestState::Withdrawn, Some("timed_out"), log)
     }
 
-    fn start_search(&mut self, peer: u64, search: Search, allowed: bool, mut kept: SearchHits) -> RequestOutcome {
+    fn start_search(&mut self, peer: u64, search: Search, mut kept: SearchHits) -> RequestOutcome {
         let Some(excluded) = self
             .turns
-            .start_search(&search.thread, search.turn, &search.recipient, allowed)
+            .search_exclusions(&search.thread, search.turn, &search.recipient)
         else {
             return refused(DECLINED);
         };
@@ -356,7 +363,7 @@ impl Service {
             Ok(SearchPage::More(cursor, kept)) => {
                 let mut resume = search.clone();
                 resume.query.cursor = Some(cursor);
-                self.start_search(peer, resume, true, kept)
+                self.start_search(peer, resume, kept)
             }
             Err(_) => refused(FAILED),
         }

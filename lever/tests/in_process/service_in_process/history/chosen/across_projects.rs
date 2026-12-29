@@ -489,6 +489,10 @@ fn approval_expires_and_cannot_follow_a_model_change_or_a_lost_connection() {
             }
         }
         assert_eq!(h.answer(&request, "once", None).0["code"], "no-request");
+        if matches!(action, "timeout" | "disconnect" | "model") {
+            h.refused_search(json!({"search":"another word"}));
+            assert_eq!(h.shown(0).as_array().unwrap().len(), 1);
+        }
         assert_eq!(h.read_found(&target)["ok"], false);
         h.end();
     }

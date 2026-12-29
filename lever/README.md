@@ -3013,9 +3013,9 @@ receives the text and a link to each thread the Agent reads.
 
 - Full access searches directly. In Ask first, Auto and the other modes
   Lever asks before searching. **Allow this turn** covers further searches
-  and reading the threads they find in this turn. Declining gives the
-  Agent no matches, names or counts and it cannot ask again in that turn.
-  The question waits up to 200 seconds.
+  and reading the threads they find in this turn. The question waits up
+  to 200 seconds. If you decline or the question expires, the Agent gets
+  no matches, names or counts and cannot ask again in that turn.
 - The search looks for literal words on one line, up to 512 UTF-8 bytes,
   ignoring case. It looks in messages, replies and follow-ups, most recent
   turn first. Each result names the thread and its project, if any, and
