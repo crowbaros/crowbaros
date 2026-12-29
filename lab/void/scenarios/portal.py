@@ -236,7 +236,7 @@ def _save_dark(session):
 
 
 def _open_settings(session):
-    session.click(720, 935)
+    session.key('meta_l', 'shift', 'a')
     settings = session.wait('Settings launched', lambda: _client(session, SETTINGS_CLASS))
     session.wait('Settings focus', lambda: session.snapshot()['active']['address'] == settings['address'])
     time.sleep(1)

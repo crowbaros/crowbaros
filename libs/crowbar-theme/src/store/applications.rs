@@ -5,7 +5,7 @@ mod personal;
 mod terminal;
 
 use super::{AppearanceLock, Application, MAX_JSON_BYTES, SavedAppearance, ThemeStore};
-use crate::generators::{render_gtk_css, render_gtk_settings};
+use crate::generators::{render_gtk_settings, render_gtk3_css, render_gtk4_css};
 use crowbar_fs::{ReadError, WriteOptions};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -92,14 +92,15 @@ impl AppearanceLock {
         let saved = self.current();
         let active = saved.active_without_path();
         let terminal = |target: Terminal<'_>| target.project(saved, &active).unwrap_or(FileStatus::Failed);
-        let css = render_gtk_css(&active);
-        let gtk = |version, dark| gtk(self.store.xdg_config_dir(), version, &css, dark).unwrap_or(FileStatus::Failed);
+        let gtk = |version, css: String, dark| {
+            gtk(self.store.xdg_config_dir(), version, &css, dark).unwrap_or(FileStatus::Failed)
+        };
         AppFiles {
             revision,
             foot: terminal(Terminal::foot(&self.store)),
             ghostty: terminal(Terminal::ghostty(&self.store)),
-            gtk3: gtk("gtk-3.0", Some(active.appearance.is_dark())),
-            gtk4: gtk("gtk-4.0", None),
+            gtk3: gtk("gtk-3.0", render_gtk3_css(&active), Some(active.appearance.is_dark())),
+            gtk4: gtk("gtk-4.0", render_gtk4_css(&active), None),
             fontconfig: fonts::project(&self.store, active.typography).unwrap_or(FileStatus::Failed),
         }
     }

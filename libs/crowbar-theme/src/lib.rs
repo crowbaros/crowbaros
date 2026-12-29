@@ -47,7 +47,7 @@ pub use color::{
 };
 pub use generators::{
     GTK_FONT_KEY, GTK_INTERFACE_SETTINGS, GTK_MONOSPACE_FONT_KEY, GTK_TEXT_SCALING_KEY, gtk_font,
-    gtk_text_scaling_factor, render_foot_ini, render_gtk_css, render_gtk_settings,
+    gtk_text_scaling_factor, render_foot_ini, render_gtk_settings, render_gtk3_css, render_gtk4_css,
 };
 pub use store::{ThemeStore, ThemeSubscription, ThemeWatcher};
 
