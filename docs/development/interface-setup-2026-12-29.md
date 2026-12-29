@@ -83,7 +83,10 @@ builds to put in the archive.
 | `Viewer` | 584 | 4 | 248 s | 46 s |
 | `Desktop` | 659 | 13 | 321 to 406 s | 157 s |
 
-The three kinds of protocol change of #1915:
+Pushes grouped by what they did to the protocol, for the three cases of #1915.
+None of them is a pure case. Of the 24 pushes in the period that edited Lever's
+messages, 23 also edited an app, nearly always the shell, and most pushes with
+other protocol edits changed a manifest or the dependencies too:
 
 | Change on `main` | Pushes | Units built again on Lint, Apps, Shell, Viewer and Desktop | Five legs combined |
 | --- | ---: | --- | ---: |
@@ -91,8 +94,9 @@ The three kinds of protocol change of #1915:
 | Other protocol files, with or without Lever's | 5 | 94, 13, 4, 4 and 13 | 1,981 s |
 | No protocol file, only an app other than the shell | 3 | 2 to 45, 1 to 14, 0 to 5, 0 to 5 and 1 to 15 | 1,767 s |
 
-A Lever message edit costs as much as a shared type edit. Both rebuild every
-app each leg uses. Lint's 94 comes from the four runs that first cleared the
+Pushes with a Lever message edit cost about as much as those with a shared type
+edit, and in both every app a leg uses was built again. These times cannot say
+what a message edit costs alone. Lint's 94 comes from the four runs that first cleared the
 workspace's builds, because dependencies or a manifest had changed too. An app
 edit rebuilds more than the app when the archive is some pushes old. The
 archive is replaced only when the protocol, `crowbar-ui`, the root manifest,
@@ -143,9 +147,10 @@ The archive stays as it is.
   2% of the GitHub runner time in the sample. If unpacking also halved, as in
   the container, 247 restores would save about 4,900 s more. Both are estimates.
   Against that, a pull request that changes one app would wait 15 to 78 s longer
-  on each leg.
-- **A crate boundary for Lever's messages: not from this.** The edit rebuilds
-  every app, but apps outside Lever read those messages, and these logs do not
+  on each leg that reuses the archive's programs. Shell and Viewer do not when
+  they run on Depot.
+- **A crate boundary for Lever's messages: not from this.** No push in the
+  sample shows the edit alone, and apps outside Lever read those messages, and these logs do not
   say which apps could have been left alone.
 
 No Interface leg was the last to finish before `CI passed` in any of the 61

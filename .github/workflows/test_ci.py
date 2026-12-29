@@ -1102,24 +1102,50 @@ class Changes(unittest.TestCase):
         step = WORKFLOW.read_text().split('- name: Install libraries\n', 1)[1].split('run: |', 1)[0]
         self.assertIn('SUITE: ${{ matrix.suite }}\n', step)
 
-    def test_a_media_tool_is_installed_on_the_legs_whose_crates_start_it_and_no_other(self):
+    def media_tools_named(self, added=None):
+        """The media tools named in the code each Interface leg runs, with `added` code in a package.
+
+        Desktop also runs one Viewer test, which is left out: Viewer's other code names every tool."""
+        workflow = WORKFLOW.read_text()
         folders = {package: folder for folder, package in classify.load_workspace_graph(REPO_ROOT)[0].items()}
-        packages = re.search(r'INTERFACE_PACKAGES_ALL: "(.*)"', WORKFLOW.read_text())[1].split()
-        apart = {'crowbaros-shell': 'Shell', 'crowbaros-viewer': 'Viewer'}
-        names = re.compile(r'(?:\b(?:Command|Library)::new|\brun_\w+)\(\s*"(?:/usr/bin/)?([\w.-]+)"'
-                           r'|: &str = "([\w.-]+)"|\b(ffmpeg)::')
-        started = {leg: set() for leg in INTERFACE_LEGS}
+        packages, headless = (set(re.search(rf'{name}: "(.*)"', workflow)[1].split())
+                              for name in ('INTERFACE_PACKAGES_ALL', 'HEADLESS_PACKAGES'))
+        fixtures = [REPO_ROOT / 'libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py',
+                    REPO_ROOT / 'libs/crowbar-spelling/tests/fixtures/desktop.py']
+        desktop = {name for path in fixtures for name in re.findall(r'"(crowbaros-[\w-]+)"', path.read_text())}
+        self.assertLessEqual({'crowbaros-shell', 'crowbaros-editor'}, desktop)
+        runs = {'Lint': headless, 'Apps': packages - {'crowbaros-shell', 'crowbaros-viewer'},
+                'Shell': {'crowbaros-shell'}, 'Viewer': {'crowbaros-viewer'}, 'Desktop': desktop - {'crowbaros-viewer'}}
+        tools = '|'.join(re.escape(tool) for tool in sorted(set().union(*MEDIA_TOOLS.values())))
+        name = re.compile(rf'"(?:/usr/bin/)?({tools})"|\b(ffmpeg)::')
+        named = {package: set() for package in packages}
         for package in packages:
-            for path in (REPO_ROOT / folders[package]).rglob('*.rs'):
-                started[apart.get(package, 'Apps')].update(filter(None, itertools.chain(*names.findall(path.read_text()))))
+            for code in [*(path.read_text() for path in (REPO_ROOT / folders[package]).rglob('*.rs')),
+                         (added or {}).get(package, '')]:
+                named[package].update(filter(None, itertools.chain(*name.findall(code))))
+        return {leg: set().union(*(named[package] for package in crates)) for leg, crates in runs.items()}
+
+    def test_a_media_tool_is_installed_on_the_legs_whose_code_names_it_and_no_other(self):
+        named = self.media_tools_named()
         installed = {leg: self.interface_installs(leg) for leg in INTERFACE_LEGS}
         shared = set.intersection(*installed.values())
         self.assertEqual(set().union(*installed.values()) - shared, set(MEDIA_TOOLS))
         for package, programs in MEDIA_TOOLS.items():
             with self.subTest(package=package):
-                users = {leg for leg in INTERFACE_LEGS if started[leg] & programs}
+                users = {leg for leg in INTERFACE_LEGS if named[leg] & programs}
                 self.assertTrue(users)
                 self.assertEqual({leg for leg in INTERFACE_LEGS if package in installed[leg]}, users)
+
+    def test_a_media_tool_is_seen_on_every_leg_that_would_run_it_however_it_is_started(self):
+        for package, code, tool, legs in [
+            ('crowbaros-monitor', 'command("/usr/bin/ffprobe", &[])', 'ffprobe', {'Lint', 'Apps'}),
+            ('crowbaros-theme-studio', 'Command::new("qpdf")', 'qpdf', {'Lint', 'Apps', 'Desktop'}),
+            ('crowbaros-shell', 'spawn(\n    "pdfinfo",\n)', 'pdfinfo', {'Shell', 'Desktop'}),
+            ('crowbaros-files', 'const THUMBNAILER: &str = "vips";', 'vips', {'Apps'}),
+        ]:
+            with self.subTest(package=package):
+                named = self.media_tools_named({package: code})
+                self.assertEqual({leg for leg in INTERFACE_LEGS if tool in named[leg]}, legs | {'Viewer'})
 
     def test_the_rust_job_installs_ffmpeg_before_it_tests_the_recorder(self):
         self.assertIn('ffmpeg', step_script('Install FFmpeg').split())
