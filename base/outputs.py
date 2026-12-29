@@ -285,7 +285,7 @@ def _files_of(target):
     is_example = "example" in target["kind"]
     files = {f"lib{crate}{end}" for kind in target["crate_types"] for end in LIBRARIES.get(kind, ())}
     if "bin" in target["crate_types"]:
-        files |= {name, crate} if is_example else {name}
+        files.add(name)
     return {f"examples/{file}" for file in files} if is_example else files
 
 
@@ -565,7 +565,11 @@ def _survey(handle, record):
         entries = _entries(folder)
 
         def is_target(name):
-            return (name if folders else "examples/" + UNIT.sub("", name)) in record["products"]
+            if folders:
+                return name in record["products"]
+            if (crate := UNIT.sub("", name)) == name:
+                return f"examples/{name}" in record["products"]
+            return f"examples/{crate}" in {product.replace("-", "_") for product in record["products"]}
 
         listed = _products(folder, {name for name, info in entries if stat.S_ISREG(info.st_mode)}, is_target)
         unlisted = []
@@ -777,9 +781,10 @@ def _set_aside(record, handle, plan):
                     move(part)
             if user := user_of(record["folder"], handle, plan.files()):
                 raise Keep(f"{user} started using it")
-            for part, name in moved:
-                if not _is_as_before(part.files, _measure(aside, name, _mount(handle))):
-                    raise Keep("something was written to it meanwhile")
+            now = _measure(handle, trash, _mount(handle))
+            del now[(os.fstat(aside).st_dev, os.fstat(aside).st_ino)]
+            if not _is_as_before({key: found for part in plan.parts for key, found in part.files.items()}, now):
+                raise Keep("something was written to it meanwhile")
         except BaseException:
             for part, name in reversed(moved):
                 _put_back(handle, aside, part, name)

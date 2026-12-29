@@ -185,6 +185,19 @@ class Release(Fixture):
         self.assertEqual({name for name, _ in plan.kept}, {f'debug/{name}' for name in personal})
         self.assertEqual({str(path.relative_to(debug)) for path in debug.rglob('*') if path.is_file()}, set(personal))
 
+    def test_an_example_goes_by_its_own_name_and_by_its_crates_only_with_a_hash(self):
+        with self.claim(self.folder, None, {'examples/my-stub'}):
+            examples = self.folder / 'debug/examples'
+            examples.mkdir(parents=True)
+            (self.folder / 'debug/.cargo-lock').touch()
+            for name in ('my-stub', 'my_stub-0123456789abcdef', 'my_stub'):
+                (examples / name).write_text(name)
+                (examples / f'{name}.d').write_text(f'{examples}/{name}: /src/stub.rs\n')
+        identifier = json.loads((self.folder / outputs.MARKER).read_text())['id']
+        plan = outputs.release(self.records, identifier, remove=True)
+        self.assertEqual({name for name, _ in plan.kept}, {'debug/examples/my_stub', 'debug/examples/my_stub.d'})
+        self.assertEqual({path.name for path in examples.iterdir()}, {'my_stub', 'my_stub.d'})
+
     def test_folders_in_examples_stay_whatever_their_names(self):
         identifier = self.build()
         examples = self.folder / 'debug/examples'
@@ -492,6 +505,23 @@ class Idle(Fixture):
                     with mock.patch.object(outputs, 'user_of', scan):
                         self.assert_kept(identifier, 'written to it meanwhile')
                     self.assertEqual(len(looks), 2)
+
+    def test_a_file_an_earlier_release_set_aside_is_looked_at_again_too(self):
+        identifier = self.build()
+        with self.assertRaises(KeyboardInterrupt):
+            outputs.release(self.records, identifier, remove=True, before_delete=mock.Mock(side_effect=KeyboardInterrupt))
+        file = next(path for path in (self.folder / (outputs.TRASH + identifier)).iterdir() if path.is_file()
+                    and path.read_text().startswith(str(self.folder)))
+        looks = []
+
+        def scan(*_):
+            looks.append(True)
+            if len(looks) == 1:
+                file.write_text('mine')
+
+        with mock.patch.object(outputs, 'user_of', scan):
+            self.assert_kept(identifier, 'written to it meanwhile')
+        self.assertEqual((len(looks), file.read_text()), (2, 'mine'))
 
     def test_a_program_that_starts_after_the_check_gets_everything_back(self):
         identifier = self.build()
