@@ -9,6 +9,7 @@
 mod catalogs;
 mod connection;
 mod folders;
+mod patches;
 mod records;
 mod root_asks;
 mod schema;
@@ -45,6 +46,7 @@ pub(crate) use threads::{
 #[cfg(test)]
 mod tests;
 
+pub(crate) use patches::strip_base64_images_from_patch;
 pub use records::*;
 pub use root_asks::RootAskRecord;
 pub use turns::ANSWER_BREAK;

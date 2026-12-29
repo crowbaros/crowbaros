@@ -1,0 +1,220 @@
+use super::super::contains_base64_png_plain;
+use super::*;
+use proptest::prelude::*;
+use proptest::sample::select;
+use std::fmt::Write;
+
+const PNG: &str = "[PNG image omitted]";
+const JPEG: &str = "[JPEG image omitted]";
+
+#[derive(Clone, Debug)]
+struct Written {
+    before: String,
+    after: String,
+}
+
+fn same(text: impl Into<String>) -> Vec<Written> {
+    let before = text.into();
+    vec![Written {
+        after: before.clone(),
+        before,
+    }]
+}
+
+fn pattern(expression: String) -> impl Strategy<Value = String> {
+    proptest::string::string_regex(&expression).unwrap()
+}
+
+fn start() -> impl Strategy<Value = (&'static str, &'static str, &'static str)> {
+    select(vec![
+        ("", "iVBORw0KGgo", PNG),
+        ("data:image/png;base64,", "iVBORw0KGgo", PNG),
+        ("DATA:image/PNG;base64,", "iVBORw0KGgo", PNG),
+        ("", "/9j/", JPEG),
+        ("data:image/jpeg;base64,", "/9j/", JPEG),
+        (r"data:image\/jpeg;base64,", r"\/9j\/", JPEG),
+    ])
+}
+
+fn ordinary() -> impl Strategy<Value = Vec<Written>> {
+    prop_oneof![
+        select(vec![
+            "foo".to_owned(),
+            "+end".to_owned(),
+            "}".to_owned(),
+            String::new(),
+            "==".to_owned(),
+            "-".repeat(120),
+            "=".repeat(120),
+            "a line of words that is longer than most wrapped pictures are, é included".to_owned(),
+            "starts with /9j/ or iVBORw0KGgo".to_owned(),
+        ]),
+        "[ -~]{0,19}",
+    ]
+    .prop_map(same)
+}
+
+fn within_a_line() -> impl Strategy<Value = Vec<Written>> {
+    let picture = || {
+        let end = prop_oneof![
+            (
+                select(vec!["=", "=="]),
+                select(vec!["", "foo", "+end", r#"\n","next"#, "\"/>"])
+            ),
+            (Just(""), select(vec!["", ")", "\"/>", " end", "…"])),
+        ];
+        (start(), "[A-Za-z0-8+/]{48,160}", end)
+    };
+    (
+        select(vec!["", "x ", "  \"icon\": \""]),
+        picture(),
+        proptest::option::of(picture()),
+    )
+        .prop_map(|(lead, first, second)| {
+            let (mut before, mut after) = (lead.to_owned(), lead.to_owned());
+            for (at, ((prefix, magic, placeholder), run, (padding, rest))) in
+                std::iter::once(first).chain(second).enumerate()
+            {
+                let gap = if at == 0 { "" } else { " | " };
+                write!(before, "{gap}{prefix}{magic}{run}{padding}{rest}").unwrap();
+                write!(after, "{gap}{placeholder}{rest}").unwrap();
+            }
+            vec![Written { before, after }]
+        })
+}
+
+fn wrapped() -> impl Strategy<Value = Vec<Written>> {
+    (24..=100usize)
+        .prop_flat_map(|width| {
+            (
+                select(vec!["", "url(", "icon: "]),
+                start(),
+                pattern(format!("[A-Za-z0-8+/]{{1,{}}}", width - 11)),
+                proptest::collection::vec(pattern(format!("[A-Za-z0-8+/]{{{width}}}")), 2..5),
+                prop_oneof![
+                    Just(None),
+                    pattern(format!("[A-Za-z0-8+/]{{0,{}}}={{0,2}}", width - 3)).prop_map(Some)
+                ],
+            )
+        })
+        .prop_map(|(lead, (prefix, magic, placeholder), first, mut lines, tail)| {
+            if tail.is_none() {
+                let last = lines.last_mut().unwrap();
+                last.replace_range(last.len() - 2.., "==");
+            }
+            let mut written = vec![Written {
+                before: format!("{lead}{prefix}{magic}{first}"),
+                after: format!("{lead}{placeholder}"),
+            }];
+            written.extend(lines.into_iter().map(|before| Written {
+                before,
+                after: placeholder.to_owned(),
+            }));
+            written.extend(tail.into_iter().flat_map(same));
+            written
+        })
+}
+
+fn patch() -> impl Strategy<Value = (String, String)> {
+    let changed = (
+        select(vec!["+", "-", " "]),
+        prop_oneof![3 => ordinary(), 2 => within_a_line(), 2 => wrapped()],
+    )
+        .prop_map(|(marker, mut lines)| {
+            for line in &mut lines {
+                line.before.insert_str(0, marker);
+                line.after.insert_str(0, marker);
+            }
+            lines
+        });
+    let other = select(vec!["@@ -1,3 +1,9 @@", r"\ No newline at end of file"]).prop_map(same);
+    (
+        proptest::collection::vec(prop_oneof![9 => changed, 1 => other], 1..12),
+        select(vec!["\n", "\r\n", "\r"]),
+        any::<bool>(),
+    )
+        .prop_map(|(lines, ending, ended)| {
+            let lines = lines.concat();
+            let join = |side: fn(&Written) -> &str| {
+                let mut text = lines.iter().map(side).collect::<Vec<_>>().join(ending);
+                if ended {
+                    text.push_str(ending);
+                }
+                text
+            };
+            (join(|line| &line.before), join(|line| &line.after))
+        })
+}
+
+fn endings(text: &str) -> String {
+    text.chars().filter(|c| matches!(c, '\r' | '\n')).collect()
+}
+
+fn marker(line: &str) -> Option<char> {
+    line.chars().next().filter(|c| matches!(c, '+' | '-' | ' '))
+}
+
+proptest! {
+    #[test]
+    fn only_the_pictures_in_a_patch_are_replaced((before, after) in patch()) {
+        prop_assert_eq!(strip_base64_images_from_patch(&before), after);
+    }
+
+    #[test]
+    fn no_text_loses_a_line_or_keeps_a_picture(
+        parts in proptest::collection::vec(
+            prop_oneof![
+                select(vec![
+                    "\n", "\r\n", "\r", "\n+", "\n-", "\n ", "+", "=", "==", r"\n", r"\\n", r"\/", "\\", " ", "foo",
+                    "iVBORw0KGgo", "/9j/", r"\/9j\/", "data:image/png;base64,", "…",
+                ]).prop_map(str::to_owned),
+                "[A-Za-z0-9+/_-]{1,80}",
+            ],
+            0..40,
+        )
+    ) {
+        let before = parts.concat();
+        let after = strip_base64_images_from_patch(&before);
+        prop_assert_eq!(endings(&before), endings(&after));
+        for (old, new) in before.split(['\r', '\n']).zip(after.split(['\r', '\n'])) {
+            prop_assert_eq!(marker(old), marker(new));
+            let content = &new[marker(new).map_or(0, char::len_utf8)..];
+            prop_assert!(!contains_base64_png_plain(content), "{}", new);
+            if old.len() < MIN_WRAPPED_LINE {
+                let start = find_next_image_magic(old).is_some();
+                prop_assert!(start || old == new);
+            }
+        }
+        prop_assert!(matches!(strip_base64_images_from_patch(&after), Cow::Borrowed(_)));
+    }
+}
+
+#[test]
+fn a_picture_goes_on_only_in_lines_that_plainly_belong_to_it() {
+    let first = format!("+iVBORw0KGgo{}", "A".repeat(65));
+    let full = "B".repeat(76);
+    for (next, goes_on) in [
+        (format!("+{full}"), true),
+        (format!("+{}==", "B".repeat(74)), true),
+        (format!("+{}", "/".repeat(76)), true),
+        (format!("+{}", "B".repeat(75)), false),
+        (format!("-{full}"), false),
+        (format!(" {full}"), false),
+        (format!("+ {full}"), false),
+        (format!("+{full};"), false),
+        (format!("+{}", "-".repeat(76)), false),
+        (format!("+KEY={full}"), false),
+        (format!("+\n+{full}"), false),
+        (format!("@@ -9 +9 @@\n+{full}"), false),
+    ] {
+        let kept = if goes_on { format!("+{PNG}") } else { next.clone() };
+        assert_eq!(
+            strip_base64_images_from_patch(&format!("{first}\n{next}\n+foo\n")),
+            format!("+{PNG}\n{kept}\n+foo\n")
+        );
+        assert_eq!(
+            strip_base64_images_from_patch(&format!("{first}==\n{next}")),
+            format!("+{PNG}\n{next}")
+        );
+    }
+}
