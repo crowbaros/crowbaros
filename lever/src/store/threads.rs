@@ -1015,7 +1015,7 @@ impl Store {
         let failed = |e| format!("could not read task history: {e}");
         let mut stmt = self
             .conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
              FROM (SELECT seq,id,parent_thread,parent_turn,purpose,stopped,delivery,recovery_version,report FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
