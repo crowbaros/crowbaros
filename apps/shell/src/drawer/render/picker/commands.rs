@@ -384,18 +384,28 @@ impl AgentSurface {
         }
 
         body = body.child(rows.flex_1());
-        let narrow_targets = menu.kind == MenuKind::Targets && column < f32::from(p.grow(400.));
-        let keys = match menu.items.get(highlight).map(|item| &item.take) {
-            Some(_) if menu.enter_sends => "↑↓ move  Tab pick  Enter send  Esc close",
-            None if menu.enter_sends => "Enter send  Esc close",
-            None if menu.empty_completion(&controller.draft) => "Esc close and keep text",
-            Some(agent::slash::Take::Run(_)) if narrow_targets => "↑↓  Enter pick  Esc close",
-            Some(agent::slash::Take::Refuse(_)) if narrow_targets => "↑↓  Enter info  Esc close",
-            Some(agent::slash::Take::Refuse(_)) => "↑↓ move  Enter details  Esc close",
-            Some(agent::slash::Take::Unavailable) if menu.rail.is_empty() => "↑↓ move  Esc close",
-            Some(agent::slash::Take::Unavailable) => "↑↓ move  ←→ provider  Esc close",
-            _ if menu.rail.is_empty() => "↑↓ move  Enter pick  Esc close",
-            _ => "↑↓ move  ←→ provider  Enter pick  Esc close",
+        let narrow = column < f32::from(p.grow(400.));
+        let narrow_targets = menu.kind == MenuKind::Targets && narrow;
+        let narrow_commands = menu.kind == MenuKind::Commands && narrow;
+        let show_count = !narrow_targets && !narrow_commands && menu.items.len() > LIST_ROWS;
+        let keys: &[&str] = match menu.items.get(highlight).map(|item| &item.take) {
+            Some(agent::slash::Take::Unavailable) if menu.enter_sends => &["↑↓ move", "Enter send  Esc close"],
+            Some(agent::slash::Take::Refuse(_)) if menu.enter_sends => {
+                &["↑↓ move  Tab details", "Enter send  Esc close"]
+            }
+            Some(_) if menu.enter_sends => &["↑↓ move  Tab pick", "Enter send  Esc close"],
+            None if menu.enter_sends => &["Enter send  Esc close"],
+            None if menu.empty_completion(&controller.draft) => &["Esc close and keep text"],
+            Some(agent::slash::Take::Run(_)) if narrow_targets => &["↑↓  Enter pick  Esc close"],
+            Some(agent::slash::Take::Refuse(_)) if narrow_targets => &["↑↓  Enter info  Esc close"],
+            Some(agent::slash::Take::Refuse(_)) if narrow_commands => &["↑↓ move", "Enter details  Esc close"],
+            Some(agent::slash::Take::Refuse(_)) => &["↑↓ move  Enter details  Esc close"],
+            Some(agent::slash::Take::Unavailable) if narrow_commands => &["↑↓ move", "Esc close"],
+            Some(agent::slash::Take::Unavailable) if menu.rail.is_empty() => &["↑↓ move  Esc close"],
+            Some(agent::slash::Take::Unavailable) => &["↑↓ move  ←→ provider  Esc close"],
+            _ if narrow_commands => &["↑↓ move", "Enter pick  Esc close"],
+            _ if menu.rail.is_empty() => &["↑↓ move  Enter pick  Esc close"],
+            _ => &["↑↓ move  ←→ provider  Enter pick  Esc close"],
         };
         div()
             .w_full()
@@ -484,13 +494,21 @@ impl AgentSurface {
                         .child(
                             div()
                                 .min_w_0()
-                                .id("command-keys")
-                                .role(Role::Label)
-                                .aria_label(keys)
-                                .truncate()
-                                .child(keys),
+                                .flex()
+                                .when_else(narrow_commands, Styled::flex_col, Styled::flex_wrap)
+                                .gap_x(px(12.))
+                                .gap_y(px(2.))
+                                .children(keys.iter().enumerate().map(|(at, &hint)| {
+                                    div()
+                                        .id(("command-keys", at))
+                                        .role(Role::Label)
+                                        .aria_label(hint)
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(hint)
+                                })),
                         )
-                        .when(!narrow_targets && menu.items.len() > LIST_ROWS, |d| {
+                        .when(show_count, |d| {
                             let count = count(menu);
                             d.child(
                                 div()
