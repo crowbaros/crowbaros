@@ -355,7 +355,7 @@ fn inline_commands_keep_keyboard_help_visible_in_a_narrow_drawer_at_large_text()
     win.simulate_input("Read / here");
     win.simulate_keystrokes("left left left left left");
     let plain = ["↑↓ move", "Tab pick", "Enter send", "Esc close"];
-    check(win, &plain);
+    check(win, &plain[1..]);
     win.simulate_input("delete");
     check(win, &plain);
     win.simulate_keystrokes("down");

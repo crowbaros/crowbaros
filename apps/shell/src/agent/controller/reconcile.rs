@@ -24,9 +24,11 @@ impl AgentController {
         let mut draft = self.composer.current_draft.clone();
         let caret = range.start + insert.len();
         draft.replace_range(range, insert);
-        self.slash_menu.input_changed();
-        self.set_composer_text(draft, effects);
-        self.composer.caret = Some(caret);
+        self.set_composer_text(draft.as_str(), effects);
+        if self.composer.current_draft == draft {
+            self.slash_menu.input_changed();
+            self.composer.caret = Some(caret);
+        }
     }
 
     pub(super) fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -84,10 +86,15 @@ impl AgentController {
         }
 
         let list_open = menu.is_some();
+        let list_arrows = menu.as_ref().is_some_and(Menu::takes_arrows);
         let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());
         self.slash_menu
             .reconcile(menu, &self.composer.current_draft, &self.state);
-        effects.push(AgentEffect::SyncComposerMenu { list_open, rail_open });
+        effects.push(AgentEffect::SyncComposerMenu {
+            list_open,
+            list_arrows,
+            rail_open,
+        });
 
         self.sync_placeholder(effects);
     }

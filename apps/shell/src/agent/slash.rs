@@ -236,6 +236,7 @@ pub(crate) struct Menu {
     pub(crate) kind: MenuKind,
     pub(crate) inline: Option<Range<usize>>,
     pub(crate) enter_sends: bool,
+    pub(crate) caret_only: bool,
     /// What the list is of, for a list of choices.
     pub(crate) title: Option<String>,
     pub(crate) items: Vec<Item>,
@@ -262,7 +263,12 @@ pub(crate) enum Wants {
 }
 
 impl Menu {
+    pub(crate) fn takes_arrows(&self) -> bool {
+        !self.caret_only && !self.items.is_empty()
+    }
+
     pub(crate) fn empty_completion(&self, draft: &str) -> bool {
+        let draft = self.inline.clone().and_then(|range| draft.get(range)).unwrap_or(draft);
         self.items.is_empty()
             && (self.kind == MenuKind::Targets || (self.kind == MenuKind::Commands && skill_query(draft).is_some()))
     }
@@ -278,6 +284,7 @@ impl Menu {
             kind,
             inline: None,
             enter_sends: false,
+            caret_only: false,
             title: Some(title.to_string()),
             items: Vec::new(),
             note: None,
@@ -388,6 +395,12 @@ pub(super) fn menu_for_draft(
     stale_stop: Option<&str>,
 ) -> Option<Menu> {
     if let Some((range, query)) = command_at(text, caret) {
+        if range.start == 0
+            && range.end == text.trim_end().len()
+            && let Some(own) = Own::named(&text[1..range.end])
+        {
+            return Some(commands(own.name(), state, stale_stop));
+        }
         let mut menu = commands(query, state, stale_stop);
         if range != (0..text.len()) || caret != text.len() {
             menu.inline = Some(range);
@@ -658,6 +671,7 @@ fn skills(prefix: &str, query: &str, state: &AgentState, keep_listed: bool) -> O
         kind: MenuKind::Commands,
         inline: None,
         enter_sends: false,
+        caret_only: false,
         title: Some("Skills".into()),
         note: items.is_empty().then(|| "No skills reported yet.".into()),
         items,
@@ -770,6 +784,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
         kind: MenuKind::Commands,
         inline: None,
         enter_sends: false,
+        caret_only: false,
         title: None,
         note: items
             .is_empty()

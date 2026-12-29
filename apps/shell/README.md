@@ -900,10 +900,13 @@ exercise the choices and verify which prompts reach the harness.
   commands. Type `/` at the start of any word to see commands above the box.
   The list follows the cursor, including on later lines. Typing narrows the
   list. A match at the start of a name comes before one in the middle, then
-  a match in its description. Click a row, press Tab or use Up or Down
-  and Enter to pick one. If the row has scrolled out of sight, the first
-  keypress brings it back into view. Escape closes the list and keeps the
-  draft. With just the command in the box, Enter takes the highlighted row.
+  a match in its description. Click a row or press Tab to pick it.
+  While typing, use Up or Down and Enter to pick a match. If the list
+  opened because you moved the cursor, or if it has no matches, Up and
+  Down move between lines of your draft. If a row has scrolled out of
+  sight, the first keypress brings it back into view. Escape closes the list
+  and keeps the draft. With just the command in the box, Enter takes the
+  highlighted row.
   In a sentence, Enter sends the message unless you moved through the list
   with Up or Down. Hovering over a command leaves Enter free to send.
   The drawer lists its own commands first, including `/model`, `/effort`,

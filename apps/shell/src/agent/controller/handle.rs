@@ -1548,7 +1548,7 @@ impl AgentController {
             let mut effects = Vec::new();
             if self.composer.caret != *caret {
                 self.composer.caret = *caret;
-                self.slash_menu.input_changed();
+                self.slash_menu.moved_caret();
                 if self.slash_menu.last_menu_kind.is_some() || self.menu().is_some() {
                     self.reconcile_ui(&mut effects);
                 }
@@ -1847,13 +1847,11 @@ impl AgentController {
                 }
             }
             AgentIntent::StepMenu(by) => {
-                if let Some(menu) = self.menu() {
+                if let Some(menu) = self.menu().filter(super::Menu::takes_arrows) {
                     let rows = menu.items.len() as isize;
-                    if rows > 0 {
-                        self.slash_menu.highlight = (self.slash_menu.highlight as isize + by).rem_euclid(rows) as usize;
-                        self.slash_menu.navigated = true;
-                        effects.push(AgentEffect::NotifyDrawer);
-                    }
+                    self.slash_menu.highlight = (self.slash_menu.highlight as isize + by).rem_euclid(rows) as usize;
+                    self.slash_menu.navigated = true;
+                    effects.push(AgentEffect::NotifyDrawer);
                 }
             }
             AgentIntent::StepProvider(by) => {

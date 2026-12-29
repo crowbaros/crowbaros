@@ -426,3 +426,50 @@ fn a_multiline_draft_starting_with_a_directory_keeps_its_quote() {
         "{effects:?}"
     );
 }
+
+#[test]
+fn a_standalone_drawer_action_never_offers_to_send_its_text() {
+    for (left, right) in [("/archiv", "e"), ("/archive", " "), ("/a", "rchive"), ("/del", "ete")] {
+        let mut ctrl = drawer();
+        edit(&mut ctrl, left, right);
+        let menu = ctrl.menu().unwrap();
+        assert!(!menu.enter_sends, "{left}|{right}");
+        assert!(menu.inline.is_none());
+        assert_eq!(menu.items[0].label, ctrl.current_draft().trim_end());
+    }
+}
+
+#[test]
+fn standalone_model_choices_keep_the_effort_step_when_the_caret_is_inside_the_name() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    edit(&mut ctrl, "/mod", "el");
+    assert_eq!(row(&ctrl, "command:model"), 0);
+    ctrl.handle_intent(AgentIntent::TakeMenuRow);
+    let menu = ctrl.menu().unwrap();
+    assert_eq!(menu.kind, crate::agent::slash::MenuKind::Models);
+    assert!(menu.inline.is_none());
+    assert_eq!(ctrl.current_draft(), "/model ");
+    ctrl.handle_intent(AgentIntent::DraftChanged("/model large".into()));
+    ctrl.handle_intent(AgentIntent::TakeMenuRow);
+    ctrl.handle_event(AgentEvent::Efforts {
+        instance: None,
+        model: "acme/large".into(),
+        efforts: vec![EffortInfo {
+            id: "high".into(),
+            name: "High".into(),
+        }],
+    });
+    assert_eq!(ctrl.current_draft(), "/effort ");
+}
+
+#[test]
+fn an_empty_inline_skill_list_only_offers_dismissal() {
+    let mut ctrl = controller_with_two_threads();
+    edit(&mut ctrl, "Use $", " here");
+    let menu = ctrl.menu().unwrap();
+    assert!(menu.items.is_empty());
+    assert!(menu.empty_completion(ctrl.current_draft()));
+}

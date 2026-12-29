@@ -1733,12 +1733,11 @@ impl AgentSurface {
                 .update(cx, |m, _| m.agent.handle_intent(AgentIntent::ListShown));
             self.apply_effects(effects, Some(window), cx);
         }
-        let (list_open, share_open) = {
-            let m = self.model.read(cx);
-            (m.agent.menu().is_some(), m.agent.render_snapshot().share_menu.is_some())
-        };
+        let snapshot = self.model.read(cx).agent.render_snapshot();
+        let share_open = snapshot.share_menu.is_some();
         self.input.update(cx, |input, _| {
-            input.list_open = list_open || share_open;
+            input.list_open = share_open || snapshot.menu.is_some();
+            input.list_arrows = share_open || snapshot.menu.as_deref().is_some_and(agent::slash::Menu::takes_arrows);
         });
         had_effects
     }
@@ -1943,9 +1942,14 @@ impl AgentSurface {
                         .update(cx, |input, cx| input.set_text(text, cx));
                 }
             }
-            ViewEffect::SyncComposerMenu { list_open, rail_open } => {
+            ViewEffect::SyncComposerMenu {
+                list_open,
+                list_arrows,
+                rail_open,
+            } => {
                 self.input.update(cx, |input, _| {
                     input.list_open = list_open;
+                    input.list_arrows = list_arrows;
                     input.rail_open = rail_open;
                 });
             }
@@ -4663,10 +4667,12 @@ mod tests {
         assert!(matches!(
             classify_effect(AgentEffect::SyncComposerMenu {
                 list_open: true,
+                list_arrows: true,
                 rail_open: false,
             }),
             RoutedEffect::View(ViewEffect::SyncComposerMenu {
                 list_open: true,
+                list_arrows: true,
                 rail_open: false,
             })
         ));

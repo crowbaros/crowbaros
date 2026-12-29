@@ -91,6 +91,7 @@ impl ListedChoices {
 pub(super) struct SlashMenu {
     pub(super) highlight: usize,
     pub(super) navigated: bool,
+    caret_only: bool,
     list_for: String,
     dismissed: Option<String>,
     stop: Option<ListedStop>,
@@ -107,6 +108,7 @@ impl SlashMenu {
         Self {
             highlight: 0,
             navigated: false,
+            caret_only: false,
             list_for: String::new(),
             dismissed: None,
             stop: None,
@@ -122,6 +124,7 @@ impl SlashMenu {
     pub(super) fn drawer_reset(&mut self) {
         self.highlight = 0;
         self.navigated = false;
+        self.caret_only = false;
         self.list_for.clear();
         self.dismissed = None;
         self.stop = None;
@@ -147,7 +150,13 @@ impl SlashMenu {
         })
     }
 
+    pub(super) fn moved_caret(&mut self) {
+        self.input_changed();
+        self.caret_only = true;
+    }
+
     pub(super) fn input_changed(&mut self) {
+        self.caret_only = false;
         self.dismissed = None;
         self.choices = None;
         self.list_for.clear();
@@ -196,6 +205,7 @@ impl SlashMenu {
             let stale = self.stale_stop(draft, state);
             slash::menu_for_draft(draft, caret, state, provider, choices.is_some(), stale)?
         };
+        menu.caret_only = self.caret_only && menu.kind == MenuKind::Commands;
         menu.enter_sends &= !self.navigated;
         if let Some(choices) = choices {
             choices.keep_order(&mut menu);

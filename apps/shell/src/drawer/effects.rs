@@ -107,7 +107,11 @@ pub(super) enum ViewEffect {
     SetComposerPlaceholder(String),
     SetProjectNameText(String),
     SetProjectPlaceText(String),
-    SyncComposerMenu { list_open: bool, rail_open: bool },
+    SyncComposerMenu {
+        list_open: bool,
+        list_arrows: bool,
+        rail_open: bool,
+    },
     Focus(FocusTarget),
     OpenFileReferencePicker,
     OpenUrl(String),
@@ -189,9 +193,15 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         AgentEffect::SetComposerPlaceholder(text) => RoutedEffect::View(ViewEffect::SetComposerPlaceholder(text)),
         AgentEffect::SetProjectNameText(text) => RoutedEffect::View(ViewEffect::SetProjectNameText(text)),
         AgentEffect::SetProjectPlaceText(text) => RoutedEffect::View(ViewEffect::SetProjectPlaceText(text)),
-        AgentEffect::SyncComposerMenu { list_open, rail_open } => {
-            RoutedEffect::View(ViewEffect::SyncComposerMenu { list_open, rail_open })
-        }
+        AgentEffect::SyncComposerMenu {
+            list_open,
+            list_arrows,
+            rail_open,
+        } => RoutedEffect::View(ViewEffect::SyncComposerMenu {
+            list_open,
+            list_arrows,
+            rail_open,
+        }),
         AgentEffect::Focus(target) => RoutedEffect::View(ViewEffect::Focus(target)),
         AgentEffect::OpenFileReferencePicker => RoutedEffect::View(ViewEffect::OpenFileReferencePicker),
         AgentEffect::OpenUrl(url) => RoutedEffect::View(ViewEffect::OpenUrl(url)),

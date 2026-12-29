@@ -14,7 +14,7 @@
 //! otherwise move focus as usual. Typing a backtick wraps a selection or pairs
 //! inline code outside fenced blocks, and live Markdown styling composes with
 //! spelling waves and IME underlines while skipping drawer slash commands.
-//! While a list is open above the box (`list_open`), Up, Down, Tab, Shift+Tab,
+//! While a list is open above the box (`list_open`), Tab, Shift+Tab,
 //! and Escape pass through to whoever holds it, and Left and Right too while
 //! the list has a rail (`rail_open`).
 
@@ -205,8 +205,8 @@ impl Laid {
 pub(crate) struct Composer {
     suggestion: Option<String>,
     pub(crate) palette: crate::theme::Palette,
-    /// A list is open above the box, and takes Up, Down, Tab, and Escape.
     pub(crate) list_open: bool,
+    pub(crate) list_arrows: bool,
     /// The list has a rail beside it, which takes Left and Right.
     pub(crate) rail_open: bool,
     pub(crate) trap_tab: bool,
@@ -241,6 +241,7 @@ impl Composer {
             suggestion: None,
             palette: crate::theme::Palette::default(),
             list_open: false,
+            list_arrows: false,
             rail_open: false,
             trap_tab: false,
             is_thread_input: false,
@@ -523,7 +524,7 @@ impl Composer {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        if self.list_open {
+        if self.list_arrows {
             return cx.propagate();
         }
         let to = self.vertical(false);
@@ -531,7 +532,7 @@ impl Composer {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        if self.list_open {
+        if self.list_arrows {
             return cx.propagate();
         }
         let to = self.vertical(true);

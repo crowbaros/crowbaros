@@ -389,6 +389,14 @@ impl AgentSurface {
         let narrow_commands = menu.kind == MenuKind::Commands && narrow;
         let show_count = !narrow_targets && !narrow_commands && menu.items.len() > LIST_ROWS;
         let keys: &[&str] = match menu.items.get(highlight).map(|item| &item.take) {
+            Some(agent::slash::Take::Unavailable) if menu.caret_only && menu.enter_sends => &["Enter send  Esc close"],
+            Some(agent::slash::Take::Refuse(_)) if menu.caret_only && menu.enter_sends => {
+                &["Tab details", "Enter send  Esc close"]
+            }
+            Some(_) if menu.caret_only && menu.enter_sends => &["Tab pick", "Enter send  Esc close"],
+            Some(agent::slash::Take::Unavailable) if menu.caret_only => &["Esc close"],
+            Some(agent::slash::Take::Refuse(_)) if menu.caret_only => &["Enter details  Esc close"],
+            Some(_) if menu.caret_only => &["Enter pick  Esc close"],
             Some(agent::slash::Take::Unavailable) if menu.enter_sends => &["↑↓ move", "Enter send  Esc close"],
             Some(agent::slash::Take::Refuse(_)) if menu.enter_sends => {
                 &["↑↓ move  Tab details", "Enter send  Esc close"]

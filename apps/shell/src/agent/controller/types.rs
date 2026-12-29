@@ -1504,6 +1504,7 @@ pub(crate) enum AgentEffect {
     SetProjectPlaceText(String),
     SyncComposerMenu {
         list_open: bool,
+        list_arrows: bool,
         rail_open: bool,
     },
     Focus(FocusTarget),

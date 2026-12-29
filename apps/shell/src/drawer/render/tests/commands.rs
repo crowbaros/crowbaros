@@ -97,3 +97,52 @@ fn inline_commands_pick_delete_explicitly_and_escape_keeps_the_surrounding_draft
         assert_eq!(view.read(cx).input.read(cx).cursor_offset(), "Keep ".len());
     });
 }
+
+#[gpui::test]
+fn vertical_motion_over_stop_does_not_arm_an_action(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = child_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    projects::deliver(
+        &view,
+        win,
+        serde_json::json!({"event":"message","thread":"parent","turn":2,"text":"Read this"}),
+    );
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    let draft = "First /stop\nA longer second line";
+    win.simulate_input(draft);
+    win.run_until_parked();
+    win.simulate_keystrokes("up");
+    win.run_until_parked();
+    assert!(projects::control_bounds(&view, win, "command:stop").is_some());
+    assert!(model.read_with(win, |m, _| m.agent.menu().unwrap().enter_sends));
+    win.simulate_keystrokes("down");
+    win.run_until_parked();
+    assert_eq!(
+        view.read_with(win, |v, cx| v.input.read(cx).cursor_offset()),
+        draft.len()
+    );
+    win.simulate_keystrokes("up");
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.menu().unwrap().enter_sends));
+}
+
+#[gpui::test]
+fn empty_lists_let_arrows_move_between_lines(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = child_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("First line\n/zzzzzz");
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.menu().unwrap().items.is_empty()));
+    win.simulate_keystrokes("up");
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, cx| v.input.read(cx).cursor_offset()) <= "First line".len());
+}
