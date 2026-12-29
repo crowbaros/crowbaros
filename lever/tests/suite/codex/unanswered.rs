@@ -737,6 +737,76 @@ fn a_failed_assignment_is_not_the_persons_to_send_again_but_a_later_question_is(
     assert_eq!(refused["code"], "may-repeat", "{refused}");
 }
 
+fn register_other_folder(peer: &mut UnixStream, dir: &Path) {
+    let other = dir.join("Book");
+    std::fs::create_dir(&other).unwrap();
+    let opened = call(peer, json!({"op":"open-project","path":other}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+}
+
+#[test]
+fn usage_limit_root_move_keeps_the_models_loaded_for_the_confirmed_destination() {
+    let dir = TempDir::new();
+    let account = dir.0.join("second");
+    std::fs::create_dir(&account).unwrap();
+    std::fs::write(account.join("with-forks"), "").unwrap();
+    std::fs::write(account.join("side-answer"), "Finished the backup.").unwrap();
+    std::fs::write(account.join("record-parent"), "").unwrap();
+    let error = json!({"message":"Out of requests","codexErrorInfo":"usageLimitExceeded"});
+    std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+    let second = codex_instance("second", "Second", &account);
+    let lever = start_with_instances(&dir.0, vec![second]);
+    let mut peer = handshake(&lever.person);
+    register_other_folder(&mut peer, &dir.0);
+    crate::claude_code::wait_for_instance_state(&mut peer, "second", "signed-in");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":"/","instance":"fixture","mode":"read-only","text":"refused by the Model"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let failed = turn_events(&mut peer, thread, 1).pop().unwrap();
+    assert_eq!(failed["failure"]["cause"], "usage-limit", "{failed}");
+    let original = resume(&mut peer, thread);
+    let models = call(&mut peer, json!({"op":"models","instance":"second","cwd":"/"}));
+    assert_eq!(models["reply"], "models", "{models}");
+    let choice = json!({"op":"send","thread":thread,"retry":{"turn":1,"repeat":true,
+        "move_to":{"instance":"second","model":"fixture","cwd":"/","mode":original["mode"]}}});
+    let moved = call(&mut peer, choice.clone());
+    assert_eq!(moved["turn"], 2, "{moved}");
+    let events = turn_events(&mut peer, thread, 2);
+    assert_eq!(text_of(&events), "Finished the backup.", "{events:?}");
+    assert_eq!(call(&mut peer, choice)["code"], "refused");
+    let record = resume(&mut peer, thread);
+    assert_eq!(record["cwd"], "/");
+    assert_eq!(record["instance"], "second");
+    assert_eq!(record["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(super::side::prompts(&account).len(), 1);
+}
+
+#[test]
+fn a_read_only_child_at_root_can_take_a_second_message_with_a_project_registered() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), Path::new("/"));
+    register_other_folder(&mut peer, &dir.0);
+    let models = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/"}));
+    assert_eq!(models["reply"], "models", "{models}");
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, limited_task(&parent, "root", "Private review"));
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let ended = task_ended(&mut watcher, &receipt);
+    assert_eq!(ended["state"], "done", "{ended}");
+    let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Private review"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let events = turn_events(&mut peer, child, 2);
+    assert_eq!(text_of(&events), "Independent answer", "{events:?}");
+    let record = resume(&mut peer, child);
+    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(record["cwd"], "/");
+}
+
 #[test]
 fn usage_limit_move_checks_the_destination_and_preserves_auto_and_the_working_folder() {
     let dir = TempDir::new();
