@@ -882,6 +882,16 @@ impl AgentState {
         self.connected && self.threads.is_empty() && (self.no_harness || !self.models_chosen)
     }
 
+    fn checking_sign_in(&self) -> bool {
+        self.instances
+            .iter()
+            .any(|instance| instance.config.enabled && instance.state == InstanceState::CheckingSignIn)
+    }
+
+    pub(crate) fn setup_progress(&self) -> Option<&'static str> {
+        (self.new_thread_needs_setup() && self.checking_sign_in()).then_some("Checking sign-in…")
+    }
+
     pub(crate) fn new_thread_instance_unusable(&self) -> Option<InstanceUnusable> {
         let target = self.inherited_instance(None)?;
         let inst = self.instances.iter().find(|i| i.config.id == target)?;
@@ -961,10 +971,7 @@ impl AgentState {
 
     pub(crate) fn no_harness_signed_in(&self) -> Option<&HarnessInstanceStatus> {
         let enabled = self.enabled_instances();
-        if enabled
-            .iter()
-            .any(|instance| instance.state == InstanceState::CheckingSignIn || self.unusable(instance).is_none())
-        {
+        if self.checking_sign_in() || enabled.iter().any(|instance| self.unusable(instance).is_none()) {
             return None;
         }
         let signed_out = || enabled.iter().filter(|instance| self.signs_in(instance));

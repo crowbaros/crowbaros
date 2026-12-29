@@ -363,6 +363,36 @@ fn before_first_model(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
 }
 
 #[gpui::test]
+fn the_first_run_card_waits_for_sign_in_before_suggesting_setup(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = before_first_model(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 320., false, cx));
+    win.simulate_resize(size(px(320.), px(720.)));
+    let instance = |state: &str| {
+        json!({"reply":"instances","instances":[{
+            "id":"work","kind":"codex","name":"Work","program":"codex","enabled":true,"state":state
+        }]})
+    };
+    for answer in ["not-signed-in", "signed-in"] {
+        deliver(&view, win, instance("checking-sign-in"));
+        assert!(!has(win, Role::Button, "Open Lever Settings"));
+        assert!(!has(win, Role::Button, "Sign in"));
+        assert!(has(win, Role::Status, "Checking sign-in…"));
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.not_ready().unwrap().why, "Checking sign-in…");
+            assert_eq!(m.agent.render_snapshot().send_blocker(), Some("Checking sign-in…"));
+        });
+        deliver(&view, win, instance(answer));
+        assert!(!has(win, Role::Status, "Checking sign-in…"));
+        assert_eq!(has(win, Role::Button, "Sign in"), answer == "not-signed-in");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().needs_first_run_card(), answer == "not-signed-in");
+        });
+    }
+}
+
+#[gpui::test]
 fn the_first_run_settings_button_opens_just_once_per_keypress(cx: &mut TestAppContext) {
     bind(cx);
     for key in ["enter", "space"] {

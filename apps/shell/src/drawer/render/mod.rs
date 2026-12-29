@@ -35,6 +35,20 @@ pub(crate) fn docked_ask_visible(picker_open: bool, menu_open: bool) -> bool {
     !picker_open && !menu_open
 }
 
+fn thread_progress(status: &'static str, p: Palette) -> impl IntoElement {
+    div()
+        .id("thread-progress")
+        .role(Role::Status)
+        .aria_label(status)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(p.interface.px(style::SMALL))
+        .text_color(rgb(p.focus))
+        .child(style::state_dot(p.focus))
+        .child(status)
+}
+
 fn disclosure_icon(expanded: bool, color: u32) -> Svg {
     icon(if expanded { "chevron-down" } else { "chevron-right" }, color, 12.).flex_none()
 }
@@ -803,6 +817,8 @@ impl Render for AgentSurface {
                             cx,
                         )),
                 );
+        } else if needs_choice && let Some(status) = state.setup_progress() {
+            body = body.child(thread_progress(status, p));
         } else if needs_choice {
             let sign_in = state.no_harness_signed_in();
             let (title, says) = if state.no_harness() {
@@ -881,9 +897,6 @@ impl Render for AgentSurface {
                             ),
                     ),
                 );
-            if !split && state.list_view() && !controller.project.saved.is_empty() {
-                body = body.child(self.thread_rows(&controller, None, p, window, cx));
-            }
         } else if state.list_view() {
             if split {
                 let free = state.may_leave() && !controller.project.saving;
@@ -951,19 +964,7 @@ impl Render for AgentSurface {
             } else {
                 "Working…"
             };
-            body = body.child(
-                div()
-                    .id("thread-progress")
-                    .role(Role::Status)
-                    .aria_label(status)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(p.interface.px(style::SMALL))
-                    .text_color(rgb(p.focus))
-                    .child(style::state_dot(p.focus))
-                    .child(status),
-            );
+            body = body.child(thread_progress(status, p));
         } else if !state.turns().is_empty() {
             let controller = controller.clone();
             body = self.scroll.active.rows(
@@ -1155,6 +1156,10 @@ impl Render for AgentSurface {
                             .child(sharing),
                     )
                 });
+        }
+
+        if view == View::Choice && !split && state.list_view() && !controller.project.saved.is_empty() {
+            body = body.child(self.thread_rows(&controller, None, p, window, cx));
         }
 
         let error = if showing_project_form {
