@@ -110,7 +110,7 @@ impl Service {
         }
         let turn = self.turn_for_subagent(thread_id, harness_subagent_id)?;
         self.record().heard_of_subagent_session(thread_id, harness_subagent_id);
-        let title = title.map(|value| self.turns.secrets().redact(thread_id, value).into_owned());
+        let title = title.map(|value| self.redact_private(thread_id, value));
         let patch = SubagentPatch {
             thread_id,
             turn_number: turn,
@@ -279,8 +279,8 @@ impl Service {
             other => other,
         };
         let now = unix_now();
-        let title = title.map(|value| self.turns.secrets().redact(thread_id, value).into_owned());
-        let error = error.map(|value| self.turns.secrets().redact(thread_id, value).into_owned());
+        let title = title.map(|value| self.redact_private(thread_id, value));
+        let error = error.map(|value| self.redact_private(thread_id, value));
         let patch = SubagentPatch {
             thread_id,
             turn_number: turn,

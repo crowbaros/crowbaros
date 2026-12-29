@@ -1432,6 +1432,10 @@ impl Service {
         self.turns.secrets_mut()
     }
 
+    fn redact_private(&self, thread: &str, text: &str) -> String {
+        self.turns.secrets().redact(thread, text).into_owned()
+    }
+
     fn next_secret_expiry(&self) -> Option<Duration> {
         self.turns.secrets().next_expiry()
     }
