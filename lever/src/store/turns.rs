@@ -265,7 +265,9 @@ impl Store {
             .map_err(|error| format!("Could not take the scheduled retry. {error}"))?
             .ok_or(BeginTurnError::RetryChanged)?;
         if after_stop {
-            self.set_waits_stopped(Some(thread), false)?;
+            self.conn
+                .execute("UPDATE threads SET waits_stopped=0 WHERE id=?1", [thread])
+                .map_err(|error| format!("Could not resume the thread for the scheduled retry. {error}"))?;
         }
         Ok(())
     }
