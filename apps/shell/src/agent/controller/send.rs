@@ -356,6 +356,9 @@ impl AgentController {
                 }
             }
             Run::Stop => {
+                if let Some(why) = self.slash_menu.stale_stop(self.current_draft(), &self.state) {
+                    return self.refuse(why.into(), effects);
+                }
                 source.finish(self, effects);
                 self.state.clear_error();
                 self.stop_turn(effects);

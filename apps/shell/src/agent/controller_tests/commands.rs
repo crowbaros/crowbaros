@@ -270,6 +270,34 @@ fn inline_commands_stop_only_the_listed_turn_on_explicit_keyboard_selection() {
 }
 
 #[test]
+fn moving_the_caret_without_editing_stop_cannot_target_a_later_turn() {
+    for caret in [Some(3), Some(0), None] {
+        let mut ctrl = drawer();
+        ctrl.handle_event(working(1));
+        ctrl.handle_intent(AgentIntent::DraftChanged("/stop".into()));
+        assert_eq!(row(&ctrl, "command:stop"), 0);
+        ctrl.handle_intent(AgentIntent::DraftAt {
+            text: "/stop".into(),
+            caret,
+        });
+        ctrl.handle_event(AgentEvent::Stopped {
+            thread: "t-1".into(),
+            turn: 1,
+        });
+        ctrl.handle_event(working(2));
+        let effects = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(!has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::Stop { .. } | AgentCommand::Send { .. }
+        )));
+        assert_eq!(ctrl.current_draft(), "/stop");
+        edit(&mut ctrl, "/stop", "");
+        let at = row(&ctrl, "command:stop");
+        assert!(ctrl.menu().unwrap().items[at].refusal.is_some());
+    }
+}
+
+#[test]
 fn inline_commands_filter_pickers_locally_and_leave_the_rest_of_the_draft_alone() {
     let mut ctrl = drawer();
     ctrl.handle_event(AgentEvent::Offer(sample_offer()));

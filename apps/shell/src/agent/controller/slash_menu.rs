@@ -162,6 +162,19 @@ impl SlashMenu {
         });
     }
 
+    pub(super) fn stale_stop(&self, draft: &str, state: &AgentState) -> Option<&'static str> {
+        let stop = self.stop.as_ref().filter(|stop| stop.applies(draft, state))?;
+        if !state.connected() {
+            Some("Agent disconnected.")
+        } else if !state.can_stop() {
+            Some("Turn ended.")
+        } else if stop.turn != state.current_turn() || stop.attached != state.attached_work() {
+            Some("Work changed. Retype /stop.")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn open_for(&self, draft: &str, caret: usize, state: &AgentState) -> Option<Menu> {
         if self.dismissed.as_deref() == Some(draft) {
             return None;
@@ -180,21 +193,7 @@ impl SlashMenu {
             menu.inline = Some(range);
             menu
         } else {
-            let stale = self
-                .stop
-                .as_ref()
-                .filter(|stop| stop.applies(draft, state))
-                .and_then(|stop| {
-                    if !state.connected() {
-                        Some("Agent disconnected.")
-                    } else if !state.can_stop() {
-                        Some("Turn ended.")
-                    } else if stop.turn != state.current_turn() || stop.attached != state.attached_work() {
-                        Some("Work changed. Retype /stop.")
-                    } else {
-                        None
-                    }
-                });
+            let stale = self.stale_stop(draft, state);
             slash::menu_for_draft(draft, caret, state, provider, choices.is_some(), stale)?
         };
         menu.enter_sends &= !self.navigated;
@@ -232,7 +231,7 @@ impl SlashMenu {
         {
             self.inline_choice = None;
         }
-        if menu.is_none() || self.stop.as_ref().is_some_and(|stop| !stop.applies(draft, state)) {
+        if self.stop.as_ref().is_some_and(|stop| !stop.applies(draft, state)) {
             self.stop = None;
         }
         if self.stop.is_none()
