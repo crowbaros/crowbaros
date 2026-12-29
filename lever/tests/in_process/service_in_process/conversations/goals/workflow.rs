@@ -695,9 +695,11 @@ enum GoalRetry {
 fn check_goal_retry(case: GoalRetry) {
     use crate::service_in_process::retry::{account_limit, at_reset, reset_passed};
     let mut book = reopen_for_goal_retry(Book::open());
+    let mut first = book.first(1, "Read the index");
+    first["mode"] = json!("ask-first");
     let (thread, workspace) = match case {
-        GoalRetry::InCopy => book.in_copy(),
-        _ => (book.idle(), json!({"type":"root","folder":book.folder})),
+        GoalRetry::InCopy => book.start_in_copy(first),
+        _ => (book.finish_first(first), json!({"type":"root","folder":book.folder})),
     };
     let [goal, _] = book.two_goals(&thread);
     let mut book = reopen_for_goal_retry(book);
@@ -817,9 +819,12 @@ fn check_goal_retry(case: GoalRetry) {
 
 #[test]
 fn usage_limit_reset_resends_a_prompted_goal_message_once_after_restart() {
-    for case in [GoalRetry::Prompt, GoalRetry::InCopy] {
-        check_goal_retry(case);
-    }
+    check_goal_retry(GoalRetry::Prompt);
+}
+
+#[test]
+fn usage_limit_reset_resends_a_prompted_goal_message_in_the_project_copy() {
+    check_goal_retry(GoalRetry::InCopy);
 }
 
 #[test]
