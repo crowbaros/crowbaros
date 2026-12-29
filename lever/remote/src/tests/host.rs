@@ -2,6 +2,7 @@
 
 pub(crate) mod client;
 mod commands;
+mod delegation;
 mod history;
 pub(crate) mod person;
 

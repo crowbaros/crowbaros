@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 
 mod commands;
+mod delegation;
 mod details;
 mod history;
 mod keep;
 
 pub use commands::{Command, CommandKind};
+pub use delegation::{
+    DelegateTarget, Evidence, EvidenceTurn, Paired, Places, TargetModel, Task, TaskChild, TaskPage, TaskState,
+    ThreadParent, Wait,
+};
 pub use details::ThreadDetails;
 pub use history::{ForkSource, MessagePart, SearchCursor, SearchMatch, ThreadHistory};
 
@@ -151,6 +156,22 @@ pub enum Request {
         /// The person read [`Reply::ConfirmRetry`] and chose to go on.
         repeat: bool,
     },
+    Waits {},
+    EndWait {
+        thread: String,
+        wait: String,
+    },
+    Tasks {
+        thread: String,
+        before: Option<TaskPage>,
+    },
+    DelegateTargets {
+        thread: String,
+    },
+    /// Names the delegate's own thread.
+    TaskEvidence {
+        thread: String,
+    },
 }
 
 impl Request {
@@ -164,7 +185,11 @@ impl Request {
             | Self::TurnChanges { .. }
             | Self::ReadImage { .. }
             | Self::Commands { .. }
-            | Self::Search { .. } => Scope::LeverRead,
+            | Self::Search { .. }
+            | Self::Waits {}
+            | Self::Tasks { .. }
+            | Self::DelegateTargets { .. }
+            | Self::TaskEvidence { .. } => Scope::LeverRead,
             Self::Send { .. }
             | Self::Stop { .. }
             | Self::Answer { .. }
@@ -183,7 +208,8 @@ impl Request {
             | Self::RegenerateTitle { .. }
             | Self::Finish { .. }
             | Self::Fork { .. }
-            | Self::Retry { .. } => Scope::LeverOperate,
+            | Self::Retry { .. }
+            | Self::EndWait { .. } => Scope::LeverOperate,
             Self::AnswerSecret { .. } => Scope::LeverSecrets,
         }
     }
@@ -323,6 +349,36 @@ pub enum Reply {
     ConfirmRetry {
         ask: String,
     },
+    Waits {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        #[serde(deserialize_with = "super::records")]
+        waits: Vec<Wait>,
+    },
+    Tasks {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        thread: String,
+        #[serde(deserialize_with = "super::records")]
+        tasks: Vec<Task>,
+        before: Option<TaskPage>,
+    },
+    DelegateTargets {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        thread: String,
+        #[serde(deserialize_with = "super::optional_record")]
+        places: Option<Places>,
+        #[serde(deserialize_with = "super::records")]
+        targets: Vec<DelegateTarget>,
+    },
+    TaskEvidence {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        thread: String,
+        #[serde(deserialize_with = "super::optional_record")]
+        evidence: Option<Evidence>,
+    },
 }
 
 /// Each update replaces its named record except for answer deltas, which append.
@@ -357,9 +413,19 @@ pub enum Event {
     CommandsChanged {
         thread: String,
     },
+    Waits {
+        #[serde(deserialize_with = "super::records")]
+        waits: Vec<Wait>,
+        removed: Vec<String>,
+    },
+    Task {
+        thread: String,
+        #[serde(deserialize_with = "super::object")]
+        task: Box<Task>,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     #[serde(deserialize_with = "super::records")]
@@ -368,6 +434,13 @@ pub struct Snapshot {
     pub threads: Vec<Thread>,
     #[serde(deserialize_with = "super::records")]
     pub turns: Vec<Turn>,
+    /// None when Lever could not read them.
+    #[serde(
+        default,
+        deserialize_with = "delegation::optional_waits",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub waits: Option<Vec<Wait>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +500,12 @@ pub struct Thread {
         skip_serializing_if = "Option::is_none"
     )]
     pub history: Option<ThreadHistory>,
+    #[serde(
+        default,
+        deserialize_with = "super::optional_record",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delegation: Option<ThreadParent>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

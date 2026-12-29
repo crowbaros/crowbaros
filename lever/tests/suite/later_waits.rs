@@ -322,12 +322,15 @@ fn in_ask_first_setting_a_wait_asks_the_person_and_listing_or_ending_one_does_no
     let (mut watcher, waits) = watch_waits(&lever.person);
     assert_eq!(waits.len(), 1);
     assert_eq!(waits[0]["note"], note);
+    let (mut drawer, _) = watch_waits(&lever.surface);
     write_frame(&mut watcher, &json!({ "op": "end-wait", "wait": set["wait"] })).unwrap();
     let reply = read_until(&mut watcher, |frame| frame.get("reply").is_some());
     assert_eq!(reply["reply"], "ok");
     let ended = next_wait_event(&mut watcher, "ended");
     assert_eq!(ended["why"], "ended");
     assert_eq!(ended["wait"]["note"], note);
+    let told = next_wait_event(&mut drawer, "ended");
+    assert_eq!(told["wait"]["wait"], set["wait"]);
     write_frame(&mut watcher, &json!({ "op": "end-wait", "wait": set["wait"] })).unwrap();
     let reply = read_until(&mut watcher, |frame| frame.get("reply").is_some());
     assert_eq!(reply["code"], "no-wait");

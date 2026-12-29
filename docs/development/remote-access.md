@@ -90,14 +90,14 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
 - **R08. Explicit capability scopes.** Enforce per-route and per-operation
   scopes from day one:
   - `lever:read`: inspect projects, threads, turns, `ReadText`, `TurnChanges`,
-    read-only images, activity and the commands a harness offers, and search
-    saved messages.
+    read-only images, activity, the commands a harness offers, delegated tasks
+    and their evidence, and scheduled waits, and search saved messages.
   - `lever:operate`: start threads, send, steer, stop a turn, a background
     command or a group of tasks, take back a queued message or a task that
     waits to start, answer harness questions/permissions, update
     Model/effort/mode, rename, archive and sync `Seen`/unread state, delete or
-    finish a thread, ask for a new title, fork from a message and retry a
-    failed turn.
+    finish a thread, ask for a new title, fork from a message, retry a failed
+    turn and end a scheduled wait.
   - `lever:secrets`: submit third-party `AnswerSecret` values.
   - `remote:manage`: list and revoke paired devices (never exposing raw
     secrets).

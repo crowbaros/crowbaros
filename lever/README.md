@@ -3953,7 +3953,8 @@ a redirect or downloads a URL from a response.
 
 `crowbar-agent tasks THREAD` reads a thread's assignments. The person and
 surface sockets take the same request. An unknown thread gives `no-thread`.
-Reading tasks starts no work and subscribes to no events.
+Reading tasks starts no work and loads no history. With `"watch":true` the
+connection also gets the thread's events from then on, as after a `resume`.
 
 ```json
 {"op":"tasks","thread":"t-01a2b3c4d5e6"}

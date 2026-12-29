@@ -11,6 +11,9 @@ impl Thread {
         if !features.contains(Feature::History) {
             self.history = None;
         }
+        if !features.contains(Feature::Delegation) {
+            self.delegation = None;
+        }
     }
 }
 
@@ -54,6 +57,9 @@ impl Event {
             Self::Threads { threads, .. } => threads.iter_mut().for_each(|thread| thread.keep(features)),
             Self::Turn { turn } => turn.keep(features),
             Self::CommandsChanged { .. } if !features.contains(Feature::Commands) => *self = Self::unreadable(),
+            Self::Waits { .. } | Self::Task { .. } if !features.contains(Feature::Delegation) => {
+                *self = Self::unreadable();
+            }
             _ => {}
         }
     }
@@ -68,6 +74,9 @@ impl Event {
 
 impl Snapshot {
     pub(in crate::remote) fn keep(&mut self, features: Features) {
+        if !features.contains(Feature::Delegation) {
+            self.waits = None;
+        }
         self.threads.iter_mut().for_each(|thread| thread.keep(features));
         self.turns.iter_mut().for_each(|turn| turn.keep(features));
     }

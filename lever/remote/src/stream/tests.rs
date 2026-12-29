@@ -5,11 +5,7 @@ use crowbar_protocol::remote::{decode, lever::Project};
 use proptest::prelude::*;
 
 fn empty() -> Snapshot {
-    Snapshot {
-        projects: Vec::new(),
-        threads: Vec::new(),
-        turns: Vec::new(),
-    }
+    Snapshot::default()
 }
 
 fn update(name: String) -> Event {

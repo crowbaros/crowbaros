@@ -1216,11 +1216,11 @@ impl Service {
         Ok(rest)
     }
 
-    pub(super) fn handle_tasks(&self, thread: &str, before: Option<u64>) -> RequestOutcome {
+    pub(super) fn handle_tasks(&self, thread: &str, before: Option<u64>, watch: bool) -> RequestOutcome {
         match self.recorded().task_history(thread, before) {
             Ok(Some(history)) => RequestOutcome {
                 reply: Some(Reply::Tasks(history).into()),
-                subscribe: None,
+                subscribe: watch.then(|| thread.to_owned()),
                 broadcasts: Vec::new(),
             },
             Ok(None) => error_outcome(ErrorCode::NoThread, "There is no such thread."),

@@ -1,0 +1,54 @@
+{
+  "requests": {
+    "lever:read": [
+      {"type":"waits"},
+      {"type":"tasks","thread":"t1","before":null},
+      {"type":"tasks","thread":"t1","before":"18446744073709551615"},
+      {"type":"delegate_targets","thread":"t1"},
+      {"type":"task_evidence","thread":"t2"}
+    ],
+    "lever:operate": [
+      {"type":"end_wait","thread":"t1","wait":"w-1"}
+    ]
+  },
+  "replies": [
+    {"type":"threads","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"8"},"threads":[
+      {"id":"t2","title":"Check the catalogue","updated":"1800000000","order":null,"project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
+       "archived":false,"unread":false,"working":true,"pending":[],"desktop_waiting":[],
+       "delegation":{"thread":"t1","turn":"4","task":"d1","independent":false}}
+    ]},
+    {"type":"waits","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"8"},"waits":[
+      {"id":"w-1","thread":"t1","on":"time","what":"9:00 on weekdays","note":"Read the overnight report","repeat":true,"held":null,"next":"1800003600","ends_session_jobs":false},
+      {"id":"session-t3","thread":"t3","on":"session","what":"Claude Code jobs","note":"Stop or restart ends all Claude Code jobs in this thread.\nWatch the build","repeat":false,"held":null,"next":null,"ends_session_jobs":true}
+    ]},
+    {"type":"tasks","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"8"},"thread":"t1","before":"12","tasks":[
+      {"id":"d1","group":"g2","turn":"4","position":0,"purpose":"Check the catalogue","state":"working","start_status":null,"instance":"h1","model":"m1","effort":"high",
+       "child":{"thread":"t2","turn":"1"},"paired":null,"waiting":true,"independent":false,"activity":"Reading the index","excerpt":null,"error":null,"started":"1800000000","ended":null},
+      {"id":"d2","group":"g2","turn":"4","position":1,"purpose":null,"state":"starting","start_status":"Waits for “Check the catalogue”","instance":"h2","model":"m2","effort":null,
+       "child":null,"paired":null,"waiting":false,"independent":false,"activity":null,"excerpt":null,"error":null,"started":"1800000000","ended":null},
+      {"id":"d3","group":"g1","turn":"3","position":0,"purpose":"Read the archive","state":"done","start_status":null,"instance":"h1","model":"m1","effort":"low",
+       "child":null,"paired":{"machine":"Workshop","state":"Done"},"waiting":false,"independent":false,"activity":null,"excerpt":"Nothing is missing.","error":null,"started":"1799990000","ended":"1799990600"}
+    ]},
+    {"type":"delegate_targets","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"8"},"thread":"t1","places":{"limit":3,"active":2,"available":1},"targets":[
+      {"instance":"h1","name":"Harness","available":true,"reason":"available","allows":"Can read files but not change them.","models":[{"id":"m1","efforts":["low","high"]}]},
+      {"instance":"h2","name":"Other","available":false,"reason":"sign-in required","allows":null,"models":[]}
+    ]},
+    {"type":"delegate_targets","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"8"},"thread":"t1","places":null,"targets":[]},
+    {"type":"task_evidence","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"8"},"thread":"t2","evidence":{"task":"d1","checked":"1800000900",
+      "assigned":{"turn":"1","folder_changed":true,"settings_changed":false},"latest":{"turn":"2","folder_changed":false,"settings_changed":null}}},
+    {"type":"task_evidence","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"8"},"thread":"t2","evidence":null}
+  ],
+  "events": [
+    {"type":"threads","threads":[
+      {"id":"t2","title":"Check the catalogue","updated":"1800000000","order":null,"project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
+       "archived":false,"unread":false,"working":true,"pending":[],"desktop_waiting":[],
+       "delegation":{"thread":"t1","turn":"4","task":"d1","independent":true}}
+    ],"removed":[]},
+    {"type":"waits","waits":[
+      {"id":"w-2","thread":"t1","on":"window_closed","what":"When Editor closes","note":null,"repeat":false,"held":"stop","next":null,"ends_session_jobs":false}
+    ],"removed":["w-1"]},
+    {"type":"task","thread":"t1","task":
+      {"id":"d1","group":"g2","turn":"4","position":0,"purpose":"Check the catalogue","state":"failed","start_status":null,"instance":"h1","model":"m1","effort":"high",
+       "child":{"thread":"t2","turn":"1"},"paired":null,"waiting":false,"independent":false,"activity":null,"excerpt":null,"error":"The harness stopped.","started":"1800000000","ended":"1800000300"}}
+  ]
+}

@@ -60,6 +60,7 @@ fn an_unverified_process_cannot_subscribe_to_the_persons_history() {
                 json!({"op":"watch"}),
                 json!({"op":"waits","watch":true}),
                 json!({"op":"resume","thread":"t-book"}),
+                json!({"op":"tasks","thread":"t-book","watch":true}),
                 json!({"op":"read-changes","thread":"t-book","turn":1}),
                 json!({"op":"read-changes","thread":"t-book","turn":1,"file":0}),
                 json!({"op":"send","thread":"t-book","text":"hello"}),
@@ -75,6 +76,29 @@ fn an_unverified_process_cannot_subscribe_to_the_persons_history() {
     }
     assert_eq!(handle.spawns(), 0);
     assert!(handle.take_calls().is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn watching_the_tasks_of_a_thread_answers_at_once_while_a_resume_waits_for_its_history() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    db.execute(
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at,needs_history,harness_session_id)
+         VALUES ('t-book','fake','Fake','ask-first','Draft',?1,1,1,1,'session')",
+        [dir.0.to_str().unwrap()],
+    )
+    .unwrap();
+    for (watch, subscribed) in [(true, Some("t-book")), (false, None)] {
+        let request = json!({"op":"tasks","thread":"t-book","watch":watch});
+        let outcome = svc.handle_request(1, true, false, &request, &mut log);
+        assert_eq!(outcome.reply.unwrap()["reply"], "tasks");
+        assert_eq!(outcome.subscribe.as_deref(), subscribed);
+    }
+    assert_eq!(handle.spawns(), 0);
+    let resume = svc.handle_request(1, true, false, &json!({"op":"resume","thread":"t-book"}), &mut log);
+    assert!(resume.reply.is_none() && resume.subscribe.is_none());
     svc.shutdown(&mut log).unwrap();
 }
 
@@ -121,6 +145,7 @@ fn a_thread_cannot_obtain_history_or_control_from_a_link_on_either_client_socket
                 json!({"op":"read-changes","thread":id,"turn":1,"file":0}),
                 json!({"op":"read-attachment","thread":id,"id":"one"}),
                 json!({"op":"tasks","thread":id}),
+                json!({"op":"tasks","thread":id,"watch":true}),
                 json!({"op":"transcript","thread":id}),
                 json!({"op":"commands","thread":id}),
                 json!({"op":"delegate-targets","thread":id}),
