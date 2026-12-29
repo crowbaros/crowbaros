@@ -7,6 +7,8 @@ use std::borrow::Cow;
 mod tests;
 
 const MIN_WRAPPED_LINE: usize = 20;
+/// The signature of a PNG and the first byte after it, which is always zero.
+const PNG_START: &str = "iVBORw0KGgoA";
 
 struct Line<'a> {
     marker: &'a str,
@@ -102,7 +104,8 @@ fn follow(lines: &[Line<'_>], next: usize, count: usize, other: &str) -> Wrapped
         }
         let (end, length) = opening_run(line.content);
         let rest = &line.content[end..];
-        let closed = rest.starts_with(['"', '\'', '`', ')', '<']) || rest.starts_with("\\\"");
+        let closed = (wrapped.total + length).is_multiple_of(4)
+            && (rest.starts_with(['"', '\'', '`', ')', '<']) || rest.starts_with("\\\""));
         if length < width || !(rest.is_empty() || closed) {
             wrapped.tail = length;
             break;
@@ -123,8 +126,8 @@ fn follow(lines: &[Line<'_>], next: usize, count: usize, other: &str) -> Wrapped
 ///
 /// The lines that go on with a wrapped picture each become the placeholder.
 /// Such a line comes next in the old or the new version of the file, is base64
-/// up to its end or a closing quote, bracket or tag, and is at least as long as
-/// the picture's lines before it. A shorter last line stays as written, because
+/// up to its end or a closing quote, bracket or tag where base64 can end, and is
+/// at least as long as the picture's lines before it. A shorter last line stays as written, because
 /// it looks the same as an ordinary short line.
 pub(crate) fn strip_base64_images_from_patch(patch: &str) -> Cow<'_, str> {
     if !has_any_image_magic(patch) {
@@ -146,14 +149,17 @@ pub(crate) fn strip_base64_images_from_patch(patch: &str) -> Cow<'_, str> {
             let start = cursor + rel;
             let (end, count) = picture_run(content, start);
             let before = &content[cursor..start];
-            let named = before.to_ascii_lowercase().ends_with(prefix);
-            let mut picture = count >= MIN_BASE64_IMAGE_RUN;
+            let address = before.to_ascii_lowercase();
+            let named = address.ends_with(prefix);
+            let plain =
+                count >= MIN_WRAPPED_LINE || address.ends_with(";base64,") || content[start..].starts_with(PNG_START);
+            let enough = count >= MIN_BASE64_IMAGE_RUN;
+            let mut picture = enough;
             if end == content.len() && !content.ends_with('=') && !line.marker.is_empty() {
                 for other in ["-", "+"].into_iter().filter(|other| *other != line.marker) {
                     let wrapped = follow(&lines, at + 1, count, other);
-                    let plain = named || count >= MIN_WRAPPED_LINE;
                     let whole = wrapped.total + if plain { wrapped.tail } else { 0 };
-                    if picture || whole >= MIN_BASE64_IMAGE_RUN && (plain || wrapped.lines.len() > 1) {
+                    if enough || whole >= MIN_BASE64_IMAGE_RUN && (plain || wrapped.lines.len() > 1) {
                         picture = true;
                         for (at, end) in wrapped.lines {
                             goes_on[at] = Some((end, placeholder));

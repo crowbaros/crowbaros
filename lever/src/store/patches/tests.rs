@@ -291,3 +291,53 @@ fn words_after_padding_stay_on_the_line() {
         assert_eq!(strip_base64_images_from_patch(&line), stored);
     }
 }
+
+#[test]
+fn an_attribute_after_a_wrapped_picture_stays() {
+    let rows = |width: usize| {
+        let picture = format!("iVBORw0KGgo{}", "A".repeat(width * 4 - 11));
+        let rows: Vec<_> = (0..4)
+            .map(|row| format!("+{}\n", &picture[row * width..][..width]))
+            .collect();
+        rows.concat()
+    };
+    for next in ["maximumNumberOfRetries=\"3\"", "maximumNumberOfRetries')"] {
+        assert_eq!(
+            strip_base64_images_from_patch(&format!("{}+{next}\n", rows(22))),
+            format!("{}+{next}\n", format!("+{PNG}\n").repeat(4))
+        );
+    }
+}
+
+#[test]
+fn a_picture_with_a_very_short_first_line_is_replaced() {
+    let picture = format!("iVBORw0KGgoAAAANSUhEUg{}==", "B".repeat(68));
+    let (first, rest) = picture.split_at(16);
+    for (lead, end) in [("", ""), ("<img src=\"data:image/png;name=dot.png;base64,", "\">")] {
+        assert_eq!(
+            strip_base64_images_from_patch(&format!("+{lead}{first}\n+{rest}{end}\n+foo\n")),
+            format!("+{lead}{first}\n+{PNG}{end}\n+foo\n")
+        );
+    }
+    let (first, rest) = picture.split_at(12);
+    assert_eq!(
+        strip_base64_images_from_patch(&format!("+{first}\n+{rest}\n")),
+        format!("+{first}\n+{PNG}\n")
+    );
+}
+
+#[test]
+fn a_picture_in_one_version_says_nothing_about_the_other() {
+    let path = "libs/crowbar/protocol/fixtures/remote/v1/threads/list";
+    let rows = |marker: &str| format!("{marker}{}\n", "A".repeat(76)).repeat(2);
+    let replaced = |marker: &str| format!("{marker}{JPEG}\n").repeat(2);
+    for (before, after) in [
+        (format!("-{path}\n{}", rows("+")), format!("-{path}\n{}", replaced("+"))),
+        (format!("{}+{path}\n", rows("-")), format!("{}+{path}\n", replaced("-"))),
+    ] {
+        assert_eq!(
+            strip_base64_images_from_patch(&format!(" magic: /9j/\n{before}")),
+            format!(" magic: /9j/\n{after}")
+        );
+    }
+}
