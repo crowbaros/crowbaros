@@ -121,18 +121,23 @@ pub(super) fn process_arguments(raw: &[u8], name: Option<&str>) -> Vec<[u8; 32]>
     matches
 }
 
-pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
-    let mut sockets: HashMap<u64, Vec<usize>> = HashMap::new();
-    let mut children = Vec::new();
+pub(super) fn commands(pids: Vec<u32>, terminal_helper: &[&str], reported: &HashSet<ProcessId>) -> Vec<Child> {
+    let mut commands = Vec::new();
+    let mut servers = Vec::new();
+    let mut helpers = HashSet::new();
     for pid in pids {
         let Some(process) = Process::open(pid) else { continue };
         let name = sys::process_command(pid);
-        let Some(arguments) = sys::command_arguments(pid, name.as_deref(), terminal_helper) else {
-            continue;
-        };
-        let arguments = process_arguments(&arguments, name.as_deref());
+        let args = sys::command_arguments(pid);
+        if args.shared_server {
+            servers.push(process.id);
+        }
+        if sys::is_harness_helper(name.as_deref(), &args, terminal_helper) {
+            helpers.insert(process.id);
+        }
+        let arguments = process_arguments(&args.raw, name.as_deref());
         let family = sys::parent_group_session(pid);
-        children.push(Child {
+        commands.push(Child {
             process,
             name,
             sockets: HashMap::new(),
@@ -141,6 +146,19 @@ pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
             session: family.map(|(_, _, session)| session),
             arguments,
         });
+    }
+    if !servers.is_empty() {
+        helpers.extend(Families::from_children(&commands).branch(servers, reported));
+    }
+    commands.retain(|child| !helpers.contains(&child.process.id));
+    commands
+}
+
+pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str], reported: &HashSet<ProcessId>) -> Vec<Child> {
+    let mut children = commands(pids, terminal_helper, reported);
+    let mut sockets: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (index, child) in children.iter().enumerate() {
+        let pid = child.process.id.pid;
         let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
             continue;
         };
@@ -149,7 +167,7 @@ pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
                 continue;
             };
             if let Some(inode) = link.to_str().and_then(socket_inode) {
-                sockets.entry(inode).or_default().push(children.len() - 1);
+                sockets.entry(inode).or_default().push(index);
             }
         }
     }

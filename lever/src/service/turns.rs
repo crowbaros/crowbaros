@@ -2595,6 +2595,7 @@ impl Service {
             .threads_at_work()
             .cloned()
             .chain(self.threads_with_processes())
+            .chain(self.threads_with_shared_servers().map(str::to_owned))
             .chain(self.session_waits().map(|wait| wait.thread.clone()))
             .chain(self.turns.waiting_requests().map(|w| w.thread_id.clone()))
             .chain(self.turns.shares().waiting_shares().map(|w| w.thread_id.clone()))

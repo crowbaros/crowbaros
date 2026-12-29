@@ -821,9 +821,17 @@ address requires entering the values again. If the keyring is locked,
 unlock the desktop and refresh with **F5**. The thread can still start
 without the server.
 
-Turn off a harness under **Where to share** to leave it out. Choose
-**Save server**. **Check** connects and counts the tools without calling
-one. It also refreshes the keyring status. The switch beside the name
+Turn off a harness under **Where to share** to leave it out. By default,
+a thread starts the server when the Agent first calls one of its tools.
+Turn on **Start with each session** if the server needs to run as soon
+as the harness starts.
+
+Choose **Save server**. For an enabled server that starts on demand,
+Lever connects separately to list tools when you save or import it and
+to keep the list up to date.
+If tools are missing, choose **Check**. It connects and counts the tools
+without calling one, even when sharing is off. It also refreshes the
+keyring status. The switch beside the name
 turns sharing on or off. **Edit** changes the setup and **Remove** asks
 before deleting the shared copy and its keyring entry. Running threads
 keep their setup until they next start. Delegates limited to reading

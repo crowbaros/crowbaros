@@ -220,6 +220,7 @@ impl Definition {
             target: self.target,
             variables: self.values.keys().cloned().collect(),
             enabled: self.enabled,
+            start_with_session: false,
             excluded: Vec::new(),
         };
         validation::validate_setup(&setup)?;

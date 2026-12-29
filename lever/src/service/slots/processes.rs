@@ -11,7 +11,12 @@ mod route;
 mod scan;
 mod terminals;
 use connection::Connections;
-use scan::{Child, Families, Listener, Process, ProcessId, children};
+use scan::{Child, Families, Listener, Process, ProcessId};
+
+#[cfg(test)]
+fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
+    scan::children(pids, terminal_helper, &HashSet::new())
+}
 
 const RECHECK: Duration = Duration::from_secs(1);
 
@@ -218,11 +223,23 @@ impl Processes {
         self.has_work() || !self.candidates.is_empty()
     }
 
-    pub(super) fn could_own(&self, pid: u32, terminal_helper: &[&str]) -> bool {
-        self.prompts
-            .first()
-            .is_some_and(|prompt| sys::start_time(pid).is_some_and(|start| start >= prompt.began))
-            && !sys::is_harness_helper(pid, sys::process_command(pid).as_deref(), terminal_helper)
+    fn reported_roots(&self) -> HashSet<ProcessId> {
+        self.running
+            .values()
+            .filter_map(|job| match job.source {
+                Source::Reported(id) => Some(id),
+                Source::Checking => job.members.first().map(|p| p.id),
+                Source::Discovered(_) => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn could_own(&self, pids: Vec<u32>, terminal_helper: &[&str]) -> bool {
+        self.prompts.first().is_some_and(|prompt| {
+            scan::commands(pids, terminal_helper, &self.reported_roots())
+                .iter()
+                .any(|child| child.process.id.started >= prompt.began)
+        })
     }
 
     pub(super) fn stop_group(&mut self, commands: bool, working: bool, pending_child: bool) -> bool {
@@ -300,6 +317,7 @@ impl Processes {
             return;
         };
         let checking = self.running.keys().cloned().collect();
+        let reported = self.reported_roots();
         let (sender, receiver) = mpsc::channel();
         let notify = wake.sender();
         let groups = groups.clone();
@@ -307,7 +325,7 @@ impl Processes {
             .name("thread-processes".into())
             .spawn(move || {
                 let members = || groups.thread_child_pids(&thread, Some(harness), &others);
-                let mut found = children(members(), terminal_helper);
+                let mut found = scan::children(members(), terminal_helper, &reported);
                 if !found.is_empty() {
                     let confirmed = members();
                     found.retain(|child| {
@@ -968,6 +986,55 @@ mod tests {
         assert_eq!(&ended[0].call, call);
         assert_eq!(ended[0].state, ActState::Done);
         assert_eq!(ended[0].detail.as_deref(), Some("Ended with exit code 0."));
+    }
+
+    #[test]
+    fn a_lazy_shared_server_needs_no_rechecks_but_a_reported_command_below_it_is_tracked() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("mcp-server"),
+            r#"sh -c 'cat <&3 & worker=$!; echo "$$ $worker"; wait "$worker"' 3<&0
+exit $?"#,
+        )
+        .unwrap();
+        let mut processes = Processes::default();
+        processes.begin(1);
+        let mut adapter = Command::new("sh")
+            .arg0("/bin/crowbar-lever")
+            .arg("mcp-server")
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(adapter.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        let (server, worker) = ready.trim().split_once(' ').unwrap();
+        let worker = worker.parse().unwrap();
+        let pids = vec![worker, server.parse().unwrap(), adapter.id()];
+        let scan = |jobs: &Processes| scan::children(pids.clone(), &[], &jobs.reported_roots());
+        assert!(!processes.could_own(pids.clone(), &[]));
+        let found = scan(&processes);
+        checked(&mut processes, found);
+        assert!(processes.changes().is_empty());
+        assert!(!processes.has_children());
+        assert!(processes.wait(Instant::now()).is_none());
+
+        processes.reported("build".into(), worker, Owner { turn: 1, helper: None });
+        let found = scan(&processes);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].process.id.pid, worker);
+        checked(&mut processes, found);
+        assert!(processes.changes().is_empty());
+        assert!(matches!(processes.running["build"].source, Source::Reported(_)));
+        drop(adapter.stdin.take());
+        assert!(adapter.wait().unwrap().success());
     }
 
     #[test]

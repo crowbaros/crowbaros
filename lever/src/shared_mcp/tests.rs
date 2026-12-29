@@ -5,11 +5,16 @@ mod payloads;
 mod settings;
 
 use super::*;
-use crate::keyring::{KeyringError, MemoryKeyring};
+use crate::keyring::{Keyring, KeyringError, MemoryKeyring};
 use crowbar_protocol::lever::{McpChange, McpKeyStatus, McpSetup};
 use proptest::prelude::*;
 use std::io::{BufReader, Write};
 use std::net::TcpListener;
+
+fn check(server: &SharedMcpServer, keyring: &dyn Keyring) -> Result<usize> {
+    let values = secrets::read(server, keyring)?;
+    discover(server, &values, Instant::now() + CHECK_TIME).map(|tools| tools.len())
+}
 
 fn setup() -> McpSetup {
     McpSetup {
@@ -20,6 +25,7 @@ fn setup() -> McpSetup {
         },
         variables: vec!["KEY".into()],
         enabled: true,
+        start_with_session: false,
         excluded: vec![],
     }
 }
@@ -184,11 +190,12 @@ for line in sys.stdin:
     if method == "initialize":
         result = {"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}
     elif method == "tools/list":
-        if message["id"] == 2:
-            assert message["params"] == {}
+        if message["params"] == {}:
+            first = message["id"]
+            assert isinstance(first, str)
             result = {"tools":[{"name":"read","inputSchema":{"type":"object"}}],"nextCursor":"page2"}
         else:
-            assert message["id"] == 3 and message["params"] == {"cursor":"page2"}
+            assert message["id"] != first and message["params"] == {"cursor":"page2"}
             result = {"tools":[{"name":"list","inputSchema":{"type":"object"}}]}
     else: raise ValueError(method)
     print(json.dumps({"jsonrpc":"2.0","id":message["id"],"result":result}),flush=True)
@@ -214,9 +221,31 @@ for line in sys.stdin:
 }
 
 #[test]
+fn shared_mcp_changes_before_listing_do_not_repeat_the_first_page() {
+    let mut lists = 0;
+    check_exchange(|request, changed| {
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" => {
+                *changed = true;
+                json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}})
+            }
+            "notifications/initialized" => return Ok(Value::Null),
+            "tools/list" => {
+                lists += 1;
+                json!({"tools":[]})
+            }
+            _ => panic!("unexpected MCP request"),
+        };
+        Ok(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
+    })
+    .unwrap();
+    assert_eq!(lists, 1);
+}
+
+#[test]
 fn shared_mcp_check_stops_on_a_repeated_cursor_without_echoing_it() {
     let mut requests = 0;
-    let result = check_exchange(|request| {
+    let result = check_exchange(|request, _| {
         requests += 1;
         let result = match request["method"].as_str().unwrap() {
             "initialize" => json!({"protocolVersion":"2025-06-18", "capabilities":{"tools":{}}}),
@@ -236,7 +265,7 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/mcp", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
-        for (index, method) in ["initialize", "notifications/initialized", "tools/list"]
+        for (index, method) in ["initialize", "notifications/initialized", "tools/list", "tools/list"]
             .into_iter()
             .enumerate()
         {
@@ -259,21 +288,31 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
                 .unwrap();
             let mut body = vec![0; size];
             input.read_exact(&mut body).unwrap();
-            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["method"], method);
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["method"], method);
             let (status, kind, body) = match index {
                 0 => (
                     "200 OK",
                     "application/json",
-                    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}}"#
+                    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18","instructions":"Read private-example"}}"#
                         .to_owned(),
                 ),
                 1 => ("202 Accepted", "text/plain", String::new()),
+                2 => (
+                    "200 OK",
+                    "text/event-stream",
+                    format!(
+                        "data: {}\n\ndata: {}\n\n",
+                        json!({"jsonrpc":"2.0","method":tools::CHANGED}),
+                        json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[]}})
+                    ),
+                ),
                 _ => (
                     "200 OK",
                     "text/event-stream",
                     format!(
                         ": keepalive\n\nid: initial\ndata: \n\ndata: {}\n\n",
-                        json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read","inputSchema":{}}]}})
+                        json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[{"name":"read","inputSchema":{}}]}})
                     ),
                 ),
             };
@@ -289,8 +328,23 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
         },
         "private-example",
     );
-    assert_eq!(check(&server, keys.as_ref()), Ok(1));
+    let dir = tempfile::tempdir().unwrap();
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    assert_eq!(cache.check(&server, keys.as_ref()), Ok(1));
     worker.join().unwrap();
+    let mut messages = Vec::new();
+    send(&mut messages, &initialize()).unwrap();
+    let mut output = Vec::new();
+    session::Waiting::default()
+        .wait(
+            &server,
+            &mut cache.session(&server, &Values::new()),
+            &mut &messages[..],
+            &mut output,
+        )
+        .unwrap();
+    let response: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(response["result"]["instructions"], "Read [redacted]");
 }
 
 fn http_request(listener: &TcpListener) -> (std::net::TcpStream, Value) {

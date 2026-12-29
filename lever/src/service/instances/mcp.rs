@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 
 mod cleanup;
+mod refresh;
 pub(super) use cleanup::Cleanup;
+pub(super) use refresh::Refresh;
 
 use super::super::wire::{Effects, PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply};
 use super::{InstanceCoordinator, start_worker};
 use crate::keyring::Keyring;
 use crate::probe::ProbeRunner;
 use crate::shared_mcp::import::{Catalog, EXPIRED, Lease};
-use crate::shared_mcp::{Change, check, key_status};
+use crate::shared_mcp::{Change, ToolCache, key_status};
 use crate::sys::WakeSender;
 use crate::{factory, settings};
 use crowbar_protocol::lever::{
@@ -39,6 +41,7 @@ type Result = std::result::Result<Answer, &'static str>;
 pub(super) struct Pending {
     peer: Option<u64>,
     before: Vec<SharedMcpServer>,
+    saved: Option<String>,
     wake: WakeSender,
     result: Receiver<Result>,
 }
@@ -77,6 +80,7 @@ fn perform(
     sources: Vec<HarnessInstanceConfig>,
     lease: Option<Lease>,
     keys: &dyn Keyring,
+    cache: ToolCache,
 ) -> Result {
     match operation {
         McpOperation::Preview => {
@@ -104,7 +108,7 @@ fn perform(
             if !servers.contains(&server) {
                 return Err(STALE);
             }
-            let tools = check(&server, keys)?;
+            let tools = cache.check(&server, keys)?;
             Ok(Answer::Reply(Reply::McpServerChecked { tools }.into()))
         }
         McpOperation::Change(edit) => Change::prepare(servers, *edit, keys).map(Answer::Save),
@@ -141,15 +145,27 @@ impl InstanceCoordinator {
             .iter()
             .map(|i| (i.id.clone(), i.name.clone()))
             .collect();
+        let saved = match &operation {
+            McpOperation::Change(edit) => match edit.as_ref() {
+                McpChange::Save { setup, .. } if setup.enabled && !setup.start_with_session => Some(setup.name.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if matches!(operation, McpOperation::Check(_)) {
+            self.mcp_refresh.request();
+        }
+        let cache = self.mcp_cache();
         let keys = self.keyring();
         let Ok(result) = start_worker(wake.clone(), move || {
-            perform(operation, servers, harnesses, sources, lease, keys.as_ref())
+            perform(operation, servers, harnesses, sources, lease, keys.as_ref(), cache)
         }) else {
             return error_outcome(ErrorCode::HarnessError, FAILED);
         };
         self.mcp = Some(Pending {
             peer: Some(peer),
             before,
+            saved,
             wake,
             result,
         });
@@ -200,7 +216,23 @@ impl InstanceCoordinator {
             Ok(Ok(Answer::Save(mut change))) => {
                 let message = self.commit_mcp(&pending.before, &mut change);
                 let committed = !message.is_error();
-                if change.needs_cleanup(committed) {
+                let mut saved = None;
+                if committed {
+                    saved = self
+                        .settings()
+                        .mcp_servers
+                        .iter()
+                        .find(|server| Some(&server.setup.name) == pending.saved.as_ref())
+                        .cloned();
+                    if saved.is_some() {
+                        self.mcp_refresh.after_save();
+                    } else {
+                        self.mcp_refresh.request();
+                    }
+                }
+                if change.needs_cleanup(committed) || saved.is_some() {
+                    let cache = self.mcp_cache();
+                    let current = self.settings().mcp_servers.clone();
                     let keys = self.keyring();
                     let failure = if committed {
                         "Saved. Check the keyring. Lever could not remove the old MCP server values."
@@ -212,6 +244,10 @@ impl InstanceCoordinator {
                             Ok(()) => message,
                             Err(_) => error_reply(ErrorCode::KeyringError, failure),
                         };
+                        if let Some(server) = saved {
+                            cache.retain(&current, &std::sync::atomic::AtomicBool::new(false));
+                            let _ = cache.check(&server, keys.as_ref());
+                        }
                         Ok(Answer::Reply(reply))
                     }) {
                         pending.result = result;

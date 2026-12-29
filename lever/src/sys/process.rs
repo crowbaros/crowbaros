@@ -635,7 +635,7 @@ pub(super) fn process_state(pid: u32) -> Option<char> {
 /// process, so its lifecycle never falsely triggers an unfiltered
 /// `process_exited` wait.
 pub(crate) fn is_mcp_bridge_process(pid: u32, command: Option<&str>) -> bool {
-    is_harness_helper(pid, command, &[])
+    is_harness_helper(command, &command_arguments(pid), &[])
 }
 
 fn matches_helper(raw: &[u8], helper: &[&str]) -> bool {
@@ -647,26 +647,25 @@ fn matches_helper(raw: &[u8], helper: &[&str]) -> bool {
         && prefix.iter().all(|arg| argv.next() == Some(arg.as_bytes()))
 }
 
-pub(crate) fn is_harness_helper(pid: u32, command: Option<&str>, terminal_helper: &[&str]) -> bool {
-    command_arguments(pid, command, terminal_helper).is_none()
+pub(crate) struct CommandArguments {
+    pub(crate) raw: Vec<u8>,
+    pub(crate) shared_server: bool,
 }
 
-pub(crate) fn command_arguments(pid: u32, command: Option<&str>, terminal_helper: &[&str]) -> Option<Vec<u8>> {
-    if command == Some("crowbar-lever") {
-        return None;
-    }
+pub(crate) fn command_arguments(pid: u32) -> CommandArguments {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    if matches_helper(&raw, terminal_helper) {
-        return None;
+    let shared_server = matches_helper(&raw, &["crowbar-lever", super::MCP_SERVER_ARG]);
+    CommandArguments { raw, shared_server }
+}
+
+pub(crate) fn is_harness_helper(command: Option<&str>, args: &CommandArguments, terminal_helper: &[&str]) -> bool {
+    if command == Some("crowbar-lever") || args.shared_server || matches_helper(&args.raw, terminal_helper) {
+        return true;
     }
-    let mut args = raw.split(|&b| b == 0).filter(|s| !s.is_empty());
-    let first = args.next();
-    if args.next() == Some(b"mcp-bridge")
+    let mut argv = args.raw.split(|&b| b == 0).filter(|s| !s.is_empty());
+    let first = argv.next();
+    argv.next() == Some(b"mcp-bridge")
         && first.is_some_and(|exe| String::from_utf8_lossy(exe).contains("crowbar-lever"))
-    {
-        return None;
-    }
-    Some(raw)
 }
 
 pub(crate) fn parent_group_session(pid: u32) -> Option<(u32, u32, u32)> {

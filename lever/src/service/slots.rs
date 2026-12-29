@@ -1786,14 +1786,21 @@ impl Service {
         let (Some(thread), Some(pid)) = (key.thread_id(), slot.harness.pid()) else {
             return false;
         };
-        self.cgroups
-            .thread_child_pids(thread, Some(pid), &self.active_harness_pids(Some(key)))
-            .into_iter()
-            .any(|pid| slot.processes.could_own(pid, slot.harness.terminal_helper()))
+        let children = self
+            .cgroups
+            .thread_child_pids(thread, Some(pid), &self.active_harness_pids(Some(key)));
+        slot.processes.could_own(children, slot.harness.terminal_helper())
     }
 
     fn checking_children(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
         slot.processes.checking() && (slot.processes.has_children() || self.unclassified_child(key, slot))
+    }
+
+    pub(super) fn threads_with_shared_servers(&self) -> impl Iterator<Item = &str> {
+        self.harnesses.slots.iter().filter_map(|(key, slot)| {
+            let thread = key.thread_id()?;
+            (!slot.shared_mcp_servers.is_empty()).then_some(thread)
+        })
     }
 
     pub(super) fn threads_with_processes(&self) -> impl Iterator<Item = String> + '_ {
@@ -1812,11 +1819,9 @@ impl Service {
         let commands = record.has_moved_command(thread);
         let working = record.works(thread);
         let key = HarnessKey::Thread(thread.into());
-        let pending = self
-            .harnesses
-            .slots
-            .get(&key)
-            .is_some_and(|slot| !slot.processes.has_children() && self.unclassified_child(&key, slot));
+        let pending = self.harnesses.slots.get(&key).is_some_and(|slot| {
+            !slot.shared_mcp_servers.is_empty() || !slot.processes.has_children() && self.unclassified_child(&key, slot)
+        });
         self.thread_processes(thread)
             .is_some_and(|processes| processes.stop_group(commands, working, pending))
     }
@@ -2150,13 +2155,9 @@ impl Service {
         let sensitive_env = self
             .instance_config(instance_id)
             .map_or_else(Vec::new, |instance| instance.sensitive_env.clone());
-        let shared_mcp_servers = mcp_server.as_ref().map_or_else(Vec::new, |bridge| {
-            self.shared_mcp_servers()
-                .iter()
-                .filter(|server| server.offered_to(instance_id))
-                .filter_map(|server| crate::shared_mcp::registration(&bridge.command, server))
-                .collect()
-        });
+        let shared_mcp_servers = mcp_server
+            .as_ref()
+            .map_or_else(Vec::new, |bridge| self.shared_mcp_servers(&bridge.command, instance_id));
         let spawn_opts = HarnessLaunchOptions {
             shared_mcp_servers: shared_mcp_servers.clone(),
             limited_home: limited_home.clone(),

@@ -16,6 +16,7 @@ mod spawn;
 #[cfg(test)]
 mod tests;
 
+pub(crate) const MCP_SERVER_ARG: &str = "mcp-server";
 pub(crate) const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 
 pub use fds::{

@@ -171,7 +171,8 @@ for line in sys.stdin:
             &[file.to_str().unwrap().into()],
             &values,
             Instant::now() + CHECK_TIME
-        ),
+        )
+        .map(|tools| tools.len()),
         Ok(1)
     );
 }

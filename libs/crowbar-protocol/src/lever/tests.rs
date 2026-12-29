@@ -191,6 +191,18 @@ fn thread_updated_distinguishes_absent_null_and_set_effort() {
 }
 
 #[test]
+fn a_shared_mcp_server_starts_on_demand_unless_the_person_opts_in() {
+    let mut wire = json!({"name":"books","enabled":true,"target":{"transport":"command","program":"books"}});
+    let setup: McpSetup = serde_json::from_value(wire.clone()).unwrap();
+    assert!(!setup.start_with_session);
+    assert_eq!(serde_json::to_value(setup).unwrap(), wire);
+    wire["start_with_session"] = json!(true);
+    let setup: McpSetup = serde_json::from_value(wire.clone()).unwrap();
+    assert!(setup.start_with_session);
+    assert_eq!(serde_json::to_value(setup).unwrap(), wire);
+}
+
+#[test]
 fn status_reply_accepts_object_partial_object_and_string_harnesses() {
     let full: ServerMessage = serde_json::from_value(json!({
         "reply": "status",

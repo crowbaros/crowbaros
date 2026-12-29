@@ -1,30 +1,35 @@
 // SPDX-License-Identifier: MIT
 
+mod cache;
 mod http;
 pub(crate) mod import;
 mod local;
 mod masking;
 mod secrets;
+mod session;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod validation;
 
-use crate::keyring::{Keyring, SecretServiceKeyring};
+use crate::keyring::SecretServiceKeyring;
 use crate::mcp::McpServerSpec;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_protocol::lever::{McpTarget, SecretValue, SharedMcpServer};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+pub(crate) use cache::ToolCache;
 use masking::redact;
 pub(crate) use secrets::{Change, key_status, keyring_entry};
+use tools::Tools;
 pub(crate) use validation::validate_servers;
 
 pub(crate) const ENV_SETUP: &str = "CROWBAR_MCP_SERVER";
-pub const RUN_SERVER: &str = "mcp-server";
+pub const RUN_SERVER: &str = crate::sys::MCP_SERVER_ARG;
 const INVALID: &str = "Check the MCP server settings.";
 const FAILED: &str = "The server stopped responding. Check its command or address.";
 const PROTOCOL: &str = "The server did not answer in MCP format. Check the command or address.";
@@ -93,52 +98,35 @@ fn initialize() -> Value {
     }})
 }
 
-fn check_exchange(mut exchange: impl FnMut(Value) -> Result<Value>) -> Result<usize> {
-    let hello = exchange(initialize())?;
-    if hello["jsonrpc"] != "2.0" || hello["id"] != 1 || !hello["result"]["protocolVersion"].is_string() {
+fn check_exchange(exchange: impl FnMut(Value, &mut bool) -> Result<Value>) -> Result<Tools> {
+    start_exchange(initialize(), exchange)
+}
+
+fn start_exchange(hello: Value, mut exchange: impl FnMut(Value, &mut bool) -> Result<Value>) -> Result<Tools> {
+    let mut changed_during_setup = false;
+    let id = hello["id"].clone();
+    let hello = exchange(hello, &mut changed_during_setup)?;
+    if hello["jsonrpc"] != "2.0" || hello["id"] != id || !hello["result"]["protocolVersion"].is_string() {
         return Err("The server refused MCP initialization. Check its setup and credentials.");
     }
     if !hello["result"]["capabilities"]["tools"].is_object() {
         return Err("This MCP server does not offer tools.");
     }
-    exchange(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-    let mut count = 0;
-    let mut params = json!({});
-    let mut cursors = HashSet::new();
-    for id in 2..=65 {
-        let list = exchange(json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}))?;
-        if list["jsonrpc"] != "2.0" || list["id"] != id || list.get("error").is_some() {
-            return Err("The server could not list its tools. Check its permissions.");
-        }
-        let tools = list["result"]["tools"].as_array().ok_or(PROTOCOL)?;
-        if tools
-            .iter()
-            .any(|tool| tool["name"].as_str().is_none_or(str::is_empty) || !tool["inputSchema"].is_object())
-        {
-            return Err("The server sent an incomplete tool definition.");
-        }
-        count += tools.len();
-        let cursor = &list["result"]["nextCursor"];
-        if cursor.is_null() {
-            return Ok(count);
-        }
-        let cursor = cursor.as_str().ok_or(PROTOCOL)?;
-        if cursor.is_empty() || cursor.len() > 2048 || !cursors.insert(cursor.to_owned()) {
-            return Err("The server sent an invalid or repeated page of tools.");
-        }
-        params = json!({"cursor":cursor});
-    }
-    Err("The server has more than 64 pages of tools. Check its tool settings.")
+    exchange(
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        &mut changed_during_setup,
+    )?;
+    let mut tools = tools::Pages::default().list(exchange)?;
+    tools.instructions = hello["result"]["instructions"].as_str().map(str::to_owned);
+    Ok(tools)
 }
 
-pub(crate) fn check(server: &SharedMcpServer, keyring: &dyn Keyring) -> Result<usize> {
-    let values = secrets::read(server, keyring)?;
-    let deadline = Instant::now() + CHECK_TIME;
+fn discover(server: &SharedMcpServer, values: &Values, deadline: Instant) -> Result<Tools> {
     match &server.setup.target {
-        McpTarget::Command { program, args } => local::check(program, args, &values, deadline),
+        McpTarget::Command { program, args } => local::check(program, args, values, deadline),
         McpTarget::Http { address } => {
-            let mut client = http::Client::new(address, &values);
-            check_exchange(|request| client.exchange(&request, Some(deadline), |_| Ok(())))
+            let mut client = http::Client::new(address, values);
+            check_exchange(|request, changed| client.discovery(&request, deadline, changed))
         }
     }
 }
@@ -149,10 +137,41 @@ pub fn run() -> Result<()> {
         .map_err(|_| INVALID)?;
     let server: SharedMcpServer = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     validation::validate_servers(std::slice::from_ref(&server)).map_err(|_| INVALID)?;
-    let values = secrets::read(&server, &SecretServiceKeyring)?;
+    if !server.setup.enabled {
+        return Err("This server is turned off. Turn it on in Settings to use it.");
+    }
+    let mut values = secrets::read(&server, &SecretServiceKeyring);
+    let mut cache = ToolCache::from_env().session(&server, values.as_ref().unwrap_or(&Values::new()));
+    let opening = if server.setup.start_with_session {
+        None
+    } else {
+        let mut waiting = session::Waiting::default();
+        loop {
+            let Some(opening) = waiting.wait(
+                &server,
+                &mut cache,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?
+            else {
+                return Ok(());
+            };
+            if values.is_err() {
+                values = secrets::read(&server, &SecretServiceKeyring);
+            }
+            if let Err(reason) = &values {
+                opening.fail(reason)?;
+            } else if Instant::now() >= opening.deadline {
+                opening.fail(TIMEOUT)?;
+            } else {
+                break Some(opening);
+            }
+        }
+    };
+    let values = values?;
     match &server.setup.target {
-        McpTarget::Command { program, args } => local::serve(program, args, &values),
-        McpTarget::Http { address } => http::Client::new(address, &values).serve(),
+        McpTarget::Command { program, args } => local::serve(program, args, values, opening, cache),
+        McpTarget::Http { address } => http::Client::new(address, &values).serve(opening, cache),
     }
 }
 

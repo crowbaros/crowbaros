@@ -28,8 +28,10 @@ pub(super) struct Editor {
     pub harnesses: Vec<Harness>,
     pub excluded: BTreeSet<String>,
     pub enabled: bool,
+    pub start_with_session: bool,
     pub add: FocusHandle,
     pub power: FocusHandle,
+    pub startup: FocusHandle,
 }
 
 pub(super) fn input(
@@ -123,8 +125,10 @@ impl Editor {
             variables: Vec::new(),
             excluded: setup.map_or_else(BTreeSet::new, |s| s.excluded.iter().cloned().collect()),
             enabled: setup.is_none_or(|s| s.enabled),
+            start_with_session: setup.is_some_and(|s| s.start_with_session),
             add: tab_focus(cx),
             power: tab_focus(cx),
+            startup: tab_focus(cx),
             original: None,
         };
         if let Some(setup) = setup {
@@ -202,6 +206,7 @@ impl Editor {
                 name,
                 target,
                 enabled: self.enabled,
+                start_with_session: self.start_with_session,
                 variables: variables.into_iter().collect(),
                 excluded: self.excluded.iter().cloned().collect(),
             },

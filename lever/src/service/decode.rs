@@ -2382,6 +2382,7 @@ mod tests {
                 },
                 variables: vec!["KEY".into()],
                 enabled: true,
+                start_with_session: false,
                 excluded: vec!["example".into()],
             },
         };

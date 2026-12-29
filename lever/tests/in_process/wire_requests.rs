@@ -208,6 +208,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             },
             variables: Vec::new(),
             enabled: true,
+            start_with_session: false,
             excluded: Vec::new(),
         },
     };

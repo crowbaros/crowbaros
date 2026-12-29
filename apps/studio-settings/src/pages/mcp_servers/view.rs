@@ -181,6 +181,20 @@ impl View<'_, '_> {
             );
         }
         form = form
+            .child(self.heading("Startup"))
+            .child(self.switch(
+                &editor.startup,
+                "Start with each session",
+                editor.start_with_session,
+                |page, _| {
+                    if let Some(editor) = &mut page.editor {
+                        editor.start_with_session = !editor.start_with_session;
+                    }
+                },
+            ))
+            .child(self.note(
+                "With this off, the first tool call starts the server. Lever connects separately when you save an enabled server and to refresh its tool list.",
+            ))
             .child(self.heading("Where to share"))
             .child(
                 self.switch(&editor.power, "Share this server", editor.enabled, |page, _| {
@@ -234,6 +248,11 @@ impl View<'_, '_> {
             McpTarget::Command { .. } => "Command",
             McpTarget::Http { .. } => "HTTP",
         };
+        let startup = if setup.start_with_session {
+            "Starts with each session"
+        } else {
+            "Starts on first use"
+        };
         let keys = match item.key {
             McpKeyStatus::Locked => " · Keyring locked. Unlock the desktop to use this server.",
             McpKeyStatus::Missing => " · Missing values. Edit the server to enter them.",
@@ -270,8 +289,8 @@ impl View<'_, '_> {
                 .aria_label(format!("Remove {}", setup.name)),
             );
         let group = column()
-            .child(switch.aria_description(format!("{kind}{keys}")))
-            .child(self.note(format!("{kind}{keys}")))
+            .child(switch.aria_description(format!("{kind} · {startup}{keys}")))
+            .child(self.note(format!("{kind} · {startup}{keys}")))
             .child(self.note(format!("Name for permission rules · {}", server.registered_name())))
             .child(actions);
         common::reveal_group(group, row.focused(self.window), self.cx)
@@ -299,8 +318,8 @@ impl View<'_, '_> {
                  Lever saves commands and addresses in settings and keeps variable and header values in your keyring.",
             ))
             .child(self.note(
-                "Each original can still start. To recover memory, turn it off or remove it in the named \
-                 harness’s MCP settings. Import leaves those files intact.",
+                "Lever connects to enabled servers after import to list their tools. Each original can still start. \
+                 Import leaves the original files intact. To recover memory, turn off the original in its harness.",
             ));
         if preview.rows.is_empty() {
             form = form.child(common::message_card(
@@ -422,7 +441,7 @@ impl McpPage {
         }
         page = page.child(view.note(
             "Harnesses keep their own servers. If a name matches, both can run. \
-             The shared copy uses the name shown below. Check starts a server and lists its tools.",
+             The shared copy uses the name shown below. Check connects to the server and refreshes its tool list.",
         ));
         for (row, item) in self.rows.iter().zip(&snapshot.servers) {
             page = page.child(view.server(row, item));
