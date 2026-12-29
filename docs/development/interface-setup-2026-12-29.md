@@ -136,11 +136,14 @@ The archive stays as it is.
   sample. A missing archive costs a leg more than the 40 s of unpacking.
 - **An archive of dependencies alone: not yet.** Most runs in this sample
   rebuilt every app, so they restored about 3 GB of test programs for nothing.
-  Leaving them out would have saved about 4,700 s of preparation on the 20 runs
-  whose dependencies had not changed, and part of the unpacking. It would have
-  cost about 2,650 s of compiling on the 12 runs that did reuse the programs.
-  That is an estimate of a few percent. It would also slow a pull request that
-  changes one app, by 16 to 78 s a leg.
+  On the 20 `main` runs whose dependencies had not changed, preparing and saving
+  the archive took 4,613 s that such an archive would not need. The jobs that
+  did reuse the programs would have compiled for about 2,913 s more, taking each
+  leg's median after a protocol edit as the cost. That leaves about 1,700 s, or
+  2% of the GitHub runner time in the sample. If unpacking also halved, as in
+  the container, 247 restores would save about 4,900 s more. Both are estimates.
+  Against that, a pull request that changes one app would wait 15 to 78 s longer
+  on each leg.
 - **A crate boundary for Lever's messages: not from this.** The edit rebuilds
   every app, but apps outside Lever read those messages, and these logs do not
   say which apps could have been left alone.
