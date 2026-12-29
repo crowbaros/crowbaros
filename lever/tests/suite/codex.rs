@@ -867,7 +867,9 @@ fn codex_source_is_cleared_for_observers_when_the_file_goes_away_but_access_stay
     instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
     let (_, turn) = send(&mut peer, Some(&thread), "restored");
     let update = read_until(&mut watcher, |e| {
-        e["thread"] == thread && (e["event"] == "thread-updated" && e["mode"] == "read-only" || e["event"] == "done")
+        e["thread"] == thread
+            && (e["event"] == "thread-updated" && e["mode"] == "read-only"
+                || e["turn"] == turn && (e["event"] == "done" || e["event"] == "failed"))
     });
     assert_eq!(update["access_source"], "user", "{update}");
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");

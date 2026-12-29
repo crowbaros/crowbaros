@@ -154,6 +154,7 @@ fn replace_idle_destination(away: bool) {
 #[test]
 fn codex_source_on_an_idle_launch_respects_an_explicit_pick_of_the_same_mode() {
     let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
     instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
@@ -183,6 +184,7 @@ fn codex_source_on_an_idle_launch_respects_an_explicit_pick_of_the_same_mode() {
 #[test]
 fn codex_source_on_launch_follows_the_file_or_a_saved_mode_even_under_a_single_mode_policy() {
     let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
     let configured =
         json!({"sandbox_mode":"danger-full-access","approval_policy":"never","approvals_reviewer":"auto_review"});
     instances::replace(&dir.0, "configured", &configured);
