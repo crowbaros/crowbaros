@@ -76,9 +76,14 @@ fn measured_resume(count: i64) -> i32 {
             } else if let TraceEvent::Row(stmt) = event {
                 let sql = stmt.sql();
                 if sql.starts_with("SELECT turn_number,")
-                    && let Some(i) = [" FROM turns ", " FROM requests ", " FROM queued ", " FROM subagents "]
-                        .iter()
-                        .position(|s| sql.contains(s))
+                    && let Some(i) = [
+                        " FROM live_turns ",
+                        " FROM requests ",
+                        " FROM queued ",
+                        " FROM subagents ",
+                    ]
+                    .iter()
+                    .position(|s| sql.contains(s))
                 {
                     let mut counts = ROWS.get();
                     counts[i] += 1;
