@@ -1,5 +1,6 @@
 mod access_orders;
 mod antigravity;
+mod auto;
 mod fleet;
 mod forks;
 mod groups;
@@ -749,6 +750,43 @@ fn project_access_tightens_the_folder_and_cannot_override_a_stricter_configurati
             .len(),
         1
     );
+}
+
+#[test]
+fn codex_file_source_survives_restart_until_the_person_picks_even_the_same_mode() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let catalog = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    assert_eq!(catalog["access_source"], "user", "{catalog}");
+    let (thread, turn) = send(&mut peer, None, "hello");
+    let update = read_until(&mut peer, |e| {
+        e["thread"] == thread && (e["event"] == "thread-updated" && e["mode"] == "unrestricted" || e["event"] == "done")
+    });
+    assert_eq!(update["access_source"], "user", "{update}");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    assert_eq!(resume(&mut peer, &thread)["access_source"], "user");
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    assert_eq!(resume(&mut peer, &thread)["access_source"], "user");
+    let picked = call(
+        &mut peer,
+        json!({"op":"set-mode","thread":thread,"mode":"unrestricted"}),
+    );
+    assert_eq!(picked["reply"], "mode-set", "{picked}");
+    assert!(resume(&mut peer, &thread).get("access_source").is_none());
+    let (_, n) = send(&mut peer, Some(&thread), "again");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, n)), "answered");
+    assert!(resume(&mut peer, &thread).get("access_source").is_none());
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":"/tmp","instance":"fixture","mode":"unrestricted","text":"hello"}),
+    );
+    let chosen = sent["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, chosen, 1)), "answered");
+    assert!(resume(&mut peer, chosen).get("access_source").is_none());
 }
 
 #[test]
