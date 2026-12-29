@@ -1842,6 +1842,15 @@ fn unavailable_auto_never_turns_into_a_read_only_delegation() {
 
 #[test]
 fn a_delegate_waits_for_auto_and_returns_the_late_refusal() {
+    delegate_refusal(false);
+}
+
+#[test]
+fn a_delegate_rechecks_auto_when_the_harness_exits_after_accepting_it() {
+    delegate_refusal(true);
+}
+
+fn delegate_refusal(retry: bool) {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db_path) = build_with_config(
         &dir,
@@ -1893,8 +1902,16 @@ fn a_delegate_waits_for_auto_and_returns_the_late_refusal() {
     );
     let outcome = svc.handle_request(2, false, true, &call, &mut log);
     assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    let card = outcome
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap();
+    let approve = json!({"op":"answer","thread":thread,"request":card.message["request"],"answer":"once"});
+    let answer = svc.handle_request(1, true, false, &approve, &mut log).reply.unwrap();
+    assert_eq!(answer["reply"], "ok", "{answer}");
     let db = rusqlite::Connection::open(db_path).unwrap();
-    let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 2, "other");
+    let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 2, "other", retry);
     assert_eq!(reply["ok"], false, "{reply}");
     let replay = svc
         .handle_request(3, false, true, &call, &mut log)

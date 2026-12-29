@@ -4161,6 +4161,8 @@ impl Service {
         {
             return false;
         }
+        let awaiting_access =
+            matches!(active.dispatch, TurnDispatch::ChoosingAccess) || active.mode == "auto" && !active.auto_verified;
         let scoped = |turn| {
             !matches!(
                 self.recorded().goal_turn(thread, turn),
@@ -4168,9 +4170,14 @@ impl Service {
             )
         };
         match source {
-            OwnTurnSource::Scheduled => in_flight || scoped(active.turn),
+            OwnTurnSource::Scheduled => in_flight || awaiting_access || scoped(active.turn),
             OwnTurnSource::Report { turn, reference } => {
-                !reference.is_empty() && *turn < active.turn && (in_flight || scoped(*turn) || scoped(active.turn))
+                !reference.is_empty()
+                    && *turn < active.turn
+                    && (in_flight || awaiting_access || scoped(*turn) || scoped(active.turn))
+            }
+            OwnTurnSource::Callback if awaiting_access => {
+                self.turns.had_subagent(thread) || self.harness_ends_its_own_turns(thread)
             }
             OwnTurnSource::Callback => {
                 !in_flight
@@ -4194,6 +4201,9 @@ impl Service {
         log: &mut Log,
     ) -> Option<u64> {
         let separate_prompt = opens && self.report_precedes_prompt(thread_id, &source);
+        if !separate_prompt && self.choosing_access(thread_id) {
+            return None;
+        }
         // If harness starts speaking before a subagent-held prompt dispatches (without prior speech), fail unsent turn so it becomes its own turn.
         if opens
             && !separate_prompt
@@ -4268,7 +4278,7 @@ impl Service {
                 return self.turn_for_update(thread_id);
             }
         };
-        let separate = ends_its_own_turns || !matches!(source, OwnTurnSource::Callback);
+        let separate = separate_prompt || ends_its_own_turns || !matches!(source, OwnTurnSource::Callback);
         let (origin, report) = match source {
             OwnTurnSource::Scheduled => (None, None),
             OwnTurnSource::Report { turn, reference }

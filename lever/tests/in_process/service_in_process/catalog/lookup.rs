@@ -1113,6 +1113,6 @@ fn a_launch_waits_for_auto_and_returns_the_late_refusal() {
     let pending = svc.handle_request(4, true, false, &call, &mut log);
     assert!(pending.reply.is_none(), "{:?}", pending.reply);
     let db = rusqlite::Connection::open(db_path).unwrap();
-    let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 4, "org/neon-8");
+    let reply = access_choice::refuse_start(&mut svc, &handle, &mut log, &db, 4, "org/neon-8", false);
     assert_eq!(reply["code"], "refused", "{reply}");
 }

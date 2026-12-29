@@ -289,52 +289,77 @@ pub(super) fn refuse_start(
     db: &rusqlite::Connection,
     peer: u64,
     model: &str,
+    retry: bool,
 ) -> serde_json::Value {
     let deadline = std::time::Instant::now() + LIMIT;
     let thread = loop {
         for reply in svc.on_wake(log).replies {
             assert_ne!(reply.peer_id, peer, "{}", reply.message);
         }
-        if let Ok(thread)=db.query_row("SELECT thread_id FROM turns WHERE origin='assignment' OR thread_id IN (SELECT thread FROM thread_launches)",[],|r|r.get::<_,String>(0)) {
+        if let Ok(thread) = db.query_row(
+            "SELECT thread_id FROM turns WHERE origin='assignment' OR thread_id IN (SELECT thread FROM thread_launches)",
+            [],
+            |row| row.get::<_, String>(0),
+        ) {
             break thread;
         }
         assert!(std::time::Instant::now() < deadline, "the harness did not start");
         std::thread::sleep(Duration::from_millis(1));
     };
-    drive_harness_start(svc, log, &thread);
-    handle.set_session_mode("new", "ask-first");
-    handle.set_session_effort(
-        "new",
-        EffortSelector {
-            current: "high".into(),
-            options: vec![EffortOption {
-                id: "high".into(),
-                name: "High".into(),
+    for start in 0..=usize::from(retry) {
+        drive_harness_start(svc, log, &thread);
+        handle.set_session_mode("new", if start == 0 { "ask-first" } else { "auto" });
+        handle.set_session_effort(
+            "new",
+            EffortSelector {
+                current: "high".into(),
+                options: vec![EffortOption {
+                    id: "high".into(),
+                    name: "High".into(),
+                }],
+            },
+        );
+        handle.buffer_events(&thread, [HarnessEvent::Initialized]);
+        svc.on_harness_readable(log);
+        let mut catalog = one_model_catalog(model);
+        catalog.modes = vec!["ask-first".into(), "auto".into()];
+        handle.buffer_events(
+            &thread,
+            [HarnessEvent::SessionReady {
+                thread_id: thread.clone(),
+                session_id: "new".into(),
+                afresh: false,
+                catalog: Some(catalog),
+                current_model: Some(model.into()),
             }],
-        },
-    );
-    handle.buffer_events(&thread, [HarnessEvent::Initialized]);
-    svc.on_harness_readable(log);
-    let mut catalog = one_model_catalog(model);
-    catalog.modes = vec!["ask-first".into(), "auto".into()];
-    handle.buffer_events(
-        &thread,
-        [HarnessEvent::SessionReady {
-            thread_id: thread.clone(),
-            session_id: "new".into(),
-            afresh: false,
-            catalog: Some(catalog),
-            current_model: Some(model.into()),
-        }],
-    );
-    svc.on_harness_readable(log);
-    assert!(
-        handle.calls().iter().any(
-            |call| matches!(call,RecordedCall::SetSessionMode{thread_id,mode,..} if thread_id==&thread && mode=="auto")
-        ),
-        "{:?}",
-        handle.calls()
-    );
+        );
+        svc.on_harness_readable(log);
+        let calls = handle.calls();
+        let checks = calls
+            .iter()
+            .filter(|call| {
+                matches!(call,
+                    RecordedCall::SetSessionMode {thread_id, mode, ..}
+                        if thread_id == &thread && mode == "auto"
+                )
+            })
+            .count();
+        assert_eq!(checks, start + 1, "{calls:?}");
+        if retry && start == 0 {
+            handle.buffer_events(
+                &thread,
+                [HarnessEvent::ModeSet {
+                    thread_id: thread.clone(),
+                    turn: Some(1),
+                }],
+            );
+            svc.on_harness_readable(log);
+            handle.buffer_events(&thread, [HarnessEvent::Exited]);
+            let effects = svc.on_harness_readable(log);
+            assert!(effects.replies.iter().all(|reply| reply.peer_id != peer));
+            svc.start_again_after(Duration::from_secs(10), log);
+        }
+    }
     handle.buffer_events(
         &thread,
         [HarnessEvent::ModeSetFailed {
