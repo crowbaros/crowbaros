@@ -316,6 +316,8 @@ mod policy;
 
 pub(crate) mod host;
 
+mod real;
+
 #[test]
 fn negotiated_features_survive_a_restart_with_their_session() {
     let dir = tempfile::tempdir().unwrap();

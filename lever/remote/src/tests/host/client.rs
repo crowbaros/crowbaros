@@ -12,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
@@ -86,12 +86,12 @@ impl Phone {
         response
     }
 
-    pub(super) fn lever(&self, request: Value) -> Value {
+    pub(crate) fn lever(&self, request: Value) -> Value {
         let bytes = self.call(routes::LEVER, &serde_json::to_vec(&request).unwrap(), 200);
         serde_json::to_value(decode::<crowbar_protocol::remote::lever::Reply>(&bytes).unwrap()).unwrap()
     }
 
-    pub(super) fn unauthenticated(&self, request: Value) {
+    pub(crate) fn unauthenticated(&self, request: Value) {
         let mut socket = self.send(routes::LEVER, None, &serde_json::to_vec(&request).unwrap(), 401);
         let mut body = Vec::new();
         socket.read_to_end(&mut body).unwrap();
@@ -122,7 +122,7 @@ impl Phone {
 pub(crate) struct Socket(WebSocket<TcpStream>);
 
 impl Socket {
-    pub(super) fn read(&mut self) -> Frame {
+    pub(crate) fn read(&mut self) -> Frame {
         let text = self.0.read().unwrap().into_text().unwrap();
         decode(text.as_bytes()).unwrap()
     }
