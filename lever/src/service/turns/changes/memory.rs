@@ -136,7 +136,7 @@ fn memory_of_turns_that_end_together() {
     }
     let starting = peak() - idle;
     let watching = resident() - idle;
-    let (cpu_of_start, read_by_start) = (cpu() - cpu_at, figure("io", "rchar") - read_at);
+    let (cpu_of_start, read_by_start) = (cpu().saturating_sub(cpu_at), figure("io", "rchar") - read_at);
 
     match edits.as_str() {
         "one" => write_text(7, true),
@@ -161,7 +161,7 @@ fn memory_of_turns_that_end_together() {
     }
     assert!(keeper.settled());
     let ending = peak() - idle;
-    let (cpu_of_end, read_by_end) = (cpu() - cpu_at, figure("io", "rchar") - read_at);
+    let (cpu_of_end, read_by_end) = (cpu().saturating_sub(cpu_at), figure("io", "rchar") - read_at);
 
     let mut digest = Sha256::new();
     let mut complete = 0;
