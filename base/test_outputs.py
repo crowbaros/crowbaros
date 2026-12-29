@@ -37,13 +37,13 @@ class Fixture(unittest.TestCase):
         self.checkout.mkdir()
         self.folder = self.root / 'external/target'
 
-    def claim(self, folder=None, checkout=None, programs=()):
-        return outputs.claim(self.records, folder or self.folder, 'target', checkout or self.checkout, programs)
+    def claim(self, folder=None, checkout=None, products=()):
+        return outputs.claim(self.records, folder or self.folder, 'target', checkout or self.checkout, products)
 
     def build(self, folder=None, checkout=None):
         """Mark a folder and fill it as a build would. Returns its ID."""
         folder = folder or self.folder
-        with self.claim(folder, checkout):
+        with self.claim(folder, checkout, {'app', 'examples/stub'}):
             debug = folder / 'debug'
             self.assertIn(b'Signature: 8a477f597d28d172789f06886806bc55', (folder / outputs.TAG).read_bytes())
             for below in ('deps', 'incremental/app-036ri00oir0t5', '.fingerprint/app-0123456789abcdef', 'build/app-0123456789abcdef/out', 'examples'):
@@ -145,7 +145,7 @@ class Release(Fixture):
 
     def test_a_name_alone_does_not_make_a_file_cargos(self):
         identifier = self.build()
-        self.claim(programs={'report', 'server'}).close()
+        self.claim(products={'report', 'server', 'examples/report'}).close()
         personal = ['debug/report', 'debug/examples/report', 'debug/examples/build/x-0123456789abcdef',
                     'debug/notes.d',
                     'debug/notes.o', 'images/build/plan.md', 'images/deps/my-documentation.txt']
@@ -173,6 +173,20 @@ class Release(Fixture):
         plan = outputs.release(self.records, identifier, remove=True)
         self.assertEqual({name for name, _ in plan.kept}, {f'debug/{name}' for name in personal})
         self.assertEqual({path.name: path.read_text() for path in debug.iterdir()}, personal)
+
+    def test_a_file_another_compiler_listed_stays(self):
+        identifier = self.build()
+        debug = self.folder / 'debug'
+        personal = ['notes.o', 'notes.d', 'app.o', 'libcalc.a', 'libcalc.d', 'stub', 'stub.d', 'examples/app', 'examples/app.d']
+        for name in personal:
+            (debug / name).write_text('mine')
+        for name in ('notes.o', 'libcalc.a', 'stub', 'examples/app'):
+            (debug / name).with_suffix('.d').write_text(f'{debug}/{name}: /src/notes.c\n')
+        with (debug / 'app.d').open('a') as file:
+            file.write(f'{debug}/app.o: /src/app.c\n')
+        plan = outputs.release(self.records, identifier, remove=True)
+        self.assertEqual({name for name, _ in plan.kept}, {f'debug/{name}' for name in personal})
+        self.assertEqual({str(path.relative_to(debug)) for path in debug.rglob('*') if path.is_file()}, set(personal))
 
     def test_folders_in_examples_stay_whatever_their_names(self):
         identifier = self.build()
@@ -218,7 +232,7 @@ class Release(Fixture):
                          ['debug/letter', 'debug/server'])
         outputs.claim(self.records, self.folder, 'target', self.checkout, {'server'}).close()
         outputs.claim(self.records, self.folder, 'target', self.checkout, {'client'}).close()
-        self.assertEqual(self.records.read(identifier)['programs'], ['client', 'server'])
+        self.assertEqual(self.records.read(identifier)['products'], ['app', 'client', 'examples/stub', 'server'])
         self.assertEqual([name for name, _ in outputs.release(self.records, identifier, remove=True).kept], ['debug/letter'])
         self.assertEqual((self.folder / 'debug/letter').read_text(), 'letter')
 
@@ -438,6 +452,30 @@ class Idle(Fixture):
             self.assertTrue(waited)
             outputs.release(self.records, identifier, remove=True)
 
+    def test_a_file_written_in_place_before_the_last_look_gets_everything_back(self):
+        for name in ('deps/app-0123456789abcdef', 'app.d'):
+            for text in ('longer than before', None):
+                with self.subTest(name, text=text):
+                    self.folder = self.root / f'external/{time.monotonic_ns()}'
+                    identifier = self.build()
+                    file = self.folder / 'debug' / name
+                    file.write_text('abc')
+                    if name == 'app.d':
+                        file.write_text(f'{self.folder}/debug/app: /src/main.rs\n')
+                    info = file.stat()
+                    looks = []
+
+                    def scan(*_):
+                        looks.append(True)
+                        if len(looks) == 1:
+                            if text:
+                                file.write_text(text)
+                            os.utime(file, ns=(info.st_atime_ns, info.st_mtime_ns + (not text)))
+
+                    with mock.patch.object(outputs, 'user_of', scan):
+                        self.assert_kept(identifier, 'written to it meanwhile')
+                    self.assertEqual(len(looks), 2)
+
     def test_a_program_that_starts_after_the_check_gets_everything_back(self):
         identifier = self.build()
         checks = iter([None, 'cargo'])
@@ -531,6 +569,38 @@ class Idle(Fixture):
         checkout.rmdir()
         outputs.release(self.records, identifier, remove=True)
         self.assertFalse(self.folder.exists())
+
+    def test_a_release_stopped_after_any_move_is_finished_by_the_next_one(self):
+        code = ('import os, outputs, signal, sys\n'
+                'rename, left = os.rename, int(sys.argv[2])\n'
+                'def move(*names, **places):\n'
+                '    global left\n'
+                '    rename(*names, **places)\n'
+                '    left -= 1\n'
+                '    if not left:\n'
+                '        os.kill(os.getpid(), signal.SIGKILL)\n'
+                'os.rename = move\n'
+                'outputs.release(outputs.Records(), sys.argv[1], True)\n')
+        for stop in range(1, 100):
+            self.folder = self.root / f'external/{stop}'
+            identifier = self.build()
+            self.claim(products={'client', 'libcalc.rlib', 'server'}).close()
+            debug = self.folder / 'debug'
+            for name in ('libcalc.rlib', 'server'):
+                (debug / name).write_text('built apart from its intermediate files')
+                (debug / name).with_suffix('.d').write_text(f'{debug}/{name}: /src/lib.rs\n')
+            os.link(debug / 'deps/app-0123456789abcdef', debug / 'client')
+            (debug / 'notes.txt').write_text('mine')
+            done = subprocess.run([sys.executable, '-c', code, identifier, str(stop)],
+                                  env=dict(os.environ, PYTHONPATH=str(BASE)))
+            if not done.returncode:
+                break
+            with self.subTest(stop):
+                self.assertEqual(done.returncode, -signal.SIGKILL)
+                outputs.release(self.records, identifier, remove=True)
+                left = {str(path.relative_to(self.folder)) for path in self.folder.rglob('*') if path.is_file()}
+                self.assertEqual(left, {'debug/notes.txt', outputs.MARKER, outputs.TAG})
+        self.assertGreater(stop, 15)
 
     def test_a_release_interrupted_before_it_forgets_is_finished_by_the_next_one(self):
         code = ('import os, outputs, signal, sys\n'
@@ -728,9 +798,10 @@ class Question(unittest.TestCase):
                 (['cargo', 'build', '-p', 'x'], [], None),
                 (['/opt/cargo', '+1.101.0', 'test', '--manifest-path', 'a/Cargo.toml', '--', '--config'],
                  ['--manifest-path', 'a/Cargo.toml'], None),
+                (['cargo', '--color', 'never', 'run', '-p', 'x', 'one', '--target-dir', 'theirs'], [], None),
                 (['cargo', '--config=build.jobs=1', 'nextest', 'run', '--target-dir=out'], ['--config', 'build.jobs=1'], 'out')):
             with self.subTest(words):
-                self.assertIsNotNone(outputs._question(['cargo', 'run', 'one', '--help']))
+                self.assertIsNotNone(outputs._question(['cargo', 'run', '--bin', 'sample', 'one', '--help', '--target-dir', 'x']))
                 command, found = outputs._question(words)
                 self.assertEqual(command[-len(asked):] if asked else [], asked)
                 self.assertEqual(('+1.101.0' in command, found), ('+1.101.0' in words, target))
@@ -741,6 +812,8 @@ class Question(unittest.TestCase):
                       ['cargo', 'help', 'build'], ['cargo', 'test', '-p', 'x', '-h'], ['cargo', 'clippy', '-qV'],
                       ['cargo', 'clippy', '--version'], ['cargo', '--list'], ['cargo', 'run', '--help'],
                       ['cargo', 'clippy', '--explain', 'x'], ['cargo', 'nextest', '--version'],
+                      ['cargo', 'run', '--bin', 'sample', '--help'], ['cargo', 'run', '-qp', 'sample', '-F', 'x', '-h'],
+                      ['cargo', '--color', 'never', 'r', '--example', 'sample', '--target', 'x', '--version'],
                       ['cargo', 'nextest', 'show-config'], ['cargo', 'nextest', 'run', '--help']):
             with self.subTest(words):
                 self.assertIsNone(outputs._question(words))
@@ -800,6 +873,24 @@ class RealCargo(Fixture):
             self.assertTrue((Path(record['folder']) / host).is_dir())
             self.assertEqual(outputs.release(self.records, record['id'], remove=True).kept, [])
             self.assertFalse(Path(record['folder']).exists())
+
+    def test_every_kind_of_product_in_a_shared_folder_is_released_and_what_another_compiler_made_stays(self):
+        root = self.package('first', self.root / 'outside')
+        config = root / '.cargo/config.toml'
+        config.write_text(config.read_text().replace('/build"', '/target"'))
+        with (root / 'Cargo.toml').open('a') as file:
+            file.write('[lib]\ncrate-type = ["rlib", "cdylib", "staticlib"]\n[[bin]]\nname = "my-app"\npath = "src/main.rs"\n')
+        (root / 'examples/stub.rs').rename(root / 'examples/my-stub.rs')
+        self.run_cargo(root, 'build', '--all-targets')
+        (record,) = self.records.all()
+        debug = Path(record['folder']) / 'debug'
+        made = {'my-app', 'libapp.rlib', 'libapp.so', 'libapp.a', 'examples/my-stub'}
+        self.assertLessEqual(made, {str(path.relative_to(debug)) for path in debug.rglob('*')})
+        (debug / 'notes.o').write_text('mine')
+        (debug / 'notes.d').write_text(f'{debug}/notes.o: /src/notes.c\n')
+        kept = outputs.release(self.records, record['id'], remove=True).kept
+        self.assertEqual({name for name, _ in kept}, {'debug/notes.d', 'debug/notes.o'})
+        self.assertEqual({path.name for path in debug.iterdir()}, {'notes.d', 'notes.o'})
 
     def test_a_program_cargo_wrote_no_list_for_stays_until_it_has_one(self):
         root = self.package('first', self.root / 'outside')

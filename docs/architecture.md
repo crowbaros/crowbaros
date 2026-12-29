@@ -4987,16 +4987,17 @@ python3 base/outputs.py release <ID>... --remove   # removes it
   it through `capacity.py`, its mark or folder is not the recorded one, or a
   link is in its path. These checks run under the lock a recorded build takes,
   and the search for running programs is repeated once the files are set aside.
-  If it finds one, or a build wrote something new to those files, they all go
-  back. Cargo's locks move only after that, and from then on the release goes
-  through and is not undone.
+  If it finds one, or a file is new or has another size or modification time,
+  they all go back. Cargo's locks move only after that, and from then on the
+  release goes through and is not undone.
   Programs of another user and the few that hide their files from their own
   user cannot be seen.
-- **Removed.** Cargo's own folders, its locks, the files its dependency lists
-  name, and a workspace program that is the same file as one in Cargo's
-  folders. Everything else stays and is named, `doc` and test records in `tmp`
-  included. With a separate intermediate folder, `cargo test` leaves programs
-  no list names. They stay too, and can go after a `cargo build` lists them.
+- **Removed.** Cargo's own folders, its locks, and finished programs and
+  libraries. Those need the name of a workspace target, and a dependency list
+  that names them or the same file in Cargo's folders. Everything else stays
+  and is named, `doc` and test records in `tmp` included. With a separate
+  intermediate folder, `cargo test` leaves programs no list names. They stay
+  too, and can go after a `cargo build` lists them.
   Put nothing of your own inside `deps`, `build`, `incremental` or
   `.fingerprint`. They go whole, unless they hold a checkout, another marked
   output, another user's file or a mount.

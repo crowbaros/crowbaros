@@ -34,15 +34,20 @@ TAG = "CACHEDIR.TAG"
 TAG_TEXT = (b"Signature: 8a477f597d28d172789f06886806bc55\n"
             b"# This file is a cache directory tag created by CrowbarOS for Cargo.\n"
             b"# For information about cache directory tags see https://bford.info/cachedir/\n")
-FIELDS = {"version", "id", "kind", "folder", "inode", "checkout", "checkout_inode", "programs", "shared"}
+FIELDS = {"version", "id", "kind", "folder", "inode", "checkout", "checkout_inode", "products", "shared"}
 IDENTIFIER = re.compile(r"[0-9a-f]{12}")
 BUILDS = {"b", "bench", "build", "c", "check", "clippy", "d", "doc", "nextest", "r", "run", "rustc", "t", "test"}
 NEXTEST_BUILDS = {"archive", "bench", "list", "r", "run"}
 ONLY_SAYS = re.compile(r"--(help|version|list|explain)(=.*)?|-[qv]*[hV]")
+TAKES_VALUE = re.compile(r"--(bin|example|test|bench|package|exclude|features|jobs|profile|target|color|message-format)"
+                         r"|-[qv]*[pFj]")
 CARGO_LOCK = re.compile(r"\.cargo(-[a-z]+)?-lock")
 CARGO_FILES = {".rustc_info.json", ".rustdoc_fingerprint.json", ".future-incompat-report.json"}
 CARGO_FOLDERS = {"build", "deps", "incremental", ".fingerprint"}
+LIBRARIES = {"lib": (".rlib", ".rmeta"), "rlib": (".rlib", ".rmeta"), "dylib": (".so",), "cdylib": (".so",),
+             "proc-macro": (".so",), "staticlib": (".a",)}
 HASH = re.compile(r"[0-9a-f]{16}")
+UNIT = re.compile(r"-[0-9a-f]{16}(?=\.|$)")
 HASHED = re.compile(r".+-[0-9a-f]{16}(\..*)?")
 HASHED_SESSIONS = re.compile(r".+-[0-9a-z]{13}")
 FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -85,17 +90,18 @@ class Plan:
         """Every file, once, with all the names it has in this plan."""
         found = {}
         for part in self.parts:
-            for key, (size, links, names) in part.files.items():
-                found[key] = (size, links, [*found.get(key, (0, 0, []))[2], *names])
+            for key, (info, names) in part.files.items():
+                found[key] = (info, [*found.get(key, (info, []))[1], *names])
         return found
 
     def allocated(self):
         """The bytes these entries hold, each file counted once."""
-        return sum(size for size, _, _ in self.files().values())
+        return sum(info.st_blocks * 512 for info, _ in self.files().values())
 
     def linked(self):
         """The bytes of files that also have a name outside these entries."""
-        return sum(size for size, links, names in self.files().values() if links > len(names))
+        return sum(info.st_blocks * 512 for info, names in self.files().values()
+                   if not stat.S_ISDIR(info.st_mode) and info.st_nlink > len(names))
 
 
 def _go_on(until=None):
@@ -203,12 +209,12 @@ def _parse(file):
         record = json.loads(file.read(1 << 16))
     except ValueError:
         return None
-    if not isinstance(record, dict) or set(record) != FIELDS or record["version"] != 1:
+    if not isinstance(record, dict) or set(record) != FIELDS or record["version"] != 2:
         return None
     texts = all(isinstance(record[name], str) for name in ("id", "kind", "folder", "checkout"))
     numbers = all(type(record[name]) is int for name in ("inode", "checkout_inode"))
-    programs = isinstance(record["programs"], list) and all(isinstance(name, str) for name in record["programs"])
-    if not (texts and numbers and programs) or type(record["shared"]) is not bool or not IDENTIFIER.fullmatch(record["id"]):
+    products = isinstance(record["products"], list) and all(isinstance(name, str) for name in record["products"])
+    if not (texts and numbers and products) or type(record["shared"]) is not bool or not IDENTIFIER.fullmatch(record["id"]):
         return None
     return record
 
@@ -233,12 +239,17 @@ def _question(words):
                 asked += [name, value]
         elif word.startswith(("-C", "-Z")) or name in ("--lockfile-path", "--artifact-dir"):
             return None
-        elif ONLY_SAYS.fullmatch(word) and not (action in ("r", "run") and others):
+        elif ONLY_SAYS.fullmatch(word):
             return None
+        elif TAKES_VALUE.fullmatch(word):
+            if rest and not rest[0].startswith("-"):
+                rest.pop(0)
         elif word.startswith("-"):
             continue
         elif action is None:
             action = word
+        elif action in ("r", "run"):
+            break
         else:
             others.add(word)
     if action not in BUILDS or (action == "nextest" and not others & NEXTEST_BUILDS):
@@ -266,8 +277,20 @@ def _ask(command, env, until):
             raise
 
 
+def _files_of(target):
+    """The names below a profile that Cargo can give one target's finished files, without a hash."""
+    if {"custom-build", "test", "bench"} & set(target["kind"]):
+        return set()
+    name, crate = target["name"], target["name"].replace("-", "_")
+    is_example = "example" in target["kind"]
+    files = {f"lib{crate}{end}" for kind in target["crate_types"] for end in LIBRARIES.get(kind, ())}
+    if "bin" in target["crate_types"]:
+        files |= {name, crate} if is_example else {name}
+    return {f"examples/{file}" for file in files} if is_example else files
+
+
 def locate(words, until=None):
-    """The checkout a Cargo command builds, the folders Cargo says it will write, and its programs' names."""
+    """The checkout a Cargo command builds, the folders Cargo says it will write, and its products' names."""
     question = _question(words)
     if question is None:
         return None
@@ -282,11 +305,10 @@ def locate(words, until=None):
         if found.get(name):
             folders.setdefault(Path(found[name]).resolve(), kind)
     outer = {folder: kind for folder, kind in folders.items() if not set(folder.parents) & set(folders)}
-    programs = {target["name"] for package in found["packages"] for target in package["targets"]
-                if {"bin", "example"} & set(target["kind"])}
+    products = {name for package in found["packages"] for target in package["targets"] for name in _files_of(target)}
     workspace = Path(found["workspace_root"]).resolve()
     checkout = next((place for place in (workspace, *workspace.parents) if (place / ".git").exists()), workspace)
-    return checkout, outer, programs
+    return checkout, outer, products
 
 
 @contextlib.contextmanager
@@ -304,10 +326,10 @@ def hold(words, until=None):
             try:
                 _go_on(until)
                 if place := locate(words, until):
-                    checkout, folders, programs = place
+                    checkout, folders, products = place
                     records = Records()
                     for folder, kind in sorted(folders.items()):
-                        if mark := claim(records, folder, kind, checkout, programs, until):
+                        if mark := claim(records, folder, kind, checkout, products, until):
                             marks.append((folder, mark))
             except Stopped:
                 pass
@@ -344,7 +366,7 @@ def _unmark(records, record, handle):
     records.forget(record["id"])
 
 
-def claim(records, folder, kind, checkout, programs=(), until=None):
+def claim(records, folder, kind, checkout, products=(), until=None):
     """Mark a new or empty folder, and return its mark, locked for a build.
 
     Raises `Stopped` instead of waiting on once a blocked signal is pending or
@@ -355,7 +377,7 @@ def claim(records, folder, kind, checkout, programs=(), until=None):
         with records.gate(lambda: _go_on(until)):
             Path(folder).mkdir(parents=True, exist_ok=True)
             with _folder(folder) as handle:
-                mark = _claim_once(records, handle, folder, kind, checkout, programs)
+                mark = _claim_once(records, handle, folder, kind, checkout, products)
         if mark is not False:
             return mark
         if not told:
@@ -364,7 +386,7 @@ def claim(records, folder, kind, checkout, programs=(), until=None):
         time.sleep(POLL)
 
 
-def _claim_once(records, handle, folder, kind, checkout, programs):
+def _claim_once(records, handle, folder, kind, checkout, products):
     identity = {"folder": str(folder), "inode": os.fstat(handle).st_ino,
                 "checkout": str(checkout), "checkout_inode": _inode(checkout)}
     try:
@@ -375,8 +397,8 @@ def _claim_once(records, handle, folder, kind, checkout, programs):
         for old in records.all():
             if old["folder"] == str(folder):
                 records.forget(old["id"])
-        record = {"version": 1, "id": secrets.token_hex(6), "kind": kind, **identity,
-                  "programs": sorted(programs), "shared": False}
+        record = {"version": 2, "id": secrets.token_hex(6), "kind": kind, **identity,
+                  "products": sorted(products), "shared": False}
         file = os.fdopen(os.open(MARKER, os.O_RDWR | os.O_CREAT | os.O_EXCL | FILE_FLAGS, 0o600, dir_fd=handle), "r+b")
         fcntl.flock(file, fcntl.LOCK_SH)
         _rewrite(file, record)
@@ -397,9 +419,9 @@ def _claim_once(records, handle, folder, kind, checkout, programs):
         record["shared"] = True
         _rewrite(file, record)
     if record and not record["shared"]:
-        new = set(programs) - set(record["programs"])
+        new = set(products) - set(record["products"])
         if new:
-            record["programs"] = sorted({*record["programs"], *new})
+            record["products"] = sorted({*record["products"], *new})
             _rewrite(file, record)
         if new or records.read(record["id"]) is None:
             records.write(record)
@@ -428,15 +450,15 @@ def _is_profile(handle):
     return any(_is_cargo_lock(name, info) for name, info in _entries(handle))
 
 
-def _products(folder, names):
-    """The dependency lists among `names` that name files of this folder, and those files."""
+def _products(folder, names, is_target):
+    """The dependency lists among `names` that name a target's files in this folder, and those files."""
     found = set()
     for name in names:
         if name.endswith(".d"):
             with os.fdopen(os.open(name, os.O_RDONLY | FILE_FLAGS, dir_fd=folder), "rb") as file:
                 rules = [line.split(b": ")[0] for line in file if b": " in line]
             made = {Path(os.fsdecode(rule.replace(b"\\ ", b" "))) for rule in rules if rule.startswith(b"/")}
-            made = {path for path in made if path.name.split(".")[0] == name[:-2]}
+            made = {path for path in made if path.name.split(".")[0] == name[:-2] and is_target(path.name)}
             if made := {path.name for path in made if _is_at(path.parent, folder)}:
                 found |= {name, *made}
     return found
@@ -489,17 +511,23 @@ def _measure(parent, name, mount):
     info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     if not _is_ours(info):
         raise Keep("someone else owns part of it")
+    files = {(info.st_dev, info.st_ino): (info, [name])}
     if not stat.S_ISDIR(info.st_mode):
-        return {(info.st_dev, info.st_ino): (info.st_blocks * 512, info.st_nlink, [name])}
-    files = {(info.st_dev, info.st_ino): (info.st_blocks * 512, 0, [name])}
+        return files
     with _folder(name, parent) as handle:
         if _mount(handle) != mount or os.fstat(handle).st_dev != os.fstat(parent).st_dev:
             raise Keep("another folder is mounted in it")
         _refuse_another(handle)
         for below, _ in _entries(handle):
-            for key, (size, links, names) in _measure(handle, below, mount).items():
-                files.setdefault(key, (size, links, []))[2].extend(names)
+            for key, (detail, names) in _measure(handle, below, mount).items():
+                files.setdefault(key, (detail, []))[1].extend(names)
     return files
+
+
+def _is_as_before(before, now):
+    """Whether everything measured now was there before, with the same size and modification time."""
+    return all(key in before and (info.st_size, info.st_mtime_ns) == (before[key][0].st_size, before[key][0].st_mtime_ns)
+               for key, (info, _) in now.items())
 
 
 def _survey(handle, record):
@@ -527,8 +555,12 @@ def _survey(handle, record):
 
     def profile(parent, folder, folders=CARGO_FOLDERS):
         entries = _entries(folder)
-        listed = _products(folder, {name for name, info in entries if stat.S_ISREG(info.st_mode)})
-        programs = []
+
+        def is_target(name):
+            return (name if folders else "examples/" + UNIT.sub("", name)) in record["products"]
+
+        listed = _products(folder, {name for name, info in entries if stat.S_ISREG(info.st_mode)}, is_target)
+        unlisted = []
         for name, info in entries:
             if _is_empty(folder, name, info):
                 add(parent, folder, name, True)
@@ -538,12 +570,12 @@ def _survey(handle, record):
                         profile((*parent, name), below, ())
             elif stat.S_ISDIR(info.st_mode):
                 add(parent, folder, name, name in folders and _is_built(folder, name))
-            elif stat.S_ISREG(info.st_mode) and name in record["programs"] and name not in listed:
-                programs.append((name, info))
+            elif stat.S_ISREG(info.st_mode) and is_target(name) and name not in listed:
+                unlisted.append((name, info))
             else:
                 add(parent, folder, name, name in listed or _is_cargo_lock(name, info))
         made = {key for part in plan.parts for key in part.files}
-        for name, info in programs:
+        for name, info in unlisted:
             add(parent, folder, name, (info.st_dev, info.st_ino) in made)
 
     for name, info in _entries(handle):
@@ -617,7 +649,7 @@ def user_of(folder, handle, files, proc=Path("/proc")):
     the device `maps` prints differs from the one `stat` gives on Btrfs."""
     info = os.fstat(handle)
     known = {*files, (info.st_dev, info.st_ino)}
-    mapped = {(inode, name) for (_, inode), (_, _, names) in files.items() for name in names}
+    mapped = {(inode, name) for (_, inode), (_, names) in files.items() for name in names}
     for process in proc.iterdir():
         if not process.name.isdigit() or int(process.name) == os.getpid():
             continue
@@ -713,8 +745,10 @@ def release(records, identifier, remove=False, before_delete=lambda: None):
 def _set_aside(record, handle, plan):
     """Move what goes into one folder, and put it all back if something uses or changed it.
 
-    Cargo's locks stay until that is settled, so a build that starts meanwhile
-    waits for them. Once they move, nothing is put back."""
+    Dependency lists move after the files they prove, so the next release can
+    finish one that stopped anywhere. Cargo's locks stay until all is settled,
+    so a build that starts meanwhile waits for them. Once they move, nothing is
+    put back."""
     trash = TRASH + record["id"]
     with contextlib.suppress(FileExistsError):
         os.mkdir(trash, 0o700, dir_fd=handle)
@@ -728,7 +762,7 @@ def _set_aside(record, handle, plan):
             moved.append((part, name))
 
         try:
-            for part in plan.parts:
+            for part in sorted(plan.parts, key=lambda part: part.name.endswith(".d")):
                 if CARGO_LOCK.fullmatch(part.name):
                     locks.append(part)
                 elif part.name != trash:
@@ -736,7 +770,7 @@ def _set_aside(record, handle, plan):
             if user := user_of(record["folder"], handle, plan.files()):
                 raise Keep(f"{user} started using it")
             for part, name in moved:
-                if _measure(aside, name, _mount(handle)).keys() - part.files.keys():
+                if not _is_as_before(part.files, _measure(aside, name, _mount(handle))):
                     raise Keep("something was written to it meanwhile")
         except BaseException:
             for part, name in reversed(moved):
