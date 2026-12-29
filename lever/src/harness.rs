@@ -278,6 +278,7 @@ pub struct HarnessLaunchOptions {
     /// Shared Lever MCP server specification for harnesses (such as OpenCode)
     /// that configure MCP servers at spawn time rather than per-session ACP.
     pub mcp_server: Option<McpServerSpec>,
+    pub shared_mcp_servers: Vec<McpServerSpec>,
     /// Lever thread ID when this harness process serves a single thread.
     pub thread_id: Option<String>,
     /// Optional cgroup v2 directory (`threads/<thread_id>`) into which the

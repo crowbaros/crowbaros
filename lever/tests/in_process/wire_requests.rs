@@ -134,6 +134,11 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::McpServers
+        | ClientRequest::PreviewMcpServers
+        | ClientRequest::ImportMcpServers(_)
+        | ClientRequest::CheckMcpServer { .. }
+        | ClientRequest::ChangeMcpServers(_)
         | ClientRequest::AgentHome(_)
         | ClientRequest::Fleet(_)
         | ClientRequest::RemoteStatus
@@ -193,7 +198,35 @@ fn an_instance() -> HarnessInstanceConfig {
 
 fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
     let thread = || NO_SUCH_THREAD.to_string();
+    let server = crowbar_protocol::lever::SharedMcpServer {
+        id: "123456789abc".into(),
+        revision: "a".repeat(32),
+        setup: crowbar_protocol::lever::McpSetup {
+            name: "books".into(),
+            target: crowbar_protocol::lever::McpTarget::Http {
+                address: "https://example.org/mcp".into(),
+            },
+            variables: Vec::new(),
+            enabled: true,
+            excluded: Vec::new(),
+        },
+    };
     vec![
+        ClientRequest::McpServers,
+        ClientRequest::PreviewMcpServers,
+        ClientRequest::ImportMcpServers(crowbar_protocol::lever::McpSelection {
+            preview: "example".into(),
+            selected: vec![crowbar_protocol::lever::McpChoice {
+                index: 0,
+                name: "books".into(),
+            }],
+        }),
+        ClientRequest::CheckMcpServer {
+            server: Box::new(server.clone()),
+        },
+        ClientRequest::ChangeMcpServers(Box::new(crowbar_protocol::lever::McpChange::Remove {
+            expected: server,
+        })),
         ClientRequest::Status,
         ClientRequest::RemoteStatus,
         ClientRequest::Watch,
@@ -908,6 +941,11 @@ fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents
         json!({"op":"fleet","action":"list"}),
         json!({"op":"linked-project","action":"links"}),
         json!({"op":"fleet","action":"offer","name":"Other","listen":"127.0.0.1:0"}),
+        json!({"op":"mcp-servers"}),
+        json!({"op":"preview-mcp-servers"}),
+        json!({"op":"import-mcp-servers"}),
+        json!({"op":"check-mcp-server"}),
+        json!({"op":"change-mcp-servers"}),
         json!({"op":"agent-home","action":"list"}),
         json!({"op":"agent-home","action":"edit","path":"global/instructions/rules.md","text":"Keep this."}),
         json!({"op":"guidance","project":"p-a"}),

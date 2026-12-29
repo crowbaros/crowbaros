@@ -494,6 +494,7 @@ fn the_sidebar_reaches_output_volume_and_mute_in_order(cx: &mut TestAppContext) 
         "Power",
         "Date & Time",
         "Default Apps",
+        "MCP Servers",
         "About",
         "Storage",
     ] {

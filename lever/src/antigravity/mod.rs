@@ -3,6 +3,7 @@ mod questions;
 pub(crate) mod review;
 mod rules;
 mod settings;
+pub(crate) use settings::import_mcp;
 mod sign_in;
 mod tools;
 mod workers;

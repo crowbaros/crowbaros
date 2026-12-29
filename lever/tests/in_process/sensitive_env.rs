@@ -6,6 +6,8 @@
 //! `HarnessFactory` that captures spawned environments — never touching the
 //! host's session bus or keyring.
 
+mod shared_mcp;
+
 use crate::common;
 
 use common::fake_harness::{FakeHarnessFactory, FakeHarnessHandle};
@@ -1273,4 +1275,81 @@ fn learning_the_opencode_version_marks_an_early_turn_for_refresh_after_it_finish
     assert_eq!(find_instance(&status, "early")["version"], "2.4.1");
     assert!(svc.thread_harness_stale(thread));
     assert_eq!(factory.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn shared_mcp_keys_are_private_and_a_locked_keyring_does_not_prevent_starting_a_thread() {
+    let dir = TempDir::new();
+    let keys = MemoryKeyring::unlocked();
+    let settings = LeverSettings {
+        instances: serde_json::from_value(json!([{
+            "id":"sample", "kind":"acp","name":"Sample","program":"fake-harness"
+        }]))
+        .unwrap(),
+        ..Default::default()
+    };
+    let (mut service, mut log, factory, path, db, log_path) = make_service(&dir, Some(settings), Arc::clone(&keys));
+    wait_for_probe(&mut service, &mut log);
+    let sentinel = "private-example-variable-892873";
+    let save = json!({"op":"change-mcp-servers","action":"save","setup":{
+        "name":"books", "target":{"transport":"command","program":"book-server"},
+        "variables":["KEY"], "enabled":true
+    },"values":{"KEY":sentinel}});
+    let list = json!({"op":"mcp-servers"});
+    for request in [&save, &list] {
+        for blocked in [
+            service.handle_request(1, false, false, request, &mut log),
+            service.handle_thread_request(2, true, "other", request, &mut log),
+        ] {
+            let reply = blocked.reply.unwrap();
+            assert_eq!(reply["reply"], "error", "{reply}");
+            assert!(!reply.to_string().contains(sentinel));
+        }
+    }
+    let reply = common::mcp_request(&mut service, &mut log, &save);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let saved = common::mcp_request(&mut service, &mut log, &list);
+    assert!(!saved.to_string().contains(sentinel));
+    assert_eq!(saved["servers"][0]["key"], "set", "{saved}");
+    let item = &saved["servers"][0]["server"];
+    let remove = json!({"op":"change-mcp-servers","action":"remove","expected":item});
+    keys.set_locked(true);
+    let locked = common::mcp_request(&mut service, &mut log, &list);
+    assert_eq!(locked["servers"][0]["key"], "locked", "{locked}");
+    let check = json!({"op":"check-mcp-server","server":item});
+    for request in [&check, &remove] {
+        let reply = common::mcp_request(&mut service, &mut log, request);
+        assert!(reply["message"].as_str().unwrap().contains("locked"), "{reply}");
+    }
+    let send = json!({"op":"send","thread":null,"instance":"sample","text":"hello"});
+    let started = service.handle_request(3, true, false, &send, &mut log).reply.unwrap();
+    assert_eq!(started["reply"], "sent", "{started}");
+    assert!(
+        factory
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|cfg| cfg.env.iter().all(|(_, v)| v != sentinel))
+    );
+    for file in [
+        path.clone(),
+        db.clone(),
+        db.with_extension("sqlite-wal"),
+        db.with_extension("sqlite-shm"),
+        log_path,
+    ] {
+        if file.exists() {
+            assert!(!bytes_contain(&std::fs::read(file).unwrap(), sentinel.as_bytes()));
+        }
+    }
+    keys.set_locked(false);
+    let disk = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{}").unwrap();
+    assert_eq!(common::mcp_request(&mut service, &mut log, &remove)["code"], "refused");
+    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    std::fs::write(&path, disk).unwrap();
+    assert_eq!(common::mcp_request(&mut service, &mut log, &remove)["reply"], "ok");
+    assert_eq!(common::mcp_request(&mut service, &mut log, &remove)["code"], "refused");
+    assert_eq!(common::mcp_request(&mut service, &mut log, &list)["servers"], json!([]));
+    service.shutdown(&mut log).unwrap();
 }

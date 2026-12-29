@@ -14,6 +14,7 @@ impl Service {
         let mut effects = self.collect_instance_probes(log);
         effects.extend(super::instances::collect_instance_access(self, log));
         effects.extend(self.capabilities().collect(log));
+        effects.extend(self.collect_mcp());
         if !self.capabilities().provider_keys_busy() {
             self.finish_tool_lists(&mut effects.replies);
             for (peer_id, request) in self.take_deferred_capability_requests() {

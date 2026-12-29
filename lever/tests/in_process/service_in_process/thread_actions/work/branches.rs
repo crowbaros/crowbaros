@@ -1254,3 +1254,55 @@ fn a_file_two_branches_changed_is_on_both_rows_and_no_other_row_is_sent() {
     let rows = edits(&mut working, &bottom, "notes.md");
     assert_eq!(changed(&rows), [bottom].into(), "{rows:?}");
 }
+
+#[test]
+fn shared_mcp_is_applied_at_start_and_never_offered_to_limited_delegates() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let top = working.parent.clone();
+    let harness = working.pair.harness.clone();
+    let shared = |id: &str| {
+        harness
+            .mcp_servers_for(id)
+            .into_iter()
+            .filter(|spec| spec.name.starts_with("lever_"))
+            .collect::<Vec<_>>()
+    };
+    assert!(shared(&top).is_empty());
+    let change = |working: &mut Working, request: Value| {
+        crate::common::mcp_request(&mut working.pair.service, &mut working.pair.log, &request)
+    };
+    for (name, enabled, excluded) in [("books", true, vec!["opencode"]), ("music", false, vec![])] {
+        let save = json!({"op":"change-mcp-servers","action":"save","setup":{
+            "name":name, "target":{"transport":"command","program":"example"},
+            "enabled":enabled, "excluded":excluded
+        }});
+        let saved = change(&mut working, save);
+        assert_eq!(saved["reply"], "ok", "{saved}");
+    }
+    assert!(shared(&top).is_empty());
+    let (writer, _) = working.child_of(&top, "write", &assign("fake"));
+    let servers = shared(&writer);
+    assert_eq!(servers.len(), 1);
+    assert!(servers[0].name.starts_with("lever_books_"));
+    assert!(servers[0].action_permissions.is_empty());
+    working.finishes(&writer, 1);
+    for (key, assignment) in [
+        ("excluded", assign("opencode")),
+        ("files", asks("claude", "files-only")),
+        ("commands", asks("codex", "commands")),
+    ] {
+        let (child, _) = working.child_of(&top, key, &assignment);
+        assert!(shared(&child).is_empty(), "{key}");
+        working.finishes(&child, 1);
+    }
+    let active = working.child_of(&top, "next", &assign("fake")).0;
+    assert_eq!(shared(&active)[0].name, servers[0].name);
+    let items = change(&mut working, json!({"op":"mcp-servers"}));
+    let server = &items["servers"][0]["server"];
+    let remove = json!({"op":"change-mcp-servers","action":"remove","expected":server});
+    assert_eq!(change(&mut working, remove)["reply"], "ok");
+    assert_eq!(shared(&active)[0].name, servers[0].name);
+    assert!(!working.told_to_stop(&active));
+    let another = working.child_of(&top, "after", &assign("fake")).0;
+    assert!(shared(&another).is_empty());
+}

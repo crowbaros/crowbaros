@@ -12,6 +12,7 @@ mod default_apps;
 mod device_pages;
 mod displays;
 mod icons;
+mod mcp_servers;
 mod network;
 mod remote_access;
 mod sound;
@@ -379,6 +380,7 @@ pub(crate) mod tests {
                 ..Default::default()
             }),
             network: Arc::new(FakeNetwork::default()),
+            mcp: Arc::new(|_| Err("Lever is unavailable.".into())),
             remote: Arc::new(super::remote_access::Remote::default()),
             bluetooth: Arc::new(FakeBluetooth::default()),
             audio: Arc::new(FakeAudio),
@@ -810,6 +812,7 @@ pub(crate) mod tests {
             "Power",
             "Date & Time",
             "Default Apps",
+            "MCP Servers",
             "About",
             "Storage",
         ] {

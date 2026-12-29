@@ -200,6 +200,163 @@ On Base:
   processes have ended; archiving keeps it. Without the option, Lever removes
   nothing there.
 
+### Shared MCP servers
+
+In [Studio Settings → MCP Servers](../apps/studio-settings/README.md#mcp-servers),
+add a command or a Streamable HTTP address once. Every enabled server
+goes to each instance unless the person leaves it out. A running harness
+keeps the list it started with. Checks, discovery, temporary sessions
+and delegates limited to reading get none of it. A harness can still
+load its own servers. Lever does not change its files.
+
+The person socket accepts `mcp-servers`, `check-mcp-server` and
+`change-mcp-servers`. The [wire types](../libs/crowbar-protocol/src/lever/mcp_servers.rs)
+carry public setup and the state of each server's keyring entry.
+An edit, removal or check names the saved entry it expects. A check
+starts the program or connects to the endpoint, sends `initialize`,
+`notifications/initialized` and `tools/list`, following up to 64 pages
+within ten seconds. It calls no tool. It reports a count or a diagnostic
+without server output.
+
+The program, arguments, address and variable names are public. Put
+credentials only in the separate value fields. Both Save and Import
+refuse recognizable credential options, including password assignments
+in connection strings. Lever cannot identify an arbitrary positional
+argument as a credential.
+
+Lever sends the harness a command to run `crowbar-lever mcp-server` and
+the public setup. That process reads the keyring. For a command it
+starts the program directly with a small environment and the saved
+variables. For HTTP it sends the saved headers to that endpoint,
+follows no redirects and accepts JSON or event streams. A remote
+endpoint requires HTTPS. A local loopback endpoint can use HTTP.
+
+Check and live sessions apply the same rules to server replies. Lever
+discards standard error and masks saved values in prose. A recognized
+setting such as `LOG_LEVEL=INFO` matches a whole word. It can still
+appear in a tool name, a schema choice or a structured result. Lever
+preserves those choices in JSON text. It checks the original text and
+decoded strings for private values. It replaces only affected strings,
+including field names, leaving other tokens, number formats and spacing
+intact. Masking a field name leaves the same rules in place for its
+children. In JSON carried inside a text result, Lever preserves an
+unpaired UTF-16 escape in an untouched string. A malformed MCP
+message itself still fails. Lever checks replacements again after
+escaping them. A private value can match the encoded text even when
+it spans an escape and the following word. Lever refuses the result
+if it cannot mask that match, if a private value crosses JSON fields
+or if masking would change a number or boolean.
+
+Lever treats unknown values, paths and HTTP headers as private. It
+masks a folder even inside a longer file path. In text, values shorter
+than four bytes match as whole words. A tool name can include a
+toolset from `X-MCP-Toolsets`, as in `list_pull_requests`. A user
+label that the variable name itself supplies, as in
+`POSTGRES_USER=postgres`, can appear in `postgres_query`, the shared
+name, the server's own name and a recognized package name such as
+`postgres-mcp` in an `npx` command. Lever requires a complete name
+component and still hides those values in returned data.
+
+Lever recognizes boolean switches and short numeric limits by their
+option names and values. A setting such as `MAX_RESULTS=10` or
+`X-MCP-Readonly` set to `true` can match a JSON number, boolean or
+field name, a schema choice or bytes in an image. Credentials and
+unknown values keep the stricter check. Lever checks base64 text and
+the decoded bytes for these values. It forwards binary content intact
+or refuses the result. Even a short private value can match by chance.
+
+Lever drops a private schema default. A private value in a required
+identifier, choice or resource address can make a reply unsafe to
+forward. Lever reports an error for that call and keeps the command
+running. It also refuses a result if masking two distinct fields in
+one object would give them the same name. An unsafe question gets an
+error back to the server. Reserve standard output for MCP. Malformed
+output stops the command and reports the failure to waiting callers.
+
+Over HTTP, Lever accepts JSON or server-sent events. It answers pings
+while a request is pending. It forwards questions about roots, sampling
+or elicitation only when the harness advertises the corresponding
+capability. Check advertises none of these. Each forwarded question gets
+a unique ID. Lever accepts one answer while the request and its session
+are still active, and restores the server's original ID. Up to 32
+questions can wait at once. A cancellation can reach the server during
+a call. If an existing session expires, Lever reports the
+failure and reconnects for the next request. It never replays that call.
+Check what happened before deciding whether to try again.
+
+Only use servers you trust. A server can use a value outside Lever or
+encode it in a form Lever cannot recognize. Keep credentials out of
+arguments and URL paths. Lever refuses recognizable credentials there,
+including common password, token and key flags such as
+`--dbpass`, `--password-hash` and `--sessionKeyData`. It cannot tell every
+unlabelled credential from an ordinary argument. It also refuses to copy
+a saved value into public settings unless the use is clear, such as
+`MCP_TRANSPORT=stdio` with `--transport=stdio`, a matching log level
+or port, or a digit in a package version that matches a debug switch.
+Use a different public name or address if it would repeat a private value.
+
+**Names and permissions.** The harness keeps its own `books`. The shared
+copy uses a name like `lever_books_f1e2d3c4b5a6`, shown in Studio Settings,
+so both can run. Lever uses the first 20 characters of the shared name
+and the server's ID. That name stays the same across threads and edits
+to the destination. Check the displayed name again after renaming or
+recreating a server. Use the entire displayed name in each harness.
+See the [calls through four harnesses](../docs/development/lever-shared-mcp-calls-2026-12-29.md).
+Shared tools get the harness's ordinary MCP permissions. OpenCode gets
+direct tools in its launch configuration. None inherit the Crowbar
+bridge's rules for guarded tools.
+
+Antigravity CLI uses the `permissions` lists in
+`antigravity-cli/settings.json` under the instance's Gemini directory.
+The desktop app's shared and project entries did not block the CLI in
+the [permission checks](../docs/development/lever-shared-mcp-calls-2026-12-29.md#antigravity-permissions).
+Use `mcp(lever_books_f1e2d3c4b5a6/shared_book)` with the actual registered
+name, `mcp(lever_books_f1e2d3c4b5a6/*)` for its tools or `mcp(*)` for all
+servers. `mcp(books/shared_book)` names the original. A wildcard for part
+of a server name does not match. A CLI denial stops the call. When the
+CLI asks, the thread's mode applies, including Full access answering
+a one-time request. The
+[per-thread name and extra rule checks](../docs/development/antigravity-full-access-2026-12-23.md)
+for the Crowbar bridge apply only to that bridge.
+
+### Import from a harness
+
+**Import** in Studio Settings sends `preview-mcp-servers` on the person
+socket. Each instance looks in its own configuration. The preview
+identifies the harness, instance and source. It shows the program and
+can identify a package and version for `npx`, `bunx` or `uvx`, a Docker
+image, a Node or Python script name, or an HTTP address with simple
+path components. It shows some option names and hides their values,
+script directories and opaque path components. Unknown option names
+also stay hidden. Entries that still look alike get an entry number.
+Set up Docker commands that supply environment variables manually.
+Check the original before sharing. No server
+runs as part of import. Adding a server by hand, refreshing the list and
+starting a thread never request an import.
+
+| Harness | Where to find the original in that instance | How to stop the original starting |
+| --- | --- | --- |
+| Claude Code | `mcpServers` in `.claude.json` or the older `.config.json` in the Claude configuration folder | Remove the user entry with `claude mcp remove --scope user NAME` for that instance. |
+| Codex | `[mcp_servers.NAME]` in `config.toml` in the Codex home | Set `enabled = false` in that table. |
+| OpenCode | `mcp` in `opencode.json`, `opencode.jsonc`, the file named by `OPENCODE_CONFIG` or the inline `OPENCODE_CONFIG_CONTENT` | Set `"enabled": false` on the original entry. |
+| Antigravity | `mcpServers` in `config/mcp_config.json` under the Gemini directory | Run `agy mcp disable NAME` for that instance. |
+
+Import supports direct commands with literal environment variables
+and Streamable HTTP addresses with literal headers. It keeps the on
+or off switch and puts every value in the keyring. Keep project-only
+entries, sign-ins and tool restrictions in the harness. Lever skips
+unsupported options, file and variable references, and symbolic links.
+It reads up to 2 MiB per file, 8 MiB in all and 256 entries. Matching
+ignores case in HTTP header names. Command variables are case-sensitive.
+If a saved server needs the keyring to compare its values, unlocking
+it does not invalidate a selection of unrelated entries.
+
+**Import selected** sends `import-mcp-servers` with the preview ID and
+the entries and shared names the person chose. Lever confirms the
+preview still matches before saving. Import leaves every original in
+place. Check the shared copy before disabling the original to recover
+its memory. Existing threads can keep both until they next start.
+
 ### Harness instances and settings file
 
 Lever reads its harness instances and new-thread start settings from
@@ -3590,11 +3747,12 @@ Then select it for image generation.
 
 Lever writes the first applicable version of `lever.json` in this list.
 
-1. Use version 5 with a changed limit on delegates.
-2. Use version 4 with one or more `project_capabilities` entries.
-3. Use version 3 with Providers or a non-default global Capability choice.
-4. Use version 2 with project delegation limits.
-5. Use version 1 otherwise.
+1. Use version 6 with one or more shared `mcp_servers` entries.
+2. Use version 5 with a changed limit on delegates.
+3. Use version 4 with one or more `project_capabilities` entries.
+4. Use version 3 with Providers or a non-default global Capability choice.
+5. Use version 2 with project delegation limits.
+6. Use version 1 otherwise.
 
 Lever rejects a version mismatch and keeps the last good settings. Removing
 the last entry for a version restores the version for the remaining settings.

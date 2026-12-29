@@ -15,6 +15,7 @@ mod real_copies;
 mod real_opencode;
 mod research;
 mod running_commands;
+mod shared_mcp;
 mod side;
 mod thread_search;
 mod trust;

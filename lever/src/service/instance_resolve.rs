@@ -189,6 +189,10 @@ impl Service {
         }
     }
 
+    pub(super) fn shared_mcp_servers(&self) -> &[crowbar_protocol::lever::SharedMcpServer] {
+        &self.instances.settings().mcp_servers
+    }
+
     pub(super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
         self.instances.settings().instance(id)
     }

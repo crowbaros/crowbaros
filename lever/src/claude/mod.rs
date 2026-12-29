@@ -16,6 +16,7 @@ pub(crate) use review::supports_limited;
 mod schedule;
 mod session;
 mod settings;
+pub(crate) use settings::import_mcp;
 mod switches;
 mod transcript;
 pub(crate) mod transport;

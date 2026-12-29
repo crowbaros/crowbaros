@@ -28,11 +28,12 @@ pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
 };
 /// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 5;
+pub const SETTINGS_VERSION: u32 = 6;
 const BASIC_SETTINGS_VERSION: u32 = 1;
 const PROJECT_SETTINGS_VERSION: u32 = 2;
 const CAPABILITY_SETTINGS_VERSION: u32 = 3;
 const PROJECT_CAPABILITY_SETTINGS_VERSION: u32 = 4;
+const DELEGATION_SETTINGS_VERSION: u32 = 5;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 
@@ -175,6 +176,8 @@ pub struct LeverSettings {
     pub project_capabilities: Vec<ProjectCapabilityPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<ProviderConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<crowbar_protocol::lever::SharedMcpServer>,
     #[serde(default, skip_serializing_if = "CapabilitySettings::is_default")]
     pub capabilities: CapabilitySettings,
 }
@@ -191,6 +194,7 @@ impl Default for LeverSettings {
             project_delegation: Vec::new(),
             project_capabilities: Vec::new(),
             providers: Vec::new(),
+            mcp_servers: Vec::new(),
             capabilities: CapabilitySettings::default(),
         }
     }
@@ -198,8 +202,10 @@ impl Default for LeverSettings {
 
 impl LeverSettings {
     fn file_version(&self) -> u32 {
-        if !self.delegation.default_limits() {
+        if !self.mcp_servers.is_empty() {
             SETTINGS_VERSION
+        } else if !self.delegation.default_limits() {
+            DELEGATION_SETTINGS_VERSION
         } else if !self.project_capabilities.is_empty() {
             PROJECT_CAPABILITY_SETTINGS_VERSION
         } else if !self.providers.is_empty() || !self.capabilities.is_default() {
@@ -614,6 +620,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
             | PROJECT_SETTINGS_VERSION
             | CAPABILITY_SETTINGS_VERSION
             | PROJECT_CAPABILITY_SETTINGS_VERSION
+            | DELEGATION_SETTINGS_VERSION
             | SETTINGS_VERSION
     ) {
         return Err(format!("Unsupported settings file version {}.", settings.version));
@@ -635,6 +642,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
             return Err(format!("Duplicate harness instance ID '{}'.", inst.id));
         }
     }
+    crate::shared_mcp::validate_servers(&settings.mcp_servers)?;
     validate_new_thread(&settings.new_thread)?;
     for (id, mode) in &settings.new_thread.remembered_modes {
         if crowbar_protocol::lever::is_auto_mode(mode)
@@ -1572,7 +1580,7 @@ mod tests {
         manager.save(settings).unwrap();
         let loaded = SettingsManager::from_file(path.clone());
         assert_eq!(loaded.settings(), manager.settings());
-        assert_eq!(loaded.settings().version, SETTINGS_VERSION);
+        assert_eq!(loaded.settings().version, DELEGATION_SETTINGS_VERSION);
         assert_eq!(loaded.settings().delegation.project_limit("p-book"), 1);
         assert_eq!(loaded.settings().delegation.project_limit("p-other"), 4);
         for (part, value) in [
@@ -1591,6 +1599,56 @@ mod tests {
             manager.reload_now();
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shared_mcp_settings_require_version_six_and_removal_restores_the_earlier_file() {
+        use crowbar_protocol::lever::{McpSetup, McpTarget, SharedMcpServer};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lever.json");
+        let server = SharedMcpServer {
+            id: "123456789abc".into(),
+            revision: "a".repeat(32),
+            setup: McpSetup {
+                name: "books".into(),
+                target: McpTarget::Http {
+                    address: "https://example.org/mcp".into(),
+                },
+                variables: vec!["Authorization".into()],
+                enabled: false,
+                excluded: vec!["example".into()],
+            },
+        };
+        for version in 1..=DELEGATION_SETTINGS_VERSION {
+            let mut original = LeverSettings::default();
+            match version {
+                PROJECT_SETTINGS_VERSION => original.project_delegation.push(ProjectDelegation {
+                    folder: "/work".into(),
+                    allowed: Default::default(),
+                }),
+                CAPABILITY_SETTINGS_VERSION => original = with_capabilities(),
+                PROJECT_CAPABILITY_SETTINGS_VERSION => original.project_capabilities.push(ProjectCapabilityPolicy {
+                    folder: "/work".into(),
+                    image_generation: ProjectCapabilityRule::Off {},
+                }),
+                DELEGATION_SETTINGS_VERSION => original.delegation.levels = 1,
+                _ => {}
+            }
+            let mut manager = SettingsManager::from_file(path.clone());
+            manager.save(original).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let mut next = manager.settings().clone();
+            assert_eq!(next.version, version);
+            next.mcp_servers.push(server.clone());
+            assert!(validate_settings(&next).is_err());
+            manager.save(next).unwrap();
+            let mut loaded = SettingsManager::from_file(path.clone()).settings().clone();
+            assert_eq!(loaded.version, 6);
+            assert_eq!(loaded.mcp_servers, std::slice::from_ref(&server));
+            loaded.mcp_servers.clear();
+            manager.save(loaded).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
     }
 
     #[test]
@@ -1616,7 +1674,7 @@ mod tests {
             manager.save(original).unwrap();
             let saved = manager.settings().clone();
             let written = std::fs::read(&path).unwrap();
-            assert!(saved.version < SETTINGS_VERSION);
+            assert!(saved.version < DELEGATION_SETTINGS_VERSION);
             for (levels, active) in [(1, 8), (3, 16), (5, 1)] {
                 let mut changed = saved.clone();
                 changed.delegation.levels = levels;
@@ -1624,7 +1682,7 @@ mod tests {
                 manager.save(changed).unwrap();
                 let loaded = SettingsManager::from_file(path.clone());
                 assert_eq!(loaded.settings(), manager.settings());
-                assert_eq!(loaded.settings().version, SETTINGS_VERSION);
+                assert_eq!(loaded.settings().version, DELEGATION_SETTINGS_VERSION);
                 let limits = &loaded.settings().delegation;
                 assert_eq!((limits.levels, limits.active), (levels, active));
                 for (part, wrong, reason) in [

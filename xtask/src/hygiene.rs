@@ -649,6 +649,11 @@ const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
         "the `crowbar` program the request for an OS action names, which is the one Lever is given or finds",
     ),
     (
+        "lever/src/shared_mcp/local.rs",
+        "command",
+        "the program the person configured for a shared MCP server, for a check or a harness session",
+    ),
+    (
         "libs/crowbar-actions/src/apps/launch.rs",
         "launch_for_thread",
         "the `gio` its `Launch` names in a field, which the file writes as a string there",

@@ -73,7 +73,7 @@ Their [build](../../base/README.md#what-the-host-needs) replaces
 Headless tests can check a control while leaving shell focus, window
 placement and the displayed frame untested. The full desktop run reaches
 many of these paths late, so an unrelated failure can leave no capture.
-The full check visits ten system pages before trying Light. The focused
+The full check visits every Settings page before trying Light. The focused
 Appearance check opens the gallery directly. A new interaction outside
 the scripted path still needs a step in the relevant [scenario](scenarios/)
 and a capture of its result.
@@ -1648,7 +1648,7 @@ button. With the password typed, Ctrl+Alt+Enter leaves the desktop locked
 and a plain Enter unlocks it. The check also covers the suspend hook's lock
 and a compositor restart mid-session. The desktop comes back locked and
 the app behind it hears none of the keys typed. The check chooses a theme
-in Settings, undoes it and relaunches. It visits all ten system pages by keyboard
+in Settings, undoes it and relaunches. It visits every Settings page by keyboard
 in Dark before choosing Light, then in Light after reboot. Each capture waits
 for that page to load. The Light pass also checks volume and mute in Sound.
 The check verifies that the saved appearance and a file in the person’s home
@@ -1880,6 +1880,9 @@ In `06a0-settings-remote-access-dark.png` and `05a0-settings-remote-access-light
 check that Remote Access is off on a fresh desktop, the machine name and HTTPS
 port are legible and the page offers a next step when Tailscale is missing.
 If the service is unavailable, check for an explanation and **Refresh**.
+In `06f0-settings-mcp-servers-dark.png` and `05f0-settings-mcp-servers-light.png`,
+check that MCP Servers shows an empty list with **Add server** and **Import**.
+Visiting the page should leave the harnesses’ own settings alone.
 
 | `06f-settings-defaults-dark.png` | `05f-settings-defaults-light.png` |
 | --- | --- |

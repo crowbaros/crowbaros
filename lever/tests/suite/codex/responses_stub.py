@@ -123,6 +123,9 @@ def reply(request):
     script = f"text(JSON.stringify(await tools.{tool}({arguments})));"
     if call["name"] == "offered":
         script = "text(JSON.stringify(ALL_TOOLS.map(tool => tool.name)));"
+    if call["name"] == "shared_book":
+        script = ("const entry = ALL_TOOLS.find(t => t.name.startsWith('mcp__lever_books_') && "
+                  "t.name.endsWith('__shared_book')); text(JSON.stringify(await tools[entry.name]({})));")
     return {"type": "custom_tool_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
             "name": "exec", "input": script}
 

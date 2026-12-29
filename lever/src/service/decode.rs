@@ -286,6 +286,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ResetInstance { .. }
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
+        | ClientRequest::ChangeMcpServers(_)
+        | ClientRequest::ImportMcpServers(_)
         | ClientRequest::AddProvider { .. }
         | ClientRequest::UpdateProvider { .. }
         | ClientRequest::RemoveProvider { .. }
@@ -405,6 +407,9 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::EndWait { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::TerminalText { .. }
+        | ClientRequest::McpServers
+        | ClientRequest::PreviewMcpServers
+        | ClientRequest::CheckMcpServer { .. }
         | ClientRequest::McpListTools { .. }
         | ClientRequest::McpCall { .. } => false,
     }
@@ -430,6 +435,8 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
             | "reset-instance"
             | "set-instance-secret"
             | "remove-instance-secret"
+            | "change-mcp-servers"
+            | "import-mcp-servers"
             | "add-provider"
             | "update-provider"
             | "remove-provider"
@@ -792,6 +799,18 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             Ok(request @ ClientRequest::Fleet(_)) => request,
             _ => return refused("Check the machines, address and fleet action."),
         },
+        "mcp-servers" | "change-mcp-servers" | "check-mcp-server" | "preview-mcp-servers" | "import-mcp-servers" => {
+            match ClientRequest::deserialize(value) {
+                Ok(
+                    request @ (ClientRequest::McpServers
+                    | ClientRequest::PreviewMcpServers
+                    | ClientRequest::ImportMcpServers(_)
+                    | ClientRequest::ChangeMcpServers(_)
+                    | ClientRequest::CheckMcpServer { .. }),
+                ) => request,
+                _ => return refused("Check the MCP server name, command or address and variables."),
+            }
+        }
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
             Ok(request @ ClientRequest::AgentHome(_)) => request,
             _ => return refused("Check the definition path, scope and action."),
@@ -2279,7 +2298,41 @@ mod tests {
                 change,
             }))
         };
+        let server = crowbar_protocol::lever::SharedMcpServer {
+            id: "0123456789ab".into(),
+            revision: "a".repeat(32),
+            setup: crowbar_protocol::lever::McpSetup {
+                name: "books".into(),
+                target: crowbar_protocol::lever::McpTarget::Command {
+                    program: "books".into(),
+                    args: vec![],
+                },
+                variables: vec!["KEY".into()],
+                enabled: true,
+                excluded: vec!["example".into()],
+            },
+        };
         let mut requests = vec![
+            ClientRequest::McpServers,
+            ClientRequest::PreviewMcpServers,
+            ClientRequest::ImportMcpServers(crowbar_protocol::lever::McpSelection {
+                preview: "example".into(),
+                selected: vec![crowbar_protocol::lever::McpChoice {
+                    index: 0,
+                    name: "books".into(),
+                }],
+            }),
+            ClientRequest::CheckMcpServer {
+                server: Box::new(server.clone()),
+            },
+            ClientRequest::ChangeMcpServers(Box::new(crowbar_protocol::lever::McpChange::Save {
+                expected: None,
+                setup: server.setup.clone(),
+                values: [("KEY".into(), SecretValue::new("example"))].into(),
+            })),
+            ClientRequest::ChangeMcpServers(Box::new(crowbar_protocol::lever::McpChange::Remove {
+                expected: server,
+            })),
             ClientRequest::Status,
             ClientRequest::RemoteStatus,
             ClientRequest::Watch,
@@ -3501,6 +3554,8 @@ mod tests {
             [
                 "add-instance",
                 "add-provider",
+                "change-mcp-servers",
+                "import-mcp-servers",
                 "remember-mode",
                 "remove-instance",
                 "remove-instance-secret",

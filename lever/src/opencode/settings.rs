@@ -2,11 +2,51 @@ use super::environment::env_var;
 use super::jsonc::parse_jsonc;
 use super::permissions::{ALLOW, config_folder, settings_paths};
 use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
+use crate::shared_mcp::import::{Definition, Source};
 use crowbar_protocol::lever::OPENCODE_CONFIG_DIR_ENV;
 use serde_json::Value;
 use std::path::Path;
 
 const CONTENT: &str = "OPENCODE_CONFIG_CONTENT";
+
+pub(crate) fn import_mcp(config: &HarnessConfig, source: &mut Source<'_>) {
+    for (index, file) in settings_paths(&config.env).into_iter().enumerate() {
+        let label = match index {
+            0 if file.ends_with("opencode.json") => "opencode.json",
+            1 if file.ends_with("opencode.jsonc") => "opencode.jsonc",
+            _ => "OPENCODE_CONFIG",
+        };
+        let mut source = source.scope(label);
+        if let Some(document) = source.file(&file, parse_jsonc) {
+            source.servers(&document, "mcp", server);
+        }
+    }
+    if let Some(text) = env_var(&config.env, CONTENT) {
+        let mut inline = source.scope(CONTENT);
+        if let Some(document) = inline.inline(&text, parse_jsonc) {
+            inline.servers(&document, "mcp", server);
+        }
+    }
+}
+
+fn server(entry: &Value) -> Result<Definition, &'static str> {
+    let definition = match entry.get("type").and_then(Value::as_str) {
+        Some("local") => {
+            Definition::only(entry, &["type", "command", "environment", "enabled"])?;
+            Definition::argv(&entry["command"], entry.get("environment"))?
+        }
+        Some("remote") => {
+            Definition::only(entry, &["type", "url", "headers", "enabled", "oauth"])?;
+            if entry.get("oauth").is_some_and(|value| value != false) {
+                return Err("This server needs OpenCode’s sign-in. Keep it in OpenCode.");
+            }
+            Definition::http(&entry["url"], entry.get("headers"))?
+        }
+        _ => return Err("Only local commands and remote HTTP entries can be copied from OpenCode."),
+    };
+    definition.switch(entry, "enabled", false)
+}
+
 pub(super) const VARIABLES: [&str; 5] = [
     "HOME",
     "XDG_CONFIG_HOME",

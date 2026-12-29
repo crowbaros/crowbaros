@@ -1,5 +1,6 @@
 use super::session_folder;
 use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
+use crate::shared_mcp::import::{Definition, Source};
 use crowbar_fs::percent_decode_lenient;
 use serde_json::Value;
 use std::path::Path;
@@ -7,6 +8,26 @@ use std::path::Path;
 pub(super) const VARIABLES: [&str; 1] = ["HOME"];
 const MANAGED: &str = "/etc/antigravity/admin_settings.json";
 const PROJECTS: &str = "projects";
+
+pub(crate) fn import_mcp(config: &HarnessConfig, source: &mut Source<'_>) {
+    let file = session_folder(config, &config.home_dir()).join("config/mcp_config.json");
+    let mut source = source.scope("mcp_config.json");
+    let Some(document) = source.file(&file, |text| serde_json::from_str(text).ok()) else {
+        return;
+    };
+    source.servers(&document, "mcpServers", |entry| {
+        let definition = if let Some(command) = entry.get("command") {
+            Definition::only(entry, &["command", "args", "env", "disabled"])?;
+            Definition::command(command, entry.get("args"), entry.get("env"))?
+        } else if let Some(url) = entry.get("serverUrl") {
+            Definition::only(entry, &["serverUrl", "headers", "disabled"])?;
+            Definition::http(url, entry.get("headers"))?
+        } else {
+            return Err("This Antigravity entry needs a command or a Streamable HTTP server URL.");
+        };
+        definition.switch(entry, "disabled", true)
+    });
+}
 
 pub(super) const FILES: SettingsFiles = SettingsFiles {
     names: &[
