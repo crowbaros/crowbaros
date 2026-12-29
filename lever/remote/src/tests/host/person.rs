@@ -9,14 +9,17 @@ use std::{
     thread,
 };
 
-pub(super) const PNG: &str =
+pub(crate) const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==";
 
 fn turn() -> Value {
     json!({
         "turn":1,"state":"working","message":"Inspect","answer":"A",
         "changes":{"files":diffs::FILES.len(),"incomplete":true,"with_others":1},
-        "images":[{"id":"img-a","mime_type":"image/png","width":1,"height":1}],
+        "images":[{"id":"img-a","mime_type":"image/png","width":1,"height":1,"label":"Desk"}],
+        "documents":[{"id":"doc-a","name":"notes.txt","mime_type":"text/plain","size":5,"path":"/private/doc-a.txt"}],
+        "steered":[{"text":"And this","at":1,"order":9,"documents":[
+            {"id":"doc-b","name":"more.txt","mime_type":"text/plain","size":6,"path":"/private/doc-b.txt"}]}],
         "acts":[{"act":"a","title":"Draw","detail":"Start","generated_image":{
             "id":"image-b","mime_type":"image/png","width":1,"height":1,
             "source":{"harness":"demo"},"model":"m","thumbnail_base64":PNG

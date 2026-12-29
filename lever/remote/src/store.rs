@@ -13,7 +13,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) struct Store(File);
 
-fn private(file: &File, mode: u32) -> Result<Metadata, Error> {
+pub(super) fn private(file: &File, mode: u32) -> Result<Metadata, Error> {
     let meta = file.metadata().map_err(|_| Error::Storage)?;
     if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o7777 != mode {
         return Err(Error::Storage);
@@ -54,6 +54,12 @@ impl Store {
             return Err(Error::Storage);
         }
         serde_json::from_slice(&data).map(Some).map_err(|_| Error::Storage)
+    }
+
+    /// The folder opened again, without a share in this store's lock.
+    pub(super) fn folder(&self) -> std::io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        Ok(openat(&self.0, ".", flags, Mode::empty())?.into())
     }
 
     pub(super) fn save(&self, state: &State) -> Result<(), Error> {

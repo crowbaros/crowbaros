@@ -336,3 +336,25 @@ fn agreed_features_survive_a_refused_offer_and_a_restart() {
         [Feature::Details].into_iter().collect()
     );
 }
+
+#[test]
+fn a_revoked_devices_uploads_go_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::PAIRING);
+    let body = br#"{"type":"projects"}"#;
+    let Outcome::Lever(_, caller) = client.call(&mut auth, routes::LEVER, body, START).unwrap() else {
+        panic!()
+    };
+    assert_eq!(caller.device, client.session.device_id);
+    let kind = crowbar_protocol::remote::lever::UploadKind::Document;
+    auth.uploads
+        .begin(&caller.device, kind, "a", 1, Instant::now())
+        .unwrap();
+    let staged = || fs::read_dir(dir.path().join("remote/uploads")).unwrap().count();
+    auth.expire_uploads();
+    assert_eq!(staged(), 1);
+    auth.revoke(&caller.device).unwrap();
+    auth.expire_uploads();
+    assert_eq!(staged(), 0);
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{changes, images, local, wire};
+use super::{attachments::attachments, changes, images, local, wire};
 use wire::{Row, State, SubagentItem, TextSource};
 
 pub(crate) fn queued_state(state: &local::QueuedState) -> wire::QueuedState {
@@ -41,11 +41,13 @@ pub(crate) fn turn(thread: &str, record: &local::TurnWire) -> wire::Turn {
                 id: q.id.clone(),
                 text: q.text.clone(),
                 state: queued_state(&q.state),
+                attachments: attachments(record.turn, &q.images, &q.documents),
             })
             .collect(),
         cut: record.cut.iter().filter_map(source).collect(),
         images: images::ids(record),
         changes: record.changes.map(changes),
+        attachments: attachments(record.turn, &record.images, &record.documents),
     }
 }
 
@@ -80,6 +82,7 @@ fn rows(turn: &local::TurnWire) -> Vec<Row> {
         add(steer.at, steer.seq, &|at| Row::Steer {
             at,
             text: steer.text.clone(),
+            attachments: attachments(turn.turn, &steer.images, &steer.documents),
         });
     }
     for thought in &turn.thoughts {

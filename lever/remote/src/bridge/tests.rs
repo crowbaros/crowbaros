@@ -182,6 +182,8 @@ fn a_remote_message_to_the_thread_does_not_choose_a_goal() {
                 .dispatch(Request::Send {
                     target: wire::Target::Thread { thread: "a".into() },
                     text: "Keep this draft".into(),
+                    quotes: vec![],
+                    uploads: vec![],
                 })
                 .unwrap();
             assert_eq!(reply, wire::Reply::Ok {});

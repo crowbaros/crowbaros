@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod attachments;
 mod commands;
 mod delegation;
 mod diffs;

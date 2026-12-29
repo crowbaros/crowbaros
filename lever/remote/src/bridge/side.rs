@@ -37,8 +37,9 @@ impl Pool {
             deadline: call.deadline,
         };
         let _ = thread::Builder::new().name("remote-side".into()).spawn(move || {
-            let _slot = slot;
-            if let Ok(reply) = work(side) {
+            let reply = work(side);
+            drop(slot);
+            if let Ok(reply) = reply {
                 let _ = call.result.send(reply);
             }
         });

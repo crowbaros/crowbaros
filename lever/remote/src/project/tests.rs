@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_protocol::remote::Cursor;
 use proptest::prelude::*;
 use serde_json::{from_value, json};
-use wire::{DesktopWait, Prompt, Reply, Row, SubagentItem, TextSource};
+use wire::{Attachment, DesktopWait, Prompt, Reply, Row, SubagentItem, TextSource};
 
 mod diffs;
 
@@ -134,6 +134,38 @@ fn only_a_recorded_attachment_can_trigger_a_read_and_previews_need_no_file_acces
     ] {
         assert!(matches!(read(id), Image::Ready(Reply::Error { .. })));
     }
+}
+
+#[test]
+fn sent_files_appear_with_their_message_and_never_name_a_host_path() {
+    let image = |id: &str| json!({"id":id,"mime_type":"image/png","width":2,"height":1,"label":"Desk"});
+    let document = |name: &str| json!({"id":"doc","name":name,"mime_type":"text/plain","size":7,"path":"/private/doc"});
+    let record = from_value(json!({
+        "turn":4,"message":"Look","images":[image("img-a"), image("../a")],"documents":[document("a.txt")],
+        "steered":[{"text":"And","images":[image("img-b")]}],
+        "queued":[{"queued":"q","text":"","state":"queued","documents":[document("b.txt")]}]
+    }))
+    .unwrap();
+    let item = turn("t", &record);
+    let picture = |image: &str| Attachment::Image {
+        image: image.into(),
+        name: Some("Desk".into()),
+        width: 2,
+        height: 1,
+    };
+    let file = |name: &str| Attachment::Document {
+        name: name.into(),
+        mime_type: "text/plain".into(),
+        bytes: 7,
+    };
+    assert_eq!(item.attachments, [picture("4:sent:img-a"), file("a.txt")]);
+    let [Row::Steer { attachments, .. }] = item.rows.as_slice() else {
+        panic!("expected the added message")
+    };
+    assert_eq!(*attachments, [picture("4:sent:img-b")]);
+    assert_eq!(item.queued[0].attachments, [file("b.txt")]);
+    assert_eq!(item.images, ["4:sent:img-a", "4:sent:img-b"]);
+    assert!(!serde_json::to_string(&item).unwrap().contains("/private"));
 }
 
 #[test]

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+mod lever;
 mod output;
 mod request;
 mod socket;
 
-use crate::{Auth, Error, Outcome, bridge::Bridge, stream::Feed};
+use crate::{Auth, Error, Outcome, bridge::Bridge, stream::Feed, uploads::Uploads};
 use smol::{LocalExecutor, Timer, future, lock::Semaphore, net::TcpStream, prelude::*};
 use std::{
     io,
@@ -25,12 +26,14 @@ pub(crate) fn bind(port: u16) -> io::Result<TcpListener> {
 
 pub(crate) struct Authority {
     pub(crate) state: Arc<Mutex<Auth>>,
+    uploads: Arc<Uploads>,
     checks: Option<mpsc::SyncSender<Check>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Authority {
     pub(crate) fn start(auth: Auth) -> io::Result<Arc<Self>> {
+        let uploads = Arc::clone(&auth.uploads);
         let state = Arc::new(Mutex::new(auth));
         let shared = state.clone();
         let (checks, work) = mpsc::sync_channel(MAX_CLIENTS);
@@ -39,6 +42,7 @@ impl Authority {
             .spawn(move || authorize(shared, work))?;
         Ok(Arc::new(Self {
             state,
+            uploads,
             checks: Some(checks),
             worker: Some(worker),
         }))
@@ -142,6 +146,7 @@ fn authorize(auth: Arc<Mutex<Auth>>, work: mpsc::Receiver<Check>) {
             if owner.expire(now()).is_err() {
                 eprintln!("Could not save remote session expiry");
             }
+            owner.expire_uploads();
             next = Instant::now() + EXPIRY_INTERVAL;
         }
         match work.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -195,11 +200,12 @@ impl Host {
                 Response::empty("503 Service Unavailable")
             }
             Ok((Outcome::Upgrade(_), None)) => Response::empty("400 Bad Request"),
-            Ok((Outcome::Lever(request, features), _)) => {
+            Ok((Outcome::Lever(request, caller), _)) => {
                 let bridge = self.bridge.clone();
-                smol::unblock(move || match bridge.request(request) {
+                let files = Arc::clone(&self.auth.uploads);
+                smol::unblock(move || match lever::answer(&files, &bridge, &caller.device, request) {
                     Ok(mut reply) => {
-                        reply.keep(features);
+                        reply.keep(caller.features);
                         Response::json(reply)
                     }
                     Err(_) => Response::empty("503 Service Unavailable"),

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod attachments;
 mod commands;
 mod delegation;
 mod details;
@@ -7,6 +8,7 @@ mod diffs;
 mod history;
 mod keep;
 
+pub use attachments::{Attachment, Quote, UploadKind};
 pub use commands::{Command, CommandKind};
 pub use delegation::{
     DelegateTarget, Evidence, EvidenceTurn, Paired, Places, TargetModel, Task, TaskChild, TaskPage, TaskState,
@@ -59,6 +61,24 @@ pub enum Request {
         #[serde(deserialize_with = "super::object")]
         target: Target,
         text: String,
+        #[serde(default, deserialize_with = "super::records", skip_serializing_if = "Vec::is_empty")]
+        quotes: Vec<Quote>,
+        /// Complete uploads of this device, in the order to show them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uploads: Vec<String>,
+    },
+    BeginUpload {
+        kind: UploadKind,
+        name: String,
+        bytes: u32,
+    },
+    AppendUpload {
+        upload: String,
+        offset: u32,
+        data_base64: String,
+    },
+    CancelUpload {
+        upload: String,
     },
     Stop {
         thread: String,
@@ -195,6 +215,9 @@ impl Request {
             | Self::TaskEvidence { .. }
             | Self::ReadDiff(_) => Scope::LeverRead,
             Self::Send { .. }
+            | Self::BeginUpload { .. }
+            | Self::AppendUpload { .. }
+            | Self::CancelUpload { .. }
             | Self::Stop { .. }
             | Self::Answer { .. }
             | Self::Seen { .. }
@@ -278,6 +301,11 @@ pub enum Reply {
         turn: TurnId,
         id: String,
         state: QueuedState,
+    },
+    /// How much of the file the host holds. All of it completes the upload.
+    Upload {
+        upload: String,
+        received: u32,
     },
     Projects {
         #[serde(deserialize_with = "super::object")]
@@ -592,6 +620,8 @@ pub struct Turn {
     pub images: Vec<String>,
     #[serde(default, deserialize_with = "super::optional_record")]
     pub changes: Option<Changes>,
+    #[serde(default, deserialize_with = "super::records", skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -611,6 +641,8 @@ pub enum Row {
     Steer {
         at: u32,
         text: String,
+        #[serde(default, deserialize_with = "super::records", skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     Thought {
         at: u32,
@@ -663,6 +695,8 @@ pub struct Queued {
     pub id: String,
     pub text: String,
     pub state: QueuedState,
+    #[serde(default, deserialize_with = "super::records", skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

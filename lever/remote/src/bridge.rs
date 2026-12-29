@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 
+mod attachments;
 mod choices;
 mod commands;
 mod delegation;
 mod diffs;
 mod events;
 mod history;
+mod quotes;
 mod requests;
 mod side;
 #[cfg(test)]
@@ -14,6 +16,7 @@ mod tests;
 use crate::{
     project,
     stream::{self, Stream},
+    uploads::Claim,
 };
 use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_protocol::{
@@ -36,6 +39,7 @@ const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 
 struct Call {
     request: wire::Request,
+    files: Option<Claim>,
     deadline: Instant,
     result: mpsc::Sender<wire::Reply>,
 }
@@ -54,6 +58,14 @@ fn disconnected() -> io::Error {
 
 impl Bridge {
     pub(crate) fn request(&self, request: wire::Request) -> io::Result<wire::Reply> {
+        self.call(request, None)
+    }
+
+    pub(crate) fn send(&self, request: wire::Request, files: Claim) -> io::Result<wire::Reply> {
+        self.call(request, Some(files))
+    }
+
+    fn call(&self, request: wire::Request, files: Option<Claim>) -> io::Result<wire::Reply> {
         let deadline = Instant::now() + TIMEOUT;
         let (result, receive) = mpsc::channel();
         {
@@ -63,6 +75,7 @@ impl Bridge {
                 .sender
                 .try_send(Call {
                     request,
+                    files,
                     deadline,
                     result,
                 })
@@ -99,6 +112,7 @@ struct Pools {
     searches: side::Pool,
     deletes: side::Pool,
     lookups: side::Pool,
+    sends: side::Pool,
 }
 
 impl Pools {
@@ -108,6 +122,7 @@ impl Pools {
             searches: side::Pool::new(path, 2, "Search is busy. Try again."),
             deletes: side::Pool::new(path, 2, "Lever is deleting other threads. Try again."),
             lookups: side::Pool::new(path, 2, "Lever is busy with other checks. Try again."),
+            sends: side::Pool::new(path, 2, "Another message is being sent. Try again."),
         }
     }
 }
@@ -224,7 +239,7 @@ impl<'a> Session<'a> {
 
 impl Session<'_> {
     /// Hand a slow request to a side connection. Any other comes back to be answered here.
-    fn aside(&self, call: Call, pools: &Pools) -> Option<Call> {
+    fn aside(&self, mut call: Call, pools: &Pools) -> Option<Call> {
         match &call.request {
             wire::Request::Choices { project, thread } => {
                 let cwd = match (thread, project) {
@@ -257,6 +272,17 @@ impl Session<'_> {
                 } else {
                     let _ = call.result.send(side::error(delegation::NO_THREAD));
                 }
+                None
+            }
+            wire::Request::Send {
+                target, text, quotes, ..
+            } if call.files.is_some() => {
+                let send = self.send(target.clone(), text.clone(), quotes);
+                let files = call.files.take()?;
+                pools.sends.start(call, move |side| match send {
+                    Ok(send) => attachments::send(&side, send, files),
+                    Err(refused) => Ok(side::error(refused)),
+                });
                 None
             }
             _ => Some(call),
