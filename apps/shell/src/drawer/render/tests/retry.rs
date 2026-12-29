@@ -874,6 +874,7 @@ fn usage_limit_only_an_independent_child_with_ordinary_access_can_choose_a_new_h
     focus_button(drawer.win, "Continue in…");
     press_and_hold(drawer.win, "enter");
     assert!(drawer.offers("First Model"), "{:?}", drawer.labels());
+    assert!(drawer.offers("Other account"), "{:?}", drawer.labels());
     drawer.win.simulate_input("Second");
     drawer.win.run_until_parked();
     let labels = drawer.labels();

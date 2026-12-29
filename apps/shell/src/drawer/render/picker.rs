@@ -1032,10 +1032,11 @@ impl AgentSurface {
         } else {
             state.picker_instances()
         };
+        let offers_models = |id: &str| retry.is_some() || state.picker_offers(id);
         let offering: Vec<_> = harnesses
             .iter()
             .copied()
-            .filter(|inst| state.picker_offers(&inst.config.id))
+            .filter(|inst| offers_models(&inst.config.id))
             .collect();
         let harness = if retry.is_some() {
             offering
@@ -1277,7 +1278,7 @@ impl AgentSurface {
         for inst in &harnesses {
             let id = inst.config.id.clone();
             let name = harness_name(inst);
-            let offers = state.picker_offers(&id);
+            let offers = offers_models(&id);
             let position = harness_position(state, &id);
             let on = !searching && Some(id.as_str()) == harness_id;
             let says = if !offers {
