@@ -5680,6 +5680,53 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
 }
 
 #[test]
+fn an_idle_session_resumes_once_before_the_next_prompt_with_or_without_a_display_share() {
+    for capture in [false, true] {
+        let dir = TempDir::new();
+        let fulcrum = display_for_wait(&dir);
+        let mut caps = full_capabilities();
+        caps.supports_prompt_images = true;
+        let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, caps, fulcrum.sock.clone());
+        let first = svc.handle_request(1, false, false, &json!({"op":"send","text":"Hello"}), &mut log);
+        let thread = first.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "original", "ask-first");
+        finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+        assert!(svc.lose_idle_connection_for_test(&thread, "original"));
+        handle.take_calls();
+        let mut request = json!({"op":"send","thread":thread,"text":"Check the result"});
+        if capture {
+            fulcrum.grant_visual(&thread, "display", "Virtual-1", "once");
+            request["shares"] = json!([{"kind":"display","scope":"once","target":"Virtual-1"}]);
+        }
+        let (sent, _, _) = request_with_capture(&mut svc, 1, false, false, &request, &mut log);
+        assert_eq!(sent.unwrap()["reply"], "sent");
+        drive_harness_start(&mut svc, &mut log, &thread);
+        assert_eq!(handle.spawns(), 2, "display Share: {capture}");
+        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "original", "ask-first");
+        let calls = handle.take_calls();
+        assert_eq!(calls.iter().filter(|c| matches!(c, RecordedCall::Stopped)).count(), 1);
+        assert!(calls.iter().any(|call| matches!(call,
+            RecordedCall::EnsureSession { turn: 2, existing_session_id: Some(id), .. } if id == "original"
+        )));
+        let prompts: Vec<_> = calls
+            .iter()
+            .filter_map(|call| match call {
+                RecordedCall::SendPrompt {
+                    turn,
+                    session_id,
+                    images,
+                    text,
+                    ..
+                } => Some((*turn, session_id.as_str(), images.len(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prompts, [(2, "original", usize::from(capture), "Check the result")]);
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
 fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persist_png_bytes() {
     use std::os::unix::fs::PermissionsExt;
 
