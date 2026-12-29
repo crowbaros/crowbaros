@@ -382,6 +382,9 @@ impl Store {
                 .map_err(|e| format!("could not record the destination: {e}"))?;
             if let Some(message) = &launch.request.message {
                 let turn = self.create_turn(thread, message, source.map(|_| TurnOrigin::Launch), now)?;
+                if launch.request.has_quotes {
+                    self.mark_turn_quotes(thread, turn)?;
+                }
                 if let Some((owner, number)) = launch.source {
                     self.save_message_sender(thread, turn, self.message_source(owner, number)?, None, None)?;
                 } else {

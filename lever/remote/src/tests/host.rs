@@ -7,6 +7,7 @@ mod delegation;
 mod diffs;
 mod history;
 pub(crate) mod person;
+mod projects;
 
 use super::*;
 use client::{Phone, now};

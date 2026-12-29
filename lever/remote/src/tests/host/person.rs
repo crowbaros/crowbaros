@@ -36,6 +36,14 @@ pub(crate) struct Person {
 
 impl Person {
     pub(crate) fn accept(listener: &UnixListener, title: &'static str) -> Self {
+        let home = listener
+            .local_addr()
+            .unwrap()
+            .as_pathname()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_owned();
         let mut reader = connect(listener);
         let writer = Arc::new(Mutex::new(reader.try_clone().unwrap()));
         let (tx, actions) = mpsc::channel();
@@ -49,7 +57,10 @@ impl Person {
                 let reply = match op {
                     "projects" => {
                         assert_eq!(request["watch"], true);
-                        json!({"reply":"projects","projects":[{"id":"p","name":"Project","primary":"/project"}]})
+                        json!({"reply":"projects","home":home,
+                            "projects":[{"id":"p","name":"Project","primary":"/project"}],
+                            "hidden":[{"id":"gone","name":"Old","primary":"/old","icon":"pencil","pinned":true,"archive":"a1"},
+                                      {"id":"removed","name":"Removed","primary":"/removed"}]})
                     }
                     "list" => {
                         assert_eq!(request["watch"], true);
@@ -101,6 +112,13 @@ impl Person {
                                 json!({"reply":"queued","thread":"t","turn":1,"queued":"q","state":"steering"})
                             }
                             "send" => json!({"reply":"sent","thread":"new","turn":1}),
+                            "archive-project" => {
+                                json!({"reply":"closing","thread":"t","revision":"w","end":"archive","project":request["project"],"request":request["request"]})
+                            }
+                            "restore-project" => json!({"reply":"project-archived","project":request["project"]}),
+                            "archive" if request["thread"] == "w" => {
+                                json!({"reply":"closing","thread":"w","revision":"w","end":"archive"})
+                            }
                             "archive" => json!({"reply":"archived","thread":"t","archived":true}),
                             "set-model" => json!({"reply":"model-set","thread":"t","instance":"h","model":"m"}),
                             "set-effort" => json!({"reply":"effort-set","thread":"t","effort":"high"}),

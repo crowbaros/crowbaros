@@ -1,0 +1,74 @@
+{
+  "requests": {
+    "lever:read": [
+      {"type":"project_start","project":"p1"},
+      {"type":"project_copies","project":"p1","before":null},
+      {"type":"project_copies","project":"p1","before":"c1"},
+      {"type":"project_actions","project":"p1"},
+      {"type":"project_notes","project":"p1","search":null,"before":null},
+      {"type":"project_notes","project":"p1","search":"color","before":"n1"},
+      {"type":"preview_project_archive","project":"p1"}
+    ],
+    "lever:operate": [
+      {"type":"list_folders","path":""},
+      {"type":"list_folders","path":"Projects/demo"},
+      {"type":"open_project","path":"Projects/demo","project":null},
+      {"type":"open_project","path":"Projects/drawings","project":"p1"},
+      {"type":"create_project","parent":"Projects","name":"garden"},
+      {"type":"make_project","thread":"t1","name":"Garden"},
+      {"type":"update_project","project":"p1","name":"Demo","pinned":null,"icon":null},
+      {"type":"update_project","project":"p1","name":null,"pinned":true,"icon":"pencil"},
+      {"type":"archive_project","project":"p1","revision":"r1"},
+      {"type":"restore_project","project":"p2"},
+      {"type":"remove_project","project":"p1"},
+      {"type":"prepare_copy","project":"p1","key":"0123456789abcdef0123456789abcdef","start":{"type":"current"}},
+      {"type":"prepare_copy","project":"p1","key":"0123456789abcdef0123456789abcdef","start":{"type":"branch","name":"main"}},
+      {"type":"prepare_copy","project":"p1","key":"0123456789abcdef0123456789abcdef","start":{"type":"remote_default"}},
+      {"type":"cancel_copy","project":"p1","key":"0123456789abcdef0123456789abcdef"},
+      {"type":"run_action","project":"p1","action":"test","revision":"r1","copy":null},
+      {"type":"run_action","project":"p1","action":"test","revision":"r1","copy":"c1"},
+      {"type":"stop_action","run":"a-1"},
+      {"type":"send","target":{"type":"new","project":"p1","instance":"h1","model":"m1","effort":null,"mode":"ask","place":{"type":"folder"}},"text":"Run tests"},
+      {"type":"send","target":{"type":"new","project":"p1","instance":"h1","model":"m1","effort":null,"mode":"ask","place":{"type":"copy","id":"c1","key":"0123456789abcdef0123456789abcdef"}},"text":"Run tests"}
+    ]
+  },
+  "replies": [
+    {"type":"projects","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"projects":[
+      {"id":"p1","name":"Demo","details":{"icon":"folder","pinned":true,"archived":false}},
+      {"id":"p2","name":"Old","details":{"icon":"pencil","pinned":false,"archived":true}}
+    ]},
+    {"type":"project_start","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"copy_by_default":true,
+     "branches":{"current":"main","committed":true,"names":["main","drawings"],"remote_default":"main"},
+     "setup":["Install"],"notice":"“Library” is working here. Lever can’t tell which files it will change."},
+    {"type":"project_start","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"copy_by_default":false,"branches":null,"setup":[],"notice":null},
+    {"type":"project_copies","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"copies":[
+      {"id":"c1","branch":"lever/c1","unavailable":null},
+      {"id":"c2","branch":null,"unavailable":"“Library” works here."}
+    ],"before":"c2"},
+    {"type":"project_actions","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"revision":"r1","actions":[
+      {"id":"test","name":"Test","command":"cargo test","copy_setup":false}
+    ],"runs":[
+      {"id":"a-1","project":"p1","action":"test","copy":null,"status":"running","elapsed_ms":250,"exit_code":null,"diagnostic":null,"stdout":"","stderr":"","cut":false}
+    ]},
+    {"type":"project_notes","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"notes":[
+      {"id":"n1","kind":"decision","text":"Use a blue cover.","source":"notes/cover.md","source_unavailable":false,"from_agent":true,"updated":"1800000000"}
+    ],"total":1,"before":null},
+    {"type":"archive_preview","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"revision":"r1","scope":{
+      "threads":2,"attached":1,"working":1,"requests":0,"queued":0,"waits":0,"schedules":0,"session_jobs":0,"actions":0,"reports":0,"windows":1,
+      "working_titles":["Library"],"attached_titles":["Notes"]}},
+    {"type":"folders","path":"Projects","folders":["demo","drawings"],"repository":false,"more":false},
+    {"type":"project_saved","project":"p1"},
+    {"type":"copy","copy":{"id":"c1","branch":"lever/c1","unavailable":null}},
+    {"type":"preparing"},
+    {"type":"run","run":"a-1"}
+  ],
+  "events": [
+    {"type":"projects","projects":[
+      {"id":"p1","name":"Demo","details":{"icon":"folder","pinned":true,"archived":false}},
+      {"id":"p2","name":"Old","details":{"icon":"pencil","pinned":false,"archived":true}}
+    ]},
+    {"type":"notes_changed","project":"p1"},
+    {"type":"project_run","run":{"id":"a-1","project":"p1","action":"test","copy":null,"status":"succeeded","elapsed_ms":2500,"exit_code":0,"diagnostic":null,"stdout":"Passed\n","stderr":"","cut":false}},
+    {"type":"project_run","run":{"id":"a-2","project":"p1","action":"test","copy":"c1","status":"timed_out","elapsed_ms":170000,"exit_code":null,"diagnostic":"The action took too long.","stdout":"","stderr":"","cut":true}}
+  ]
+}

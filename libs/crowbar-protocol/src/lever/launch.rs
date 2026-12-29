@@ -83,6 +83,9 @@ pub struct LaunchThread {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The person composed the message with quotes. Slash words in it are literal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_quotes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -2,17 +2,18 @@
 
 use super::{
     ClientRequest as Local, Reply as Received, lever,
+    projects::refused,
     requests::accepted,
     side::{Side, ask, error},
     wire::Reply,
 };
 use crate::uploads::Claim;
-use std::io;
+use std::{io, path::Path};
 
 const UNREADABLE: &str = "The computer could not read these attachments. Attach them again.";
 const UNSAVED: &str = "Lever could not save this message. Attach the files again, then send it.";
 
-pub(super) fn send(side: &Side, mut request: Local, mut files: Claim) -> io::Result<Reply> {
+pub(super) fn send(side: &Side, mut request: Local, mut files: Claim, home: &Path) -> io::Result<Reply> {
     let Local::Send { images, documents, .. } = &mut request else {
         return Ok(error(UNREADABLE));
     };
@@ -30,5 +31,9 @@ pub(super) fn send(side: &Side, mut request: Local, mut files: Claim) -> io::Res
         _ => false,
     };
     files.answered();
-    Ok(if private { error(UNSAVED) } else { accepted(reply) })
+    Ok(match reply {
+        _ if private => error(UNSAVED),
+        Received::Sent { .. } | Received::Queued { .. } => accepted(reply),
+        other => refused(other, home),
+    })
 }

@@ -11,16 +11,18 @@ pub enum Feature {
     Delegation,
     Diffs,
     Attachments,
+    Projects,
 }
 
 impl Feature {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Details,
         Self::Commands,
         Self::History,
         Self::Delegation,
         Self::Diffs,
         Self::Attachments,
+        Self::Projects,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -31,6 +33,7 @@ impl Feature {
             Self::Delegation => "delegation",
             Self::Diffs => "diffs",
             Self::Attachments => "attachments",
+            Self::Projects => "projects",
         }
     }
 

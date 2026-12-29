@@ -2,11 +2,11 @@
 
 use super::{Call, ClientRequest as Local, Reply as Received, connect_person, lever, wire::Reply};
 use crowbar_ipc::frames::FramedStream;
-use smol::lock::Semaphore;
+use smol::lock::{Semaphore, SemaphoreGuardArc};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc::Sender},
     thread,
     time::Instant,
 };
@@ -28,7 +28,23 @@ impl Pool {
     }
 
     pub(super) fn start(&self, call: Call, work: impl FnOnce(Side) -> io::Result<Reply> + Send + 'static) {
+        self.spawn(call, |side, result, slot| {
+            let reply = work(side);
+            drop(slot);
+            if let Ok(reply) = reply {
+                let _ = result.send(reply);
+            }
+        });
+    }
+
+    /// Work that may go on after its answer. It keeps its slot until it ends.
+    pub(super) fn hold(&self, call: Call, work: impl FnOnce(Side, Sender<Reply>) + Send + 'static) {
+        self.spawn(call, |side, result, _slot| work(side, result));
+    }
+
+    fn spawn(&self, call: Call, work: impl FnOnce(Side, Sender<Reply>, SemaphoreGuardArc) + Send + 'static) {
         let Some(slot) = self.slots.try_acquire_arc() else {
+            drop(work);
             let _ = call.result.send(error(self.busy));
             return;
         };
@@ -36,13 +52,9 @@ impl Pool {
             path: self.path.clone(),
             deadline: call.deadline,
         };
-        let _ = thread::Builder::new().name("remote-side".into()).spawn(move || {
-            let reply = work(side);
-            drop(slot);
-            if let Ok(reply) = reply {
-                let _ = call.result.send(reply);
-            }
-        });
+        let _ = thread::Builder::new()
+            .name("remote-side".into())
+            .spawn(move || work(side, call.result, slot));
     }
 }
 

@@ -114,6 +114,7 @@ impl SendRequest {
     pub(super) fn for_launch(
         launch: &crowbar_protocol::lever::ThreadLaunch,
         message: &str,
+        has_quotes: bool,
         catalog_folder: Option<crate::project::FolderFingerprint>,
     ) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
@@ -128,7 +129,7 @@ impl SendRequest {
             expected_start: None,
             project: launch.project_id.clone(),
             text: message.to_string(),
-            has_quotes: false,
+            has_quotes,
             cwd: Some(launch.cwd.clone()),
             workspace: None,
             instance: Some(launch.instance.clone()),

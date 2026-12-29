@@ -91,6 +91,50 @@ fn files_and_quotes_reach_lever_as_one_message_and_leave_the_host_once_it_answer
 }
 
 #[test]
+fn a_first_message_takes_files_into_the_projects_folder_and_only_quotes_into_a_copy() {
+    let host = start();
+    let id = upload(&host.phone, "document", "notes.txt", b"notes");
+    let first = |place: Value, uploads: &[&str]| {
+        let mut request = message(uploads);
+        request["target"] = json!({"type":"new","project":"p","instance":"h","model":"m","effort":null,
+            "mode":"ask","place":place});
+        request
+    };
+    let copy = json!({"type":"copy","id":"c","key":"0123456789abcdef0123456789abcdef"});
+    let refused = host.phone.lever(first(copy.clone(), &[&id]));
+    assert_eq!(refused["type"], "error");
+    assert!(refused["message"].as_str().unwrap().contains("first message in a copy"));
+    assert_eq!(staged(&host).len(), 1);
+    let (reply, sent) = while_sending(&host, first(json!({"type":"folder"}), &[&id]), || {
+        let (mut peer, sent) = receive(&host);
+        write_frame(&mut peer, &json!({"reply":"sent","thread":"new","turn":1})).unwrap();
+        sent
+    });
+    assert_eq!(reply, json!({"type":"sent","thread":"new"}));
+    assert_eq!(sent["workspace"]["type"], "root", "{sent}");
+    assert_eq!(sent["cwd"], "/project");
+    assert_eq!(sent["documents"][0]["name"], "notes.txt");
+    assert_eq!(sent["has_quotes"], true);
+    assert!(staged(&host).is_empty());
+    let (reply, sent) = while_sending(&host, first(copy, &[]), || {
+        let mut peer = person::connect(&host.listener);
+        let sent = read_frame::<Value>(&mut peer, LARGE_MAX_FRAME).unwrap();
+        assert_eq!(sent["op"], "launch-thread");
+        write_frame(
+            &mut peer,
+            &json!({"reply":"thread-launched","thread_id":"apart","title":"Start","link":"","project_id":"p",
+                "cwd":"/copies/c","instance":"h","harness_name":"Demo","model":"m","mode":"ask","state":"working"}),
+        )
+        .unwrap();
+        sent
+    });
+    assert_eq!(reply, json!({"type":"sent","thread":"apart"}));
+    assert_eq!(sent["message"], "> First\n>\n> Second\n\nWhy?\n\n/compact");
+    assert_eq!(sent["has_quotes"], true);
+    host.person.quiet();
+}
+
+#[test]
 fn a_refusal_removes_the_files_and_never_names_their_place() {
     let host = start();
     for (code, words, hidden) in [
@@ -98,6 +142,11 @@ fn a_refusal_removes_the_files_and_never_names_their_place() {
         ("storage-error", "Lever is still saving the Stop.", false),
         ("bad-request", "Attached document 'PATH' was not found.", true),
         ("bad-request", "This thread is closing.", false),
+        (
+            "project-error",
+            "Could not read the folder /private/client. Permission denied.",
+            true,
+        ),
     ] {
         let id = upload(&host.phone, "document", "notes.txt", b"notes");
         let (reply, words) = while_sending(&host, message(&[&id]), || {
@@ -147,6 +196,14 @@ fn slow_messages_with_files_never_hold_stop_and_one_too_many_keeps_its_files() {
         }
         let busy = host.phone.lever(message(&[&ids[2]]));
         assert_eq!(busy["message"], "Another message is being sent. Try again.");
+        let mut apart = message(&[&ids[2]]);
+        apart["target"] = json!({"type":"new","project":"p","instance":"h","model":"m","effort":null,"mode":"ask",
+            "place":{"type":"copy","id":"c","key":"0123456789abcdef0123456789abcdef"}});
+        let refused = host.phone.lever(apart);
+        assert!(
+            refused["message"].as_str().unwrap().contains("first message in a copy"),
+            "{refused}"
+        );
         let stop = host.phone.lever(json!({"type":"stop","thread":"t","turn":"1"}));
         assert_eq!(stop["type"], "ok");
         assert_eq!(host.person.action("stop")["thread"], "t");

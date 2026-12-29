@@ -7,6 +7,7 @@ mod delegation;
 mod diffs;
 mod events;
 mod history;
+mod projects;
 mod quotes;
 mod requests;
 mod side;
@@ -36,6 +37,8 @@ use std::{
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+
+const FILES_IN_A_COPY: &str = "The first message in a copy can carry text and quotes. Send the files in the next one.";
 
 struct Call {
     request: wire::Request,
@@ -113,6 +116,9 @@ struct Pools {
     deletes: side::Pool,
     lookups: side::Pool,
     sends: side::Pool,
+    projects: side::Pool,
+    folders: side::Pool,
+    jobs: projects::Jobs,
 }
 
 impl Pools {
@@ -123,6 +129,9 @@ impl Pools {
             deletes: side::Pool::new(path, 2, "Lever is deleting other threads. Try again."),
             lookups: side::Pool::new(path, 2, "Lever is busy with other checks. Try again."),
             sends: side::Pool::new(path, 2, "Another message is being sent. Try again."),
+            projects: side::Pool::new(path, 4, "Lever is busy with other projects. Try again."),
+            folders: side::Pool::new(path, 2, "Other folders are slow to answer. Try again."),
+            jobs: projects::Jobs::new(path),
         }
     }
 }
@@ -132,7 +141,7 @@ struct Session<'a> {
     writer: UnixStream,
     stream: &'a mut Stream,
     initial: Option<wire::Snapshot>,
-    projects: Vec<lever::ProjectSummary>,
+    projects: projects::Projects,
     threads: BTreeMap<String, lever::ThreadSummary>,
     status: lever::RemoteStatus,
     refresh: BTreeSet<String>,
@@ -153,7 +162,7 @@ impl<'a> Session<'a> {
             writer,
             stream,
             initial: Some(wire::Snapshot::default()),
-            projects: Vec::new(),
+            projects: projects::Projects::default(),
             threads: BTreeMap::new(),
             status: lever::RemoteStatus::default(),
             refresh: BTreeSet::new(),
@@ -164,10 +173,11 @@ impl<'a> Session<'a> {
             next_status: Instant::now(),
             deadline,
         };
-        let Reply::Projects { projects, .. } = session.ask(ClientRequest::Projects { watch: true })? else {
+        let Reply::Projects { home, projects, hidden } = session.ask(ClientRequest::Projects { watch: true })? else {
             return Err(disconnected());
         };
-        session.projects(projects)?;
+        session.projects = projects::Projects::at(home);
+        session.projects(projects, hidden)?;
         let Reply::List { threads } = session.ask(ClientRequest::List {
             watch: true,
             archived: true,
@@ -244,7 +254,7 @@ impl Session<'_> {
             wire::Request::Choices { project, thread } => {
                 let cwd = match (thread, project) {
                     (Some(id), _) => self.threads.get(id).map(|t| t.cwd.clone()),
-                    (_, Some(id)) => self.primary(id),
+                    (_, Some(id)) => self.projects.primary(id),
                     _ => Some(String::new()),
                 };
                 let cursor = self.stream.cursor();
@@ -277,15 +287,33 @@ impl Session<'_> {
             wire::Request::Send {
                 target, text, quotes, ..
             } if call.files.is_some() => {
-                let send = self.send(target.clone(), text.clone(), quotes);
-                let files = call.files.take()?;
-                pools.sends.start(call, move |side| match send {
-                    Ok(send) => attachments::send(&side, send, files),
-                    Err(refused) => Ok(side::error(refused)),
-                });
+                if matches!(
+                    target,
+                    wire::Target::New {
+                        place: Some(wire::Place::Copy { .. }),
+                        ..
+                    }
+                ) {
+                    drop(call.files.take());
+                    let _ = call.result.send(side::error(FILES_IN_A_COPY));
+                    return None;
+                }
+                let home = self.projects.home().to_owned();
+                match requests::send(target.clone(), text.clone(), quotes, |id| self.projects.primary(id)) {
+                    Ok(send) => {
+                        let files = call.files.take()?;
+                        pools
+                            .sends
+                            .start(call, move |side| attachments::send(&side, send, files, &home));
+                    }
+                    Err(refused) => {
+                        drop(call.files.take());
+                        let _ = call.result.send(side::error(refused));
+                    }
+                }
                 None
             }
-            _ => Some(call),
+            _ => self.projects.aside(call, pools, self.stream.cursor()),
         }
     }
 }

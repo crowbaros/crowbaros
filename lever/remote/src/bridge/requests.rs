@@ -7,8 +7,10 @@ use super::{
     side::{error, refusal},
     wire,
 };
-use lever::{TAKE_BACK, TurnText};
-use wire::{Prompt, Quote, Reply, Request, SecretAnswer, Target, TaskPage, TextSource, TurnId};
+use lever::{LaunchWorkspace, TAKE_BACK, TurnText};
+use wire::{Place, Prompt, Quote, Reply, Request, SecretAnswer, Target, TaskPage, TextSource, TurnId};
+
+pub(super) const GONE: &str = "This project is unavailable.";
 
 pub(super) fn accepted(reply: Received) -> Reply {
     match reply {
@@ -55,55 +57,63 @@ fn read_text(thread: String, turn: TurnId, source: TextSource, offset: u32) -> L
     }
 }
 
-impl Session<'_> {
-    pub(super) fn primary(&self, id: &str) -> Option<String> {
-        self.projects.iter().find(|p| p.id == id).map(|p| p.primary.clone())
-    }
-
-    pub(super) fn send(&self, target: Target, text: String, quotes: &[Quote]) -> Result<Local, &'static str> {
-        let (thread, project, cwd, instance, model, effort, mode) = match target {
-            Target::Thread { thread } => (Some(thread), None, None, None, None, None, None),
-            Target::New {
-                project,
-                instance,
-                model,
-                effort,
-                mode,
-            } => {
-                let cwd = match &project {
-                    Some(id) => Some(self.primary(id).ok_or("This project is unavailable.")?),
-                    None => None,
-                };
-                (None, project, cwd, Some(instance), Some(model), effort, Some(mode))
-            }
-        };
-        Ok(Local::Send {
-            secrets: Default::default(),
-            goal: None,
-            conversation: None,
-            draft_key: None,
-            request: None,
-            expected_start: None,
-            expected_mode: None,
-            thread,
-            retry: None,
+pub(super) fn send(
+    target: Target,
+    text: String,
+    quotes: &[Quote],
+    primary: impl Fn(&str) -> Option<String>,
+) -> Result<Local, &'static str> {
+    let mut workspace = None;
+    let (thread, project, cwd, instance, model, effort, mode) = match target {
+        Target::Thread { thread } => (Some(thread), None, None, None, None, None, None),
+        Target::New {
             project,
-            text: quotes::message(text, quotes)?,
-            has_quotes: !quotes.is_empty(),
-            cwd,
-            workspace: None,
             instance,
-            mode,
             model,
             effort,
-            switches: None,
-            shares: Vec::new(),
-            images: Vec::new(),
-            documents: Vec::new(),
-            delegate: None,
-        })
-    }
+            mode,
+            place,
+        } => {
+            workspace = match (place, &project) {
+                (None, _) => None,
+                (Some(Place::Folder {}), Some(_)) => Some(LaunchWorkspace::Root { folder: None }),
+                _ => return Err(GONE),
+            };
+            let cwd = match &project {
+                Some(id) => Some(primary(id).ok_or(GONE)?),
+                None => None,
+            };
+            (None, project, cwd, Some(instance), Some(model), effort, Some(mode))
+        }
+    };
+    Ok(Local::Send {
+        secrets: Default::default(),
+        goal: None,
+        conversation: None,
+        draft_key: None,
+        request: None,
+        expected_start: None,
+        expected_mode: None,
+        thread,
+        retry: None,
+        project,
+        text: quotes::message(text, quotes)?,
+        has_quotes: !quotes.is_empty(),
+        cwd,
+        workspace,
+        instance,
+        mode,
+        model,
+        effort,
+        switches: None,
+        shares: Vec::new(),
+        images: Vec::new(),
+        documents: Vec::new(),
+        delegate: None,
+    })
+}
 
+impl Session<'_> {
     fn pending(&mut self, thread: &str, prompt: &str, secret: Option<&SecretAnswer>) -> io::Result<bool> {
         self.check_status()?;
         Ok(self
@@ -186,7 +196,7 @@ impl Session<'_> {
             } => read_text(thread, turn, source, offset),
             Request::Send {
                 target, text, quotes, ..
-            } => match self.send(target, text, &quotes) {
+            } => match send(target, text, &quotes, |id| self.projects.primary(id)) {
                 Ok(send) => send,
                 Err(refused) => return Ok(error(refused)),
             },
@@ -282,10 +292,21 @@ impl Session<'_> {
                 let in_copy = self.threads.get(&thread).is_some_and(|source| source.copy.is_some());
                 return Ok(history::forked(reply, in_copy));
             }
-            Request::Retry { thread, turn, repeat } => match self.send(Target::Thread { thread }, String::new(), &[]) {
-                Ok(send) => history::retry(send, turn, repeat),
-                Err(refused) => return Ok(error(refused)),
-            },
+            Request::Retry { thread, turn, repeat } => {
+                match send(Target::Thread { thread }, String::new(), &[], |_| None) {
+                    Ok(send) => history::retry(send, turn, repeat),
+                    Err(refused) => return Ok(error(refused)),
+                }
+            }
+            request => {
+                return Ok(match self.projects.request(request) {
+                    Ok(local) => {
+                        let reply = self.ask(local)?;
+                        self.projects.reply(reply, self.stream.cursor())
+                    }
+                    Err(message) => error(message),
+                });
+            }
         };
         Ok(match self.ask(local)? {
             Received::Ok

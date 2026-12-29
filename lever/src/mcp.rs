@@ -315,8 +315,13 @@ pub(crate) fn launch_fields_present(input: &Value) -> bool {
     present(input) && input.get("workspace").is_none_or(present)
 }
 
+const PERSON_ONLY_LAUNCH_FIELDS: [&str; 1] = ["has_quotes"];
+
 pub(crate) fn parse_launch(input: &Value) -> Option<crowbar_protocol::lever::LaunchThread> {
     if !launch_fields_present(input) {
+        return None;
+    }
+    if PERSON_ONLY_LAUNCH_FIELDS.iter().any(|field| input.get(field).is_some()) {
         return None;
     }
     serde_json::from_value(input.clone()).ok()
@@ -2190,6 +2195,8 @@ mod tests {
             json!({"plain_talk":true,"message":"Check\u{1b}[2J"}),
             json!({"plain_talk":true,"message":"Check\u{2066}"}),
             json!({"plain_talk":true,"mode":null}),
+            json!({"plain_talk":true,"message":"Go","has_quotes":true}),
+            json!({"plain_talk":true,"message":"Go","has_quotes":false}),
             json!({"plain_talk":true,"cwd":"/work/Book"}),
             json!({"project":"Book","workspace":{"type":"copy","start":null}}),
             json!({"project":"Book","workspace":{"type":"copy","base_ref":"HEAD","start_from_origin":true}}),

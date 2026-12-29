@@ -7,6 +7,7 @@ mod details;
 mod diffs;
 mod history;
 mod keep;
+mod projects;
 
 pub use attachments::{Attachment, Quote, UploadKind};
 pub use commands::{Command, CommandKind};
@@ -17,6 +18,9 @@ pub use delegation::{
 pub use details::ThreadDetails;
 pub use diffs::{FileDiff, ReadDiff};
 pub use history::{ForkSource, MessagePart, SearchCursor, SearchMatch, ThreadHistory};
+pub use projects::{
+    Action, ArchiveScope, Branches, CopyStart, Note, Place, ProjectCopy, ProjectDetails, Run, RunStatus,
+};
 
 use super::{Cursor, Scope, Secret};
 use serde::{Deserialize, Serialize};
@@ -195,6 +199,82 @@ pub enum Request {
     TaskEvidence {
         thread: String,
     },
+    ProjectStart {
+        project: String,
+    },
+    ProjectCopies {
+        project: String,
+        before: Option<String>,
+    },
+    ProjectActions {
+        project: String,
+    },
+    ProjectNotes {
+        project: String,
+        search: Option<String>,
+        before: Option<String>,
+    },
+    PreviewProjectArchive {
+        project: String,
+    },
+    /// Folders below `path`, which starts at the person's home. Empty for home.
+    ListFolders {
+        path: String,
+    },
+    /// Open the folder as a project, or add it to `project`.
+    OpenProject {
+        path: String,
+        project: Option<String>,
+    },
+    CreateProject {
+        parent: String,
+        name: String,
+    },
+    /// Turn a thread into a project of its own.
+    MakeProject {
+        thread: String,
+        name: String,
+    },
+    /// Null leaves a field as it is.
+    UpdateProject {
+        project: String,
+        name: Option<String>,
+        pinned: Option<bool>,
+        icon: Option<String>,
+    },
+    /// The revision comes from `preview_project_archive`.
+    ArchiveProject {
+        project: String,
+        revision: String,
+    },
+    RestoreProject {
+        project: String,
+    },
+    /// Take the project off the list. Its files and threads stay.
+    RemoveProject {
+        project: String,
+    },
+    /// Ask again with the same key until the copy is ready.
+    PrepareCopy {
+        project: String,
+        key: String,
+        #[serde(deserialize_with = "super::object")]
+        start: CopyStart,
+    },
+    CancelCopy {
+        project: String,
+        key: String,
+    },
+    /// The revision comes from `project_actions`.
+    RunAction {
+        project: String,
+        action: String,
+        revision: String,
+        copy: Option<String>,
+    },
+    StopAction {
+        run: String,
+    },
 }
 
 impl Request {
@@ -213,7 +293,12 @@ impl Request {
             | Self::Tasks { .. }
             | Self::DelegateTargets { .. }
             | Self::TaskEvidence { .. }
-            | Self::ReadDiff(_) => Scope::LeverRead,
+            | Self::ReadDiff(_)
+            | Self::ProjectStart { .. }
+            | Self::ProjectCopies { .. }
+            | Self::ProjectActions { .. }
+            | Self::ProjectNotes { .. }
+            | Self::PreviewProjectArchive { .. } => Scope::LeverRead,
             Self::Send { .. }
             | Self::BeginUpload { .. }
             | Self::AppendUpload { .. }
@@ -236,7 +321,19 @@ impl Request {
             | Self::Finish { .. }
             | Self::Fork { .. }
             | Self::Retry { .. }
-            | Self::EndWait { .. } => Scope::LeverOperate,
+            | Self::EndWait { .. }
+            | Self::ListFolders { .. }
+            | Self::OpenProject { .. }
+            | Self::CreateProject { .. }
+            | Self::MakeProject { .. }
+            | Self::UpdateProject { .. }
+            | Self::ArchiveProject { .. }
+            | Self::RestoreProject { .. }
+            | Self::RemoveProject { .. }
+            | Self::PrepareCopy { .. }
+            | Self::CancelCopy { .. }
+            | Self::RunAction { .. }
+            | Self::StopAction { .. } => Scope::LeverOperate,
             Self::AnswerSecret { .. } => Scope::LeverSecrets,
         }
     }
@@ -261,6 +358,12 @@ pub enum Target {
         model: String,
         effort: Option<String>,
         mode: String,
+        #[serde(
+            default,
+            deserialize_with = "super::optional_record",
+            skip_serializing_if = "Option::is_none"
+        )]
+        place: Option<Place>,
     },
 }
 
@@ -417,6 +520,72 @@ pub enum Reply {
         #[serde(deserialize_with = "super::optional_record")]
         evidence: Option<Evidence>,
     },
+    ProjectStart {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        /// Whether a new thread needs a `copy` place unless told otherwise.
+        copy_by_default: bool,
+        /// None when the folder is not the root of a Git repository.
+        #[serde(deserialize_with = "super::optional_record")]
+        branches: Option<Branches>,
+        /// Actions the desktop offers to run in a new copy. A prepared copy
+        /// leaves them to `run_action`.
+        setup: Vec<String>,
+        /// Who else can change files in the folder now.
+        notice: Option<String>,
+    },
+    ProjectCopies {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        #[serde(deserialize_with = "super::records")]
+        copies: Vec<ProjectCopy>,
+        before: Option<String>,
+    },
+    ProjectActions {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        revision: String,
+        #[serde(deserialize_with = "super::records")]
+        actions: Vec<Action>,
+        #[serde(deserialize_with = "super::records")]
+        runs: Vec<Run>,
+    },
+    ProjectNotes {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        #[serde(deserialize_with = "super::records")]
+        notes: Vec<Note>,
+        total: u32,
+        before: Option<String>,
+    },
+    ArchivePreview {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        revision: String,
+        #[serde(deserialize_with = "super::object")]
+        scope: ArchiveScope,
+    },
+    Folders {
+        /// The folder listed, from home, after any links.
+        path: String,
+        folders: Vec<String>,
+        /// Whether this is the root of a Git repository.
+        repository: bool,
+        /// Whether the folder may hold more than the ones listed.
+        more: bool,
+    },
+    ProjectSaved {
+        project: String,
+    },
+    Copy {
+        #[serde(deserialize_with = "super::object")]
+        copy: ProjectCopy,
+    },
+    /// The work goes on. The same request with the same key learns how it went.
+    Preparing {},
+    Run {
+        run: String,
+    },
 }
 
 /// Each update replaces its named record except for answer deltas, which append.
@@ -461,6 +630,13 @@ pub enum Event {
         #[serde(deserialize_with = "super::object")]
         task: Box<Task>,
     },
+    NotesChanged {
+        project: String,
+    },
+    ProjectRun {
+        #[serde(deserialize_with = "super::object")]
+        run: Run,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,6 +662,12 @@ pub struct Snapshot {
 pub struct Project {
     pub id: String,
     pub name: String,
+    #[serde(
+        default,
+        deserialize_with = "super::optional_record",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub details: Option<ProjectDetails>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -998,6 +998,7 @@ mod tests {
                 workspace,
                 title: None,
                 message: None,
+                has_quotes: false,
                 instance: None,
                 model: None,
                 effort: None,

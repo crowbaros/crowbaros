@@ -212,7 +212,7 @@ impl Service {
                 .project_id
                 .as_ref()
                 .map(|_| FolderFingerprint::checked(record.folders));
-            request = match SendRequest::for_launch(receipt, text, catalog_folder) {
+            request = match SendRequest::for_launch(receipt, text, record.request.has_quotes, catalog_folder) {
                 Ok(request) => request,
                 Err(error) => return error,
             };

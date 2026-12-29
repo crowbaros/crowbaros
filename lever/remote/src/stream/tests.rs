@@ -10,7 +10,11 @@ fn empty() -> Snapshot {
 
 fn update(name: String) -> Event {
     Event::Projects {
-        projects: vec![Project { id: "p".into(), name }],
+        projects: vec![Project {
+            id: "p".into(),
+            name,
+            details: None,
+        }],
     }
 }
 

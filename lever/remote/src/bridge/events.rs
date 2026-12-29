@@ -26,6 +26,9 @@ impl Session<'_> {
     }
 
     fn archive_update(&mut self, reply: &Reply) -> bool {
+        if let Some(late) = self.projects.archive_update(reply) {
+            return late;
+        }
         match reply {
             Reply::Closing { thread, .. } => !self.closing.insert(thread.clone()),
             Reply::Kept { thread, .. }
@@ -94,11 +97,13 @@ impl Session<'_> {
         }
     }
 
-    pub(super) fn projects(&mut self, projects: Vec<lever::ProjectSummary>) -> io::Result<()> {
-        self.projects = projects;
-        self.publish(Update::Projects {
-            projects: project::projects(&self.projects),
-        })
+    pub(super) fn projects(
+        &mut self,
+        projects: Vec<lever::ProjectSummary>,
+        hidden: Vec<lever::ProjectSummary>,
+    ) -> io::Result<()> {
+        let projects = self.projects.listed(projects, hidden);
+        self.publish(Update::Projects { projects })
     }
 
     pub(super) fn threads(&mut self, summaries: Vec<lever::ThreadSummary>, removed: Vec<String>) -> io::Result<()> {
@@ -247,7 +252,13 @@ impl Session<'_> {
     fn event(&mut self, event: Event) -> io::Result<()> {
         match event {
             Event::Closed { .. } => return Err(super::disconnected()),
-            Event::Projects { projects, .. } => self.projects(projects)?,
+            Event::Projects { projects, hidden } => self.projects(projects, hidden)?,
+            Event::NotesChanged { project } => self.publish(Update::NotesChanged { project })?,
+            Event::ProjectScript(run) => {
+                if let Some(run) = self.projects.run(&run) {
+                    self.publish(Update::ProjectRun { run })?;
+                }
+            }
             Event::Threads { threads, .. } => {
                 let removed = self
                     .threads
