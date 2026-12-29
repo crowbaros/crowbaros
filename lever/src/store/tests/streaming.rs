@@ -336,3 +336,60 @@ fn a_full_batch_that_cannot_be_saved_stays_bounded_and_can_be_retried() {
     assert_eq!(turn.answer, format!("One{batch} two"));
     discard(store);
 }
+
+#[test]
+fn late_answer_and_thought_pieces_remain_with_the_ended_turn_after_reopen() {
+    let store = store_in_temp("stream-late");
+    begin_thread(&store, "t", "Tell me");
+    store.append_thought("t", 1, Some("why"), "Where", 11).unwrap();
+    store.append_answer("t", 1, "Again.", 12).unwrap();
+    store.finish_turn("t", 1, &TurnState::Done, None, 13).unwrap();
+    store.append_thought("t", 1, Some("why"), " next?", 14).unwrap();
+    store.append_answer("t", 1, " Late.", 15).unwrap();
+    let check = |store: &Store| {
+        let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+        assert_eq!(turn.state, TurnState::Done);
+        assert_eq!(turn.thoughts[0].text, "Where next?");
+        assert_eq!(turn.answer, "Again. Late.");
+        let count: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM text_parts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    };
+    check(&store);
+    store.save_text(None).unwrap();
+    check(&store);
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open(&path, 16).unwrap();
+    check(&store);
+    discard(store);
+}
+
+#[test]
+fn a_failed_save_for_one_stream_keeps_the_others_on_their_deadline() {
+    let store = store_in_temp("stream-isolated");
+    for thread in ["full", "small"] {
+        begin_thread(&store, thread, "Tell me");
+        store.append_answer(thread, 1, "Read", 11).unwrap();
+    }
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts
+             WHEN NEW.turn_id=(SELECT id FROM turns WHERE thread_id='full')
+             BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(store.append_answer("full", 1, &"x".repeat(8192), 12).is_err());
+    store.append_answer("small", 1, " it.", 13).unwrap();
+    assert!(store.save_text(None).is_err());
+    assert!(store.text_wait().is_some());
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open(&path, 14).unwrap();
+    assert_eq!(store.get_thread("small").unwrap().unwrap().turns[0].answer, "Read it.");
+    assert_eq!(store.get_thread("full").unwrap().unwrap().turns[0].answer, "Read");
+    discard(store);
+}
