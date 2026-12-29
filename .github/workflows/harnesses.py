@@ -255,14 +255,24 @@ def output(release, command, reads=(), given=''):
 
 
 def suite():
-    """Lever's test program, built as CI builds it, and the others it runs."""
-    built = subprocess.run(['cargo', 'test', '--locked', '--all-features', '-p', 'crowbar-lever', '--no-run',
-                            '--message-format=json-render-diagnostics'], cwd=ROOT, check=True, stdout=subprocess.PIPE)
-    made = [message for message in map(json.loads, built.stdout.splitlines()) if message.get('executable')]
-    programs = [message['executable'] for message in made if message['target']['name'] == 'suite']
-    if not programs:
+    """Lever's test program, built with the units CI builds, and the others it runs."""
+    built = subprocess.run(['cargo', 'build', '--locked', '--all-features', '-p', 'crowbar-lever', '--profile', 'test',
+                            '--examples', '--test', 'suite', '--message-format=json-render-diagnostics'],
+                           cwd=ROOT, check=False, stdout=subprocess.PIPE)
+    if built.returncode:
         raise Refused('Lever’s tests could not be built.')
-    return programs[0], [message['executable'] for message in made]
+    made = {}
+    for message in map(json.loads, built.stdout.splitlines()):
+        if message.get('executable'):
+            [kind] = message['target']['kind']
+            made[kind, message['target']['name']] = message['executable']
+    examples = (path.stem for path in (ROOT / 'lever/examples').iterdir()
+                if path.suffix == '.rs' or (path / 'main.rs').is_file())
+    needed = {('test', 'suite'), ('bin', 'crowbar-lever'), *(('example', name) for name in examples)}
+    missing = sorted(name for kind, name in needed if not Path(made.get((kind, name), '')).is_file())
+    if missing:
+        raise Refused(f'Cargo did not build what Lever’s tests run: {", ".join(missing)}.')
+    return made['test', 'suite'], list(made.values())
 
 
 def tools(told):
