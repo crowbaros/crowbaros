@@ -3587,6 +3587,17 @@ impl Service {
         })))
     }
 
+    pub(super) fn prepare_private_message<'a>(
+        &self,
+        thread: &str,
+        mode: &str,
+        request: &'a SendRequest,
+    ) -> Result<PrivateMessage<'a>, RequestOutcome> {
+        self.turns
+            .secrets()
+            .prepare_message(thread, mode, &request.text, &request.secrets)
+    }
+
     fn apply_send_target<'a>(
         &mut self,
         plan: SendPlan,
@@ -3996,10 +4007,7 @@ impl Service {
         };
         let message = match staged {
             Some(message) => message,
-            None => self
-                .turns
-                .secrets()
-                .prepare_message(&target.thread_id, mode, &request.text, &request.secrets)?,
+            None => self.prepare_private_message(&target.thread_id, mode, request)?,
         };
         let started_at = unix_now();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {

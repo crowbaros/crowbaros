@@ -2026,11 +2026,7 @@ impl Service {
                 ));
             }
             private
-                .map(|request| {
-                    self.turns
-                        .secrets()
-                        .prepare_message(thread_id, mode, &request.text, &request.secrets)
-                })
+                .map(|request| self.prepare_private_message(thread_id, mode, request))
                 .transpose()
         };
         let session_inst = meta.session_instance.as_deref();
