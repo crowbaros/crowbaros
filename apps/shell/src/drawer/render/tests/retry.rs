@@ -593,8 +593,14 @@ fn usage_limit_choices_fit_and_take_the_keyboard_with_large_text_in_a_narrow_dra
         ..Default::default()
     };
     assert_eq!(drawer.retries(), [("parent".to_owned(), expected)]);
+    assert!(!drawer.offers(&timed));
     let mut wait =
         json!({"wait":"w-000000000001","thread":"parent","on":"time","what":"At the reset","next":at,"retry_turn":1});
+    let mut unrelated = wait.clone();
+    unrelated["thread"] = json!("other");
+    unrelated["wait"] = json!("w-000000000002");
+    drawer.hear(&json!({"event":"wait","state":"waiting","wait":unrelated}));
+    assert!(!drawer.offers(&timed));
     drawer.hear(&json!({"event":"wait","state":"waiting","wait":wait}));
     assert!(drawer.shows(&format!("Retry scheduled for {clock}.")));
     assert!(!drawer.offers(&timed));
@@ -649,8 +655,24 @@ fn usage_limit_repeated_work_confirmation_keeps_the_chosen_time_even_when_it_arr
         at: Some(at),
         ..Default::default()
     };
-    assert_eq!(drawer.retries(), [("parent".to_owned(), retry.clone())]);
-    drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN}));
+    let request = drawer
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::Retry {
+                thread,
+                retry: sent,
+                request,
+                ..
+            } => {
+                assert_eq!(thread, "parent");
+                assert_eq!(sent, retry);
+                request
+            }
+            _ => None,
+        })
+        .expect("the scheduled retry needs a request ID");
+    drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN,"request":request}));
     assert!(drawer.shows(RAN), "{:?}", drawer.labels());
     let format = drawer.win.update(|_, cx| crowbar_ui::time_format::current(cx));
     let when = crate::agent::types::format_local_time(at, now, format).unwrap();

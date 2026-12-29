@@ -2530,7 +2530,11 @@ impl AgentController {
             expected_mode: conversation.as_ref().and_then(|_| self.state.shown_mode()),
             conversation,
             workspace,
-            request: (!scheduled).then(|| self.state.begin_sending(&message, None)),
+            request: Some(if scheduled {
+                self.state.begin_scheduling_retry(turn)
+            } else {
+                self.state.begin_sending(&message, None)
+            }),
             thread,
             retry,
         };

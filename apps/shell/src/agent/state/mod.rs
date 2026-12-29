@@ -205,11 +205,25 @@ impl Outgoing {
     fn waits_from(&self, thread: Option<&str>) -> bool {
         self.unanswered.iter().any(|sent| sent.thread.as_deref() == thread)
     }
+
+    fn retry_scheduled(&mut self, wait: &WaitWire) -> bool {
+        let Some(turn) = wait.retry_turn else { return false };
+        let Some(at) = self
+            .unanswered
+            .iter()
+            .position(|sent| sent.thread.as_deref() == Some(wait.thread.as_str()) && sent.scheduling == Some(turn))
+        else {
+            return false;
+        };
+        self.unanswered.remove(at);
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UnansweredSend {
     key: String,
+    scheduling: Option<u64>,
     pub(crate) thread: Option<String>,
     message: std::sync::Arc<str>,
 }
@@ -2168,10 +2182,19 @@ impl AgentState {
     }
 
     pub(crate) fn begin_sending(&mut self, message: &str, draft_key: Option<String>) -> String {
+        self.begin_send(message, draft_key, None)
+    }
+
+    pub(crate) fn begin_scheduling_retry(&mut self, turn: u64) -> String {
+        self.begin_send("", None, Some(turn))
+    }
+
+    fn begin_send(&mut self, message: &str, draft_key: Option<String>, scheduling: Option<u64>) -> String {
         self.sending.sent += 1;
         let key = draft_key.unwrap_or_else(|| format!("send-{}", self.sending.sent));
         self.sending.unanswered.push(UnansweredSend {
             key: key.clone(),
+            scheduling,
             thread: self.thread.clone(),
             message: message.into(),
         });
