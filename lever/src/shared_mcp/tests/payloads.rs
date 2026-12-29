@@ -315,3 +315,55 @@ fn shared_mcp_protocol_hints_remain_typed_when_credentials_are_booleans() {
     redact(&mut reply, &values).unwrap();
     assert_eq!(reply, expected);
 }
+
+#[test]
+fn shared_mcp_http_lists_a_toolset_and_protects_the_corresponding_result() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        for (method, result) in [
+            (
+                "tools/list",
+                json!({"tools":[{"name":"list_pull_requests","inputSchema":{"type":"object",
+                "properties":{"is_true":{"enum":["true","false"]}}}}]}),
+            ),
+            (
+                "tools/call",
+                json!({"content":[{"type":"text","text":r#"{"pull_requests":[{"title":"dummy-private"}]}"#}]}),
+            ),
+        ] {
+            let (mut stream, request) = http_request(&listener);
+            assert_eq!(request["method"], method);
+            let body = json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    let values = [
+        ("X-MCP-Toolsets".into(), "pull_requests".into()),
+        ("X-MCP-Readonly".into(), "true".into()),
+        ("X-Key".into(), "dummy-private".into()),
+    ]
+    .into();
+    let mut client = http::Client::new(&address, &values);
+    let deadline = Some(Instant::now() + CHECK_TIME);
+    let list = client
+        .exchange(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), deadline, |_| {
+            Ok(())
+        })
+        .unwrap();
+    let name = &list["result"]["tools"][0]["name"];
+    assert_eq!(name, "list_pull_requests");
+    let reply = client
+        .exchange(
+            &json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":name,"arguments":{}}}),
+            deadline,
+            |_| Ok(()),
+        )
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        r#"{"[redacted]":[{"title":"[redacted]"}]}"#
+    );
+}
