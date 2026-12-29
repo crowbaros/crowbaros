@@ -65,16 +65,6 @@ impl Service {
         }) {
             return Err(refused("Choose the reset time on the unanswered message."));
         }
-        if record
-            .task_parent(thread)
-            .map_err(storage)?
-            .is_some_and(|parent| !parent.independent)
-            || record.held_link(thread).map_err(storage)?.is_some()
-        {
-            return Err(refused(
-                "Retry in the attached thread so Lever can check its parent’s access.",
-            ));
-        }
         if record.archived(thread).map_err(storage)?
             || record.being_deleted(thread)
             || record.stop_pending(Some(thread))
@@ -181,22 +171,6 @@ impl Service {
             .map_err(|error| error_outcome(ErrorCode::StorageError, &error))?;
         request.origin = turn.origin;
         request.retry = Some(saved.retry);
-        if let Some(delegate) = &turn.delegate {
-            let (cwd, check) = self.check_send_delegate_preflight(Some(thread), None)?;
-            if check {
-                return Err(refused("Check the delegate’s folder and access, then choose Retry."));
-            }
-            request.resolved_delegate =
-                Some(self.resolve_send_delegate(&crate::service::delegation::DelegateCheck {
-                    thread: Some(thread),
-                    cwd: &cwd,
-                    parent_instance: None,
-                    parent_mode: None,
-                    delegate: &crate::service::ops::exact_delegate(delegate),
-                    folders: None,
-                    result: None,
-                })?);
-        }
         Ok(request)
     }
 

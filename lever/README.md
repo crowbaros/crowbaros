@@ -1217,12 +1217,15 @@ ACP today:
   Partial updates keep the windows they omit. If several are exhausted,
   all must have reset times and the last one applies. A gateway spend
   limit uses the exhausted individual cap's own reset. Claude Code
-  reports a rejected account limit in
-  `rate_limit_event`. Lever keeps its `resetsAt` when present, or
-  `overageResetsAt` for rejected overage. OpenCode can give a wait in
-  milliseconds with a quota, budget or plan limit. Lever rounds the
-  end of that wait up to the next whole second. A `retryAfterMs` on a
-  short rate limit gives no such choice, nor does a 429 alone.
+  reports a rejected account limit in `rate_limit_event`. Lever keeps
+  its `resetsAt` when present, or `overageResetsAt` for rejected overage.
+  Claude Code can report a change just once. Until that reset, another
+  429 can use the same rejection only for the same known session,
+  account and Model. An answer or a new limit status clears it.
+  OpenCode can give a wait in milliseconds with a quota, budget or
+  plan limit. Lever rounds the end of that wait up to the next whole
+  second. A `retryAfterMs` on a short rate limit gives no such choice,
+  nor does a 429 alone.
   Antigravity and other ACP harnesses have no standard account reset
   field. Lever takes no time from prose.
 - **A Model out of reach.** Harnesses try again by themselves, some without
@@ -9239,7 +9242,12 @@ the person must share again.
 
 At the current harness's usage limit the person has two more ways to
 send the message again. Either may need the same `repeat` confirmation.
-Only one can go in a request.
+Only one can go in a request. Neither applies to a message that names
+a delegate or a thread that still depends on its parent. Use Retry to
+check a named delegate's folder and access again. An attached child
+or Side stays on its harness so the parent can track its work and access.
+A read-only child still needs an ordinary retry to check its session
+and access after you make it independent.
 
 - **Continue at the reset time.** Include the exact future `resets_at` in
   `retry.at`. Lever replies `ok` and keeps a single clock wait with
@@ -9251,8 +9259,7 @@ Only one can go in a request.
   again at the reset, even outside a project. It also checks the original
   turn, harness, Model and access. If they still match, it takes the wait and
   starts the turn together. If the harness refuses again, only the
-  person can choose another time. There is no schedule without a reset
-  or while a child still depends on its parent.
+  person can choose another time. There is no schedule without a reset.
 
   ```json
   {"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"at":1893456000}}
@@ -9266,9 +9273,7 @@ Only one can go in a request.
   shortened history. After confirmation, send `retry.move_to`
   with the chosen `instance` and `model` and the source thread's `cwd` and
   `mode`. Lever checks the choices again and uses the usual
-  [thread move](#moving-a-parent) to send the message once. A requested
-  delegate and a child that still depends on a parent stay on their
-  harness so the parent can track the work and its access.
+  [thread move](#moving-a-parent) to send the message once.
 
   ```json
   {"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"move_to":{"instance":"work","model":"reader","cwd":"/work/Book","mode":"auto"}}}

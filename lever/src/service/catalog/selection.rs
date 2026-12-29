@@ -61,17 +61,6 @@ impl Service {
                 "The thread changed. Check the harness, folder and access before continuing.",
             ));
         }
-        if turn.delegate.is_some()
-            || record
-                .task_parent(thread)
-                .map_err(storage)?
-                .is_some_and(|parent| !parent.independent)
-            || record.held_link(thread).map_err(storage)?.is_some()
-        {
-            return Err(refused(
-                "Keep this assignment on its harness so the parent can track its work and access.",
-            ));
-        }
         let instance = &destination.instance;
         let unavailable =
             || refused("Choose a signed-in harness that offers this Model and access in the thread’s folder.");

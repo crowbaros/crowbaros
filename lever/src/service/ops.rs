@@ -90,7 +90,7 @@ fn instance_unavailable(reply: Option<&ReplyFrame>) -> bool {
     )
 }
 
-pub(super) fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
+fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
     SendDelegate::Exact {
         access: delegate.access,
         instance: delegate.instance.clone(),

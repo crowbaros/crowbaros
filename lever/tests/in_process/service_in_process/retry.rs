@@ -1292,6 +1292,9 @@ fn usage_limit_reset_requires_the_exact_future_account_reset_and_yields_to_retry
         let reply = rig.ask(PERSON, &send);
         assert_eq!(reply["reply"] == "ok", valid, "{reply}");
         assert_eq!(rig.retry(DRAWER, 1, false)["turn"], 2);
+        if valid {
+            drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+        }
         assert_eq!(
             rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"],
             json!([])
@@ -1396,4 +1399,40 @@ fn usage_limit_a_stale_retry_claim_returns_the_choice_without_a_storage_retry() 
     rig.wake();
     assert_eq!(rig.turns().len(), 1);
     assert_eq!(rig.handle.spawns(), 0);
+}
+
+#[test]
+fn usage_limit_a_side_can_choose_a_reset_after_becoming_independent() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd,context)
+             SELECT id,'parent',1,harness_instance,cwd,'handoff' FROM threads WHERE id=?1",
+            [&thread],
+        )
+        .unwrap(),
+        1
+    );
+    let request = at_reset(&thread, 1, at);
+    let reply = rig.ask(PERSON, &request);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert_eq!(
+        reply["message"],
+        "This thread stays on its harness so the parent can track its work and access."
+    );
+    assert_eq!(
+        db.execute("UPDATE thread_sides SET independent=1 WHERE child=?1", [&thread])
+            .unwrap(),
+        1
+    );
+    let reply = rig.ask(PERSON, &request);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let pending = rig.ask(PERSON, &json!({"op":"waits","thread":thread}));
+    assert_eq!(pending["waits"][0]["retry_turn"], 1, "{pending}");
+    assert!(rig.prompts().is_empty());
 }

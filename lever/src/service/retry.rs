@@ -146,6 +146,15 @@ impl Recorded<'_> {
         let Some((offer, turn)) = self.offered_retry(&record, retry.turn).zip(record.turns.pop()) else {
             return refused("The thread's newest message cannot be sent again.");
         };
+        if (retry.at.is_some() || retry.move_to.is_some())
+            && let Some(reason) = crowbar_protocol::lever::retry_restriction(
+                record.parent.as_ref(),
+                record.side.as_ref(),
+                turn.delegate.as_ref(),
+            )
+        {
+            return refused(reason);
+        }
         let checking = self.comparing_turn(thread, retry.turn).then(|| STILL_CHECKING.into());
         match offer.ask.or(checking) {
             Some(ask) if !retry.repeat => Err(error_outcome(ErrorCode::MayRepeat, &ask)),
