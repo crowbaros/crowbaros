@@ -113,12 +113,18 @@ impl Pages {
     }
 }
 
+pub(super) fn list_request(params: Value) -> Value {
+    let id = format!("lever-{}", crate::sys::random_hex(16));
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params})
+}
+
 pub(super) fn list(mut exchange: impl FnMut(Value) -> Result<Value>) -> Result<Tools> {
     let mut pages = Pages::default();
     let mut params = json!({});
     loop {
-        let id = json!(pages.cursors.len() + 2);
-        let response = exchange(json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}))?;
+        let request = list_request(params);
+        let id = request["id"].clone();
+        let response = exchange(request)?;
         let Some(next) = pages.accept(response, &id)? else {
             return Ok(pages.tools);
         };

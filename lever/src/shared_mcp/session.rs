@@ -10,6 +10,7 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Instant;
 
+pub(super) const STARTING_LIMIT: usize = 32;
 const TOO_MANY: &str = "Too many pending requests. Wait for one to finish.";
 
 pub(super) struct Opening {
@@ -140,7 +141,7 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
                         if self.queued.is_empty() {
                             return Ok(None);
                         }
-                    } else if self.queued.len() >= 32 {
+                    } else if self.queued.len() >= STARTING_LIMIT {
                         if let Some(id) = request.get("id") {
                             send(output, &error(id, -32000, TOO_MANY))?;
                         }

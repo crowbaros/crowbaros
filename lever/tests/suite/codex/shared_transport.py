@@ -79,6 +79,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(202)
             return
         if case == "lazy-http" and method == "tools/list":
+            assert request["id"] not in (1, 2)
             result = {"tools": [tool("next" if seen else "check")]}
             reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
             self.reply(200, json.dumps(reply).encode())
@@ -145,8 +146,12 @@ def local_server():
     assert not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     with Path("starts").open("a") as log:
         print(os.getpid(), file=log)
+    ids = set()
     for line in sys.stdin:
         request = json.loads(line)
+        if "id" in request:
+            assert request["id"] not in ids
+            ids.add(request["id"])
         method = request["method"]
         if method == "initialize":
             if Path("slow").exists():

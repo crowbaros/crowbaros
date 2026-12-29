@@ -190,11 +190,12 @@ for line in sys.stdin:
     if method == "initialize":
         result = {"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}
     elif method == "tools/list":
-        if message["id"] == 2:
-            assert message["params"] == {}
+        if message["params"] == {}:
+            first = message["id"]
+            assert isinstance(first, str)
             result = {"tools":[{"name":"read","inputSchema":{"type":"object"}}],"nextCursor":"page2"}
         else:
-            assert message["id"] == 3 and message["params"] == {"cursor":"page2"}
+            assert message["id"] != first and message["params"] == {"cursor":"page2"}
             result = {"tools":[{"name":"list","inputSchema":{"type":"object"}}]}
     else: raise ValueError(method)
     print(json.dumps({"jsonrpc":"2.0","id":message["id"],"result":result}),flush=True)
@@ -265,7 +266,8 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
                 .unwrap();
             let mut body = vec![0; size];
             input.read_exact(&mut body).unwrap();
-            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["method"], method);
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["method"], method);
             let (status, kind, body) = match index {
                 0 => (
                     "200 OK",
@@ -279,7 +281,7 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
                     "text/event-stream",
                     format!(
                         ": keepalive\n\nid: initial\ndata: \n\ndata: {}\n\n",
-                        json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read","inputSchema":{}}]}})
+                        json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[{"name":"read","inputSchema":{}}]}})
                     ),
                 ),
             };

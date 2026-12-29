@@ -3,7 +3,7 @@
 use super::{
     CHECK_TIME,
     cache::SessionCache,
-    session::{Event, Inbox, LiveList, Opening},
+    session::{Event, Inbox, LiveList, Opening, STARTING_LIMIT},
     start_exchange,
     tools::{self, Pages},
 };
@@ -95,7 +95,7 @@ fn transmit(tx: &SyncSender<Value>, message: Value) -> Result<()> {
 }
 
 fn forward((mut input, mut output): Wire, inbox: &Mail) -> Result<SyncSender<Value>> {
-    let (tx, rx) = sync_channel(16);
+    let (tx, rx) = sync_channel(STARTING_LIMIT);
     let server = inbox.tx.clone();
     std::thread::Builder::new()
         .spawn(move || {
@@ -163,11 +163,9 @@ impl Refresh {
     }
 
     fn ask(&mut self, input: &SyncSender<Value>, params: Value) -> Result<()> {
-        self.id = json!(format!("lever-{}", sys::random_hex(16)));
-        transmit(
-            input,
-            json!({"jsonrpc":"2.0","method":"tools/list","id":self.id,"params":params}),
-        )
+        let request = tools::list_request(params);
+        self.id = request["id"].clone();
+        transmit(input, request)
     }
 
     fn accept(
