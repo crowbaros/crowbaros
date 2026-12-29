@@ -164,9 +164,18 @@ fn codex_source_on_an_idle_launch_respects_an_explicit_pick_of_the_same_mode() {
     assert_eq!(receipt["mode"], "read-only", "{receipt}");
     let picked = call(&mut peer, json!({"op":"set-mode","thread":id,"mode":"read-only"}));
     assert_eq!(picked["reply"], "mode-set", "{picked}");
+    let failed = call(
+        &mut peer,
+        json!({"op":"send","thread":id,"text":"Provider unavailable for this handoff"}),
+    );
+    assert_eq!(failed["reply"], "sent", "{failed}");
+    let events = turn_events(&mut peer, id, 1);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(resume(&mut peer, id).get("access_source").is_none());
     let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"hello"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
-    let record = finished(&mut peer, id);
+    assert_eq!(text_of(&turn_events(&mut peer, id, 2)), "answered");
+    let record = resume(&mut peer, id);
     assert_eq!(record["mode"], "read-only", "{record}");
     assert!(record.get("access_source").is_none(), "{record}");
 }
