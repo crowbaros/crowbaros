@@ -12,6 +12,7 @@ const ROUTE: usize = 12;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Route {
     Found(Option<IpAddr>),
+    Local,
     Gone,
 }
 
@@ -56,7 +57,7 @@ fn reply(data: &[u8], request: &[u8]) -> Option<Route> {
     let kind = u16::from_ne_bytes(data.get(4..6)?.try_into().ok()?);
     let payload = data.get(HEADER..)?;
     if u32::from(kind) == NLMSG_ERROR {
-        if payload.get(4..4 + HEADER)? != request.get(..HEADER)? {
+        if payload.get(4..4 + request.len())? != request {
             return None;
         }
         let code = i32::from_ne_bytes(payload.get(..4)?.try_into().ok()?).checked_neg()?;
@@ -66,13 +67,15 @@ fn reply(data: &[u8], request: &[u8]) -> Option<Route> {
         )
         .then_some(Route::Gone);
     }
-    if kind != libc::RTM_NEWROUTE
-        || payload.get(7) != Some(&libc::RTN_UNICAST)
-        || payload.first()? != request.get(HEADER)?
-    {
+    if kind != libc::RTM_NEWROUTE || payload.first()? != request.get(HEADER)? {
         return None;
     }
     let mut attrs = payload.get(ROUTE..)?;
+    let local = match payload[7] {
+        libc::RTN_LOCAL => true,
+        libc::RTN_UNICAST => false,
+        _ => return None,
+    };
     let mut preferred = None;
     while !attrs.is_empty() {
         let len = usize::from(u16::from_ne_bytes(attrs.get(..2)?.try_into().ok()?));
@@ -90,7 +93,7 @@ fn reply(data: &[u8], request: &[u8]) -> Option<Route> {
         }
         attrs = attrs.get(len.next_multiple_of(4)..)?;
     }
-    Some(Route::Found(preferred))
+    Some(if local { Route::Local } else { Route::Found(preferred) })
 }
 
 pub(super) fn lookup(peer: SocketAddr, source: Option<SocketAddr>) -> Option<Route> {
@@ -119,7 +122,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn the_kernel_must_return_a_complete_unicast_route_with_the_right_family(ip in any::<IpAddr>()) {
+        fn the_kernel_must_return_a_complete_route_with_the_right_family(ip in any::<IpAddr>()) {
             let request = query(SocketAddr::new(ip, 443), None);
             let mut data = request.clone();
             data[4..6].copy_from_slice(&libc::RTM_NEWROUTE.to_ne_bytes());
@@ -135,6 +138,8 @@ mod tests {
             prop_assert_eq!(reply(&data, &request), None);
             data[HEADER] ^= 1;
             data[HEADER + 7] = libc::RTN_LOCAL;
+            prop_assert_eq!(reply(&data, &request), Some(Route::Local));
+            data[HEADER + 7] = libc::RTN_BROADCAST;
             prop_assert_eq!(reply(&data, &request), None);
             data[HEADER + 7] = libc::RTN_UNICAST;
             address(&mut data, libc::RTA_PREFSRC, ip);

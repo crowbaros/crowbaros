@@ -655,10 +655,11 @@ where it was. On the next message Lever starts a fresh harness if needed
 and picks the session up again via `session/load`.
 
 Claude Code and Codex can keep a TCP connection open between turns. On
-the next message, Lever starts the idle harness again if Linux has lost
-the routes for all its connections to the same peer and would now use a
-different source address. It checks the sockets of the harness process
-itself. A surviving route, different peers, an uncertain result or work
+the next message, Lever checks the sockets of the harness process itself.
+It starts the idle harness again if Linux would use a different source
+address and all connections to the same peer have lost their route out
+or their local address for replies. A surviving connection, different
+peers, an uncertain result or work
 still underway leaves that harness running. Lever makes this decision
 before sending the message and never resends it for a network change.
 See [the private network check](../lab/void/README.md#time-a-message-after-a-network-change).

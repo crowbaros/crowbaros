@@ -107,6 +107,7 @@ impl Connections {
         for socket in &sockets {
             if socket.peer != first.peer
                 || socket.local.ip() != first.local.ip()
+                || route::lookup(socket.local, None) != Some(Route::Local)
                 || !matches!(route::lookup(socket.peer, Some(socket.local)), Some(Route::Found(_)))
             {
                 return None;
@@ -119,10 +120,21 @@ impl Connections {
         let Some(first) = self.sockets.first() else {
             return false;
         };
+        let Some(Route::Found(Some(source))) = lookup(first.peer, None) else {
+            return false;
+        };
+        if source == first.local.ip() {
+            return false;
+        }
         self.sockets
             .iter()
-            .all(|s| lookup(s.peer, Some(s.local)) == Some(Route::Gone))
-            && matches!(lookup(first.peer, None), Some(Route::Found(Some(ip))) if ip != first.local.ip())
+            .all(|socket| match lookup(socket.peer, Some(socket.local)) {
+                Some(Route::Gone) => true,
+                Some(Route::Found(Some(ip))) if ip == source => {
+                    lookup(socket.local, None) == Some(Route::Found(Some(source)))
+                }
+                _ => false,
+            })
     }
 
     pub(super) fn lost(&self, pid: u32, started: u64) -> bool {
@@ -195,6 +207,7 @@ mod tests {
         let possibilities = || {
             [
                 None,
+                Some(Route::Local),
                 Some(Route::Gone),
                 Some(Route::Found(None)),
                 Some(Route::Found(Some(old))),
@@ -205,7 +218,10 @@ mod tests {
             for b in possibilities() {
                 for fresh in possibilities() {
                     let lost = pool.routes_lost(|destination, source| {
-                        assert_eq!(destination, peer);
+                        if destination != peer {
+                            assert_eq!(destination.ip(), old);
+                            return Some(Route::Local);
+                        }
                         match source.map(|s| s.port()) {
                             None => fresh,
                             Some(1) => a,
@@ -219,6 +235,36 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn an_ipv6_route_can_still_send_after_the_return_address_ceases_to_be_local() {
+        let local: SocketAddr = "[2001:db8:1::2]:12345".parse().unwrap();
+        let peer: SocketAddr = "[2001:db8:3::1]:443".parse().unwrap();
+        let new = "2001:db8:2::2".parse().unwrap();
+        let changed = Some(Route::Found(Some(new)));
+        let pool = Connections {
+            owner: ProcessId { pid: 1, started: 2 },
+            sockets: vec![Connection {
+                file: PathBuf::new(),
+                inode: 1,
+                local,
+                peer,
+            }],
+        };
+        for inbound in [
+            None,
+            Some(Route::Local),
+            Some(Route::Gone),
+            Some(Route::Found(None)),
+            Some(Route::Found(Some(local.ip()))),
+            changed,
+        ] {
+            assert_eq!(
+                pool.routes_lost(|destination, _| if destination == local { inbound } else { changed }),
+                inbound == changed
+            );
         }
     }
 }

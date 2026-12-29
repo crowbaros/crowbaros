@@ -265,6 +265,7 @@ lab/void/network_timing.py --lever target/debug/crowbar-lever \
 
 Each trial runs Lever with an empty home and a scripted Model across two
 private links. Only the disposable namespaces get new addresses or routes.
+The default is IPv4. Add `--ipv6` to repeat the check over IPv6.
 The check times each send on Lever's person socket through the end of its
 answer. Compare `elapsed_ms` after two idle seconds with `startup_ms` for
 the first send. A timeout fails the check. Set `--limit 150` to observe a

@@ -18,8 +18,6 @@ import threading
 import time
 from typing import NamedTuple
 
-MODEL = "203.0.113.1"
-LINKS = (("192.0.2.1", "192.0.2.2"), ("198.51.100.1", "198.51.100.2"))
 CASES = ("idle", "survives", "address", "route")
 TRIALS = {"claude": (*CASES, "scheduled", "command"),
           "codex": (*CASES, "partial", "command"),
@@ -176,76 +174,103 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(stream)
 
 
-def ip(*args):
-    subprocess.run(["ip", *args], check=True)
+class IPv6Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
 
 
-def network():
-    os.unshare(os.CLONE_NEWNET)
-    with open("/proc/self/ns/net") as client:
+class Network:
+    def __init__(self, ipv6):
+        self.ipv6 = ipv6
+        self.family = "-6" if ipv6 else "-4"
+        self.prefix = "/64" if ipv6 else "/24"
+        self.model = "2001:db8:3::1" if ipv6 else "203.0.113.1"
+        if ipv6:
+            self.links = (("2001:db8:1::1", "2001:db8:1::2"), ("2001:db8:2::1", "2001:db8:2::2"))
+        else:
+            self.links = (("192.0.2.1", "192.0.2.2"), ("198.51.100.1", "198.51.100.2"))
+
+    def ip(self, *args):
+        family = [] if args[0] == "link" else [self.family]
+        if self.ipv6 and args[:2] == ("addr", "add"):
+            args = (*args, "nodad")
+        subprocess.run(["ip", *family, *args], check=True)
+
+    def open(self):
         os.unshare(os.CLONE_NEWNET)
-        ip("link", "set", "lo", "up")
-        ip("addr", "add", MODEL + "/32", "dev", "lo")
-        for n, (gateway, _) in enumerate(LINKS):
-            ip("link", "add", f"peer{n}", "type", "veth", "peer", "name", f"path{n}",
-               "netns", f"/proc/{os.getpid()}/fd/{client.fileno()}")
-            ip("addr", "add", gateway + "/24", "dev", f"peer{n}")
-            ip("link", "set", f"peer{n}", "up")
-        server = ThreadingHTTPServer((MODEL, 0), Model)
-        os.setns(client.fileno(), os.CLONE_NEWNET)
-    ip("link", "set", "lo", "up")
-    for n, (_, address) in enumerate(LINKS):
-        ip("addr", "add", address + "/24", "dev", f"path{n}")
-        ip("link", "set", f"path{n}", "up")
-    ip("route", "add", "default", "via", LINKS[0][0])
-    server.calls = []
-    server.websockets = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
+        with open("/proc/self/ns/net") as client:
+            os.unshare(os.CLONE_NEWNET)
+            self.ip("link", "set", "lo", "up")
+            self.ip("addr", "add", self.model, "dev", "lo")
+            for n, (gateway, _) in enumerate(self.links):
+                self.ip("link", "add", f"peer{n}", "type", "veth", "peer", "name", f"path{n}",
+                        "netns", f"/proc/{os.getpid()}/fd/{client.fileno()}")
+                self.ip("addr", "add", gateway + self.prefix, "dev", f"peer{n}")
+                self.ip("link", "set", f"peer{n}", "up")
+            server = (IPv6Server if self.ipv6 else ThreadingHTTPServer)((self.model, 0), Model)
+            os.setns(client.fileno(), os.CLONE_NEWNET)
+        self.ip("link", "set", "lo", "up")
+        for n, (_, address) in enumerate(self.links):
+            self.ip("addr", "add", address + self.prefix, "dev", f"path{n}")
+            self.ip("link", "set", f"path{n}", "up")
+        self.ip("route", "add", "default", "via", self.links[0][0])
+        server.calls = []
+        server.websockets = []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def check_route(self, connection, available):
+        source, port, *_ = connection.getpeername()
+        route = subprocess.run(["ip", self.family, "route", "get", self.model, "from", source,
+                                "ipproto", str(socket.IPPROTO_TCP), "sport", str(port),
+                                "dport", str(connection.getsockname()[1])], capture_output=True)
+        if route.returncode != (0 if available else 2):
+            raise RuntimeError("unexpected route for the established TCP connection")
+
+    def change(self, case, server):
+        first = server.calls[0].connection
+        if established(first):
+            self.check_route(first, True)
+        if case != "idle":
+            self.ip("route", "replace", "default", "via", self.links[1][0])
+        if case in ("survives", "partial"):
+            self.ip("rule", "add", "from", self.links[0][1], "table", "100")
+            self.ip("route", "add", "default", "via", self.links[0][0], "table", "100")
+        if case == "partial":
+            spare = [c for c in server.websockets if c is not first and established(c)]
+            if len(spare) != 1:
+                raise RuntimeError("expected one spare WebSocket")
+            self.check_route(spare[0], True)
+            self.ip("rule", "add", "from", self.links[0][1], "ipproto", str(socket.IPPROTO_TCP),
+                    "sport", str(spare[0].getpeername()[1]), "blackhole")
+            self.check_route(spare[0], False)
+        if case == "address":
+            self.ip("addr", "del", self.links[0][1] + self.prefix, "dev", "path0")
+            old = json.loads(subprocess.check_output(["ip", "-j", self.family, "addr", "show", "dev", "path0"]))
+            if any(info["local"] == self.links[0][1] for link in old for info in link["addr_info"]):
+                raise RuntimeError("the old source address is still assigned")
+        if case == "route":
+            self.ip("rule", "add", "from", self.links[0][1], "blackhole")
+        if established(first) and case != "address":
+            self.check_route(first, case != "route")
+        probe = HTTPConnection(self.model, server.server_port, timeout=2)
+        try:
+            probe.request("HEAD", "/")
+            if probe.sock.getsockname()[0] != self.links[case != "idle"][1] or probe.getresponse().status != 204:
+                raise RuntimeError("the expected new connection did not reach the Model")
+        finally:
+            probe.close()
+
+    def restore_route(self, server, thread):
+        time.sleep(.75)
+        if starts(thread) != 1 or len(server.calls) != 1:
+            raise RuntimeError("Lever replaced the harness or a send bypassed the outage")
+        self.ip("route", "replace", "default", "via", self.links[0][0])
+        self.ip("rule", "del", "from", self.links[0][1], "blackhole")
+        self.check_route(server.calls[0].connection, True)
 
 
 def established(connection):
     return connection.fileno() >= 0 and connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1) == b"\x01"
-
-
-def check_route(connection, available):
-    source, port = connection.getpeername()
-    route = subprocess.run(["ip", "route", "get", MODEL, "from", source, "ipproto", str(socket.IPPROTO_TCP),
-                            "sport", str(port), "dport", str(connection.getsockname()[1])], capture_output=True)
-    if route.returncode != (0 if available else 2):
-        raise RuntimeError("unexpected route for the established TCP connection")
-
-
-def change(case, server):
-    first = server.calls[0].connection
-    if established(first):
-        check_route(first, True)
-    if case != "idle":
-        ip("route", "replace", "default", "via", LINKS[1][0])
-    if case in ("survives", "partial"):
-        ip("rule", "add", "from", LINKS[0][1], "table", "100")
-        ip("route", "add", "default", "via", LINKS[0][0], "table", "100")
-    if case == "partial":
-        spare = [c for c in server.websockets if c is not first and established(c)]
-        if len(spare) != 1:
-            raise RuntimeError("expected one spare WebSocket")
-        check_route(spare[0], True)
-        ip("rule", "add", "from", LINKS[0][1], "ipproto", str(socket.IPPROTO_TCP),
-           "sport", str(spare[0].getpeername()[1]), "blackhole")
-        check_route(spare[0], False)
-    if case == "address":
-        ip("addr", "del", LINKS[0][1] + "/24", "dev", "path0")
-    if case == "route":
-        ip("rule", "add", "from", LINKS[0][1], "blackhole")
-    if established(first):
-        check_route(first, case not in ("address", "route"))
-    probe = HTTPConnection(MODEL, server.server_port, timeout=2)
-    try:
-        probe.request("HEAD", "/")
-        if probe.sock.getsockname()[0] != LINKS[case != "idle"][1] or probe.getresponse().status != 204:
-            raise RuntimeError("the expected new connection did not reach the Model")
-    finally:
-        probe.close()
 
 
 def configure(harness, url):
@@ -365,22 +390,13 @@ def active_work(stream, thread, case):
     return running[0], pid
 
 
-def restore_route(server, thread):
-    time.sleep(.75)
-    if starts(thread) != 1 or len(server.calls) != 1:
-        raise RuntimeError("Lever replaced the harness or a send bypassed the outage")
-    ip("route", "replace", "default", "via", LINKS[0][0])
-    ip("rule", "del", "from", LINKS[0][1], "blackhole")
-    check_route(server.calls[0].connection, True)
-
-
 def verify_history(history):
     turns = [(row["turn"], row["message"], row["answer"], row["state"]) for row in history["turns"]]
     if turns != [(i + 1, prompt, ANSWERS[i], "done") for i, prompt in enumerate(PROMPTS)]:
         raise RuntimeError("the thread did not retain exactly the two exchanges")
 
 
-def check_delivery(harness, case, calls, launches):
+def check_delivery(harness, case, calls, launches, links):
     persistent = harness != "codex-http"
     reconnect = persistent and case in ("address", "route")
     if [call.index for call in calls] != [0, 1]:
@@ -391,20 +407,22 @@ def check_delivery(harness, case, calls, launches):
     reuse = persistent and not reconnect
     if (first.connection is second.connection) != reuse:
         raise RuntimeError("unexpected connection reuse")
-    expected_source = LINKS[0][1] if reuse or case == "idle" else LINKS[1][1]
-    if first.source != LINKS[0][1] or second.source != expected_source:
+    expected_source = links[0][1] if reuse or case == "idle" else links[1][1]
+    if first.source != links[0][1] or second.source != expected_source:
         raise RuntimeError("unexpected connection source")
     expected = "websocket" if harness == "codex" else "http"
     if first.transport != expected or second.transport != expected:
         raise RuntimeError("unexpected transport")
 
 
-def measure(harness, case, idle, limit):
+def measure(harness, case, idle, limit, family):
     signal.signal(signal.SIGALRM, expire)
     signal.alarm(45)
-    server = network()
+    network = Network(family == "6")
+    server = network.open()
     server.work = work_for(harness, case)
-    version = configure(harness, f"http://{MODEL}:{server.server_port}")
+    host = f"[{network.model}]" if network.ipv6 else network.model
+    version = configure(harness, f"http://{host}:{server.server_port}")
     uid = str(os.getuid())
     command = ["setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "/tools/crowbar-lever",
                "--settings", "/home/check/settings", "--state", "/home/check/state",
@@ -423,7 +441,7 @@ def measure(harness, case, idle, limit):
             if len(server.calls) != 1 or starts(thread) != 1:
                 raise RuntimeError("expected one first question and one thread harness")
             active = active_work(stream, thread, case) if server.work else None
-            change("route" if server.work else case, server)
+            network.change("route" if server.work else case, server)
             first = server.calls[0].connection
             held = established(first)
             if held != (harness != "codex-http"):
@@ -431,7 +449,7 @@ def measure(harness, case, idle, limit):
             signal.alarm(limit)
             began = time.monotonic()
             try:
-                restore = (lambda: restore_route(server, thread)) if server.work else None
+                restore = (lambda: network.restore_route(server, thread)) if server.work else None
                 turn(stream, thread, 1, model, restore=restore)
                 answered = True
             except TimeoutError:
@@ -447,13 +465,13 @@ def measure(harness, case, idle, limit):
                 signal.alarm(0)
             launches = starts(thread)
             calls = server.calls.copy()
-            print(json.dumps(dict(harness=harness, version=version, case=case,
+            print(json.dumps(dict(harness=harness, version=version, family=family, case=case,
                                   startup_ms=round(startup * 1000, 1), elapsed_ms=round(elapsed * 1000, 1),
                                   answered=answered, established=held, starts=launches,
                                   deliveries=[c.index + 1 for c in calls],
                                   reused=len(calls) > 1 and calls[1].connection is first)), flush=True)
             if answered:
-                check_delivery(harness, case, calls, launches)
+                check_delivery(harness, case, calls, launches, network.links)
             return answered
         finally:
             child.kill()
@@ -462,7 +480,7 @@ def measure(harness, case, idle, limit):
 def run(args, harness, case):
     name = harness.split("-")[0]
     launch = ("import runpy, sys; run = runpy.run_path('/check.py')['measure']; "
-              "sys.exit(0 if run(sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4])) else 2)")
+              "sys.exit(0 if run(sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), sys.argv[5]) else 2)")
     return subprocess.run([
         "bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--hostname", "lab",
         "--ro-bind", "/usr", "/usr",
@@ -472,7 +490,8 @@ def run(args, harness, case):
         "--ro-bind", str(Path(__file__).resolve()), "/check.py", "--dev", "/dev", "--proc", "/proc",
         "--tmpfs", "/tmp", "--tmpfs", "/home/check", "--chdir", "/home/check",
         "--", "unshare", "--map-current-user", "--net", "--keep-caps", "--",
-        "python3", "-I", "-u", "-c", launch, harness, case, str(args.idle), str(args.limit)],
+        "python3", "-I", "-u", "-c", launch, harness, case, str(args.idle), str(args.limit),
+        "6" if args.ipv6 else "4"],
         timeout=70 + args.idle + args.limit,
         env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/home/check", "LANG": "C.UTF-8"}).returncode
 
@@ -480,6 +499,7 @@ def run(args, harness, case):
 def main():
     parser = argparse.ArgumentParser(description="Time Lever sends to an isolated scripted Model.")
     parser.add_argument("--harness", choices=TRIALS)
+    parser.add_argument("--ipv6", action="store_true", help="use IPv6 for both links and the Model")
     parser.add_argument("--case", choices=(*CASES, "partial", "scheduled", "command"), action="append")
     parser.add_argument("--idle", type=float, default=2, help="seconds to leave the thread idle")
     parser.add_argument("--limit", type=int, default=20, help="seconds to wait for the next answer")

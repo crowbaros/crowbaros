@@ -10,9 +10,9 @@ class NetworkTiming(unittest.TestCase):
     def test_no_link_or_route_command_before_both_namespaces_exist(self):
         for outcomes in ([PermissionError], [None, PermissionError]):
             with self.subTest(outcomes=outcomes), patch.object(os, "CLONE_NEWNET", 1, create=True), \
-                    patch.object(os, "unshare", side_effect=outcomes, create=True), patch.object(lab, "ip") as ip:
+                    patch.object(os, "unshare", side_effect=outcomes, create=True), patch.object(lab.Network, "ip") as ip:
                 with self.assertRaises(PermissionError):
-                    lab.network()
+                    lab.Network(False).open()
                 ip.assert_not_called()
 
     def test_only_a_question_in_the_last_user_message_counts(self):
@@ -30,15 +30,16 @@ class NetworkTiming(unittest.TestCase):
                 self.assertIsNone(lab.prompt_number({field: []}))
 
     def test_the_model_must_receive_one_of_each_question_in_order(self):
-        requests = [lab.Delivery(i, self, lab.LINKS[0][1], "http") for i in range(2)]
+        links = lab.Network(False).links
+        requests = [lab.Delivery(i, self, links[0][1], "http") for i in range(2)]
         for size in range(5):
             for sequence in itertools.product(requests, repeat=size):
                 with self.subTest(indices=[call.index for call in sequence]):
                     if list(sequence) == requests:
-                        lab.check_delivery("claude", "idle", sequence, 1)
+                        lab.check_delivery("claude", "idle", sequence, 1, links)
                     else:
                         with self.assertRaises(RuntimeError):
-                            lab.check_delivery("claude", "idle", sequence, 1)
+                            lab.check_delivery("claude", "idle", sequence, 1, links)
 
     def test_a_tool_result_finishes_the_first_answer_without_hiding_a_later_send(self):
         for field, result in [
@@ -54,24 +55,25 @@ class NetworkTiming(unittest.TestCase):
                 self.assertFalse(lab.reports_work({field: messages}))
 
     def test_connection_identity_source_transport_and_thread_starts_are_independent(self):
-        first = lab.Delivery(0, object(), lab.LINKS[0][1], "websocket")
+        links = lab.Network(True).links
+        first = lab.Delivery(0, object(), links[0][1], "websocket")
         second = first._replace(index=1)
-        new = second._replace(connection=object(), source=lab.LINKS[1][1])
+        new = second._replace(connection=object(), source=links[1][1])
         for case, expected, starts in [("partial", second, 1), ("survives", second, 1), ("command", second, 1),
                                        ("route", new, 2), ("address", new, 2)]:
             with self.subTest(case=case):
-                lab.check_delivery("codex", case, [first, expected], starts)
+                lab.check_delivery("codex", case, [first, expected], starts, links)
                 with self.assertRaises(RuntimeError):
-                    lab.check_delivery("codex", case, [first, expected], 3 - starts)
+                    lab.check_delivery("codex", case, [first, expected], 3 - starts, links)
                 other = new if expected is second else second
                 for wrong in (expected._replace(connection=other.connection), expected._replace(source=other.source),
                               expected._replace(transport="http")):
                     with self.assertRaises(RuntimeError):
-                        lab.check_delivery("codex", case, [first, wrong], starts)
+                        lab.check_delivery("codex", case, [first, wrong], starts, links)
         http = [call._replace(transport="http") for call in (first, new)]
-        lab.check_delivery("codex-http", "address", http, 1)
+        lab.check_delivery("codex-http", "address", http, 1, links)
         with self.assertRaises(RuntimeError):
-            lab.check_delivery("codex-http", "address", http, 2)
+            lab.check_delivery("codex-http", "address", http, 2, links)
 
     def test_both_original_turns_must_be_saved_once(self):
         first, second = [dict(turn=i + 1, message=prompt, answer=lab.ANSWERS[i], state="done")
