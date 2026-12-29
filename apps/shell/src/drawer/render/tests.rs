@@ -3693,9 +3693,15 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                  quotes: bool,
                  inline_at: f32| {
         for &width in widths {
-            win.simulate_resize(size(px(width), px(960.)));
+            let sidebar = if width >= crate::drawer::style::WIDE_FROM {
+                crate::drawer::style::SIDEBAR_WIDTH
+            } else {
+                0.
+            };
+            let viewport = width + sidebar;
+            win.simulate_resize(size(px(viewport), px(960.)));
             win.run_until_parked();
-            let mut right = px(0.);
+            let mut right = px(sidebar);
             for (selector, label) in [
                 ("composer-model", "GPT-6.1 Terra"),
                 ("composer-effort", "· medium"),
@@ -3739,21 +3745,21 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 assert!(separation >= px(8.), "{width} leaves {separation:?} before sharing");
                 assert!(picker.right() >= chevron.map_or(effort_end, |arrow| arrow.right()));
                 assert!(control("mode").left() >= control("picker").right());
-                assert!(control("mode").right() >= right && right <= px(width));
+                assert!(control("mode").right() >= right && right <= px(viewport));
                 if working {
                     assert_eq!(
                         control("stop").size.width > px(32.),
                         _children || crate::drawer::style::column_width(width) < 580.
                     );
                 }
-                assert_eq!(control("send").size.width > px(32.), quotes);
+                assert_eq!(control("send").size.width > px(32.), quotes, "{width} at {inline_at}");
                 let separate = control("attach-files").top() >= control("mode").bottom();
                 assert_eq!(
                     separate,
                     crate::drawer::style::column_width(width) < inline_at,
                     "{width} at {inline_at}"
                 );
-                let mut last = if separate { px(0.) } else { control("mode").right() };
+                let mut last = if separate { px(sidebar) } else { control("mode").right() };
                 for id in [
                     "attach-files",
                     "attach-menu",
@@ -3770,7 +3776,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                     let button = control(id);
                     assert!(
                         button.left() >= last
-                            && button.right() <= px(width - crate::drawer::style::GUTTER)
+                            && button.right() <= px(viewport - crate::drawer::style::GUTTER)
                             && button.bottom() <= px(960.),
                         "{width} {id} {button:?}"
                     );

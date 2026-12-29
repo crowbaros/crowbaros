@@ -2945,7 +2945,7 @@ impl AgentSurface {
             .w_full()
             .pl(px(12.))
             .pr(px(8.))
-            .when(check_folder && column < 340., |row| row.px(px(6.)))
+            .when(check_folder && column < 360., |row| row.px(px(4.)))
             .pb(px(if compact { 4. } else { 8. }))
             .when(inline_actions, |row| row.px(px(6.)).pb(px(2.)))
             .flex();
@@ -3010,8 +3010,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .when(check_folder, |row| row.flex_wrap().gap(px(6.)))
-                        .when(controller.pending_question.is_some(), |row| {
+                        .when(check_folder || controller.pending_question.is_some(), |row| {
                             row.flex_wrap().gap_y(px(4.))
                         })
                         .child(buttons.unwrap_or_else(div))
