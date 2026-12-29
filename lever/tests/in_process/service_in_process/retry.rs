@@ -1029,18 +1029,18 @@ fn retry_does_not_tell_the_person_they_sent_another_threads_steer() {
     assert_eq!(rig.turns()[0]["retry"], failed["retry"]);
 }
 
-fn account_limit(reset: Option<i64>) -> Failure {
+pub(super) fn account_limit(reset: Option<i64>) -> Failure {
     Failure {
         resets_at: reset,
         ..Failure::new("Out of requests on this plan", Some(FailureCause::UsageLimit))
     }
 }
 
-fn at_reset(thread: &str, turn: u64, at: i64) -> Value {
+pub(super) fn at_reset(thread: &str, turn: u64, at: i64) -> Value {
     json!({"op":"send","thread":thread,"retry":{"turn":turn,"at":at}})
 }
 
-fn reset_passed(dir: &TempDir) -> rusqlite::Connection {
+pub(super) fn reset_passed(dir: &TempDir) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
     let due = unix_now() - 1;
     assert_eq!(
@@ -1121,6 +1121,38 @@ fn usage_limit_reset_resends_the_same_message_once_after_restart_before_queued_w
     assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
     assert_eq!(rig.ask(PERSON, &send)["code"], "refused");
     assert_eq!(rig.ask(PERSON, &at_reset(&thread, 2, next))["reply"], "ok");
+}
+
+#[test]
+fn usage_limit_reset_wait_and_turn_commit_together_even_after_a_storage_failure() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    assert_eq!(rig.ask(DRAWER, &at_reset(&thread, 1, at))["reply"], "ok");
+    drop(rig);
+    let db = reset_passed(&dir);
+    refuse_turn_commit(&db);
+    let waits = json!({"op":"waits","thread":thread});
+    let mut rig = Rig::reopen(&dir, &thread);
+    let effects = rig.svc.on_wake(&mut rig.log);
+    assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "message"));
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(rig.turns().len(), 1);
+    assert_eq!(rig.ask(PERSON, &waits)["waits"][0]["retry_turn"], 1);
+    drop(rig);
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.svc.on_wake(&mut rig.log);
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+    assert_eq!(rig.prompts(), [(2, "Find the backup".to_owned())]);
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+    drop(rig);
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(rig.handle.spawns(), 0);
+    assert_eq!(rig.turns().len(), 2);
 }
 
 #[test]

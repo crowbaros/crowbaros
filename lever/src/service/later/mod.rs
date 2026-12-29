@@ -1082,9 +1082,7 @@ impl Service {
             }
             Err(error) => return fail(error),
         };
-        if (linked || retry.is_some() && self.has_project_capabilities())
-            && let Some(folder) = self.session_catalog_folder(thread_id)
-        {
+        if linked && let Some(folder) = self.session_catalog_folder(thread_id) {
             spec["goal_folder"] = json!(folder);
         }
         let mut what = new.what;

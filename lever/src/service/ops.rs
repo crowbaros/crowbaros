@@ -1346,7 +1346,7 @@ impl Service {
                     hold = Some("goal-folder");
                     RequestOutcome::default()
                 }
-                StartFolder::Ready(folder) => match self.wait_request(&start.record, &start.text) {
+                StartFolder::Ready(folder) => match self.wait_request(&start.record, &start.text, folder) {
                     Ok(mut request) => {
                         request.catalog_folder = folder;
                         self.send_message(SendOrigin::Wait(&start.record), &request, None, None, log)
@@ -2256,7 +2256,7 @@ impl Service {
                 if let Some(thread) = &request.thread
                     && retry.at.is_some()
                 {
-                    return self.schedule_retry(thread, &turn, retry, request.expected_mode.as_deref(), log);
+                    return self.schedule_retry(thread, &turn, retry, client, request, log);
                 }
                 let mut next = request.clone();
                 if let Some(destination) = retry.move_to.as_deref() {
@@ -3205,6 +3205,16 @@ impl Service {
                     },
                 ));
             }
+        }
+        if retry_move
+            && self
+                .model_catalog(&instance_id, &self.models_dir(&instance_id, Some(&meta.cwd)))
+                .is_none()
+        {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Check the Models available in this folder before moving the thread.",
+            ));
         }
         let waited = matches!(origin, SendOrigin::Queued { .. });
         if let Some(m) = parsed.requested_mode.filter(|_| !waited) {

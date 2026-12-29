@@ -1,5 +1,9 @@
 use super::{Broadcast, Log, RequestOutcome, Service, WaitRecord, error_outcome, store_failed};
+use crate::project::FolderFingerprint;
+use crate::service::SendClient;
 use crate::service::decode::SendRequest;
+use crate::service::instances::{DirectoryRequest, ProjectCheck};
+use crate::service::wire::default_cwd;
 use crate::store::{ThreadMeta, TurnRecord};
 use crowbar_protocol::lever::{ErrorCode, FailureCause, SendRetry, Switches};
 use serde::{Deserialize, Serialize};
@@ -13,6 +17,7 @@ pub(super) struct RetryPlan {
     model: Option<String>,
     mode: String,
     cwd: String,
+    folder: Option<FolderFingerprint>,
     effort: Option<String>,
     switches: Switches,
 }
@@ -30,7 +35,13 @@ fn refused(message: &str) -> RequestOutcome {
 }
 
 impl Service {
-    fn retry_plan(&self, thread: &str, turn: &TurnRecord, retry: &SendRetry) -> Result<RetryPlan, RequestOutcome> {
+    fn retry_plan(
+        &self,
+        thread: &str,
+        turn: &TurnRecord,
+        retry: &SendRetry,
+        folder: Option<FolderFingerprint>,
+    ) -> Result<RetryPlan, RequestOutcome> {
         let storage = |error: String| error_outcome(ErrorCode::StorageError, &error);
         let record = self.recorded();
         let Some(ThreadMeta {
@@ -79,6 +90,7 @@ impl Service {
             model,
             mode,
             cwd,
+            folder,
             effort,
             switches,
         })
@@ -89,18 +101,40 @@ impl Service {
         thread: &str,
         turn: &TurnRecord,
         retry: &SendRetry,
-        expected_mode: Option<&str>,
+        client: SendClient,
+        request: &SendRequest,
         log: &mut Log,
     ) -> RequestOutcome {
-        let plan = match self.retry_plan(thread, turn, retry) {
+        let plan = match self.retry_plan(thread, turn, retry, request.catalog_folder) {
             Ok(plan) => plan,
             Err(outcome) => return outcome,
         };
-        if expected_mode.is_some_and(|mode| mode != plan.mode) {
+        if request.expected_mode.as_ref().is_some_and(|mode| *mode != plan.mode) {
             return refused("Access changed. Check this thread before setting a time.");
         }
         if !self.free_for_retry(thread) {
             return refused("Wait for this thread’s work to finish before setting a time.");
+        }
+        if let Some(folder) = plan.folder {
+            if let Err((code, message)) = self.select_session_folder(thread, &plan.instance, &plan.cwd, folder, log) {
+                return error_outcome(code, &message);
+            }
+        } else if plan.cwd != default_cwd() || self.has_project_capabilities() {
+            let reserved = match self.recorded().reserved_project_folders() {
+                Ok(folders) => folders,
+                Err(error) => return error_outcome(error.code(), error.message()),
+            };
+            if !reserved.is_empty() || self.has_project_capabilities() {
+                return self.check_project_folders(
+                    client.peer_id,
+                    ProjectCheck::Destination {
+                        client,
+                        request: Box::new(DirectoryRequest::Send(Box::new(request.clone()))),
+                        cwd: plan.cwd,
+                        reserved,
+                    },
+                );
+            }
         }
         let note = format!("Send the unanswered message from turn {} again once.", turn.turn);
         let arguments = json!({"on":"time", "at":retry.at, "note":note});
@@ -123,6 +157,7 @@ impl Service {
         &self,
         wait: &WaitRecord,
         text: &str,
+        folder: Option<FolderFingerprint>,
     ) -> Result<SendRequest, RequestOutcome> {
         let Some(saved) = plan(wait) else {
             return SendRequest::to_thread(&wait.thread_id, text);
@@ -132,7 +167,10 @@ impl Service {
         }
         let thread = &wait.thread_id;
         let turn = self.recorded().retried_turn(Some(thread), &saved.retry)?;
-        if self.retry_plan(thread, &turn, &saved.retry)? != saved {
+        if saved.folder != folder {
+            return Err(refused("The working folder changed. Check it and choose Retry."));
+        }
+        if self.retry_plan(thread, &turn, &saved.retry, folder)? != saved {
             return Err(refused("The thread’s settings changed. Check them and choose Retry."));
         }
         if crate::factory::is_auto(&saved.mode)

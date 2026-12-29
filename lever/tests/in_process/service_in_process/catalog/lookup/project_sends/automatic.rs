@@ -26,6 +26,57 @@ fn restart(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, usize) {
 }
 
 #[test]
+fn usage_limit_reset_keeps_the_checked_folder_across_a_restart() {
+    use crate::service_in_process::retry::{account_limit, at_reset, reset_passed};
+
+    for replace in [false, true] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let chapter = TempDir(book.0.join("Chapter"));
+        std::fs::create_dir(&chapter.0).unwrap();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        register(&mut svc, &mut log, &book);
+        let caller = Caller::start(&mut svc, &handle, &mut log, &chapter);
+        read_neon(&mut svc, &handle, &mut log, &chapter);
+        let thread = caller.thread;
+        let at = unix_now() + 3600;
+        handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Failed(account_limit(Some(at))),
+        });
+        svc.on_harness_readable(&mut log);
+        let scheduled = send_reply(&mut svc, &mut log, &at_reset(&thread, 1, at));
+        assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+        drop(svc);
+        drop(reset_passed(&dir));
+        if replace {
+            replace_project(&dir, &chapter);
+        }
+        let (mut svc, handle, mut log, idle) = restart(&dir);
+        finish_checks(&mut svc, &mut log, idle);
+        if replace {
+            assert_eq!(handle.spawns(), 0);
+            let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
+            assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+            assert!(
+                record["turns"][0]["notes"].to_string().contains("folder changed"),
+                "{record}"
+            );
+        } else {
+            start_neon(&mut svc, &handle, &mut log, &thread, "main", "plan", "low");
+            assert!(
+                handle.calls().iter().any(
+                    |call| matches!(call, RecordedCall::SendPrompt { turn:2, text, .. } if text == "find choices")
+                )
+            );
+        }
+        let waits = send_reply(&mut svc, &mut log, &json!({"op":"waits","thread":thread}));
+        assert_eq!(waits["waits"], json!([]));
+    }
+}
+
+#[test]
 fn a_saved_queue_starts_once_and_updates_the_verified_catalog_after_restart() {
     let dir = TempDir::new();
     let book = TempDir::new();
