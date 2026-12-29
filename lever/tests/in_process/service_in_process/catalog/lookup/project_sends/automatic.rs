@@ -46,7 +46,9 @@ fn usage_limit_reset_keeps_the_checked_folder_across_a_restart() {
             outcome: TurnOutcome::Failed(account_limit(Some(at))),
         });
         svc.on_harness_readable(&mut log);
-        let scheduled = send_reply(&mut svc, &mut log, &at_reset(&thread, 1, at));
+        let mut retry = at_reset(&thread, 1, at);
+        retry["retry"]["repeat"] = json!(true);
+        let scheduled = send_reply(&mut svc, &mut log, &retry);
         assert_eq!(scheduled["reply"], "ok", "{scheduled}");
         drop(svc);
         drop(reset_passed(&dir));
