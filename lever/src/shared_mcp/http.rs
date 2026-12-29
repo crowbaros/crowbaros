@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: MIT
 
-use super::{FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, read_message, redact, send};
+mod live;
+
+use super::{FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, redact, server_answer};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(super) struct Client<'a> {
-    address: &'a str,
-    values: &'a Values,
+const EXPIRED: &str = "The MCP session expired. The request was not repeated. Check the result before trying again.";
+
+struct Endpoint {
+    address: String,
+    values: Values,
+}
+
+#[derive(Clone)]
+pub(super) struct Client {
+    endpoint: Arc<Endpoint>,
     session: Option<String>,
     version: Option<String>,
+    capabilities: Value,
 }
 
 fn response_event(input: impl Read, id: &Value, mut notify: impl FnMut(Value) -> Result<()>) -> Result<Value> {
@@ -21,11 +32,15 @@ fn response_event(input: impl Read, id: &Value, mut notify: impl FnMut(Value) ->
             data.push_str(part.trim_start());
             data.push('\n');
         } else if line.is_empty() && !data.is_empty() {
-            let message: Value = serde_json::from_str(&data).map_err(|_| PROTOCOL)?;
-            if message.get("id") == Some(id) && message.get("method").is_none() {
-                return Ok(message);
-            }
-            if message.get("method").is_some() && message.get("id").is_none() {
+            if !data.trim().is_empty() {
+                let message: Value = serde_json::from_str(&data).map_err(|_| PROTOCOL)?;
+                if message.get("method").is_none() {
+                    return if message.get("id") == Some(id) {
+                        Ok(message)
+                    } else {
+                        Err(PROTOCOL)
+                    };
+                }
                 notify(message)?;
             }
             data.clear();
@@ -34,22 +49,20 @@ fn response_event(input: impl Read, id: &Value, mut notify: impl FnMut(Value) ->
     Err(PROTOCOL)
 }
 
-impl<'a> Client<'a> {
-    pub(super) fn new(address: &'a str, values: &'a Values) -> Self {
+impl Client {
+    pub(super) fn new(address: &str, values: &Values) -> Self {
         Self {
-            address,
-            values,
+            endpoint: Arc::new(Endpoint {
+                address: address.to_owned(),
+                values: values.clone(),
+            }),
             session: None,
             version: None,
+            capabilities: Value::Null,
         }
     }
 
-    pub(super) fn exchange(
-        &mut self,
-        request: &Value,
-        deadline: Option<Instant>,
-        notify: impl FnMut(Value) -> Result<()>,
-    ) -> Result<Value> {
+    fn post(&self, request: &Value, deadline: Option<Instant>) -> Result<ureq::http::Response<ureq::Body>> {
         let remaining = deadline.map_or(Duration::from_secs(210), |end| {
             end.saturating_duration_since(Instant::now())
         });
@@ -65,10 +78,10 @@ impl<'a> Client<'a> {
             .build()
             .new_agent();
         let mut post = agent
-            .post(self.address)
+            .post(&self.endpoint.address)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream");
-        for (name, value) in self.values {
+        for (name, value) in &self.endpoint.values {
             post = post.header(name.as_str(), value.as_str());
         }
         if let Some(session) = &self.session {
@@ -77,7 +90,7 @@ impl<'a> Client<'a> {
         if let Some(version) = &self.version {
             post = post.header("Mcp-Protocol-Version", version.as_str());
         }
-        let mut response = post.send(request.to_string().as_bytes()).map_err(|error| match error {
+        let response = post.send(request.to_string().as_bytes()).map_err(|error| match error {
             ureq::Error::Timeout(_) => TIMEOUT,
             _ => "Could not reach this server. Check its address and the connection.",
         })?;
@@ -85,19 +98,78 @@ impl<'a> Client<'a> {
             200..=299 => {}
             300..=399 => return Err("The server redirected the request. Enter its final address."),
             401 | 403 => return Err("The server refused access. Check its HTTP headers and credentials."),
+            404 if self.session.is_some() => return Err(EXPIRED),
             404 => return Err("MCP endpoint not found. Check the server address."),
             _ => return Err("The server returned an HTTP error. Check the address and server status."),
         }
-        let Some(id) = request.get("id") else {
+        Ok(response)
+    }
+
+    fn supports(&self, message: &Value) -> bool {
+        let Some(method) = message["method"].as_str() else {
+            return false;
+        };
+        let capability = match method {
+            "roots/list" => "roots",
+            "sampling/createMessage" => "sampling",
+            "elicitation/create" => "elicitation",
+            _ => return false,
+        };
+        self.capabilities[capability].is_object()
+    }
+
+    pub(super) fn exchange(
+        &mut self,
+        request: &Value,
+        deadline: Option<Instant>,
+        mut notify: impl FnMut(Value) -> Result<()>,
+    ) -> Result<Value> {
+        let hello = request["method"] == "initialize";
+        let mut init;
+        let request = if hello {
+            self.session = None;
+            self.version = None;
+            self.capabilities = Value::Null;
+            init = request.clone();
+            let capabilities = &mut init["params"]["capabilities"];
+            if let Some(map) = capabilities.as_object_mut() {
+                map.retain(|key, v| matches!(key.as_str(), "roots" | "sampling" | "elicitation") && v.is_object());
+            } else {
+                *capabilities = json!({});
+            }
+            &init
+        } else {
+            request
+        };
+        let mut response = self.post(request, deadline)?;
+        let Some(id) = request.get("id").filter(|_| request.get("method").is_some()) else {
             return Ok(Value::Null);
         };
+        if hello {
+            self.session = response
+                .headers()
+                .get("mcp-session-id")
+                .and_then(|s| s.to_str().ok())
+                .map(str::to_owned);
+        }
         let stream = response
             .headers()
             .get("content-type")
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|kind| kind.starts_with("text/event-stream"));
-        let value = if stream {
-            response_event(response.body_mut().as_reader(), id, notify)?
+            .is_some_and(|kind| {
+                kind.split(';')
+                    .next()
+                    .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+            });
+        let mut value = if stream {
+            response_event(response.body_mut().as_reader(), id, |mut message| {
+                redact(&mut message, &self.endpoint.values)?;
+                if message.get("id").is_some() && !self.supports(&message) {
+                    self.post(&server_answer(&message), deadline)?;
+                    return Ok(());
+                }
+                notify(message)
+            })?
         } else {
             let bytes = response
                 .body_mut()
@@ -110,37 +182,11 @@ impl<'a> Client<'a> {
         if value.get("id") != Some(id) || value.get("method").is_some() {
             return Err(PROTOCOL);
         }
-        if request["method"] == "initialize" {
-            self.session = response
-                .headers()
-                .get("mcp-session-id")
-                .and_then(|s| s.to_str().ok())
-                .map(str::to_owned);
+        redact(&mut value, &self.endpoint.values)?;
+        if hello && value["result"].is_object() {
             self.version = value["result"]["protocolVersion"].as_str().map(str::to_owned);
+            self.capabilities = request["params"]["capabilities"].clone();
         }
         Ok(value)
-    }
-
-    pub(super) fn serve(&mut self) -> Result<()> {
-        let mut input = std::io::stdin().lock();
-        let mut output = std::io::stdout().lock();
-        while let Some(request) = read_message(&mut input)? {
-            let values = self.values;
-            let mut write = |mut message: Value| {
-                redact(&mut message, values);
-                send(&mut output, &message)
-            };
-            if request["method"] == "server/discover" {
-                write(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"Use initialize."}}))?;
-                continue;
-            }
-            let reply = self.exchange(&request, None, &mut write);
-            if let Some(id) = request.get("id") {
-                write(reply.unwrap_or_else(
-                    |reason| json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":reason}}),
-                ))?;
-            }
-        }
-        Ok(())
     }
 }

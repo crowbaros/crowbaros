@@ -3,6 +3,7 @@
 mod http;
 pub(crate) mod import;
 mod local;
+mod masking;
 mod secrets;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use masking::redact;
 pub(crate) use secrets::{Change, key_status, keyring_entry};
 pub(crate) use validation::validate_servers;
 
@@ -71,6 +73,18 @@ fn send(output: &mut impl Write, message: &Value) -> Result<()> {
         .write_all(b"\n")
         .and_then(|()| output.flush())
         .map_err(|_| FAILED)
+}
+
+fn error(id: &Value, code: i32, message: &'static str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+fn server_answer(request: &Value) -> Value {
+    if request["method"] == "ping" {
+        json!({"jsonrpc":"2.0", "id":request["id"], "result":{}})
+    } else {
+        error(&request["id"], -32601, "This client does not support this request.")
+    }
 }
 
 fn initialize() -> Value {
@@ -143,11 +157,14 @@ pub fn run() -> Result<()> {
 }
 
 fn credentials(values: &Values) -> impl Iterator<Item = &str> {
-    values.values().flat_map(|value| credential_parts(value.as_str()))
+    values
+        .iter()
+        .flat_map(|(name, value)| credential_parts(name, value.as_str()))
 }
 
-fn credential_parts(full: &str) -> impl Iterator<Item = &str> {
-    let token = full
+fn credential_parts<'a>(name: &str, full: &'a str) -> impl Iterator<Item = &'a str> {
+    let trimmed = full.trim();
+    let token = trimmed
         .split_once(' ')
         .filter(|(scheme, _)| {
             ["bearer", "basic", "token"]
@@ -155,60 +172,26 @@ fn credential_parts(full: &str) -> impl Iterator<Item = &str> {
                 .any(|known| scheme.eq_ignore_ascii_case(known))
         })
         .map(|(_, token)| token.trim());
-    std::iter::once(full).chain(token).filter(|part| !part.is_empty())
+    let cookies = name
+        .eq_ignore_ascii_case("cookie")
+        .then_some(trimmed)
+        .into_iter()
+        .flat_map(|line| line.split(';'))
+        .filter_map(|pair| pair.split_once('=').map(|(_, value)| value.trim().trim_matches('"')));
+    std::iter::once(full)
+        .chain((trimmed != full).then_some(trimmed))
+        .chain(token)
+        .chain(cookies)
+        .filter(|part| !part.is_empty())
+}
+
+fn matches_at(text: &str, secret: &str, at: usize) -> bool {
+    let bound = |c: char| !c.is_alphanumeric();
+    secret.len() >= 4
+        || (text[..at].chars().next_back().is_none_or(bound)
+            && text[at + secret.len()..].chars().next().is_none_or(bound))
 }
 
 fn exposes(text: &str, secret: &str) -> bool {
-    if secret.len() >= 4 {
-        return text.contains(secret);
-    }
-    let bound = |c: char| !c.is_alphanumeric();
-    text.match_indices(secret).any(|(at, _)| {
-        text[..at].chars().next_back().is_none_or(bound) && text[at + secret.len()..].chars().next().is_none_or(bound)
-    })
-}
-
-fn redact_text(text: &mut String, secrets: &[&str]) {
-    for &secret in secrets {
-        if exposes(text, secret) {
-            *text = text.replace(secret, "[redacted]");
-        }
-    }
-}
-
-fn redact(value: &mut Value, values: &Values) {
-    if values.is_empty() {
-        return;
-    }
-    let mut secrets = credentials(values).collect::<Vec<_>>();
-    secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
-    redact_value(value, &secrets);
-}
-
-fn redact_value(value: &mut Value, secrets: &[&str]) {
-    match value {
-        Value::Object(fields) => {
-            if fields
-                .keys()
-                .any(|key| secrets.iter().any(|secret| exposes(key, secret)))
-            {
-                for (mut key, value) in std::mem::take(fields) {
-                    redact_text(&mut key, secrets);
-                    fields.insert(key, value);
-                }
-            }
-            for (key, field) in fields {
-                if key != "jsonrpc" || field != "2.0" {
-                    redact_value(field, secrets);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact_value(item, secrets);
-            }
-        }
-        Value::String(text) => redact_text(text, secrets),
-        _ => {}
-    }
+    text.match_indices(secret).any(|(at, _)| matches_at(text, secret, at))
 }

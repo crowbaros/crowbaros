@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::{FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, check_exchange, read_message, redact, send};
+use super::{
+    FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, check_exchange, error, read_message, redact, send,
+    server_answer,
+};
 use crate::sys::{self, WorkerChild};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::os::fd::AsRawFd;
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 fn command(program: &str, args: &[String], values: &Values) -> Command {
@@ -46,19 +51,84 @@ fn start(mut cmd: Command) -> Result<(WorkerChild, BufReader<ChildStdout>)> {
     Ok((process, BufReader::new(output)))
 }
 
-pub(super) fn serve(program: &str, args: &[String], values: &Values) -> Result<()> {
-    let mut cmd = command(program, args, values);
-    cmd.stdin(Stdio::inherit());
-    let (_process, mut output) = start(cmd)?;
-    let mut stdout = std::io::stdout().lock();
-    while let Some(mut reply) = read_message(&mut output)? {
-        redact(&mut reply, values);
-        send(&mut stdout, &reply)?;
+#[derive(Default)]
+struct Requests {
+    pending: HashSet<Value>,
+    cancelled: HashSet<Value>,
+}
+
+type Waiting = Arc<Mutex<Requests>>;
+
+fn forward(mut input: ChildStdin, waiting: Waiting) -> Result<()> {
+    let mut stdin = std::io::stdin().lock();
+    while let Some(message) = read_message(&mut stdin)? {
+        if message.get("method").is_some()
+            && let Some(id) = message.get("id")
+        {
+            let mut ids = waiting.lock().map_err(|_| FAILED)?;
+            ids.cancelled.remove(id);
+            if ids.pending.len() >= 256 || !ids.pending.insert(id.clone()) {
+                return Err(PROTOCOL);
+            }
+        } else if message["method"] == "notifications/cancelled" {
+            let mut ids = waiting.lock().map_err(|_| FAILED)?;
+            if let Some(id) = ids.pending.take(&message["params"]["requestId"]) {
+                if ids.cancelled.len() >= 256 {
+                    ids.cancelled.clear();
+                }
+                ids.cancelled.insert(id);
+            }
+        }
+        send(&mut input, &message)?;
     }
     Ok(())
 }
 
-fn response(output: &mut BufReader<ChildStdout>, id: &Value, deadline: Instant) -> Result<Value> {
+pub(super) fn serve(program: &str, args: &[String], values: &Values) -> Result<()> {
+    let mut cmd = command(program, args, values);
+    cmd.stdin(Stdio::piped());
+    let (mut process, mut output) = start(cmd)?;
+    let input = process.child().stdin.take().ok_or(FAILED)?;
+    let waiting = Waiting::default();
+    let requests = waiting.clone();
+    std::thread::Builder::new()
+        .spawn(move || forward(input, requests))
+        .map_err(|_| FAILED)?;
+    let mut stdout = std::io::stdout().lock();
+    let issue = loop {
+        let mut reply = match read_message(&mut output) {
+            Ok(Some(message)) => message,
+            Ok(None) if waiting.lock().map_err(|_| FAILED)?.pending.is_empty() => return Ok(()),
+            Ok(None) => break FAILED,
+            Err(reason) => break reason,
+        };
+        if let Err(reason) = redact(&mut reply, values) {
+            break reason;
+        }
+        if reply.get("method").is_none() {
+            let mut ids = waiting.lock().map_err(|_| FAILED)?;
+            if ids.cancelled.remove(&reply["id"]) {
+                continue;
+            }
+            if !ids.pending.remove(&reply["id"]) {
+                break PROTOCOL;
+            }
+        }
+        send(&mut stdout, &reply)?;
+    };
+    for id in waiting.lock().map_err(|_| FAILED)?.pending.drain() {
+        send(&mut stdout, &error(&id, -32000, issue))?;
+    }
+    Err(issue)
+}
+
+fn response(
+    output: &mut BufReader<ChildStdout>,
+    input: &mut ChildStdin,
+    id: &Value,
+    deadline: Instant,
+    values: &Values,
+) -> Result<Value> {
     let mut bytes = Vec::new();
     let mut left = MAX_MESSAGE + 1;
     loop {
@@ -86,9 +156,17 @@ fn response(output: &mut BufReader<ChildStdout>, id: &Value, deadline: Instant) 
             }
             Err(_) => return Err(FAILED),
             Ok(_) => {
-                let message: Value = serde_json::from_slice(&bytes).map_err(|_| PROTOCOL)?;
-                if message.get("id") == Some(id) && message.get("method").is_none() {
-                    return Ok(message);
+                let mut message: Value = serde_json::from_slice(&bytes).map_err(|_| PROTOCOL)?;
+                redact(&mut message, values)?;
+                if message.get("method").is_none() {
+                    return if message.get("id") == Some(id) {
+                        Ok(message)
+                    } else {
+                        Err(PROTOCOL)
+                    };
+                }
+                if message.get("id").is_some() {
+                    send(input, &server_answer(&message))?;
                 }
                 bytes.clear();
             }
@@ -106,7 +184,7 @@ pub(super) fn check(program: &str, args: &[String], values: &Values, deadline: I
     check_exchange(|request| {
         send(&mut input, &request)?;
         match request.get("id") {
-            Some(id) => response(&mut output, id, deadline),
+            Some(id) => response(&mut output, &mut input, id, deadline, values),
             None => Ok(Value::Null),
         }
     })

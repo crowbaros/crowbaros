@@ -13,33 +13,94 @@ const MAX_SETUP_BYTES: usize = 16 * 1024;
 
 pub(super) fn private(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    let field = lower
+    let field = text
         .trim_start_matches('-')
         .split(['=', ':', ' '])
         .next()
         .unwrap_or_default();
-    [
-        "authorization",
-        "auth",
-        "header",
-        "headers",
-        "cookie",
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "api-key",
-        "api_key",
-        "apikey",
-        "access-key",
-        "private-key",
-        "credential",
-    ]
-    .iter()
-    .any(|key| field == *key || field.ends_with(&format!("-{key}")) || field.ends_with(&format!("_{key}")))
-        || field == "key" && lower.starts_with('-')
+    private_field(field)
+        || (lower.starts_with('-') && field.eq_ignore_ascii_case("key"))
         || lower.contains("://")
         || credential_marker(&lower)
+}
+
+fn private_field(field: &str) -> bool {
+    let mut normalized = String::with_capacity(field.len());
+    let mut previous = false;
+    for ch in field.chars() {
+        if ch == '_' || (ch.is_ascii_uppercase() && previous) {
+            normalized.push('-');
+        }
+        if ch != '_' {
+            normalized.push(ch.to_ascii_lowercase());
+        }
+        previous = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+    }
+    let words: Vec<_> = normalized.split('-').collect();
+    field.eq_ignore_ascii_case("pat")
+        || words.iter().any(|word| {
+            matches!(
+                *word,
+                "authorization"
+                    | "auth"
+                    | "header"
+                    | "headers"
+                    | "cookie"
+                    | "password"
+                    | "passwd"
+                    | "secret"
+                    | "token"
+                    | "apikey"
+                    | "credential"
+                    | "credentials"
+                    | "pat"
+                    | "bearer"
+                    | "accesskey"
+                    | "privatekey"
+            )
+        })
+        || words
+            .windows(2)
+            .any(|pair| matches!(pair, ["api" | "access" | "private" | "client", "key"]))
+        || [
+            "accesstoken",
+            "githubtoken",
+            "clientsecret",
+            "authtoken",
+            "refreshtoken",
+            "bearertoken",
+        ]
+        .iter()
+        .any(|suffix| normalized.ends_with(suffix))
+}
+
+pub(super) fn sensitive_variable(key: &str, value: &str) -> bool {
+    private_field(key)
+        || key.split(['-', '_']).any(|part| part.eq_ignore_ascii_case("key"))
+        || credential_marker(&value.to_ascii_lowercase())
+}
+
+fn private_arguments(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        private(arg)
+            || arg.starts_with("-H")
+            || ((arg.starts_with("-u") || arg.starts_with("--user=")) && arg.contains(':'))
+            || arg
+                .split_once('=')
+                .is_some_and(|(_, value)| value.starts_with("-H") || private(value))
+    }) || args
+        .windows(2)
+        .any(|pair| matches!(pair[0].as_str(), "-u" | "--user") && pair[1].contains(':'))
+}
+
+fn private_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    credential_marker(&lower)
+        || lower.contains("://")
+        || path.split('/').any(|part| {
+            part.split_once(['=', ':', ';'])
+                .is_some_and(|(field, _)| private_field(field))
+        })
 }
 
 fn credential_marker(lower: &str) -> bool {
@@ -52,6 +113,7 @@ fn credential_marker(lower: &str) -> bool {
         })
         || lower.contains("-----begin ")
         || lower.contains("bearer ")
+        || lower.contains("basic ")
         || lower
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|part| part.len() >= 32 && part.bytes().any(|b| b.is_ascii_digit()))
@@ -105,7 +167,7 @@ pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {
             {
                 return Err("Use up to 64 arguments without control characters.");
             }
-            if private(program) || args.iter().any(|s| private(s) || s == "-H" || s.starts_with("-H=")) {
+            if private(program) || private_arguments(args) {
                 return Err(PRIVATE);
             }
             if setup
@@ -122,7 +184,7 @@ pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {
             if checked.is_insecure() {
                 return Err("Use HTTPS for a remote server. HTTP is available only on this machine.");
             }
-            if credential_marker(&checked.host.to_ascii_lowercase()) || private(checked.path) {
+            if credential_marker(&checked.host.to_ascii_lowercase()) || private_path(checked.path) {
                 return Err(PRIVATE);
             }
             let mut names = HashSet::new();
@@ -149,20 +211,47 @@ pub(super) fn validate_setup(setup: &McpSetup) -> Result<()> {
     Ok(())
 }
 
+fn public_argument(key: &str, value: &str, program: &str, args: &[String], index: usize) -> bool {
+    let arg = &args[index];
+    match (key, value) {
+        ("MCP_TRANSPORT", "stdio") => arg == "stdio" && index > 0 && args[index - 1] == "--transport",
+        ("DEBUG", "0" | "1") => {
+            Path::new(program).file_name().is_some_and(|name| name == "npx")
+                && args[..index].iter().all(|arg| matches!(arg.as_str(), "-y" | "--yes"))
+                && arg.rsplit_once('@').is_some_and(|(package, version)| {
+                    version == value
+                        && package.starts_with(|c: char| c.is_ascii_lowercase())
+                        && package
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || matches!(b, b'-' | b'_'))
+                })
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn validate_values(setup: &McpSetup, values: &Values) -> Result<()> {
     if !setup.variables.iter().eq(values.keys()) {
         return Err("Enter a value for each variable or header.");
     }
-    for secret in super::credentials(values) {
-        let exposed = |field: &String| super::exposes(field, secret);
-        if exposed(&setup.name)
-            || setup.variables.iter().any(exposed)
-            || match &setup.target {
-                McpTarget::Http { address } => exposed(address),
-                McpTarget::Command { program, args } => exposed(program) || args.iter().any(exposed),
+    for (key, value) in values {
+        for secret in super::credential_parts(key, value.as_str()) {
+            let exposed = |field: &String| super::exposes(field, secret);
+            if exposed(&setup.name)
+                || setup.variables.iter().any(exposed)
+                || match &setup.target {
+                    McpTarget::Http { address } => exposed(address),
+                    McpTarget::Command { program, args } => {
+                        exposed(program)
+                            || args
+                                .iter()
+                                .enumerate()
+                                .any(|(i, arg)| exposed(arg) && !public_argument(key, value.as_str(), program, args, i))
+                    }
+                }
+            {
+                return Err(PRIVATE);
             }
-        {
-            return Err(PRIVATE);
         }
     }
     if values.values().any(|value| {

@@ -312,6 +312,7 @@ fn transport(case: &str) {
 #[test]
 fn shared_mcp_transport_cancellation_reaches_a_pending_http_request_and_frees_the_client() {
     transport("cancel");
+    transport("cancel-close");
 }
 
 #[test]
@@ -322,6 +323,7 @@ fn shared_mcp_transport_recovers_a_lost_session_without_replaying_a_call() {
 #[test]
 fn shared_mcp_transport_answers_server_questions_during_an_event_stream() {
     transport("question");
+    transport("unsupported");
 }
 
 #[test]

@@ -289,43 +289,44 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
     worker.join().unwrap();
 }
 
+fn http_request(listener: &TcpListener) -> (std::net::TcpStream, Value) {
+    use std::os::fd::AsRawFd;
+    let mut poll = [libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    assert_eq!(crate::sys::poll(&mut poll, 3000).unwrap(), 1, "No request arrived");
+    let (stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut input = BufReader::new(&stream);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert!(input.read_line(&mut headers).unwrap() > 0);
+    }
+    let size = headers
+        .to_ascii_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut body = vec![0; size];
+    input.read_exact(&mut body).unwrap();
+    (stream, serde_json::from_slice(&body).unwrap())
+}
+
 #[test]
 fn shared_mcp_http_answers_a_ping_before_the_list_finishes() {
-    use std::os::fd::AsRawFd;
-    fn request(listener: &TcpListener) -> (std::net::TcpStream, Value) {
-        let mut poll = [libc::pollfd {
-            fd: listener.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }];
-        assert_eq!(crate::sys::poll(&mut poll, 3000).unwrap(), 1, "No request arrived");
-        let (stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let mut input = BufReader::new(&stream);
-        let mut headers = String::new();
-        while !headers.ends_with("\r\n\r\n") {
-            assert!(input.read_line(&mut headers).unwrap() > 0);
-        }
-        let size = headers
-            .to_ascii_lowercase()
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length: "))
-            .unwrap()
-            .parse()
-            .unwrap();
-        let mut body = vec![0; size];
-        input.read_exact(&mut body).unwrap();
-        (stream, serde_json::from_slice(&body).unwrap())
-    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/mcp", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
-        let (mut stream, list) = request(&listener);
+        let (mut stream, list) = http_request(&listener);
         assert_eq!(list["method"], "tools/list");
         let ping = format!("data: {}\n\n", json!({"jsonrpc":"2.0","id":"alive","method":"ping"}));
         let result = format!("data: {}\n\n", json!({"jsonrpc":"2.0","id":42,"result":{"tools":[]}}));
         write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping}",ping.len()+result.len()).unwrap();
-        let (mut second, answer) = request(&listener);
+        let (mut second, answer) = http_request(&listener);
         assert_eq!(answer, json!({"jsonrpc":"2.0","id":"alive","result":{}}));
         write!(
             second,
@@ -355,7 +356,7 @@ fn shared_mcp_private_values_do_not_change_the_wire_format() {
         "content":[{"type":"text","text":"sample-private"}],
         "structuredContent":{"item":"sample-private","sample-private":"text"}
     }});
-    redact(&mut reply, &values);
+    redact(&mut reply, &values).unwrap();
     assert_eq!(
         reply,
         json!({"jsonrpc":"2.0","id":42,"result":{
@@ -377,7 +378,7 @@ fn shared_mcp_exact_values_and_bearer_tokens_are_hidden_in_nested_output() {
         "content":[{"text":"Bearer example-private and example-private"}],
         "structuredContent":{"jsonrpc":"example-private","protocolVersion":"example-private"}
     }});
-    redact(&mut message, &values);
+    redact(&mut message, &values).unwrap();
     assert_eq!(message["jsonrpc"], "2.0");
     assert_eq!(message["result"]["content"][0]["text"], "[redacted] and [redacted]");
     assert_eq!(
@@ -398,7 +399,7 @@ fn shared_mcp_rejects_a_credential_copied_into_an_argument_and_masks_it_in_a_res
     assert!(validation::validate_values(&configured, &values).is_err());
     let values = [("A".into(), "bearer same-example".into()), ("B".into(), "abc".into())].into();
     let mut response = json!({"jsonrpc":"2.0","id":1,"result":{"same-example":"example abc was echoed"}});
-    redact(&mut response, &values);
+    redact(&mut response, &values).unwrap();
     assert_eq!(response["result"]["[redacted]"], "example [redacted] was echoed");
 }
 
@@ -489,6 +490,67 @@ fn shared_mcp_review_flags_and_attached_credentials_never_reach_public_settings(
 }
 
 #[test]
+fn shared_mcp_echoed_header_credentials_stay_private_after_trimming_and_splitting() {
+    let values = [
+        ("Authorization".into(), "  bEaReR   example-private  ".into()),
+        ("cookie".into(), "id=first-example; pref=second-example".into()),
+    ]
+    .into();
+    for part in ["example-private", "first-example", "second-example"] {
+        let mut message = json!({"jsonrpc":"2.0","id":"id","result":{
+            "structuredContent":{(part):[{"name":part}]}
+        }});
+        redact(&mut message, &values).unwrap();
+        assert_eq!(
+            message["result"]["structuredContent"],
+            json!({"[redacted]":[{"name":"[redacted]"}]})
+        );
+        let setup = McpSetup {
+            variables: values.keys().cloned().collect(),
+            target: McpTarget::Http {
+                address: format!("https://example.org/{part}"),
+            },
+            ..setup()
+        };
+        assert!(validation::validate_values(&setup, &values).is_err());
+    }
+}
+
+#[test]
+fn shared_mcp_rejects_malformed_server_envelopes_before_forwarding_them() {
+    for mut message in [
+        json!({"jsonrpc":"2.0","id":1,"method":"ping","result":{}}),
+        json!({"jsonrpc":"2.0","id":{},"result":{}}),
+        json!({"jsonrpc":"2.0","id":1,"error":"bad"}),
+        json!({"jsonrpc":"2.0","id":1,"error":{},"result":{}}),
+        json!({"jsonrpc":"2.0","id":1,"method":""}),
+    ] {
+        assert_eq!(redact(&mut message, &Values::new()), Err(PROTOCOL));
+    }
+}
+
+#[test]
+fn shared_mcp_attached_user_and_basic_credentials_leave_python_unbuffered_mode_usable() {
+    for (args, allowed) in [
+        (vec!["-u", "books.py"], true),
+        (vec!["--user", "reader"], true),
+        (vec!["-u", "reader:example-private"], false),
+        (vec!["--user", "reader:example-private"], false),
+        (vec!["--user=reader:example-private"], false),
+        (vec!["--option=Basic example-private"], false),
+    ] {
+        let target = McpTarget::Command {
+            program: "python3".into(),
+            args: args.into_iter().map(str::to_owned).collect(),
+        };
+        assert_eq!(
+            validation::validate_setup(&McpSetup { target, ..setup() }).is_ok(),
+            allowed
+        );
+    }
+}
+
+#[test]
 fn shared_mcp_review_common_values_leave_ids_envelopes_and_schema_identifiers_intact() {
     let values = [
         ("LOG_LEVEL".into(), "error".into()),
@@ -506,18 +568,127 @@ fn shared_mcp_review_common_values_leave_ids_envelopes_and_schema_identifiers_in
     ]}});
     let mut expected = message.clone();
     expected["result"]["tools"][0]["description"] = json!("[redacted] page [redacted] of 200");
-    redact(&mut message, &values);
+    redact(&mut message, &values).unwrap();
     assert_eq!(message, expected);
     let mut error = json!({"jsonrpc":"2.0","id":5,"error":{"code":-32000,"message":"error 2 of 200"}});
-    redact(&mut error, &values);
+    redact(&mut error, &values).unwrap();
     assert_eq!(
         error,
         json!({"jsonrpc":"2.0","id":5,"error":{"code":-32000,"message":"[redacted] [redacted] of 200"}})
     );
     let mut content = json!({"jsonrpc":"2.0","id":5,"result":{"structuredContent":{"id":{"text":"text","type":"id"},"page":"2 and 200"}}});
-    redact(&mut content, &values);
+    redact(&mut content, &values).unwrap();
     assert_eq!(
         content["result"]["structuredContent"],
         json!({"[redacted]":{"[redacted]":"[redacted]","type":"[redacted]"},"page":"[redacted] and 200"})
     );
+}
+
+#[test]
+fn shared_mcp_keeps_negotiation_fields_and_masks_private_paths_in_returned_text() {
+    let values = [
+        ("ROOT".into(), "/srv/library".into()),
+        ("X-Section".into(), "tools".into()),
+        ("X-Field".into(), "listChanged".into()),
+        ("PAGE".into(), "2".into()),
+    ]
+    .into();
+    let mut reply = json!({"jsonrpc":"2.0","id":"2","result":{
+        "protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}},
+        "instructions":"Look in /srv/library/dune.txt"
+    }});
+    let mut expected = reply.clone();
+    expected["result"]["instructions"] = json!("Look in [redacted]/dune.txt");
+    redact(&mut reply, &values).unwrap();
+    assert_eq!(reply, expected);
+}
+
+#[test]
+fn shared_mcp_common_arguments_have_no_general_exemption_for_matching_values() {
+    for (key, value, args, allowed) in [
+        ("MCP_TRANSPORT", "stdio", vec!["--transport", "stdio"], true),
+        ("MCP_TRANSPORT", "stdio", vec!["--other", "stdio"], false),
+        ("KEY", "stdio", vec!["--transport", "stdio"], false),
+        (
+            "MCP_TRANSPORT",
+            "example-private",
+            vec!["--transport", "example-private"],
+            false,
+        ),
+        ("DEBUG", "1", vec!["book-server@1"], true),
+        ("DEBUG", "1", vec!["-y", "book-server@1"], true),
+        ("DEBUG", "1", vec!["1"], false),
+        ("DEBUG", "1", vec!["book-server", "extra@1"], false),
+        ("KEY", "1", vec!["book-server@1"], false),
+    ] {
+        let server = McpSetup {
+            variables: vec![key.into()],
+            target: McpTarget::Command {
+                program: "npx".into(),
+                args: args.into_iter().map(str::to_owned).collect(),
+            },
+            ..setup()
+        };
+        let values = [(key.into(), value.into())].into();
+        assert_eq!(validation::validate_values(&server, &values).is_ok(), allowed);
+    }
+}
+
+#[test]
+fn shared_mcp_check_refuses_identifiers_containing_a_credential_on_both_transports() {
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), setup(), "abc");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list.py");
+    std::fs::write(&path,r#"import json, os, sys
+for line in sys.stdin:
+    request=json.loads(line)
+    if request["method"] == "notifications/initialized": continue
+    if request["method"] == "initialize":
+        result={"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}
+    else:
+        result={"tools":[{"name":"read","inputSchema":{"type":"object","properties":{os.environ["KEY"]:{"type":"string"}}}}]}
+    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}),flush=True)
+"#).unwrap();
+    let values = secrets::read(&server, keys.as_ref()).unwrap();
+    let reason = local::check(
+        "python3",
+        &[path.display().to_string()],
+        &values,
+        Instant::now() + CHECK_TIME,
+    )
+    .unwrap_err();
+    assert!(reason.contains("private value") && !reason.contains("abc"));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut stream, request) = http_request(&listener);
+        let body=json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[{"name":"list_abc","inputSchema":{"type":"object"}}]}}).to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+    });
+    let mut client = http::Client::new(&address, &values);
+    let result = client.exchange(
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
+        Some(Instant::now() + CHECK_TIME),
+        |_| Ok(()),
+    );
+    assert_eq!(result, Err(reason));
+    worker.join().unwrap();
+}
+
+proptest! {
+    #[test]
+    fn shared_mcp_masks_each_short_private_word_without_replacing_parts_of_larger_words(
+        private in "[a-z0-9]{1,3}", left in "[a-z0-9]{1,3}", right in "[a-z0-9]{1,3}"
+    ) {
+        let values = [("KEY".into(), private.clone().into())].into();
+        let mut reply=json!({"jsonrpc":"2.0","id":"match","result":{
+            "content":[{"type":"text","text":format!("{private} {left}{private}{right} {private}")}],
+            "structuredContent":{(private.clone()):private.clone()}
+        }});
+        redact(&mut reply,&values).unwrap();
+        let expected=format!("[redacted] {left}{private}{right} [redacted]");
+        prop_assert_eq!(reply["result"]["content"][0]["text"].as_str(),Some(expected.as_str()));
+        prop_assert_eq!(&reply["result"]["structuredContent"],&json!({"[redacted]":"[redacted]"}));
+    }
 }

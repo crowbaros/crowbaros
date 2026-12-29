@@ -71,11 +71,13 @@ class Handler(BaseHTTPRequestHandler):
         if case == "expired" and session == "1":
             self.reply(404)
             return
-        if case == "cancel" and request["id"] == 2:
+        if case in ("cancel", "cancel-close") and request["id"] == 2:
             started.set()
             assert cancelled.wait(6)
+            if case == "cancel-close":
+                return
         result = {"jsonrpc": "2.0", "id": request["id"], "result": {"content": []}}
-        if case == "question":
+        if case in ("question", "unsupported"):
             question = {"jsonrpc": "2.0", "id": "question", "method": "elicitation/create",
                         "params": {"message": "Choose", "requestedSchema": {"type": "object"}}}
             initial = f"id: start\ndata: \n\ndata: {json.dumps(question)}\n\n".encode()
@@ -122,7 +124,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
     with subprocess.Popen([sys.argv[2], "mcp-server"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, bufsize=0) as child:
         try:
-            send(1, "initialize", protocolVersion="2025-06-18", capabilities={"elicitation": {}})
+            supported = {} if case == "unsupported" else {"elicitation": {}}
+            send(1, "initialize", protocolVersion="2025-06-18",
+                 capabilities={**supported, "experimental": {"other": {}}, "tasks": {}})
             hello = receive()
             if case == "invalid":
                 assert hello["id"] == 1 and "error" in hello and "MCP" in hello["error"]["message"]
@@ -130,6 +134,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 assert b"private-invalid-output" not in child.stderr.read()
             else:
                 assert hello["id"] == 1 and "result" in hello
+                assert capabilities == supported
                 send(None, "notifications/initialized")
                 send(2, "tools/call", name="check")
                 if case == "expired":
@@ -138,14 +143,19 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                     answer = receive()
                     assert answer["id"] == 3 and "result" in answer
                     assert initialized == 2 and seen == [2, 3]
-                elif case == "cancel":
+                elif case in ("cancel", "cancel-close"):
                     assert started.wait(4)
                     send(None, "notifications/cancelled", requestId=2)
+                    if case == "cancel-close":
+                        child.stdin.close()
                     assert cancelled.wait(4)
-                    send(3, "tools/call", name="next")
-                    answer = receive()
-                    assert answer["id"] == 3 and "result" in answer
-                elif case == "question":
+                    if case == "cancel-close":
+                        assert child.wait(timeout=4) == 0
+                    else:
+                        send(3, "tools/call", name="next")
+                        answer = receive()
+                        assert answer["id"] == 3 and "result" in answer
+                elif case in ("question", "unsupported"):
                     answer = receive()
                     if "elicitation" in capabilities:
                         assert answer["id"] == "question"

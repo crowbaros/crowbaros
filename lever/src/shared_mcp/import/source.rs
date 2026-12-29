@@ -93,9 +93,9 @@ impl Source<'_> {
                 && ["env", "environment", "headers", "http_headers"]
                     .iter()
                     .filter_map(|key| entry.get(key).and_then(Value::as_object))
-                    .flat_map(|map| map.values())
-                    .filter_map(Value::as_str)
-                    .flat_map(super::super::credential_parts)
+                    .flat_map(|map| map.iter())
+                    .filter_map(|(key, value)| value.as_str().map(|text| (key, text)))
+                    .flat_map(|(key, value)| super::super::credential_parts(key, value))
                     .any(|part| super::super::exposes(name, part));
             self.catalog
                 .add(&self.label, if private_name { "" } else { name }, candidate);
