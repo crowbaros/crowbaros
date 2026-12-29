@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod payloads;
 mod settings;
 
 use super::*;

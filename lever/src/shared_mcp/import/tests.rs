@@ -386,3 +386,55 @@ fn shared_mcp_import_keeps_basic_credentials_out_of_renamed_servers() {
     assert!(!preview.entries[0].selectable);
     assert!(!serde_json::to_string(&preview).unwrap().contains(&name));
 }
+
+#[test]
+fn shared_mcp_import_refuses_compound_credential_labels_with_attached_or_separate_values() {
+    let mut accepted = Vec::new();
+    for flag in [
+        "--passwordHash",
+        "--sessionKeyData",
+        "--apiTokenRaw",
+        "--APITokenRaw",
+        "--api-keys",
+        "--keys",
+        "--creds",
+        "--passcode",
+        "--session_key_data",
+        "--httpHeaderValue",
+    ] {
+        for args in [json!([flag, "dummy-private"]), json!([format!("{flag}=dummy-private")])] {
+            let mut catalog = Catalog::default();
+            let doc = json!({"servers":{"books":{"command":"books","args":args}}});
+            catalog.source("Source".into()).servers(&doc, "servers", |entry| {
+                Definition::command(&entry["command"], entry.get("args"), None)
+            });
+            let (preview, _) = catalog.preview().unwrap();
+            assert!(!serde_json::to_string(&preview).unwrap().contains("dummy-private"));
+            if preview.entries[0].selectable {
+                accepted.push(flag);
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[test]
+fn shared_mcp_import_explains_docker_environment_references_and_hides_unknown_flags() {
+    let mut catalog = Catalog::default();
+    let doc = json!({"servers":{
+        "books":{"command":["docker","run","-i","--rm","-e","API_TOKEN","example/books"]},
+        "pages":{"command":["server","--arg-dummy-private=hidden","--folder","/srv/example"]},
+    }});
+    catalog
+        .source("Source".into())
+        .servers(&doc, "servers", |entry| Definition::argv(&entry["command"], None));
+    let (preview, _) = catalog.preview().unwrap();
+    let docker = preview.entries.iter().find(|row| row.name == "books").unwrap();
+    assert!(
+        !docker.selectable && docker.detail.contains("variable"),
+        "{}",
+        docker.detail
+    );
+    let text = serde_json::to_string(&preview).unwrap();
+    assert!(!text.contains("dummy-private") && !text.contains("API_TOKEN") && !text.contains("hidden"));
+}

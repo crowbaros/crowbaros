@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+
+#[test]
+fn shared_mcp_settings_can_overlap_protocol_identifiers_and_choices() {
+    let mut rejected = Vec::new();
+    for (key, value, name) in [
+        ("GITHUB_TOOLSETS", "issues", "list_issues"),
+        ("DB_USER", "user", "create_user"),
+        ("DEFAULT_BRANCH", "main", "domain"),
+        ("PROTOCOL", "http", "read"),
+        ("LOG_LEVEL", "INFO", "read"),
+        ("LOG_LEVEL", "Warn", "read"),
+    ] {
+        let settings = [(key.into(), value.into())].into();
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
+            "name":name,"inputSchema":{"$schema":"http://json-schema.org/draft-07/schema#","type":"object",
+                "properties":{(name):{"type":"string","enum":["INFO","Warn"]}}}
+        }]}});
+        let expected = reply.clone();
+        if redact(&mut reply, &settings).is_err() || reply != expected {
+            rejected.push(key);
+        }
+    }
+    assert!(rejected.is_empty(), "{rejected:?}");
+}
+
+#[test]
+fn shared_mcp_toolset_header_can_name_a_tool_family_without_exposing_a_header() {
+    let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
+        "name":"list_issues","description":"issues","inputSchema":{"type":"object"}
+    }]}});
+    let mut expected = reply.clone();
+    expected["result"]["tools"][0]["description"] = json!("[redacted]");
+    for key in ["X-Env", "Authorization", "X-API-Key"] {
+        let values = [(key.into(), "issues".into())].into();
+        assert!(masking::redact_http(&mut reply.clone(), &values).is_err());
+    }
+    let values = [("X-MCP-Toolsets".into(), "issues".into())].into();
+    masking::redact_http(&mut reply, &values).unwrap();
+    assert_eq!(reply, expected);
+    reply["result"]["tools"][0]["name"] = json!("issues");
+    assert!(masking::redact_http(&mut reply, &values).is_err());
+}
+
+#[test]
+fn shared_mcp_discards_only_private_optional_defaults_in_a_valid_schema() {
+    let values = [("ROOT".into(), "/srv/library".into())].into();
+    let schema = json!({"type":"object","properties":{
+        "folder":{"type":"string","default":"/srv/library/books"},
+        "choices":{"type":"array","default":["books","/srv/library"]},
+        "format":{"type":"string","default":"markdown"}
+    }});
+    let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"books","inputSchema":schema}]}});
+    let mut expected = reply.clone();
+    for field in ["folder", "choices"] {
+        expected["result"]["tools"][0]["inputSchema"]["properties"][field]
+            .as_object_mut()
+            .unwrap()
+            .remove("default");
+    }
+    redact(&mut reply, &values).unwrap();
+    assert_eq!(reply, expected);
+}
+
+#[test]
+fn shared_mcp_compound_output_choices_survive_in_structured_results() {
+    let values = [
+        ("OUTPUT_FORMAT".into(), "text".into()),
+        ("KEY".into(), "dummy-private".into()),
+    ]
+    .into();
+    let mut list = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
+        "name":"read","inputSchema":{"type":"object"},"outputSchema":{"type":"object",
+            "properties":{"mime":{"enum":["text/plain","text/markdown"]}}}
+    }]}});
+    let expected = list.clone();
+    redact(&mut list, &values).unwrap();
+    assert_eq!(list, expected);
+    for choice in ["text/plain", "text/markdown"] {
+        let mut call = json!({"jsonrpc":"2.0","id":2,"result":{"structuredContent":{
+            "mime":choice,"other":["dummy-private",choice]
+        }}});
+        redact(&mut call, &values).unwrap();
+        assert_eq!(
+            call["result"]["structuredContent"],
+            json!({"mime":choice,"other":["[redacted]",choice]})
+        );
+    }
+}
+
+#[test]
+fn shared_mcp_switches_preserve_json_tool_text_and_redact_credential_strings() {
+    let values = [
+        ("DEBUG".into(), "true".into()),
+        ("PYTHONUNBUFFERED".into(), "1".into()),
+        ("KEY".into(), "dummy-private".into()),
+    ]
+    .into();
+    let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"content":[
+        {"type":"text","text":r#"{"count":1,"ok":true,"details":["dummy-private"]}"#}
+    ]}});
+    redact(&mut reply, &values).unwrap();
+    let decoded: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(decoded, json!({"count":1,"ok":true,"details":["[redacted]"]}));
+}
+
+#[test]
+fn shared_mcp_switches_preserve_encoded_images_audio_and_resource_blobs() {
+    let values = [("DEBUG".into(), "1".into())].into();
+    let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"content":[
+        {"type":"image","data":"AAA/1/AA","mimeType":"image/png"},
+        {"type":"audio","data":"AAA/1/AA","mimeType":"audio/wav"},
+        {"type":"resource","resource":{"uri":"file:///books","blob":"AAA/1/AA"}}
+    ]}});
+    let expected = reply.clone();
+    redact(&mut reply, &values).unwrap();
+    assert_eq!(reply, expected);
+}
+
+#[test]
+fn shared_mcp_encoded_private_values_fail_safely_instead_of_changing_binary_data() {
+    let values = [("KEY".into(), "dummy-private".into())].into();
+    for encoded in [STANDARD.encode(b"\xffdummy-private\x00"), "dummy-private".into()] {
+        for content in [
+            json!({"type":"image","data":encoded,"mimeType":"image/png"}),
+            json!({"type":"resource","resource":{"uri":"file:///books","blob":encoded}}),
+        ] {
+            let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"content":[content]}});
+            let reason = redact(&mut reply, &values).unwrap_err();
+            assert!(!reason.contains("dummy-private") && !reason.contains(&encoded));
+        }
+    }
+}
+
+#[test]
+fn shared_mcp_answers_unsupported_private_questions_and_keeps_checking() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("questions.py");
+    std::fs::write(
+        &file,
+        r#"import json, os, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "initialize":
+        result = {"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}
+    elif request["method"] == "notifications/initialized":
+        continue
+    else:
+        prop = {"type":"string","enum":[os.environ["KEY"]]}
+        params = {"message":"Choose","requestedSchema":{"type":"object","properties":{"name":prop}}}
+        print(json.dumps({"jsonrpc":"2.0","method":"elicitation/create","id":"ask","params":params}),flush=True)
+        answer = json.loads(sys.stdin.readline())
+        assert answer["id"] == "ask" and "error" in answer and os.environ["KEY"] not in str(answer)
+        result = {"tools":[{"name":"read","inputSchema":{"type":"object"}}]}
+    print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}),flush=True)
+"#,
+    )
+    .unwrap();
+    let values = [("KEY".into(), "dummy-private".into())].into();
+    assert_eq!(
+        local::check(
+            "python3",
+            &[file.to_str().unwrap().into()],
+            &values,
+            Instant::now() + CHECK_TIME
+        ),
+        Ok(1)
+    );
+}

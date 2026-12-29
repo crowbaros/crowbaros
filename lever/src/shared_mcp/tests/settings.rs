@@ -229,3 +229,26 @@ proptest! {
         prop_assert!(validation::validate_values(&configured,&values).is_err());
     }
 }
+
+#[test]
+fn shared_mcp_matches_only_credential_words_in_option_names() {
+    let mut rejected = Vec::new();
+    for args in [
+        vec!["--compat"],
+        vec!["--compat-mode"],
+        vec!["--bypass-cache"],
+        vec!["--no-headers"],
+        vec!["--max-tokens", "1000"],
+        vec!["--max-tokens=20"],
+        vec!["--primary-key", "id"],
+    ] {
+        let target = McpTarget::Command {
+            program: "books".into(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        };
+        if validation::validate_setup(&McpSetup { target, ..setup() }).is_err() {
+            rejected.push(args);
+        }
+    }
+    assert!(rejected.is_empty(), "{rejected:?}");
+}
