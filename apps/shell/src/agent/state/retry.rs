@@ -23,8 +23,7 @@ impl AgentState {
     }
 
     pub(crate) fn retry_move_restriction(&self, turn: &Turn) -> Option<&'static str> {
-        self.retry_restriction(turn)
-            .or_else(|| crowbar_protocol::lever::WaitWire::move_restriction(&self.waits.items, self.thread()?))
+        self.retry_restriction(turn).or_else(|| self.wait_move_restriction())
     }
 
     pub(crate) fn retry_at(&self, turn: u64, now: i64) -> Option<i64> {

@@ -706,6 +706,10 @@ impl AgentState {
         self.waits.items.iter().filter(|w| w.thread == thread).collect()
     }
 
+    fn wait_move_restriction(&self) -> Option<&'static str> {
+        WaitWire::move_restriction(&self.waits.items, self.thread()?)
+    }
+
     /// What a thread's row in the list says of its waits: how many, and how
     /// many of them are held.
     pub(crate) fn waits_note(&self, thread: &str) -> Option<String> {
