@@ -1211,17 +1211,21 @@ mod tests {
             harness: "Codex".into(),
             offers_sign_in: false,
         };
-        let limit = TurnFailure {
-            resets_at: Some(1_800_000_000),
-            ..failure(FailureCause::UsageLimit)
-        };
-        assert_eq!(
-            no_answer(Some(&limit), None),
-            format!(
-                "Codex has reached a usage limit. It resets at {}.",
-                crate::sys::local_stamp(1_800_000_000)
-            )
-        );
+        let now = super::unix_now();
+        for (at, when) in [(now + 3600, "It resets at"), (now - 3600, "Its reset was due at")] {
+            let limit = TurnFailure {
+                resets_at: Some(at),
+                ..failure(FailureCause::UsageLimit)
+            };
+            assert_eq!(
+                no_answer(Some(&limit), None),
+                format!(
+                    "Codex has reached a usage limit. {when} {}.",
+                    crate::sys::local_stamp(at)
+                )
+            );
+            assert_eq!(super::future_reset(Some(&limit)), (at > now).then_some(at));
+        }
         let signed_out = failure(FailureCause::NotSignedIn);
         assert_eq!(
             no_answer(Some(&signed_out), Some("401 Unauthorized")),
