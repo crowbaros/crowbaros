@@ -413,3 +413,55 @@ fn a_piece_arriving_at_a_failed_save_stays_in_the_available_batch_space() {
     assert_eq!(turn.answer, "A b c d");
     discard(store);
 }
+
+#[test]
+fn a_blocked_stream_retries_slowly_without_delaying_new_words_elsewhere() {
+    let store = store_in_temp("stream-retry-deadline");
+    for thread in ["full", "small"] {
+        begin_thread(&store, thread, "Tell me");
+        store.append_answer(thread, 1, "Read", 11).unwrap();
+    }
+    store.append_answer("full", 1, " it", 12).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts
+         WHEN NEW.turn_id=(SELECT id FROM turns WHERE thread_id='full')
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let started = Instant::now();
+    assert!(store.save_text(None).is_err());
+    assert!(store.text_wait().unwrap() + started.elapsed() >= Duration::from_millis(250));
+    store.append_answer("small", 1, " aloud", 13).unwrap();
+    assert!(store.text_wait().unwrap() <= Duration::from_millis(50));
+    discard(store);
+}
+
+#[test]
+fn late_pieces_keep_byte_positions_breaks_and_thread_updates_atomic() {
+    let store = store_in_temp("stream-late-break");
+    begin_thread(&store, "t", "Tell me");
+    store.append_answer("t", 1, "Café", 11).unwrap();
+    store.append_thought("t", 1, Some("why"), "Why", 12).unwrap();
+    store.finish_turn("t", 1, &TurnState::Stopped, None, 13).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF updated_at ON threads BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(store.append_answer("t", 1, "lost", 14).is_err());
+    assert!(store.append_thought("t", 1, Some("why"), " lost", 15).is_err());
+    store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+    store.append_thought("t", 1, Some("why"), " now?", 16).unwrap();
+    assert_eq!(store.get_thread("t").unwrap().unwrap().updated, 16);
+    assert_eq!(store.append_answer("t", 1, "東京", 17).unwrap(), "\n\n");
+    let saved = store.get_thread("t").unwrap().unwrap();
+    assert_eq!(saved.updated, 17);
+    assert_eq!(saved.turns[0].thoughts[0].text, "Why now?");
+    assert_eq!(saved.turns[0].answer, "Café\n\n東京");
+    assert_eq!(act(&store, "late").0, saved.turns[0].answer.len() as u64);
+    assert_eq!(store.text_wait(), None);
+    discard(store);
+}

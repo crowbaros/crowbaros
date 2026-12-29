@@ -89,3 +89,103 @@ fn a_retryable_batch_write_at_turn_end_keeps_the_complete_successful_answer() {
     assert!(updates.iter().any(|event| event.message["event"] == "done"));
     assert!(!updates.iter().any(|event| event.message["event"] == "failed"));
 }
+
+#[test]
+fn an_inline_share_saves_the_words_before_it_even_if_another_waiting_thread_cannot_save() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = foot_multi_window_snapshot();
+    let (mut svc, handle, mut log, path) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON text_parts WHEN NEW.text=' later'
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    for (peer, suffix, expected) in [(81, " later", "Read"), (82, " it.", "Read it.")] {
+        let sent = svc.handle_request(1, false, false, &json!({"op":"send","text":"Look"}), &mut log);
+        let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(
+            &mut svc,
+            &handle,
+            &mut log,
+            &thread,
+            &format!("session-{peer}"),
+            "ask-first",
+        );
+        let (auth, session) = mcp_credentials(&handle, &thread);
+        handle.push_events(["Read", suffix].map(|text| HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: text.into(),
+        }));
+        svc.on_harness_readable(&mut log);
+        let ask = svc.handle_request(
+            peer,
+            false,
+            true,
+            &json!({"op":"mcp-call","auth":auth,"session":session,"tool":"read_terminal","arguments":{"id":"0x1"}}),
+            &mut log,
+        );
+        assert!(ask.reply.is_none());
+        assert!(
+            ask.broadcasts
+                .iter()
+                .any(|event| event.message["event"] == "share-request" && event.message["state"] == "waiting")
+        );
+        let stored: String = db
+            .query_row(
+                "SELECT t.answer||ifnull(s.body,'') FROM turns t LEFT JOIN saved_text s
+             ON t.id=s.turn_id AND s.thought='' WHERE t.thread_id=?1",
+                [&thread],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, expected);
+    }
+}
+
+#[test]
+fn a_blocked_stream_logs_once_until_it_recovers_and_can_report_a_new_failure() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"Look"}), &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "session", "ask-first");
+    let db = rusqlite::Connection::open(path).unwrap();
+    let failures = || {
+        std::fs::read_to_string(dir.0.join("lever.log"))
+            .unwrap()
+            .matches("could not save streamed text")
+            .count()
+    };
+    handle.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "Here".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    for (piece, count) in [(" we", 1), (" go", 2)] {
+        db.execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON text_parts BEGIN SELECT RAISE(ABORT,'full'); END;")
+            .unwrap();
+        handle.push_event(HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: piece.into(),
+        });
+        svc.on_harness_readable(&mut log);
+        for pause in [51, 251] {
+            std::thread::sleep(Duration::from_millis(pause));
+            svc.on_wake(&mut log);
+            assert_eq!(failures(), count);
+        }
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+        std::thread::sleep(Duration::from_millis(251));
+        svc.on_wake(&mut log);
+    }
+    let saved: String = db
+        .query_row(
+            "SELECT t.answer||s.body FROM turns t JOIN saved_text s ON t.id=s.turn_id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, "Here we go");
+}
