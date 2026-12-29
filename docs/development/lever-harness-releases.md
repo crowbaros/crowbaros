@@ -34,7 +34,7 @@ on nothing in it.
 | Codex | Every `real_codex` test | Features that are on by default or cannot be turned off, and each message, field and value Lever uses in the app server's schema |
 | OpenCode | A delegate limited to reading, a message in its group, a child with its parent's access, a forced tool call and a resumed session. A scripted `opencode.ai` answers | Tool servers, experimental features and plugins of a loaded session, except plugins for a provider, a prompt or a search service |
 | Claude Code | A delegate limited to reading with and without commands, a child with its parent's access, a resumed session, fast mode, Ultracode and subagents | Tools offered to each delegate limited to reading, and the control protocol's replies that Lever reads |
-| Antigravity | None. It does nothing without an account | The name, type and values of every field the [record check](../../lever/src/antigravity/review/record.rs) reads, and each field of the messages that may hold only the ones it knows, from the definitions inside the program |
+| Antigravity | No sessions in this job. The separate [GitHub wait check](lever-github-waits-2026-12-29.md) uses a scripted Gemini Model | The name, type and values of every field the [record check](../../lever/src/antigravity/review/record.rs) reads, and each field of the messages that may hold only the ones it knows, from the definitions inside the program |
 
 The tests of Codex and OpenCode fix the tools a delegate limited to reading
 may have. The first comparison that fails for a harmless reason would make
