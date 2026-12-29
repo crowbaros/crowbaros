@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
     CompactionState, GeneratedImageLaunchStatus, RetryOffer, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW,
-    TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE,
-    TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, TurnFailure, VideoWire, ViewedImageWire,
-    names_tool,
+    TOOL_DESKTOP_CONTEXT, TOOL_LIST_THREADS, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL,
+    TOOL_READ_TREE, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, TurnFailure, VideoWire,
+    ViewedImageWire, names_tool,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -145,7 +145,7 @@ impl Act {
             "edit" => "Edit",
             "delete" => "Delete",
             "move" => "Move",
-            "search" => "Search",
+            "search" | TOOL_LIST_THREADS => "Search",
             "command" | "execute" | "shell" | "bash" => "Command",
             "think" => "Think",
             "fetch" => "Fetch",
@@ -276,7 +276,7 @@ impl Act {
             "edit" | "write" => "pencil",
             "command" | "execute" | "shell" | "bash" => "terminal",
             "read" => "file",
-            "search" | "fetch" => "search",
+            "search" | "fetch" | TOOL_LIST_THREADS => "search",
             "wait" => "clock",
             "think" => "brain",
             _ => "wrench",
@@ -1061,7 +1061,7 @@ impl BurstCategory {
                 "command" | "execute" | "shell" | "bash" => Self::Command,
                 "edit" | "delete" | "move" => Self::Edit,
                 "read" => Self::Read,
-                "search" => Self::Search,
+                "search" | TOOL_LIST_THREADS => Self::Search,
                 "fetch" => Self::Fetch,
                 "input" => Self::Input,
                 _ => Self::Other,

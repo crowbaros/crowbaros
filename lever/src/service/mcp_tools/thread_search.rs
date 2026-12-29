@@ -77,9 +77,7 @@ impl Search {
             .as_deref()
             .or(self.recipient.selected_model.as_deref())
             .unwrap_or("the default");
-        format!(
-            "Matching excerpts and text read from other projects and threads without a project go to this thread’s harness ({harness}) and Model ({model})."
-        )
+        format!("Excerpts and messages go to this thread’s harness ({harness}) and Model ({model}).")
     }
 }
 
@@ -203,7 +201,7 @@ impl Service {
             return self.start_search(peer, search, Vec::new());
         }
         let detail = format!(
-            "Allow the Agent to search all projects and read matching threads for this turn. {}\n\nSearch for “{text}”",
+            "The Agent can search all projects and threads without one, then read matching threads this turn. {}\nSearch for “{text}”",
             search.disclosure()
         );
         let request = NewRequest {
@@ -342,7 +340,7 @@ impl Service {
     fn finish_search(&mut self, peer: u64, search: &Search, matches: SearchHits) -> RequestOutcome {
         let act = OwnAct {
             call_id: &crate::sys::random_hex(16),
-            kind: "search",
+            kind: mcp::TOOL_LIST_THREADS,
             title: mcp::SEARCH_RECEIPT_TITLE,
             state: &ActState::Done,
             detail: Some(&search.disclosure()),

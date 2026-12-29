@@ -1767,6 +1767,31 @@ impl AgentSurface {
     ) -> Div {
         let p = view.palette;
         let turn = scope.turn;
+        let mut col = div().w_full().flex().flex_col().gap(px(4.));
+        if let Some(search) = entries.iter().filter_map(|entry| entry.act()).find(|act| {
+            act.kind == crowbar_protocol::lever::TOOL_LIST_THREADS && act.state == agent::types::ActState::Done
+        }) && let Some(detail) = &search.detail
+        {
+            let text = format!("{}. {detail}", search.title);
+            col = col.child(
+                div()
+                    .id(SharedString::from(format!("thread-search:{}", search.id)))
+                    .role(Role::Label)
+                    .aria_label(text.clone())
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.muted))
+                    .child(div().flex_none().pt(px(2.)).child(icon("search", p.muted, 14.)))
+                    .child(div().flex_1().min_w_0().child(text)),
+            );
+            if entries.len() == 1 {
+                return col;
+            }
+        }
         let (burst_icon, summary, running) = turn.burst_summary(entries, scope.subagent_id());
         let open = if scope.subagent.is_none() && controller.opened_turns.contains(&turn.turn) {
             !controller.collapsed_bursts.contains(key)
@@ -1781,13 +1806,7 @@ impl AgentSurface {
             running,
             focus_composer: scope.focus_composer,
         };
-        let mut col = div().w_full().flex().flex_col().gap(px(4.)).child(self.fold_row(
-            header,
-            &view.reading.handle,
-            p,
-            window,
-            cx,
-        ));
+        col = col.child(self.fold_row(header, &view.reading.handle, p, window, cx));
         if open {
             let mut list = div().w_full().pl(px(20.)).flex().flex_col().gap(px(4.));
             for entry in entries {

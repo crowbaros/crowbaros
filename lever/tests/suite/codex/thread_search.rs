@@ -47,6 +47,7 @@ fn check_receipt(turn: &Value, asked: bool) {
         .iter()
         .find(|act| act["title"] == "Searched messages across projects")
         .unwrap();
+    assert_eq!(act["kind"], "list_threads");
     let detail = act["detail"].as_str().unwrap();
     assert!(detail.contains("harness") && detail.contains("Model"), "{detail}");
 }

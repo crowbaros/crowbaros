@@ -399,11 +399,12 @@ fn the_record_names_the_thread_links_to_it_and_takes_it_back_only_while_the_turn
 #[gpui::test]
 fn the_search_question_names_the_recipient_and_offers_only_this_turn_or_decline(cx: &mut TestAppContext) {
     let (view, win) = card(cx, None);
-    let detail = "Allow the Agent to search all projects and read matching threads for this turn. Matching excerpts and text read from other projects and threads without a project go to this thread’s harness (Codex) and Model (small).\n\nSearch for “ochre”";
-    let ask = json!({"request":"find","kind":"list_threads","title":"Search messages across projects?",
+    let detail = "The Agent can search all projects and threads without one, then read matching threads this turn. Excerpts and messages go to this thread’s harness (Codex) and Model (small).\nSearch for “ochre”";
+    let ask = json!({"request":"find","kind":"list_threads","title":"Search across projects?",
         "state":"waiting","detail":detail,"answers":[
             {"answer":"once","name":"Allow this turn"},{"answer":"no","name":"Decline"}]});
     show(&view, win, &ask, "working");
+    assert!(has(win, Role::Button, "Collapse Search across projects?"));
     assert!(has(win, Role::Label, detail));
     assert!(has(win, Role::Button, "Allow this turn"));
     assert!(has(win, Role::Button, "Decline"));
@@ -411,6 +412,25 @@ fn the_search_question_names_the_recipient_and_offers_only_this_turn_or_decline(
     win.simulate_keystrokes("alt-1");
     frame(win);
     assert_eq!(sending(&view, win).as_deref(), Some("once"));
+}
+
+#[gpui::test]
+fn search_discloses_the_recipient_even_when_work_is_folded(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    let title = "Searched messages across projects";
+    let detail = "Excerpts and messages go to this thread’s harness (Codex) and Model (small).";
+    let search = json!({"act":"found","kind":"list_threads","title":title,"state":"done","detail":detail});
+    let other = json!({"act":"other","kind":"read","title":"Read the draft","state":"done"});
+    for acts in [json!([search]), json!([other, search])] {
+        deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"state":"done","message":"Find it","answer":"The north bank.","acts":acts}]}),
+        );
+        frame(win);
+        assert!(has(win, Role::Label, &format!("{title}. {detail}")));
+    }
 }
 
 #[gpui::test]

@@ -217,7 +217,7 @@ impl McpServerSpec {
     }
 }
 
-pub(crate) const SEARCH_APPROVAL_TITLE: &str = "Search messages across projects?";
+pub(crate) const SEARCH_APPROVAL_TITLE: &str = "Search across projects?";
 pub(crate) const SEARCH_RECEIPT_TITLE: &str = "Searched messages across projects";
 
 fn call_timeout(tool: &str) -> Duration {

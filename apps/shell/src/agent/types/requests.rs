@@ -68,6 +68,10 @@ impl Request {
         self.kind == crowbar_protocol::lever::TOOL_KEEP_NOTE
     }
 
+    pub(crate) fn asks_to_search(&self) -> bool {
+        self.kind == crowbar_protocol::lever::TOOL_LIST_THREADS
+    }
+
     pub(crate) fn gives_work(&self) -> bool {
         self.kind != "command" && crowbar_protocol::lever::gives_work(self.title.trim())
     }
