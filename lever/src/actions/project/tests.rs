@@ -41,6 +41,7 @@ impl Fixture {
         Script {
             run: ProjectScriptRun {
                 run_id: "a-build".into(),
+                request_id: None,
                 project: "p-book".into(),
                 script_id: "test".into(),
                 name: "Run tests".into(),

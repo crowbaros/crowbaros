@@ -449,6 +449,7 @@ impl Projects {
                         thread_id: None,
                         copy_path: copy,
                         setup: false,
+                        request_id: None,
                     };
                     pools.jobs.run(call, run);
                 }

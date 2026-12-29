@@ -384,6 +384,7 @@ impl Service {
                     copy_path: None,
                     thread_id: None,
                     setup: false,
+                    request_id: None,
                 },
                 point,
                 request.goal,

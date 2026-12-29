@@ -2808,6 +2808,7 @@ mod tests {
                 thread_id: None,
                 copy_path: None,
                 setup: false,
+                request_id: some("run-1"),
             }),
             ClientRequest::CancelProjectScript(crowbar_protocol::lever::CancelProjectScript {
                 run_id: "a-test".into(),

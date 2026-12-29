@@ -98,6 +98,7 @@ fn printed(parts: &[(Vec<u8>, usize)]) -> Vec<u8> {
 fn finished(command: String) -> ProjectScriptRun {
     ProjectScriptRun {
         run_id: "a-0123456789abcdef01234567".into(),
+        request_id: None,
         project: "p-0123456789ab".into(),
         script_id: "tests".into(),
         name: "Run tests".into(),

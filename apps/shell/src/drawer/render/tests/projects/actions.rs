@@ -26,6 +26,7 @@ fn saved() -> SavedAction {
 fn run(status: Status) -> ProjectScriptRun {
     ProjectScriptRun {
         run_id: "a-one".into(),
+        request_id: None,
         project: "one".into(),
         script_id: "pdf".into(),
         name: "Build PDF".into(),
@@ -111,11 +112,13 @@ impl Drawer<'_> {
         self.settle();
     }
 
-    fn report_now(&mut self, run: ProjectScriptRun) {
-        let event = AgentEvent::ProjectScript(Box::new(run));
+    fn report_now(&mut self, mut run: ProjectScriptRun) {
         self.view.update(self.win, |v, cx| {
-            let AgentEvent::ProjectScript(run) = event else { return };
-            v.model.update(cx, |m, _| m.scripts.observe(*run));
+            v.model.update(cx, |m, _| {
+                let waiting = m.scripts.runs.iter().find(|entry| entry.run.run_id.is_empty());
+                run.request_id = waiting.and_then(|entry| entry.run.request_id.clone());
+                m.scripts.observe(run)
+            });
             cx.notify();
         });
         self.frame();
@@ -329,7 +332,18 @@ fn request(copy: Option<&str>) -> ClientRequest {
         thread_id: None,
         copy_path: copy.map(str::to_owned),
         setup: false,
+        request_id: None,
     })
+}
+
+fn asked(service: std::thread::JoinHandle<Vec<ClientRequest>>) -> Vec<ClientRequest> {
+    let mut requests = service.join().unwrap();
+    for request in &mut requests {
+        if let ClientRequest::RunProjectScript(run) = request {
+            assert!(run.request_id.take().is_some());
+        }
+    }
+    requests
 }
 
 #[gpui::test]
@@ -347,7 +361,7 @@ fn the_keyboard_reviews_and_runs_an_action_from_the_project_menu_and_reads_why_i
     d.keys("enter");
     assert!(has(d.win, Role::Dialog, "Build PDF"));
     assert!(has(d.win, Role::Status, "Starting"));
-    assert_eq!(service.join().unwrap(), [request(None)]);
+    assert_eq!(asked(service), [request(None)]);
     d.report(run(Status::Running));
     assert!(has(d.win, Role::Status, "Running · 1m 05s"));
     assert!(has(d.win, Role::Log, "Output · Not saved"));
@@ -467,7 +481,7 @@ fn choosing_a_copy_reviews_and_runs_there_and_a_refusal_never_tries_another_fold
     assert!(d.says(&format!("Copy · {COPY}")));
     d.keys("enter");
     d.finish();
-    assert_eq!(service.join().unwrap(), [request(Some(COPY))]);
+    assert_eq!(asked(service), [request(Some(COPY))]);
     assert!(has(d.win, Role::Status, "Did not start"));
     assert!(has(d.win, Role::Alert, refusal));
     assert_eq!(d.runs(), 1);
@@ -803,7 +817,7 @@ fn a_run_whose_copy_disappeared_never_moves_to_the_project_folder(cx: &mut TestA
     d.keys("ctrl-l shift-f10 down enter enter down enter");
     d.keys("enter");
     d.finish();
-    assert_eq!(service.join().unwrap(), [request(Some(COPY))]);
+    assert_eq!(asked(service), [request(Some(COPY))]);
     let gone = SavedAction {
         copies: Vec::new(),
         ..saved()
@@ -1081,7 +1095,7 @@ fn a_second_press_of_run_never_stops_what_the_first_one_started(cx: &mut TestApp
     let (mut d, service) = drawer(cx, saved(), vec![Reply::ProjectScript(Box::new(failed()))]);
     d.keys("ctrl-l shift-f10 down enter enter");
     d.enter(false);
-    assert_eq!(service.join().unwrap(), [request(None)]);
+    assert_eq!(asked(service), [request(None)]);
     d.report_now(run(Status::Running));
     d.enter(false);
     d.frame();

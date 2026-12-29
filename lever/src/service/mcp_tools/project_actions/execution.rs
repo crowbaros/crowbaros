@@ -31,6 +31,7 @@ pub(super) struct RunPlan {
     thread: Option<String>,
     instance: Option<String>,
     setup: bool,
+    request_id: Option<String>,
     integration: Option<String>,
     goal: Option<Box<IntegrationGoal>>,
 }
@@ -49,6 +50,9 @@ pub(super) fn prepare_run(
         || request.copy_path.as_ref().is_some_and(|path| !label(path, 4096))
     {
         return Err(invalid("Choose a saved action and a listed destination."));
+    }
+    if request.request_id.as_ref().is_some_and(|id| !label(id, 128)) {
+        return Err(invalid("Use a single-line request ID of up to 128 bytes."));
     }
     let project = selected_project(service, caller, &request.project)?;
     let revision = project.revision().map_err(project_error)?;
@@ -153,6 +157,7 @@ pub(super) fn prepare_run(
         thread,
         instance,
         setup: request.setup,
+        request_id: request.request_id.clone(),
         integration: None,
         goal: None,
     })))
@@ -288,7 +293,7 @@ impl RunPlan {
                 )
             })
             .transpose()?;
-        let script = service.project_command(
+        let mut script = service.project_command(
             self.project,
             self.script,
             self.source,
@@ -296,6 +301,7 @@ impl RunPlan {
             self.thread,
             self.setup,
         )?;
+        script.run.request_id = self.request_id;
         let mut broadcasts = vec![progress(&script.run)];
         if let Some(goal) = &self.goal {
             broadcasts.push(goal_activity(
@@ -354,6 +360,7 @@ impl Service {
             .and_then(|thread| self.fulcrum.thread_socket_path(thread));
         let run = ProjectScriptRun {
             run_id,
+            request_id: None,
             project,
             script_id: script.id,
             name: script.name,

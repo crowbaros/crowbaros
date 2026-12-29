@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{copy, info};
+use super::copy;
 use crate::bridge::{
     Call, ClientRequest as Local, Reply as Received,
     side::{self, Side, ask, error, refusal},
@@ -8,8 +8,7 @@ use crate::bridge::{
 };
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_protocol::lever::{
-    self, CreateProjectCopy, ErrorCode, Event, LaunchThread, ProjectCopies, ProjectScriptRun, ProjectScriptStatus,
-    RunProjectScript, ServerMessage,
+    self, CreateProjectCopy, ErrorCode, Event, LaunchThread, ProjectCopies, RunProjectScript, ServerMessage,
 };
 use std::{
     cell::Cell,
@@ -203,53 +202,27 @@ fn copy_path(socket: &mut FramedStream, side: &Side, project: &str, id: String) 
     })
 }
 
-fn action_folder(
-    socket: &mut FramedStream,
-    side: &Side,
-    request: &RunProjectScript,
-) -> io::Result<Result<String, Reply>> {
-    let folder = info(socket, side, &request.project)?.map(|info| {
-        let action = info.scripts.into_iter().find(|script| script.id == request.script_id)?;
-        Some(action.folder.unwrap_or(info.path))
-    });
-    let folder = match folder {
-        Ok(folder) => folder,
-        Err(refused) => return Ok(Err(refused)),
-    };
-    Ok(folder.ok_or_else(|| error("This action is unavailable. Read the actions again.")))
-}
-
 fn run(side: &Side, mut request: RunProjectScript, result: &mpsc::Sender<Reply>) -> io::Result<()> {
+    let id = crate::random().map_err(|_| io::Error::other("Could not name this run."))?;
+    request.request_id = Some(id.clone());
     let mut socket = side.connect(side.deadline)?;
-    let copy = request.copy_path.take();
-    let place = match copy.clone() {
-        Some(id) => copy_path(&mut socket, side, &request.project, id)?,
-        None => action_folder(&mut socket, side, &request)?,
-    };
-    let folder = match place {
-        Ok(folder) => folder,
-        Err(refused) => {
-            let _ = result.send(refused);
-            return Ok(());
+    if let Some(copy) = request.copy_path.take() {
+        match copy_path(&mut socket, side, &request.project, copy)? {
+            Ok(folder) => request.copy_path = Some(folder),
+            Err(refused) => {
+                let _ = result.send(refused);
+                return Ok(());
+            }
         }
-    };
-    request.copy_path = copy.map(|_| folder.clone());
+    }
     ask(&mut socket, Local::Projects { watch: true }, side.deadline)?;
-    let ours = |run: &ProjectScriptRun| {
-        run.project == request.project
-            && run.script_id == request.script_id
-            && run.thread_id.is_none()
-            && !run.setup
-            && run.cwd == folder
-            && run.status == ProjectScriptStatus::Starting
-    };
-    socket.write_frame_before(&Local::RunProjectScript(request.clone()), side.deadline)?;
+    socket.write_frame_before(&Local::RunProjectScript(request), side.deadline)?;
     let early = side.deadline.checked_sub(ANSWER).unwrap_or(side.deadline);
     let mut until = early;
     let mut started = false;
     loop {
         match message(&mut socket, until).map(ServerMessage::into_event) {
-            Ok(Ok(Event::ProjectScript(run))) if !started && ours(&run) => {
+            Ok(Ok(Event::ProjectScript(run))) if !started && run.request_id.as_ref() == Some(&id) => {
                 let _ = result.send(Reply::Run { run: run.run_id });
                 started = true;
                 until = Instant::now() + LIMIT;

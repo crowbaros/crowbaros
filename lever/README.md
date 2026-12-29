@@ -8047,7 +8047,7 @@ the drawer send the revision they inspected. If the project changed
 since, nothing runs and the code is `project-changed`.
 
 ```json
-{"op":"run-project-script","project":"p-book","script_id":"pdf","expected_revision":"<revision>","thread_id":"t-new"}
+{"op":"run-project-script","project":"p-book","script_id":"pdf","expected_revision":"<revision>","thread_id":"t-new","request_id":"pdf-1"}
 ```
 
 Omit `thread_id` to run independently of any conversation. The example
@@ -8083,12 +8083,21 @@ The run request waits for a final result. On a second connection, use
 `projects` with `watch` to see the start, running snapshots and outcome.
 Each snapshot replaces the previous one for that `run_id`.
 
+The person and the drawer can give a `request_id`, a single line of up to
+128 bytes. Every event of that run and its reply carry it back. Two clients
+can start the same action in the same folder at once, and each gets a run of
+its own. To follow or stop yours, choose a new `request_id` for each run and
+take the `run_id` from the event that carries it. Lever does not keep the ID,
+so sending it again starts another run. Without one, the field is absent. It
+is absent from setup during a launch and from the Agent's runs, and
+`run_project_script` refuses one.
+
 ```json
-{"event":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"starting","elapsed_ms":0,"stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false,"stdout_omitted_bytes":0,"stderr_omitted_bytes":0}
+{"event":"project-script","run_id":"a-build","request_id":"pdf-1","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"starting","elapsed_ms":0,"stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false,"stdout_omitted_bytes":0,"stderr_omitted_bytes":0}
 ```
 
 ```json
-{"reply":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"succeeded","elapsed_ms":920,"stdout":"book.pdf\n","stderr":"","stdout_truncated":false,"stderr_truncated":false,"stdout_omitted_bytes":0,"stderr_omitted_bytes":0,"exit_code":0}
+{"reply":"project-script","run_id":"a-build","request_id":"pdf-1","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"succeeded","elapsed_ms":920,"stdout":"book.pdf\n","stderr":"","stdout_truncated":false,"stderr_truncated":false,"stdout_omitted_bytes":0,"stderr_omitted_bytes":0,"exit_code":0}
 ```
 
 Final status is `succeeded`, `failed`, `stopped` or `timed-out`. Check

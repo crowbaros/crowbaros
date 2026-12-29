@@ -27,7 +27,7 @@ fn save(path: &Path, drafts: &DraftArchive) -> bool {
     bytes.len() as u64 <= MAX_DRAFT_BYTES && crowbar_fs::write_private_atomic(path, &bytes).is_ok()
 }
 
-fn first_key() -> Option<u128> {
+pub(crate) fn random_key() -> Option<u128> {
     let mut bytes = [0; 16];
     let filled = rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty()).ok()?;
     (filled == bytes.len()).then(|| u128::from_le_bytes(bytes))
@@ -46,7 +46,7 @@ enum WriteRequest {
 
 impl DraftWriter {
     pub(super) fn start(events: Sender<AgentEvent>) -> (Self, DraftArchive, u128) {
-        Self::open(state_path(), first_key(), events)
+        Self::open(state_path(), random_key(), events)
     }
 
     fn open(path: Option<PathBuf>, seed: Option<u128>, events: Sender<AgentEvent>) -> (Self, DraftArchive, u128) {

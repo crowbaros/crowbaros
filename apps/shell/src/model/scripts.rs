@@ -2,6 +2,7 @@
 
 use super::Model;
 use crate::agent::controller::ProjectPanel;
+use crate::agent::random_key;
 use crate::agent::types::{RunFailure, SavedAction};
 use crate::events::Event;
 use crowbar_protocol::lever::{ProjectScriptRun, ProjectScriptStatus};
@@ -52,14 +53,9 @@ pub(crate) struct ActionRun {
     pub(crate) seen: bool,
     ours: bool,
     awaited: bool,
-    merged: Option<u64>,
 }
 
 impl ActionRun {
-    fn has_key(&self, key: u64) -> bool {
-        self.key == key || self.merged == Some(key)
-    }
-
     pub(crate) fn active(&self) -> bool {
         self.failure.is_none() && !self.run.status.finished()
     }
@@ -92,10 +88,7 @@ impl ActionRun {
     }
 
     fn awaits(&self, run: &ProjectScriptRun) -> bool {
-        self.ours
-            && self.run.run_id.is_empty()
-            && matches!(self.failure, None | Some(RunFailure::Lost(_)))
-            && self.same_place(run)
+        self.ours && self.run.run_id.is_empty() && self.run.request_id == run.request_id
     }
 
     fn advance(&mut self, run: ProjectScriptRun) {
@@ -108,13 +101,6 @@ impl ActionRun {
         }
         self.run = Arc::new(run);
         self.failure = None;
-    }
-
-    fn hold(&mut self, run: ProjectScriptRun) -> Arc<ProjectScriptRun> {
-        self.failure = None;
-        self.stopping = false;
-        self.stop_error = None;
-        std::mem::replace(&mut self.run, Arc::new(run))
     }
 
     fn fail(&mut self, failure: RunFailure) {
@@ -151,7 +137,7 @@ impl Scripts {
     }
 
     pub(crate) fn run(&self, key: u64) -> Option<&ActionRun> {
-        self.runs.iter().find(|entry| entry.has_key(key))
+        self.runs.iter().find(|entry| entry.key == key)
     }
 
     pub(crate) fn newer(&self, key: u64) -> Option<&ActionRun> {
@@ -210,9 +196,10 @@ impl Scripts {
         Some((latest, self.runs.iter().filter(shown).count() - 1))
     }
 
-    pub(crate) fn begin(&mut self, action: &SavedAction, copy: Option<&str>) -> u64 {
+    pub(crate) fn begin(&mut self, action: &SavedAction, copy: Option<&str>, request_id: String) -> u64 {
         let run = ProjectScriptRun {
             run_id: String::new(),
+            request_id: Some(request_id),
             project: action.project.clone(),
             script_id: action.script_id.clone(),
             name: action.name.clone(),
@@ -232,10 +219,10 @@ impl Scripts {
             signal: None,
             diagnostic: None,
         };
-        self.insert(self.runs.len(), run, true)
+        self.insert(run, true)
     }
 
-    fn insert(&mut self, at: usize, run: ProjectScriptRun, ours: bool) -> u64 {
+    fn insert(&mut self, run: ProjectScriptRun, ours: bool) -> u64 {
         self.keys += 1;
         let entry = ActionRun {
             key: self.keys,
@@ -246,9 +233,8 @@ impl Scripts {
             seen: false,
             ours,
             awaited: ours,
-            merged: None,
         };
-        self.runs.insert(at, entry);
+        self.runs.push(entry);
         self.keys
     }
 
@@ -256,7 +242,7 @@ impl Scripts {
         let mut kept = 0;
         for at in (0..self.runs.len()).rev() {
             let entry = &self.runs[at];
-            if entry.active() || entry.awaited || open.is_some_and(|open| entry.has_key(open)) {
+            if entry.active() || entry.awaited || open == Some(entry.key) {
                 continue;
             }
             let replaced = self.runs[at + 1..].iter().any(|later| later.same_place(&entry.run));
@@ -270,10 +256,6 @@ impl Scripts {
     }
 
     pub(crate) fn observe(&mut self, run: ProjectScriptRun) -> bool {
-        self.place(self.runs.len(), run)
-    }
-
-    fn place(&mut self, at: usize, run: ProjectScriptRun) -> bool {
         let before = self.dropped.get(&run.run_id);
         if before.is_some_and(|before| !before.allows(Reached::by(&run))) {
             return false;
@@ -284,7 +266,7 @@ impl Scripts {
             .position(|entry| entry.run.run_id == run.run_id)
             .or_else(|| self.runs.iter().position(|entry| entry.awaits(&run)));
         let Some(index) = known else {
-            self.insert(at, run, false);
+            self.insert(run, false);
             return true;
         };
         let entry = &mut self.runs[index];
@@ -294,42 +276,13 @@ impl Scripts {
     }
 
     pub(crate) fn finish(&mut self, key: u64, result: Result<ProjectScriptRun, RunFailure>) {
-        let Some(at) = self.runs.iter().position(|entry| entry.key == key) else {
+        let Some(entry) = self.runs.iter_mut().find(|entry| entry.key == key) else {
             return;
         };
-        self.runs[at].awaited = false;
-        let run = match result {
-            Ok(run) => run,
-            Err(failure) => return self.runs[at].fail(failure),
-        };
-        if self.runs[at].run.run_id == run.run_id {
-            return self.runs[at].advance(run);
-        }
-        let unnamed = ProjectScriptRun {
-            run_id: String::new(),
-            status: ProjectScriptStatus::Starting,
-            elapsed_ms: 0,
-            ..run.clone()
-        };
-        let taken = self.runs[at].hold(run);
-        if let Some(other) = self
-            .runs
-            .iter()
-            .position(|entry| entry.key != key && entry.run.run_id == self.runs[at].run.run_id)
-        {
-            let entry = &mut self.runs[other];
-            entry.hold(unnamed);
-            if !entry.awaited {
-                entry.fail(RunFailure::Lost(UNKNOWN.into()));
-            }
-            if !entry.ours {
-                let key = self.runs.remove(other).key;
-                let at = at - usize::from(other < at);
-                self.runs[at].merged = Some(key);
-            }
-        }
-        if !taken.run_id.is_empty() {
-            self.place(at.min(self.runs.len()), Arc::unwrap_or_clone(taken));
+        entry.awaited = false;
+        match result {
+            Ok(run) => entry.advance(run),
+            Err(failure) => entry.fail(failure),
         }
     }
 
@@ -347,7 +300,7 @@ impl Scripts {
     }
 
     pub(crate) fn see(&mut self, key: u64) {
-        if let Some(entry) = self.runs.iter_mut().find(|entry| entry.has_key(key) && !entry.active()) {
+        if let Some(entry) = self.runs.iter_mut().find(|entry| entry.key == key && !entry.active()) {
             entry.seen = true;
         }
     }
@@ -382,9 +335,12 @@ pub(crate) fn run_action(
     let Some(client) = m.agent_tx.as_ref().map(|tx| tx.projects.clone()) else {
         return Err("Project action unavailable. Choose it again.");
     };
+    let Some(request) = random_key().map(|key| format!("{key:032x}")) else {
+        return Err("Could not start the project action. Try again.");
+    };
     let events = m.tx.clone();
     let key = model.update(cx, |m, _| {
-        let key = m.scripts.begin(action, copy);
+        let key = m.scripts.begin(action, copy, request.clone());
         m.tidy_action_runs();
         key
     });
@@ -392,7 +348,10 @@ pub(crate) fn run_action(
     let worker = std::thread::Builder::new()
         .name("project-action".into())
         .spawn(move || {
-            let _ = events.send(Event::ProjectActionFinished(key, client.run(&saved, copy.as_deref())));
+            let _ = events.send(Event::ProjectActionFinished(
+                key,
+                client.run(&saved, copy.as_deref(), request),
+            ));
         });
     if worker.is_err() {
         let failure = RunFailure::Refused("Could not start the project action. Try again.".into());
@@ -443,12 +402,20 @@ mod tests {
 
     fn run(id: &str, thread: Option<&str>, status: ProjectScriptStatus) -> ProjectScriptRun {
         let mut scripts = Scripts::default();
-        let key = scripts.begin(&action("make"), None);
+        let key = scripts.begin(&action("make"), None, String::new());
         ProjectScriptRun {
             run_id: id.into(),
+            request_id: None,
             thread_id: thread.map(str::to_owned),
             status,
             ..(*scripts.run(key).unwrap().run).clone()
+        }
+    }
+
+    fn ours(id: &str, status: ProjectScriptStatus) -> ProjectScriptRun {
+        ProjectScriptRun {
+            request_id: Some("ours".into()),
+            ..run(id, None, status)
         }
     }
 
@@ -472,11 +439,11 @@ mod tests {
     #[test]
     fn a_run_started_here_and_one_the_agent_started_stay_apart() {
         let mut scripts = Scripts::default();
-        let ours = scripts.begin(&action("make"), None);
+        let key = scripts.begin(&action("make"), None, "ours".into());
         scripts.observe(run("agent", Some("t"), ProjectScriptStatus::Starting));
-        scripts.observe(run("person", None, ProjectScriptStatus::Running));
+        scripts.observe(ours("person", ProjectScriptStatus::Running));
         assert_eq!(scripts.runs.len(), 2);
-        assert_eq!(scripts.run(ours).unwrap().run.run_id, "person");
+        assert_eq!(scripts.run(key).unwrap().run.run_id, "person");
         assert_eq!(scripts.runs[1].run.run_id, "agent");
     }
 
@@ -496,15 +463,15 @@ mod tests {
     fn a_run_that_never_named_itself_before_a_disconnect_keeps_one_entry_and_its_result() {
         for announced in [false, true] {
             let mut scripts = Scripts::default();
-            let key = scripts.begin(&action("make"), None);
+            let key = scripts.begin(&action("make"), None, "ours".into());
             scripts.disconnected();
             scripts.tidy(None);
             if announced {
-                scripts.observe(run("person", None, ProjectScriptStatus::Running));
+                scripts.observe(ours("person", ProjectScriptStatus::Running));
                 assert_eq!(scripts.run(key).unwrap().state(), "Running");
             }
             scripts.tidy(None);
-            scripts.finish(key, Ok(run("person", None, ProjectScriptStatus::Succeeded)));
+            scripts.finish(key, Ok(ours("person", ProjectScriptStatus::Succeeded)));
             scripts.tidy(None);
             assert_eq!(scripts.runs.len(), 1, "announced: {announced}");
             assert_eq!(scripts.run(key).unwrap().state(), "Succeeded");
@@ -512,21 +479,32 @@ mod tests {
     }
 
     #[test]
-    fn a_run_being_read_stays_open_when_its_result_joins_the_entry_that_started_it() {
-        let mut scripts = Scripts::default();
-        let ours = scripts.begin(&action("make"), None);
-        scripts.observe(run("earlier", None, ProjectScriptStatus::Running));
-        scripts.observe(run("ours", None, ProjectScriptStatus::Running));
-        let read = scripts.runs[1].key;
-        scripts.disconnected();
-        scripts.begin(&action("make"), None);
-        scripts.finish(ours, Ok(run("ours", None, ProjectScriptStatus::Succeeded)));
-        scripts.see(read);
-        scripts.tidy(Some(read));
-        for key in [read, ours] {
-            let entry = scripts.run(key).unwrap();
-            assert_eq!((entry.run.run_id.as_str(), entry.state()), ("ours", "Succeeded"));
-            assert!(entry.seen);
+    fn a_phones_run_of_the_same_action_is_never_taken_for_the_one_started_here() {
+        for phone_first in [true, false] {
+            let mut scripts = Scripts::default();
+            let key = scripts.begin(&action("make"), None, "ours".into());
+            let phone = ProjectScriptRun {
+                request_id: Some("phone".into()),
+                ..run("phone", None, ProjectScriptStatus::Starting)
+            };
+            let mut events = [phone, ours("desktop", ProjectScriptStatus::Starting)];
+            if !phone_first {
+                events.reverse();
+            }
+            for event in events {
+                scripts.observe(event);
+                scripts.tidy(None);
+                assert_ne!(scripts.run(key).unwrap().run.run_id, "phone");
+            }
+            assert_eq!(scripts.runs.len(), 2);
+            scripts.finish(key, Ok(ours("desktop", ProjectScriptStatus::Succeeded)));
+            assert_eq!(scripts.run(key).unwrap().run.run_id, "desktop");
+            assert!(
+                scripts
+                    .runs
+                    .iter()
+                    .any(|entry| entry.run.run_id == "phone" && entry.active())
+            );
         }
     }
 
@@ -626,13 +604,12 @@ mod tests {
             let mut reached: HashMap<String, u64> = HashMap::new();
             let mut open = None;
             for step in steps {
-                let read = open.and_then(|key| scripts.run(key)).map(|entry| entry.run.run_id.clone());
                 let picked = |index: usize| index.checked_rem(world.len()).map(|at| world[at].clone());
                 match step {
                     Step::Begin(place) => {
                         let action = action(&place.to_string());
                         if scripts.active(&action, None).is_none() {
-                            let key = scripts.begin(&action, None);
+                            let key = scripts.begin(&action, None, world.len().to_string());
                             unanswered.insert(key);
                             let mut run = (*scripts.run(key).unwrap().run).clone();
                             run.run_id = format!("a-{}", world.len());
@@ -705,12 +682,10 @@ mod tests {
                     prop_assert!(scripts.run(*key).is_some(), "a run waiting for its reply was dropped");
                 }
                 if let Some(key) = open {
-                    let entry = scripts.run(key);
-                    prop_assert!(entry.is_some(), "the run being read was dropped");
-                    prop_assert!(entry.unwrap().key == key || Some(&entry.unwrap().run.run_id) == read.as_ref());
+                    prop_assert!(scripts.run(key).is_some(), "the run being read was dropped");
                 }
                 let ended = |entry: &&ActionRun| {
-                    !entry.active() && !entry.awaited && !open.is_some_and(|key| entry.has_key(key))
+                    !entry.active() && !entry.awaited && open != Some(entry.key)
                 };
                 prop_assert!(scripts.runs.iter().filter(ended).count() <= FINISHED_KEPT);
             }

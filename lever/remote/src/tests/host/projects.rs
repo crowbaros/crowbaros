@@ -307,21 +307,14 @@ fn an_action_answers_with_its_run_and_keeps_its_connection_until_it_ends() {
     let mut held = None;
     let started = during(&host.phone, request.clone(), || {
         let mut peer = person::connect(&host.listener);
-        assert_eq!(asked(&mut peer, "list-projects")["search"], "p");
-        say(&mut peer, project_list());
         assert_eq!(asked(&mut peer, "projects")["watch"], true);
         say(&mut peer, json!({"reply":"projects","projects":[]}));
         let run_request = asked(&mut peer, "run-project-script");
         assert_eq!(run_request["expected_revision"], "r1");
         assert_eq!(run_request["setup"], false);
-        let mut other = run("starting", 0);
-        other["script_id"] = "lint".into();
-        say(&mut peer, event("project-script", other));
-        let mut elsewhere = run("starting", 0);
-        elsewhere["cwd"] = "/state/copies/c".into();
-        elsewhere["run_id"] = "a-0".into();
-        say(&mut peer, event("project-script", elsewhere));
-        say(&mut peer, event("project-script", run("starting", 0)));
+        let mut ours = run("starting", 0);
+        ours["request_id"] = run_request["request_id"].clone();
+        say(&mut peer, event("project-script", ours));
         held = Some(peer);
     });
     assert_eq!(started, json!({"type":"run","run":"a-1"}));
@@ -373,6 +366,72 @@ fn an_action_answers_with_its_run_and_keeps_its_connection_until_it_ends() {
 }
 
 #[test]
+fn the_desktops_run_of_the_same_action_is_never_taken_for_the_phones() {
+    let host = start();
+    negotiate(&host.phone);
+    let mut live = host.phone.subscribe(None);
+    live.snapshot();
+    let mut asked_with = Vec::new();
+    for (action, desktop) in [("test", Value::Null), ("far", json!("desktop-1"))] {
+        let (theirs, own) = (format!("a-desktop-{action}"), format!("a-phone-{action}"));
+        let event = |id: &str, request: &Value| {
+            let mut run = run("starting", 0);
+            run["run_id"] = id.into();
+            run["script_id"] = action.into();
+            run["request_id"] = request.clone();
+            event("project-script", run)
+        };
+        let request = json!({"type":"run_action","project":"p","action":action,"revision":"r1","copy":null});
+        let started = during(&host.phone, request, || {
+            let mut peer = person::connect(&host.listener);
+            asked(&mut peer, "projects");
+            say(&mut peer, json!({"reply":"projects","projects":[]}));
+            let request = asked(&mut peer, "run-project-script")["request_id"].take();
+            for (id, request) in [(&theirs, &desktop), (&own, &request)] {
+                say(&mut peer, event(id, request));
+                host.person.event(event(id, request));
+            }
+            asked_with.push(request);
+        });
+        assert_eq!(started, json!({"type":"run","run":own}));
+        assert_eq!(
+            host.phone.lever(json!({"type":"stop_action","run":started["run"]}))["type"],
+            "ok"
+        );
+        assert_eq!(host.person.action("cancel-project-script")["run_id"], own);
+        for id in [&theirs, &own] {
+            let Frame::Event {
+                event: Event::ProjectRun { run },
+                ..
+            } = live.read()
+            else {
+                panic!("expected a run")
+            };
+            let run = serde_json::to_value(run).unwrap();
+            assert_eq!(run["id"], *id);
+            assert_eq!(run.get("request_id"), None);
+        }
+    }
+    let gone = "Choose an action listed for this project.";
+    let request = json!({"type":"run_action","project":"p","action":"gone","revision":"r1","copy":null});
+    let refused = during(&host.phone, request, || {
+        let mut peer = person::connect(&host.listener);
+        asked(&mut peer, "projects");
+        say(&mut peer, json!({"reply":"projects","projects":[]}));
+        asked(&mut peer, "run-project-script");
+        say(
+            &mut peer,
+            json!({"reply":"error","code":"invalid-request","message":gone}),
+        );
+    });
+    assert_eq!(refused, json!({"type":"error","message":gone}));
+    let [Value::String(first), Value::String(second)] = &asked_with[..] else {
+        panic!("{asked_with:?}")
+    };
+    assert_ne!(first, second);
+}
+
+#[test]
 fn an_action_can_run_in_each_copy_at_once_and_keeps_a_result_for_each() {
     let host = start();
     let mut held = Vec::new();
@@ -385,8 +444,10 @@ fn an_action_can_run_in_each_copy_at_once_and_keeps_a_result_for_each() {
             asked(&mut peer, "projects");
             say(&mut peer, json!({"reply":"projects","projects":[]}));
             let folder = format!("/state/copies/{id}");
-            assert_eq!(asked(&mut peer, "run-project-script")["copy_path"], folder.as_str());
+            let run_request = asked(&mut peer, "run-project-script");
+            assert_eq!(run_request["copy_path"], folder.as_str());
             let mut run = run("starting", 0);
+            run["request_id"] = run_request["request_id"].clone();
             run["run_id"] = format!("a-{id}").into();
             run["cwd"] = folder.into();
             say(&mut peer, event("project-script", run.clone()));

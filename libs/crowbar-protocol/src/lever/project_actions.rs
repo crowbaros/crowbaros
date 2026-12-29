@@ -137,6 +137,10 @@ pub struct RunProjectScript {
     pub copy_path: Option<String>,
     #[serde(default)]
     pub setup: bool,
+    /// A new ID the client chooses for this run. The run's events and its
+    /// reply carry it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +180,9 @@ impl ProjectScriptStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectScriptRun {
     pub run_id: String,
+    /// The `request_id` of the request that started the run, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     pub project: String,
     pub script_id: String,
     pub name: String,
