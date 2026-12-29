@@ -724,7 +724,7 @@ impl Service {
                 catalog_folder,
                 thread_id,
                 turn,
-                text,
+                message: super::secrets::PrivateMessage::plain(text),
                 from_surface: false,
                 from_person: false,
                 requires_caller: false,

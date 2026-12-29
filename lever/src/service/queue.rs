@@ -1,6 +1,7 @@
 //! Active-turn steering and queued-message drain.
 
 use super::ops::PendingTurnInput;
+use super::secrets::PrivateMessage;
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch};
 use super::wire::{
@@ -23,7 +24,7 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) catalog_folder: Option<QueuedFolder>,
     pub(super) thread_id: &'a str,
     pub(super) turn: u64,
-    pub(super) text: &'a str,
+    pub(super) message: PrivateMessage<'a>,
     pub(super) from_surface: bool,
     pub(super) from_person: bool,
     pub(super) requires_caller: bool,
@@ -152,6 +153,14 @@ impl Service {
         } else {
             Vec::new()
         };
+        let mut message = match self
+            .turns
+            .secrets()
+            .prepare_message(thread_id, &meta.mode, text, &request.secrets)
+        {
+            Ok(message) => message,
+            Err(outcome) => return outcome,
+        };
         let combined_prompt = attached.prompt.clone();
         let saved_paths = if !prepared_images.is_empty() {
             match self.recorded().attachments_dir(thread_id) {
@@ -206,7 +215,7 @@ impl Service {
             thread_id,
             catalog_folder,
             turn_number: turn,
-            text,
+            text: &message.text,
             from_surface: client.from_surface,
             from_person: client.caller == SendCaller::Person,
             requires_caller: matches!(client.caller, SendCaller::Action { .. }),
@@ -237,6 +246,7 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
         };
+        self.secret_files().accept_message(&mut message, turn, Some(&queued.id));
         let steer = self.turns.next_steer_number();
         let pre_strip_shares = attached.audits.clone();
         let saved_share_images = attached.images.clone();
@@ -303,7 +313,7 @@ impl Service {
                     images: &resolved_images,
                     documents: &resolved_documents,
                 },
-                text,
+                &message.text,
             );
         }
         self.hurry_message(thread_id, client.caller == SendCaller::Person);
@@ -320,7 +330,7 @@ impl Service {
             peer_id: client.caller.awaits_outcome().then_some(client.peer_id),
             thread_id: thread_id.to_string(),
             turn,
-            text: text.to_string(),
+            text: message.text.into_owned(),
             shares: attached.audits,
             pre_strip_shares,
             share_prompt: attached.prompt,
@@ -419,6 +429,14 @@ impl Service {
         } else {
             Vec::new()
         };
+        let message = match self
+            .turns
+            .secrets()
+            .prepare_message(thread_id, &meta.mode, text, &request.secrets)
+        {
+            Ok(message) => message,
+            Err(outcome) => return outcome,
+        };
         let turn = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             Ok(None) => 0,
@@ -463,7 +481,7 @@ impl Service {
                 catalog_folder,
                 thread_id,
                 turn,
-                text,
+                message,
                 from_surface: client.from_surface,
                 from_person: client.caller == SendCaller::Person,
                 requires_caller: matches!(client.caller, SendCaller::Action { .. }),
@@ -699,7 +717,7 @@ impl Service {
             catalog_folder,
             thread_id,
             turn,
-            text,
+            mut message,
             from_surface,
             from_person,
             requires_caller,
@@ -730,7 +748,7 @@ impl Service {
             thread_id,
             catalog_folder,
             turn_number: turn,
-            text,
+            text: &message.text,
             from_surface,
             from_person,
             requires_caller,
@@ -767,6 +785,7 @@ impl Service {
                 };
             }
         };
+        self.secret_files().accept_message(&mut message, 0, Some(&queued.id));
         if let Some(attached) = attached_shares
             && (attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty())
         {
@@ -828,6 +847,7 @@ impl Service {
             .into_iter()
             .map(|(turn, q)| {
                 self.discard_delivery(&q.id);
+                self.secret_files().discard_queued(&q.id);
                 if self
                     .turns
                     .shares_mut()
@@ -870,6 +890,7 @@ impl Service {
             }
         }
         self.discard_delivery(id);
+        self.secret_files().discard_queued(id);
         if (!queued.images.is_empty() || !queued.documents.is_empty())
             && let Some(dir) = self.recorded().attachments_dir(thread_id)
         {
@@ -921,6 +942,7 @@ impl Service {
             }
             return self.finish_untaken(pending, false, log);
         }
+        self.secret_files().delivered(&pending.queued.id, pending.turn);
         let mut delivery = self.turns.take_delivery(&pending.queued.id);
         if let Some(delivery) = delivery.as_mut() {
             delivery.check.cancel(self);

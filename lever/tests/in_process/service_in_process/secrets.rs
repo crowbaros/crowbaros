@@ -1,3 +1,5 @@
+mod composer;
+
 use super::*;
 use serde_json::Value;
 use std::fs::{self, File};
@@ -20,6 +22,10 @@ struct Session {
 
 impl Session {
     fn new(mode: &str) -> Self {
+        Self::start(mode, json!({}))
+    }
+
+    fn start(mode: &str, secrets: Value) -> Self {
         let dir = TempDir::new();
         let runtime = PathBuf::from("/dev/shm").join(dir.0.file_name().unwrap());
         fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
@@ -31,7 +37,7 @@ impl Session {
                 1,
                 true,
                 false,
-                &json!({"op":"send","text":"Connect to the service","cwd":dir.0,"mode":mode}),
+                &json!({"op":"send","text":"Connect to the service","cwd":dir.0,"mode":mode,"secrets":secrets}),
                 &mut log,
             )
             .reply

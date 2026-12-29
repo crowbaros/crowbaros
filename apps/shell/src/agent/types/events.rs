@@ -799,6 +799,7 @@ pub(crate) enum AgentCommand {
         shares: Vec<SendShare>,
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,
+        secrets: BTreeMap<String, crowbar_protocol::lever::SecretValue>,
         delegate: Option<SendDelegate>,
     },
     Retry {

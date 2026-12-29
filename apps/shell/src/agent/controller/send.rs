@@ -520,6 +520,7 @@ impl AgentController {
                 }))
             } else {
                 AgentCommand::Send {
+                    secrets: Default::default(),
                     goal: None,
                     conversation: None,
                     expected_mode: None,
@@ -793,6 +794,7 @@ impl AgentController {
             }
         } else {
             AgentCommand::Send {
+                secrets: Default::default(),
                 goal: target.map(|goal| Box::new(goal.work)),
                 conversation,
                 expected_mode,

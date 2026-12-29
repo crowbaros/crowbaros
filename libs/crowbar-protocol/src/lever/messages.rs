@@ -33,6 +33,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub const SURFACE_MAX_FRAME: usize = 24 * 1024 * 1024;
 pub const MAX_ASSIGNMENT_BYTES: usize = 64 * 1024;
 pub const MAX_CONDITION_BYTES: usize = 4096;
 
@@ -386,6 +387,8 @@ pub enum ClientRequest {
         images: Vec<SendImage>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         documents: Vec<SendDocument>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        secrets: BTreeMap<String, SecretValue>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delegate: Option<Box<SendDelegate>>,
     },
@@ -782,7 +785,9 @@ pub enum ClientRequest {
 impl ClientRequest {
     /// Writes the request as one frame, wiping the encoded private answer after use.
     pub fn write_to(&self, stream: &mut impl std::io::Write) -> std::io::Result<()> {
-        if matches!(
+        if matches!(self, Self::Send { secrets, .. } if !secrets.is_empty()) {
+            crowbar_ipc::frames::write_private_frame(stream, self, SURFACE_MAX_FRAME)
+        } else if matches!(
             self,
             Self::AnswerSecret { .. } | Self::Fleet(_) | Self::LinkedProject(_)
         ) {

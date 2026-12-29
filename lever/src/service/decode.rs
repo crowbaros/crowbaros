@@ -102,6 +102,7 @@ pub(super) struct SendRequest {
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
+    pub(super) secrets: BTreeMap<String, SecretValue>,
     pub(super) delegate: Option<Box<SendDelegate>>,
     pub(super) resolved_delegate: Option<TurnDelegate>,
     pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
@@ -115,6 +116,7 @@ impl SendRequest {
         catalog_folder: Option<crate::project::FolderFingerprint>,
     ) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             draft_key: None,
@@ -146,6 +148,7 @@ impl SendRequest {
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             draft_key: None,
@@ -210,6 +213,7 @@ impl SendRequest {
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
+            secrets: BTreeMap::new(),
             delegate: None,
             resolved_delegate: None,
             pre_saved_images,
@@ -244,6 +248,7 @@ impl From<SendRequest> for ClientRequest {
             shares: request.shares,
             images: request.images,
             documents: request.documents,
+            secrets: request.secrets,
             delegate: request.delegate,
         }
     }
@@ -1934,10 +1939,16 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
     let retry = send_retry(value, continuing)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
+    let secrets = send_secrets(value)?;
     let delegate = send_delegate(value)?.map(Box::new);
     let text = match value.get("text").and_then(Value::as_str) {
         text if retry.is_some() => text.unwrap_or_default(),
-        Some(s) if !s.trim().is_empty() || (delegate.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
+        Some(s)
+            if !s.trim().is_empty()
+                || (delegate.is_none() && (!images.is_empty() || !documents.is_empty() || !secrets.is_empty())) =>
+        {
+            s
+        }
         Some(_) if delegate.is_some() => {
             return refused("Write a message describing what to delegate.");
         }
@@ -2053,6 +2064,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         shares,
         images,
         documents,
+        secrets,
         delegate,
         resolved_delegate: None,
         pre_saved_images: Vec::new(),
@@ -2099,6 +2111,36 @@ fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
         }
         _ => refused("Choose a delegation target with valid non-empty fields."),
     }
+}
+
+fn send_secrets(value: &Value) -> Decoded<BTreeMap<String, SecretValue>> {
+    let Some(raw) = value.get("secrets") else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(fields) = raw
+        .as_object()
+        .filter(|fields| fields.len() <= crowbar_protocol::lever::MAX_SECRET_FIELDS)
+    else {
+        return refused("Attach up to eight named secrets.");
+    };
+    let text = value["text"].as_str().unwrap_or_default();
+    let mut secrets = BTreeMap::new();
+    for (name, field) in fields {
+        let Some(secret) = field
+            .as_str()
+            .filter(|s| !s.is_empty() && crowbar_protocol::lever::valid_secret_field(s))
+        else {
+            return refused("Each secret must be one line of up to 8192 bytes.");
+        };
+        if !crowbar_protocol::lever::valid_attached_secret_name(name)
+            || text.contains(secret)
+            || fields.keys().any(|key| key.contains(secret))
+        {
+            return refused("Give each secret a public name and keep its value out of the message.");
+        }
+        secrets.insert(name.clone(), SecretValue::new(secret));
+    }
+    Ok(secrets)
 }
 
 fn send_documents(value: &Value) -> Decoded<Vec<SendDocument>> {
@@ -2452,6 +2494,7 @@ mod tests {
                 offset: 0,
             },
             ClientRequest::Send {
+                secrets: BTreeMap::from([("Example".into(), SecretValue::new("example-only"))]),
                 goal: None,
                 conversation: None,
                 draft_key: None,
@@ -2518,6 +2561,7 @@ mod tests {
             }),
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: None,
                 conversation: None,
                 draft_key: Some("a".repeat(32)),
@@ -2766,6 +2810,7 @@ mod tests {
                 expected_revision: 6,
             }),
             ClientRequest::Send {
+                secrets: Default::default(),
                 goal: Some(Box::new(crowbar_protocol::lever::GoalWork {
                     goal: "g-map".into(),
                     expected_revision: 7,

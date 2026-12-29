@@ -17,6 +17,7 @@ use super::instances::{
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
+use super::secrets::PrivateMessage;
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
 use super::turns::{
@@ -373,6 +374,7 @@ struct AssignmentLaunch {
 }
 
 struct RecordedTurn<'a> {
+    message: PrivateMessage<'a>,
     prepared: PreparedTurn<'a>,
     files: TurnFiles,
     turn: u64,
@@ -381,6 +383,7 @@ struct RecordedTurn<'a> {
 impl<'a> RecordedTurn<'a> {
     fn ready(origin: SendOrigin<'a>, request: &'a SendRequest, target: SendTarget, turn: u64, started_at: i64) -> Self {
         Self {
+            message: PrivateMessage::plain(&request.text),
             prepared: PreparedTurn {
                 launch: None,
                 origin,
@@ -822,6 +825,7 @@ impl Service {
     ) {
         match self.record().settle_steer(thread_id, &queued, &QueuedState::Dropped) {
             Ok(true) => {
+                self.secret_files().discard_queued(&queued.id);
                 queued.state = QueuedState::Dropped;
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
@@ -2107,6 +2111,7 @@ impl Service {
                 shares,
                 images,
                 documents,
+                secrets,
                 delegate,
             } => {
                 let resolved_delegate = if let Some(ref send_delegate) = delegate {
@@ -2175,6 +2180,7 @@ impl Service {
                     shares,
                     images,
                     documents,
+                    secrets,
                     delegate,
                     resolved_delegate,
                     pre_saved_images: Vec::new(),
@@ -2287,6 +2293,7 @@ impl Service {
                 }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()
+                    || !request.secrets.is_empty()
                     || !request.shares.is_empty()
                     || attached.is_some()
                 {
@@ -4023,12 +4030,18 @@ impl Service {
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;
         let request = prepared.request;
+        let message = self.turns.secrets().prepare_message(
+            &target.thread_id,
+            prepared.access.as_deref().unwrap_or(&target.mode),
+            &request.text,
+            &request.secrets,
+        )?;
         let dir = self.recorded().attachments_dir(&target.thread_id);
         let files = match TurnFiles::save(dir.as_deref(), &prepared) {
             Ok(files) => files,
             Err(err) => return Err(turn_write_failed(prepared.target.pre_turn_broadcasts, &err, log)),
         };
-        let title = target.new_thread.then(|| files.title(&request.text));
+        let title = target.new_thread.then(|| files.title(&message.text));
         let thread = title.as_deref().map(|title| NewThread {
             project: request.project.as_ref(),
             title,
@@ -4065,7 +4078,7 @@ impl Service {
             _ => self.record().turn_begun(
                 &target.thread_id,
                 thread,
-                &request.text,
+                &message.text,
                 request.mode.as_deref().filter(|_| !target.new_thread),
                 crate::store::TurnAttachments {
                     queued_id: request.queued_id.as_deref(),
@@ -4095,7 +4108,12 @@ impl Service {
                 if target.new_thread && request.project.is_none() {
                     self.schedule_project_matches();
                 }
-                Ok(RecordedTurn { prepared, files, turn })
+                Ok(RecordedTurn {
+                    message,
+                    prepared,
+                    files,
+                    turn,
+                })
             }
             Err(err) => {
                 if let Some(dir) = dir {
@@ -4996,7 +5014,12 @@ impl Service {
     }
 
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
-        let RecordedTurn { prepared, files, turn } = recorded;
+        let RecordedTurn {
+            mut message,
+            prepared,
+            files,
+            turn,
+        } = recorded;
         let PreparedTurn {
             launch,
             origin,
@@ -5016,14 +5039,14 @@ impl Service {
             SendOrigin::Wait(wait) => EventFrame::WaitMessage(Box::new(WaitMessage {
                 thread: target.thread_id.clone(),
                 turn,
-                text: request.text.clone(),
+                text: message.text.to_string(),
                 origin: TurnOrigin::Wait,
                 wait: wait.id.clone(),
             })),
             _ => WireEvent::Message {
                 thread: target.thread_id.clone(),
                 turn,
-                text: request.text.clone(),
+                text: message.text.to_string(),
                 origin: match origin {
                     SendOrigin::Assignment(_) => Some(TurnOrigin::Assignment),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
@@ -5120,6 +5143,11 @@ impl Service {
             self.flush_pending_session_reset(&target.thread_id);
         }
 
+        self.secret_files().accept_message(&mut message, turn, None);
+        if let Some(id) = &request.queued_id {
+            self.secret_files().delivered(id, turn);
+        }
+
         if let Some(alias) = attached.pending_alias
             && let Some(evicted_alias) = self.turns.insert_pending_share_alias(target.thread_id.clone(), alias)
         {
@@ -5176,7 +5204,7 @@ impl Service {
             WorkingTurn {
                 launch,
                 turn,
-                message: request.text.clone(),
+                message: message.text.into_owned(),
                 from_person: origin.is_person_message(),
                 given_by_person,
                 wait_spec: match origin {

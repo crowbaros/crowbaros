@@ -340,6 +340,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         }),
         ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {
+            secrets: Default::default(),
             goal: None,
             conversation: None,
             request: None,
