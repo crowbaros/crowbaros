@@ -1205,8 +1205,8 @@ impl Store {
                      UNION ALL \
                      SELECT COALESCE(MAX(seq), 0) AS s FROM subagents WHERE thread_id = ?1 AND seq > 0 \
                      UNION ALL \
-                     SELECT COALESCE(MAX(t.seq), 0) AS s FROM tasks t \
-                     JOIN task_groups g ON g.id = t.group_id WHERE g.parent_thread = ?1 \
+                     SELECT COALESCE((SELECT t.seq FROM task_groups g JOIN tasks t ON t.group_id = g.id \
+                     WHERE g.parent_thread = ?1 ORDER BY g.seq DESC, t.position DESC LIMIT 1), 0) AS s \
                      UNION ALL \
                      SELECT COALESCE(MAX(seq), 0) AS s FROM steers WHERE thread_id = ?1 AND seq > 0 \
                      UNION ALL \

@@ -539,6 +539,7 @@ pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
     conn: connection::StoreConnection,
+    has_lookups: bool,
 }
 
 impl Store {
@@ -573,6 +574,10 @@ impl Store {
         &self.path
     }
 
+    pub(crate) fn has_lookups(&self) -> bool {
+        self.has_lookups
+    }
+
     /// Opens or creates the SQLite database at `path` in WAL mode with
     /// person-only (`0600`) permissions on the database and its sidecar files.
     /// Any turn left in `working` state by a prior Lever process is marked
@@ -603,12 +608,13 @@ impl Store {
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
         conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
         let conn = connection::StoreConnection::new(conn)?;
-        schema::initialize(&conn, path, now)?;
+        let has_lookups = schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
         let store = Self {
             path: database,
             state_identity,
             conn,
+            has_lookups,
         };
         store.retire_scheduled_sessions(None)?;
         Ok(store)

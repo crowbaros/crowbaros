@@ -1,10 +1,13 @@
+use super::order::{end, folder, plans, request};
 use super::*;
+use crate::store::DelegatePlan;
+use crowbar_protocol::lever::{DelegateAccess, TaskReport};
 use proptest::prelude::*;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::cell::Cell;
 use std::ops::Range;
 
-fn steps<T>(store: &Store, run: impl FnOnce() -> T) -> (i64, T) {
+pub(super) fn steps<T>(store: &Store, run: impl FnOnce() -> T) -> (i64, T) {
     thread_local! {
         static STEPS: Cell<i64> = const { Cell::new(0) };
     }
@@ -24,7 +27,7 @@ fn steps<T>(store: &Store, run: impl FnOnce() -> T) -> (i64, T) {
     (STEPS.get(), result)
 }
 
-fn bounded(what: &str, short: i64, long: i64) {
+pub(super) fn bounded(what: &str, short: i64, long: i64) {
     assert!(
         short > 0 && long <= short * 2,
         "{what}: {short} steps in the short history, {long} in the long one"
@@ -72,7 +75,12 @@ fn long_thread(acts: i64) -> Store {
              INSERT INTO steers (thread_id,turn_number,text,at,seq,created_at)
              SELECT 'book',turn_number,'Also',0,seq+4,1 FROM acts WHERE id LIKE 'act-%';
              INSERT INTO notes (id,thread_id,turn_number,raw_json,plain_text,seq,activity_seq)
-             SELECT 'note-'||seq,'book',turn_number,'{{}}','Note',seq,seq+5 FROM acts WHERE id LIKE 'act-%';",
+             SELECT 'note-'||seq,'book',turn_number,'{{}}','Note',seq,seq+5 FROM acts WHERE id LIKE 'act-%';
+             INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+             SELECT 'group-'||seq,'folder','book',turn_number,'key-'||seq,'hash',1 FROM acts WHERE id LIKE 'act-%' ORDER BY seq;
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             SELECT 'task-'||a.seq||'-'||value,'high',0,a.seq+6+value,0,'group-'||a.seq,value,'one','m','/tmp','read-only','commands','refused',1,2
+             FROM acts a, json_each('[0,1]') WHERE a.id LIKE 'act-%';",
             turns = TURNS.end - 1
         ))
         .unwrap();
@@ -85,7 +93,7 @@ fn recording_activity_takes_the_same_steps_in_a_long_thread() {
         let store = long_thread(acts);
         let turn = (TURNS.end - 1) as u64;
         let (next, seq) = steps(&store, || store.next_activity_seq("book").unwrap());
-        assert_eq!(seq, acts * 10 + 6);
+        assert_eq!(seq, acts * 10 + 8);
         let record = |call: &str, is_new| {
             let (steps, (turn, act)) = steps(&store, || {
                 store.upsert_act(&patch("book", turn, call, is_new), 3).unwrap()
@@ -195,26 +203,85 @@ fn a_database_made_without_the_lookups_keeps_its_name_and_history_and_gains_them
     discard(store);
 }
 
+#[test]
+fn a_disk_too_full_for_the_lookups_leaves_the_database_open_without_them_until_a_later_start() {
+    let store = long_thread(500);
+    let names = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM main.sqlite_master WHERE type='index' AND instr(?1,'EXISTS '||name||' ON')",
+            [schema::LOOKUPS],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let whole = names(&store.conn);
+    assert!(store.has_lookups() && whole > 0);
+    for name in schema::LOOKUPS.split("EXISTS ").skip(1) {
+        let name = name.split(' ').next().unwrap();
+        store.conn.execute_batch(&format!("DROP INDEX {name}")).unwrap();
+    }
+    store.conn.execute_batch("VACUUM").unwrap();
+    let path = store.path().to_owned();
+    let state_identity = store.state_identity.clone();
+    store.close().unwrap();
+
+    let conn = connection::StoreConnection::new(Connection::open(&path).unwrap()).unwrap();
+    let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    conn.execute_batch(&format!("PRAGMA cache_size=5; PRAGMA max_page_count={}", pages + 12))
+        .unwrap();
+    let has_lookups = schema::initialize(&conn, &path, 4).unwrap();
+    assert!(!has_lookups);
+    assert_eq!(names(&conn), 0);
+    let mut log = path.clone().into_os_string();
+    log.push("-wal");
+    assert!(std::fs::metadata(log).unwrap().len() < 5 * 4096);
+    let full = Store {
+        path: path.clone(),
+        state_identity,
+        conn,
+        has_lookups,
+    };
+    assert_eq!(full.next_activity_seq("book").unwrap(), 5008);
+    let (_, act) = full.upsert_act(&patch("book", 100, "fresh", true), 5).unwrap();
+    full.close().unwrap();
+
+    let store = Store::open(&path, 6).unwrap();
+    assert!(store.has_lookups());
+    assert_eq!(names(&store.conn), whole);
+    assert_eq!(store.act_of_call("book", None, "fresh").unwrap().unwrap().id, act.id);
+    discard(store);
+}
+
+#[test]
+fn a_lookup_that_fails_for_another_reason_keeps_the_database_closed() {
+    let store = store_in_temp("lookups-broken");
+    store.conn.execute_batch("DROP TABLE steers").unwrap();
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let error = Store::open(&path, 4).err().unwrap();
+    assert!(error.contains("no such table: main.steers"), "{error}");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
 #[derive(Clone, Debug)]
 enum Step {
     New(usize, u64, u8),
     Late(usize, u64, u8),
     Other(usize, u64, usize),
+    Tasks(usize, u64, Vec<bool>),
+    EmptyGroup(usize, u64),
     Undone(usize, u64, u8),
     Reopen,
 }
 
 const BOOKS: [&str; 2] = ["book", "other"];
-const OTHERS: [&str; 6] = [
+const OTHERS: [&str; 5] = [
     "INSERT INTO thoughts (id,thread_id,turn_number,seq,at) VALUES (?1,?2,?3,?4,0)",
     "INSERT INTO compactions (id,thread_id,turn_number,state,started_at,seq,at) VALUES (?1,?2,?3,'done',1,?4,0)",
     "INSERT INTO subagents (id,harness_instance,harness_session_id,title,state,created_at,thread_id,turn_number,seq)
      VALUES (?1,'one',?1,'Check','done',1,?2,?3,?4)",
     "INSERT INTO steers (text,at,created_at,thread_id,turn_number,seq) VALUES (?1,0,1,?2,?3,?4)",
     "INSERT INTO notes (id,thread_id,turn_number,raw_json,plain_text,seq,activity_seq) VALUES (?1,?2,?3,'{}','',1,?4)",
-    "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-     SELECT ?1,'high',0,?4,0,'group-'||?2||'-'||?3,count(*),'one','m','/tmp','read-only','commands','refused',1,2
-     FROM tasks WHERE group_id='group-'||?2||'-'||?3 HAVING count(*)<3",
 ];
 
 fn histories() -> impl Strategy<Value = Vec<Step>> {
@@ -222,6 +289,8 @@ fn histories() -> impl Strategy<Value = Vec<Step>> {
         4 => (0..2usize, 1..5u64, 0..4u8).prop_map(|(b, t, c)| Step::New(b, t, c)),
         4 => (0..2usize, 1..5u64, 0..6u8).prop_map(|(b, t, c)| Step::Late(b, t, c)),
         5 => (0..2usize, 1..5u64, 0..OTHERS.len()).prop_map(|(b, t, o)| Step::Other(b, t, o)),
+        3 => (0..2usize, 1..5u64, prop::collection::vec(any::<bool>(), 0..3)).prop_map(|(b, t, r)| Step::Tasks(b, t, r)),
+        1 => (0..2usize, 1..5u64).prop_map(|(b, t)| Step::EmptyGroup(b, t)),
         1 => (0..2usize, 1..5u64, 0..6u8).prop_map(|(b, t, c)| Step::Undone(b, t, c)),
         1 => Just(Step::Reopen),
     ];
@@ -291,6 +360,38 @@ fn record_as_a_scan_would(store: &Store, thread: &str, turn: u64, call: &str, is
     assert_eq!(every_act(store).len(), before.len() + usize::from(expected.is_none()));
 }
 
+fn give_tasks(store: &Store, thread: &str, turn: u64, key: &str, refused: &[bool]) {
+    let orders = vec![&[] as &[u32]; refused.len() + 1];
+    let mut group = request(thread, key, &TaskReport::Each, &orders);
+    group.turn = turn;
+    let mut plans = plans(&group, DelegateAccess::Commands);
+    for (plan, _) in plans.iter_mut().zip(refused).filter(|(_, refused)| **refused) {
+        *plan = DelegatePlan::Refused {
+            access: DelegateAccess::Commands,
+            reason: "Unavailable".into(),
+        };
+    }
+    let (_, tasks) = store
+        .begin_group(&group, &folder(), &plans, admission(true, 5))
+        .unwrap();
+    assert_eq!(tasks.len(), plans.len());
+    for task in &tasks {
+        end(store, task, &TurnState::Done, 6);
+    }
+}
+
+fn task_places(store: &Store, thread: &str) -> Vec<i64> {
+    let mut places = store
+        .conn
+        .prepare("SELECT t.seq FROM task_groups g JOIN tasks t ON t.group_id=g.id WHERE g.parent_thread=?1 ORDER BY g.seq,t.position")
+        .unwrap();
+    places
+        .query_map([thread], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
@@ -304,11 +405,6 @@ proptest! {
                     "INSERT OR IGNORE INTO turns (thread_id,turn_number,message,state,created_at) VALUES (?1,?2,'Next','done',1)",
                     params![book, turn],
                 ).unwrap();
-                store.conn.execute(
-                    "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-                     VALUES ('group-'||?1||'-'||?2,'folder',?1,?2,'caller','hash',1)",
-                    params![book, turn],
-                ).unwrap();
             }
         }
         for (number, step) in history.into_iter().enumerate() {
@@ -319,6 +415,17 @@ proptest! {
                     let seq = store.next_activity_seq(BOOKS[book]).unwrap();
                     prop_assert_eq!(seq, scanned_seq(&store, BOOKS[book]));
                     store.conn.execute(OTHERS[other], params![format!("row-{number}"), BOOKS[book], turn as i64, seq]).unwrap();
+                }
+                Step::Tasks(book, turn, refused) => {
+                    prop_assert_eq!(store.next_activity_seq(BOOKS[book]).unwrap(), scanned_seq(&store, BOOKS[book]));
+                    give_tasks(&store, BOOKS[book], turn, &format!("tasks-{number}"), &refused);
+                }
+                Step::EmptyGroup(book, turn) => {
+                    store.conn.execute(
+                        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                         VALUES (?1,'folder',?2,?3,?1,'hash',1)",
+                        params![format!("empty-{number}"), BOOKS[book], turn as i64],
+                    ).unwrap();
                 }
                 Step::Undone(book, turn, call) => {
                     let before = every_act(&store);
@@ -337,6 +444,7 @@ proptest! {
             }
         }
         for book in BOOKS {
+            prop_assert!(task_places(&store, book).is_sorted_by(|earlier, later| earlier < later));
             prop_assert_eq!(store.next_activity_seq(book).unwrap(), scanned_seq(&store, book));
         }
         discard(store);

@@ -1,7 +1,7 @@
 //! SQLite schema definition and startup crash recovery.
 
 use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK, waiting_for_delegates};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -12,13 +12,27 @@ pub(super) fn file_name(version: u32, schema: &str) -> String {
     format!("lever-v{version}-{}.sqlite", &digest[..8])
 }
 
-fn create_missing(conn: &Connection) -> rusqlite::Result<()> {
+fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     if tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| r.get(0))? {
         tx.execute_batch(SCHEMA)?;
     }
-    tx.execute_batch(LOOKUPS)?;
     tx.commit()
+}
+
+fn create_lookups(conn: &Connection) -> rusqlite::Result<bool> {
+    let create = || {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        tx.execute_batch(LOOKUPS)?;
+        tx.commit()
+    };
+    match create() {
+        Err(error) if error.sqlite_error_code() == Some(ErrorCode::DiskFull) => {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            Ok(false)
+        }
+        made => made.map(|()| true),
+    }
 }
 
 pub(super) fn withdraw_all_waiting(conn: &Connection) -> Result<(), String> {
@@ -33,7 +47,9 @@ pub(super) fn withdraw_all_waiting(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("could not withdraw waiting requests: {e}"))
 }
 
-pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
+/// Whether the database has its [`LOOKUPS`]. A disk too full for them leaves
+/// it without them until the next start.
+pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<bool, String> {
     let failed = |e| format!("could not initialize database {}: {e}", path.display());
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -42,7 +58,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          PRAGMA busy_timeout = 5000;",
     )
     .map_err(failed)?;
-    create_missing(conn).map_err(failed)?;
+    create_if_empty(conn).map_err(failed)?;
+    let has_lookups = create_lookups(conn).map_err(failed)?;
     super::connection::text::prepare(conn).map_err(failed)?;
 
     conn.execute_batch(&format!(
@@ -555,7 +572,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not track thread list changes: {e}"))?;
 
-    Ok(())
+    Ok(has_lookups)
 }
 
 pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
@@ -631,7 +648,7 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
 /// one keeps the database's name and its history. An index whose definition
 /// changes needs a new name, and the one it replaces a `DROP INDEX IF EXISTS`.
 pub(super) const LOOKUPS: &str = "
-CREATE INDEX IF NOT EXISTS acts_by_call ON acts(thread_id, harness_call_id, seq);
+CREATE INDEX IF NOT EXISTS acts_by_call ON acts(thread_id, harness_call_id, seq) WHERE harness_call_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS acts_by_seq ON acts(thread_id, seq) WHERE seq > 0;
 CREATE INDEX IF NOT EXISTS thoughts_by_seq ON thoughts(thread_id, seq) WHERE seq > 0;
 CREATE INDEX IF NOT EXISTS compactions_by_seq ON compactions(thread_id, seq) WHERE seq > 0;
