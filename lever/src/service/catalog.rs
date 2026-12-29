@@ -782,6 +782,21 @@ impl Service {
             .is_some_and(|inst| inst.kind.configured_access())
     }
 
+    pub(super) fn auto_unavailable(&self, instance: &str, cwd: &str, model: Option<&str>) -> Option<&'static str> {
+        let catalog = self.model_catalog(instance, &self.models_dir(instance, Some(cwd)))?;
+        if catalog.forbidden.iter().any(|m| m == "auto")
+            || !catalog.modes.is_empty() && !catalog.modes.iter().any(|m| m == "auto")
+        {
+            return Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO);
+        }
+        let model = model.or(catalog.default_model.as_deref())?;
+        catalog
+            .models
+            .iter()
+            .any(|m| m.id == model && m.auto_unavailable)
+            .then_some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO)
+    }
+
     pub(super) fn start_access(&self, instance: &str) -> String {
         self.new_thread_start()
             .start_mode(self.instance_config(instance))
@@ -1685,6 +1700,9 @@ impl Service {
         if AccessMode::parse(base_mode).is_some() || matches!(base_mode, CONFIGURED_ACCESS | CHOOSE_ACCESS) {
             return (CHOOSE_ACCESS.into(), true);
         }
+        if base_mode == "auto" {
+            return (base_mode.to_owned(), false);
+        }
         if base_mode == crate::harness::STARTING_MODE {
             return (crate::harness::STARTING_MODE.to_string(), false);
         }
@@ -2344,6 +2362,12 @@ impl Service {
             && !catalog.modes.is_empty()
             && !catalog.modes.iter().any(|m| m == mode)
         {
+            if mode == "auto" {
+                return Err(error_outcome(
+                    ErrorCode::InvalidMode,
+                    crowbar_protocol::lever::HARNESS_WITHOUT_AUTO,
+                ));
+            }
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
                 &format!(

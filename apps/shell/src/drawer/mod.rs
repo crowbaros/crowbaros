@@ -2415,6 +2415,9 @@ impl AgentSurface {
         self.toggle_picker(window, cx);
         let state = self.model.read(cx).agent.state();
         let mode = state.shown_mode().unwrap_or_else(|| "ask-first".into());
+        if self.picker_open && state.access_problem().is_some() {
+            self.picker_harness.show_current_settings = true;
+        }
         if self.picker_open && !state.mode_locked() && state.picker_modes().contains(&mode.as_str()) {
             let focus = cx.focus_handle().tab_stop(true);
             window.focus(&focus, cx);
@@ -4731,6 +4734,7 @@ mod tests {
 
         state.set_modes_error_for_test(None);
         state.push_model_for_test(ModelInfo {
+            auto_unavailable: false,
             id: "acme/small".into(),
             name: "Small".into(),
             provider: Some("acme".into()),

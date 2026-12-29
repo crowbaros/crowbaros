@@ -140,6 +140,7 @@ impl FakeBackend {
                 supported: true,
                 models: vec![
                     ModelInfo {
+                        auto_unavailable: false,
                         id: "openai/gpt-5".into(),
                         name: "GPT-5".into(),
                         provider: Some("openai".into()),
@@ -149,6 +150,7 @@ impl FakeBackend {
                         switches: Some(Vec::new()),
                     },
                     ModelInfo {
+                        auto_unavailable: false,
                         id: "anthropic/claude-sonnet".into(),
                         name: "Claude Sonnet".into(),
                         provider: Some("anthropic".into()),
@@ -3455,4 +3457,21 @@ fn setting_listed_models_hidden_writes_nothing_without_listed_models_or_a_connec
             .hidden
             .is_empty()
     );
+}
+
+#[test]
+fn clearing_remembered_access_preserves_the_other_instance_and_all_other_defaults() {
+    let backend = FakeBackend::with_defaults();
+    let mut next = backend.instances().unwrap().new_thread;
+    next.mode = Some("full-access".into());
+    next.remembered_modes.insert("opencode".into(), "ask-first".into());
+    next.remembered_modes.insert("work".into(), "plan".into());
+    backend.set_new_thread(next.clone()).unwrap();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    assert!(state.clear_remembered_mode("opencode", &backend));
+    next.remembered_modes.remove("opencode");
+    assert_eq!(state.snapshot().new_thread, next);
+    assert_eq!(backend.instances().unwrap().new_thread, next);
+    assert!(!state.clear_remembered_mode("opencode", &backend));
 }

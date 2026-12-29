@@ -3094,6 +3094,7 @@ mod tests {
             ClientRequest::CheckInstances { id: None },
             ClientRequest::SetNewThread {
                 new_thread: NewThreadStart {
+                    remembered_modes: Default::default(),
                     instance: some("opencode"),
                     model: some("a/model"),
                     effort: some("high"),

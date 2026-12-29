@@ -386,6 +386,7 @@ fn ungrouped_model(id: &str, name: &str, dialect: &dyn AcpDialect) -> ModelOptio
         .filter(|rest| !rest.trim().is_empty())
         .unwrap_or(name);
     ModelOption {
+        auto_unavailable: false,
         id: id.to_string(),
         name: short.to_string(),
         provider: provider.map(|p| (p.to_string(), dialect.provider_display_name(p))),
@@ -410,6 +411,7 @@ pub(crate) fn extract_model_catalog(
             for group in groups {
                 for item in &group.options {
                     models.push(ModelOption {
+                        auto_unavailable: false,
                         id: item.value.0.as_ref().to_string(),
                         name: item.name.clone(),
                         provider: Some((group.group.0.as_ref().to_string(), group.name.clone())),

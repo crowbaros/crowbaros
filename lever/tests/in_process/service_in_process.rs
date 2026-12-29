@@ -1,6 +1,7 @@
 //! Fast in-process `Service` integration tests exercising Lever's core logic
 //! directly against `FakeHarness` and real SQLite (`Store`) in milliseconds.
 
+mod access_choice;
 mod bridge_reviews;
 mod catalog;
 mod changes;
@@ -701,11 +702,13 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
         supported: true,
         models: vec![
             ModelOption {
+                auto_unavailable: false,
                 id: "acme/fast".into(),
                 name: "Fast".into(),
                 provider: Some(("acme".into(), "Acme".into())),
             },
             ModelOption {
+                auto_unavailable: false,
                 id: "acme/deep".into(),
                 name: "Deep".into(),
                 provider: Some(("acme".into(), "Acme".into())),
@@ -1436,11 +1439,13 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
             supported: true,
             models: vec![
                 ModelOption {
+                    auto_unavailable: false,
                     id: "acme/a".into(),
                     name: "A".into(),
                     provider: None,
                 },
                 ModelOption {
+                    auto_unavailable: false,
                     id: "acme/b".into(),
                     name: "B".into(),
                     provider: None,
@@ -1620,6 +1625,7 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
             switches: Default::default(),
             supported: true,
             models: vec![ModelOption {
+                auto_unavailable: false,
                 id: "acme/a".into(),
                 name: "A".into(),
                 provider: None,
@@ -14073,6 +14079,7 @@ fn one_model_catalog(id: &str) -> ModelCatalog {
         switches: Default::default(),
         supported: true,
         models: vec![ModelOption {
+            auto_unavailable: false,
             id: id.into(),
             name: id.into(),
             provider: None,

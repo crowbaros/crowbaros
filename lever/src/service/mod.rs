@@ -2,6 +2,7 @@
 //! harness processes and control groups, active turns across
 //! concurrent threads, discovery, catalog caching, and Lever's wire messages.
 
+mod access_choice;
 mod action_worker;
 mod capabilities;
 mod captures;
@@ -902,6 +903,7 @@ impl Service {
         for delegate in service.store.attached_delegates().unwrap_or_default() {
             service.turns.remember_delegate(delegate);
         }
+        service.restore_access_choices();
         service.rearm_queues_after_goal_stop();
         service
     }
@@ -950,7 +952,11 @@ impl Service {
         status.shares.sort_unstable();
         status.shares.dedup();
         for waiting in self.turns.waiting_requests() {
-            if matches!(waiting.target, turns::RequestTarget::Harness(_)) || waiting.record.secret.is_some() {
+            if matches!(
+                waiting.target,
+                turns::RequestTarget::Harness(_) | turns::RequestTarget::Access
+            ) || waiting.record.secret.is_some()
+            {
                 status
                     .prompts
                     .entry(waiting.thread_id.clone())

@@ -529,6 +529,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::AnswerShare { .. } => "answer-share",
                 AgentCommand::Unqueue { .. } => "unqueue",
                 AgentCommand::SetMode { .. } => "set-mode",
+                AgentCommand::RememberMode(_) => "set-new-thread",
                 AgentCommand::SetDefaultMode { .. } => "set-default-mode",
                 AgentCommand::SetLastPick { .. } => "set-last-pick",
                 AgentCommand::SetFreeModels { .. } => "set-free-models",
@@ -989,6 +990,7 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::Unqueue { thread, queued } => ClientRequest::Unqueue { thread, queued },
                 AgentCommand::SetMode { thread, mode } => ClientRequest::SetMode { thread, mode },
+                AgentCommand::RememberMode(next) => ClientRequest::SetNewThread { new_thread: *next },
                 AgentCommand::SetDefaultMode { mode } => ClientRequest::SetDefaultMode { mode },
                 AgentCommand::SetLastPick {
                     instance,

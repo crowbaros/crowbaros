@@ -64,6 +64,7 @@ pub(super) enum TurnDispatch {
     WaitingForEffort,
     WaitingForSwitches,
     WaitingForMode,
+    ChoosingAccess,
     WaitingForChanges,
     WaitingForReport,
     /// The prompt is ready, and waits while a subagent of the thread asks:
@@ -267,6 +268,7 @@ impl WorkingTurn {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RequestTarget {
+    Access,
     Harness(u64),
     Bridge(u64),
 }
@@ -2876,6 +2878,7 @@ impl Service {
                 ended
             }
             TurnDispatch::WaitingForInit
+            | TurnDispatch::ChoosingAccess
             | TurnDispatch::WaitingToStartAgain { .. }
             | TurnDispatch::WaitingForPromptAccess { .. }
             | TurnDispatch::ReadyForFolderCheck
@@ -3074,6 +3077,13 @@ impl Service {
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        if self
+            .turns
+            .working_turn(thread_id)
+            .is_some_and(|a| matches!(a.dispatch, TurnDispatch::ChoosingAccess))
+        {
+            return Vec::new();
+        }
         if self.turns.session_reset_pending(thread_id) {
             let blocked = self.turns.has_work_beside_a_turn(thread_id)
                 || self.turns.has_waiting_request(thread_id)
@@ -3257,6 +3267,13 @@ impl Service {
     /// thread's mode, when the harness has modes and it is in another, and
     /// then the prompt is sent.
     pub(super) fn continue_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        if self
+            .turns
+            .working_turn(thread_id)
+            .is_some_and(|a| matches!(a.dispatch, TurnDispatch::ChoosingAccess))
+        {
+            return Vec::new();
+        }
         if self.limited_slot(thread_id).is_some() {
             if let Some(active) = self.turns.working_turn_mut(thread_id)
                 && matches!(
@@ -3322,9 +3339,36 @@ impl Service {
             }
             return Vec::new();
         }
-        let needs_mode = self.thread_harness(thread_id).is_some_and(|h| {
-            h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())
-        });
+        let mut verify_auto = false;
+        if mode == "auto" {
+            let Some(active) = self.turns.working_turn(thread_id) else {
+                return Vec::new();
+            };
+            let key = HarnessKey::Thread(thread_id.to_owned());
+            if let Some(instance) = self.slot_instance_id(&key)
+                && let Some(reason) = self.auto_unavailable(&instance, &active.cwd, active.desired_model.as_deref())
+            {
+                return self.choose_access(thread_id, turn, reason, log);
+            }
+            if self
+                .thread_harness(thread_id)
+                .is_none_or(|h| !h.capabilities().supports_modes)
+            {
+                return self.choose_access(thread_id, turn, crowbar_protocol::lever::HARNESS_WITHOUT_AUTO, log);
+            }
+            verify_auto = matches!(
+                active.dispatch,
+                TurnDispatch::WaitingForInit
+                    | TurnDispatch::WaitingForSession
+                    | TurnDispatch::WaitingForModel
+                    | TurnDispatch::WaitingForEffort
+                    | TurnDispatch::WaitingForSwitches
+            );
+        }
+        let needs_mode = verify_auto
+            || self.thread_harness(thread_id).is_some_and(|h| {
+                h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())
+            });
         if needs_mode {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.set_session_mode(thread_id, Some(turn), &session_id, &mode);
@@ -4333,6 +4377,7 @@ impl Service {
         for id in ids {
             if let Some((tid, target)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.target)) {
                 match target {
+                    RequestTarget::Access => {}
                     RequestTarget::Harness(handle) => {
                         if let Some(harness) = self.thread_harness_mut(&tid) {
                             harness.answer_permission(handle, None);

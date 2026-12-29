@@ -436,6 +436,7 @@ impl Protocol {
                 .iter()
                 .filter(|m| !m.hidden)
                 .map(|m| ModelOption {
+                    auto_unavailable: false,
                     id: m.id.clone(),
                     name: m.display_name.clone(),
                     provider: None,

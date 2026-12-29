@@ -731,7 +731,10 @@ impl Store {
         super::schema::recover_tasks(&self.conn, now)?;
         let mut stmt = self
             .conn
-            .prepare("SELECT thread_id, turn_number FROM turns WHERE state = 'working' ORDER BY id ASC")
+            .prepare(
+                "SELECT thread_id, turn_number FROM turns WHERE state = 'working'
+                      AND id NOT IN (SELECT turn_id FROM held_access) ORDER BY id ASC",
+            )
             .map_err(|e| format!("could not prepare working turns query: {e}"))?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))
@@ -743,7 +746,8 @@ impl Store {
         if !interrupted.is_empty() {
             self.conn
                 .execute(
-                    "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'",
+                    "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'
+                 AND id NOT IN (SELECT turn_id FROM held_access)",
                     params![now],
                 )
                 .map_err(|e| format!("could not mark working turns interrupted: {e}"))?;
@@ -2125,10 +2129,25 @@ impl Store {
             .map_err(|e| format!("could not read request row: {e}"))
     }
 
+    pub(crate) fn held_access(&self) -> Result<Vec<(String, u64)>, String> {
+        self.conn
+            .prepare("SELECT thread_id,turn_number FROM held_access")
+            .and_then(|mut query| {
+                query
+                    .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?
+                    .collect()
+            })
+            .map_err(|e| format!("could not read pending access choices: {e}"))
+    }
+
     /// Withdraws every request that waits, as when Lever stops.
     pub fn withdraw_all_waiting(&self) -> Result<(), String> {
         self.conn
-            .execute("UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'", [])
+            .execute(
+                "UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'
+                 AND id NOT IN (SELECT request_id FROM held_access)",
+                [],
+            )
             .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
         Ok(())
     }

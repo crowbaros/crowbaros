@@ -882,6 +882,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         mode: String,
     },
+    RememberMode(Box<NewThreadStart>),
     SetDefaultMode {
         mode: String,
     },

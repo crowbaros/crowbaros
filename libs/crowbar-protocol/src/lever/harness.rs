@@ -771,6 +771,8 @@ pub const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
 /// Configured starting harness instance, Model, effort, mode, and switches for new threads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewThreadStart {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remembered_modes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,7 +787,8 @@ pub struct NewThreadStart {
 
 impl NewThreadStart {
     pub fn is_empty(&self) -> bool {
-        self.instance.is_none()
+        self.remembered_modes.is_empty()
+            && self.instance.is_none()
             && self.model.is_none()
             && self.effort.is_none()
             && self.mode.is_none()
@@ -1073,6 +1076,8 @@ pub struct ModeInfo {
 /// A Model the harness offers, with the provider it has it from.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelInfo {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_unavailable: bool,
     pub id: String,
     #[serde(default)]
     pub name: String,
@@ -1341,6 +1346,9 @@ pub fn starting_mode(id: &str) -> bool {
 
 impl NewThreadStart {
     pub fn access_for(&self, instance: &str) -> Option<&str> {
+        if let Some(mode) = self.remembered_modes.get(instance) {
+            return Some(mode);
+        }
         self.mode
             .as_deref()
             .filter(|mode| self.instance.as_deref() == Some(instance) && super::AccessMode::parse(mode).is_some())

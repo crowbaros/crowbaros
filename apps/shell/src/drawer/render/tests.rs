@@ -95,6 +95,7 @@ fn the_picker_says_why_a_harness_has_no_models_to_pick() {
 #[test]
 fn a_search_finds_a_model_by_its_name_id_provider_or_harness() {
     let model = agent::types::ModelInfo {
+        auto_unavailable: false,
         id: "anthropic/claude-opus-5-5".into(),
         name: "Opus 5.5".into(),
         provider: Some("anthropic".into()),
@@ -12266,6 +12267,47 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
             assert_eq!(choice.model, "lamp-0");
             assert_eq!(choice.access, DelegateAccess::CommandsWithScratch);
             assert_eq!(m.agent.current_draft(), "Review ");
+        });
+    }
+}
+
+#[gpui::test]
+fn choose_access_accepts_only_the_keyed_mode_in_light_and_dark(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{PendingAskKind, wire::parse_agent_event};
+    use gpui::{px, size};
+    use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for dark in [false, true] {
+        let model = child_drawer(cx);
+        let theme = crowbar_theme::builtin_themes()
+            .into_iter()
+            .find(|theme| crate::theme::Palette::from_colors(&theme.colors).is_dark() == dark)
+            .unwrap();
+        model.update(cx,|m,_|{
+            m.themes=Some(crate::theme_catalog::showing(&theme));
+            m.agent.handle_event(parse_agent_event(&json!({
+                "reply":"resumed","thread":"parent","working":true,"instance":"work","mode":"auto",
+                "turns":[{"turn":1,"state":"working","message":"Keep this message","requests":[{
+                    "request":"r-choice","kind":"choose-access","title":"Choose access","state":"waiting",
+                    "detail":"Auto disabled by settings.",
+                    "answers":[{"answer":"ask-first","name":"Ask first"},{"answer":"plan","name":"Plan"},{"answer":"remember-ask-first","name":"Ask first · remember"},{"answer":"remember-plan","name":"Plan · remember"}]
+                }]}]
+            })).unwrap());
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 440., false, cx));
+        win.simulate_resize(size(px(440.), px(800.)));
+        win.run_until_parked();
+        win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        win.simulate_keystrokes("alt-2");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            let pending = m.agent.pending_ask().unwrap();
+            assert!(
+                matches!(pending.kind,PendingAskKind::Request{sending:Some(ref key),..} if key=="plan"),
+                "{pending:?}"
+            );
         });
     }
 }

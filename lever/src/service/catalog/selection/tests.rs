@@ -20,6 +20,7 @@ fn catalog(level: Option<&str>) -> ModelCatalog {
     ModelCatalog {
         supported: true,
         models: vec![ModelOption {
+            auto_unavailable: false,
             id: "neon".into(),
             name: "Neon".into(),
             provider: None,

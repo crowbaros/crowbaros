@@ -2242,7 +2242,13 @@ pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStar
             };
             (snapshot.new_thread, Some(snapshot.last_pick))
         }
-        Some(new_thread) => {
+        Some(mut new_thread) => {
+            let current = lever.request(&ClientRequest::Instances)?;
+            let Reply::Instances(snapshot) = current else {
+                refused(&current);
+                return Ok(Ended::Failed);
+            };
+            new_thread.remembered_modes = snapshot.new_thread.remembered_modes;
             let reply = lever.request(&ClientRequest::SetNewThread { new_thread })?;
             if refused(&reply).is_some() {
                 return Ok(Ended::Failed);
@@ -2273,6 +2279,9 @@ pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStar
         println!("New threads follow your last pick.");
     } else {
         println!("New threads start with: {}.", parts.join(", "));
+    }
+    for (id, mode) in &nt.remembered_modes {
+        println!("New threads on {} use {}.", plain(id), mode_name(mode));
     }
     if let Some(lp) = lp {
         let mut lp_parts = Vec::new();

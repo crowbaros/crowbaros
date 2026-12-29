@@ -1089,6 +1089,8 @@ impl AgentState {
         let modes = self.offer_modes(target)?;
         Some(if modes.iter().any(|m| m.id == mode) {
             mode
+        } else if mode == "auto" {
+            CHOOSE_ACCESS
         } else {
             "ask-first"
         })

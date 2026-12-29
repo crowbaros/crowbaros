@@ -1515,7 +1515,7 @@ impl AgentSurface {
             |id: String, control: String, label: String, on: bool, caution: bool, run: Run, cx: &mut Context<Self>| {
                 let ink = if on && caution { p.warning() } else { p.text };
                 let detail = match &run {
-                    Run::PickMode(id) => mode_detail(id),
+                    Run::PickMode(id) | Run::RememberMode(id) => mode_detail(id),
                     _ => None,
                 };
                 div()
@@ -1633,7 +1633,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(2.))
             .child(heading(if on_active { "Mode" } else { "Current mode" }).pb(px(0.)));
-        for id in available_modes {
+        for &id in &available_modes {
             modes = modes.child(choice(
                 format!("picker-mode-{id}"),
                 format!("picker-mode:{id}"),
@@ -1644,6 +1644,27 @@ impl AgentSurface {
                 cx,
             ));
         }
+
+        let remember = state.access_problem().and_then(|_| active).map(|instance| {
+            let mut options = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(2.))
+                .child(note(format!("Also use for new threads on {instance}")));
+            for id in available_modes {
+                options = options.child(choice(
+                    format!("picker-remember-{id}"),
+                    format!("picker-remember:{id}"),
+                    agent::mode_name(id, state.modes()),
+                    false,
+                    unrestricted_writes(id),
+                    Run::RememberMode(id.to_owned()),
+                    cx,
+                ));
+            }
+            options
+        });
 
         let mut switches = Vec::new();
         for shown in shown_switches {
@@ -1827,6 +1848,7 @@ impl AgentSurface {
                         d.when(show_effort, |d| d.child(efforts))
                             .children(switches)
                             .child(modes)
+                            .children(remember)
                             .when_some(mode.as_deref().and_then(mode_detail), |row, description| {
                                 row.child(
                                     mode_explanation(description, p)

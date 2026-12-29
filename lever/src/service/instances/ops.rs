@@ -284,6 +284,7 @@ impl Service {
         for project in &mut next.project_delegation {
             project.allowed.remove(id);
         }
+        next.new_thread.remembered_modes.remove(id);
         if next.new_thread.instance.as_deref() == Some(id) {
             if next.new_thread.access_for(id).is_some() {
                 next.new_thread.mode = None;
@@ -330,6 +331,7 @@ impl Service {
         }
         let mut next = prev.clone();
         if let Some(pos) = next.instances.iter().position(|i| i.id == id) {
+            next.new_thread.remembered_modes.remove(id);
             next.instances[pos] = default_cfg;
         } else {
             next.instances.push(default_cfg);

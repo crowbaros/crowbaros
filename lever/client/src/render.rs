@@ -758,7 +758,15 @@ pub(crate) fn show_request(
     let detail = request.detail.as_deref().map_or_default(plain);
     match &request.state {
         RequestState::Waiting => {
-            if request.kind == "command" {
+            if request.kind == crowbar_protocol::lever::CHOOSE_ACCESS {
+                eprintln!("{tag} Choose access");
+                for line in detail.lines() {
+                    eprintln!("  {line}");
+                }
+                for choice in &request.answers {
+                    eprintln!("  {}  {}", plain(&choice.answer), plain(&choice.name));
+                }
+            } else if request.kind == "command" {
                 let command = if detail.is_empty() {
                     plain(&request.title)
                 } else {

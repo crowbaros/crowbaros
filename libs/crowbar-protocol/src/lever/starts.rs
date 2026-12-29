@@ -255,6 +255,11 @@ fn default_instance<'a>(
 
 impl NewThreadStart {
     pub fn start_mode(&self, instance: Option<&HarnessInstanceConfig>) -> &str {
+        if let Some(config) = instance
+            && let Some(mode) = self.remembered_modes.get(&config.id)
+        {
+            return mode;
+        }
         if let Some(config) = instance.filter(|config| config.kind.configured_access()) {
             return self.access_for(&config.id).unwrap_or(CONFIGURED_ACCESS);
         }
@@ -301,6 +306,23 @@ mod tests {
     use super::super::{ProjectSummary, Reply};
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_remembered_mode_only_changes_one_instance_until_it_is_cleared() {
+        let mut instance: HarnessInstanceConfig = serde_json::from_value(serde_json::json!({
+            "id":"work","name":"Work","kind":"claude-code","program":"claude"
+        }))
+        .unwrap();
+        let mut settings = NewThreadStart::default();
+        settings.remembered_modes.insert("work".into(), "plan".into());
+        assert_eq!(settings.start_mode(Some(&instance)), "plan");
+        instance.id = "personal".into();
+        assert_eq!(settings.start_mode(Some(&instance)), "ask-first");
+        instance.id = "work".into();
+        settings.remembered_modes.clear();
+        assert_eq!(settings.start_mode(Some(&instance)), "ask-first");
+        assert!(settings.is_empty());
+    }
 
     #[test]
     fn project_picks_are_specific_to_their_harness_and_model() {

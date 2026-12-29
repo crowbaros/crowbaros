@@ -712,6 +712,7 @@ fn harness_instance_requests_replies_and_events_roundtrip() {
             keyring_locked: false,
         }],
         new_thread: NewThreadStart {
+            remembered_modes: Default::default(),
             instance: Some("opencode-work".into()),
             model: Some("openai/gpt-5".into()),
             effort: Some("high".into()),

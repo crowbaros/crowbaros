@@ -203,6 +203,16 @@ impl AgentController {
                 }
                 self.composer.refresh_active_unsent_meta(&self.state);
             }
+            Run::RememberMode(mode) => {
+                let Some(next) = self.state.remembered_choice(&mode) else {
+                    return self.refuse("Choose a mode offered by this harness.".into(), effects);
+                };
+                self.run_with(Run::PickMode(mode), typed, effects);
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::RememberMode(Box::new(
+                    next,
+                ))));
+                return;
+            }
             Run::PickMode(mode) => {
                 let pick = self.state.pick_mode(&mode);
                 if pick == ModePick::Refused {
@@ -584,7 +594,13 @@ impl AgentController {
             return;
         }
         if self.state.needs_access_choice(self.composer.in_conversation_draft()) {
-            self.refuse("Choose access from the available modes before sending.".into(), effects);
+            self.refuse(
+                self.state
+                    .access_problem()
+                    .unwrap_or("Choose access from the available modes before sending.")
+                    .into(),
+                effects,
+            );
             return;
         }
         let staged_image_count: usize =

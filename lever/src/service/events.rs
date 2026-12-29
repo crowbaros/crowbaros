@@ -1498,6 +1498,16 @@ impl Service {
             });
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
+            if mode != "auto"
+                && self
+                    .recorded()
+                    .meta(thread_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|meta| meta.mode == "auto")
+            {
+                return effects;
+            }
             if prompt_sent && !settling_mode && !self.side_exceeds_parent(thread_id, &mode) {
                 effects
                     .broadcasts
@@ -1571,7 +1581,18 @@ impl Service {
         self.catalog.mode_settled(thread_id);
         match turn {
             Some(turn) => Effects {
-                broadcasts: self.fail_turn(thread_id, turn, message.to_owned(), log),
+                broadcasts: if self.turns.working_turn(thread_id).is_some_and(|active| {
+                    active.turn == turn
+                        && active.mode == "auto"
+                        && matches!(
+                            active.dispatch,
+                            TurnDispatch::WaitingForMode | TurnDispatch::ChoosingAccess
+                        )
+                }) {
+                    self.choose_access(thread_id, turn, message, log)
+                } else {
+                    self.fail_turn(thread_id, turn, message.to_owned(), log)
+                },
                 replies: Vec::new(),
             },
             None => self.finish_set_mode(thread_id, Some(message), log),

@@ -208,7 +208,7 @@ impl AgentRenderSnapshot {
             && (!state.destination_chosen() || state.offer_known())
             && state.needs_access_choice(self.conversation_draft)
         {
-            Some("Choose access before sending")
+            Some(state.access_problem().unwrap_or("Choose access before sending"))
         } else {
             self.work_place
                 .as_ref()

@@ -48,9 +48,19 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not track interrupted reports: {e}"))?;
 
+    conn.execute(
+        "CREATE TEMP VIEW held_access AS
+         SELECT t.id AS turn_id, r.id AS request_id, t.thread_id, t.turn_number
+         FROM requests r JOIN turns t USING(thread_id,turn_number)
+         WHERE r.kind='choose-access' AND r.state='waiting' AND t.state='working'",
+        [],
+    )
+    .map_err(|e| format!("could not check pending access choices: {e}"))?;
+
     // Recover stale working/waiting rows left behind by an abrupt exit.
     conn.execute(
-        "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'",
+        "UPDATE turns SET state = 'interrupted', ended_at = ?1 WHERE state = 'working'
+                 AND id NOT IN (SELECT turn_id FROM held_access)",
         params![now],
     )
     .map_err(|e| format!("could not mark interrupted turns: {e}"))?;
@@ -79,8 +89,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         params![now],
     )
     .map_err(|e| format!("could not recover in-progress compactions: {e}"))?;
-    conn.execute("UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'", [])
-        .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
+    conn.execute(
+        "UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'
+                 AND id NOT IN (SELECT request_id FROM held_access)",
+        [],
+    )
+    .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
     conn.execute(
         "UPDATE queued SET state = 'uncertain' WHERE state IN ('steering','confirming')",
         [],

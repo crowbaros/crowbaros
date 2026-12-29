@@ -110,6 +110,15 @@ impl Service {
             );
         }
         let handle = match waiting.target {
+            super::turns::RequestTarget::Access => {
+                if self.request_from_thread() {
+                    return error_outcome(ErrorCode::Unauthorized, "Only the person can choose access.");
+                }
+                if responses.is_some() || !waiting.record.answers.iter().any(|(offered, _)| offered == answer) {
+                    return error_outcome(ErrorCode::InvalidAnswer, "Choose one of the modes offered here.");
+                }
+                return self.answer_access(thread_id, waiting.turn, request_id, answer, log);
+            }
             super::turns::RequestTarget::Harness(handle) => handle,
             super::turns::RequestTarget::Bridge(peer) => {
                 if self.request_from_thread() {
@@ -400,7 +409,9 @@ impl Service {
             turn_number: recorded_turn,
             act: act.as_deref(),
             subagent: subagent_id.as_deref(),
-            kind: kind.unwrap_or("other"),
+            kind: kind
+                .filter(|id| *id != crowbar_protocol::lever::CHOOSE_ACCESS)
+                .unwrap_or("other"),
             title,
             detail,
             path,

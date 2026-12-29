@@ -438,6 +438,28 @@ fn render_setup(
         .py(px(4.0)),
     );
 
+    if let Some(mode) = state.snapshot().new_thread.remembered_modes.get(&id) {
+        let clear = format!("clear-access-{id}");
+        let focus = view.focus_for(&clear, cx);
+        let instance = id.clone();
+        pane = pane.child(settings_row(
+            "Access for new threads",
+            Some(&crowbar_protocol::lever::full_mode_name(mode)),
+            subtle_button(
+                clear,
+                "Clear",
+                false,
+                false,
+                delegation_enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.clear_remembered_mode(&instance, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ),
+            palette,
+        ));
+    }
     if has_hosted {
         let id_free = id.clone();
         let free_on = inst.config.free_hosted_models;

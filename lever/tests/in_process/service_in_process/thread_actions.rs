@@ -360,6 +360,7 @@ fn a_send_request_names_the_switches_it_would_run_with() {
         description: String::new(),
     };
     catalog.models.push(ModelOption {
+        auto_unavailable: false,
         id: "beta".into(),
         name: "Beta".into(),
         provider: None,

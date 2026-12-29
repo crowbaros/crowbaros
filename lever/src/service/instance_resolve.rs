@@ -531,6 +531,7 @@ pub(super) fn customized_models(
         .models
         .iter()
         .map(|m| ModelInfo {
+            auto_unavailable: m.auto_unavailable,
             id: m.id.clone(),
             name: m.name.clone(),
             provider: m.provider.as_ref().map(|(id, _)| id.clone()),
@@ -546,6 +547,7 @@ pub(super) fn customized_models(
     for added in &cfg.added {
         if !models.iter().any(|m| m.id == added.id) {
             models.push(ModelInfo {
+                auto_unavailable: false,
                 id: added.id.clone(),
                 name: added.name.clone(),
                 provider: added.provider.clone(),

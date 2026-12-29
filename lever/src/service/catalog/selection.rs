@@ -247,6 +247,11 @@ impl CatalogChoice {
             return miss(None, error);
         }
         let model = self.model.as_deref().or(catalog.default_model.as_deref());
+        if self.mode.as_deref() == Some("auto")
+            && let Some(reason) = service.auto_unavailable(instance, cwd, model)
+        {
+            return miss(None, error_outcome(ErrorCode::InvalidMode, reason));
+        }
         if let Some(model) = model
             && (self.probe_efforts || self.effort.is_some())
         {

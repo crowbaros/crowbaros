@@ -636,6 +636,16 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
         }
     }
     validate_new_thread(&settings.new_thread)?;
+    for (id, mode) in &settings.new_thread.remembered_modes {
+        if !crowbar_protocol::lever::is_known_mode(mode)
+            || !settings.instance(id).is_some_and(|i| {
+                i.kind.permits_mode(mode)
+                    && i.kind.configured_access() == crowbar_protocol::lever::AccessMode::parse(mode).is_some()
+            })
+        {
+            return Err("Choose access offered by this harness instance.".into());
+        }
+    }
     if let Some(mode) = settings.new_thread.mode.as_deref() {
         let instance = settings
             .new_thread

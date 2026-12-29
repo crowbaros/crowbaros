@@ -169,6 +169,11 @@ impl LaunchSelection {
             )
         })?;
         let mode = choices.mode;
+        if mode == "auto"
+            && let Some(reason) = service.auto_unavailable(instance, cwd, Some(&model))
+        {
+            return Err(error_outcome(ErrorCode::InvalidMode, reason));
+        }
         let configured_access = mode == CONFIGURED_ACCESS && args.mode.is_none() && choices.project_baseline.is_none();
         let mode = if configured_access { baseline.clone() } else { mode };
         let inst = service.resolve_runnable_instance(instance, false, None)?;
