@@ -88,7 +88,7 @@ fn a_completed_command_cannot_restore_a_late_path_or_value_to_the_main_or_helper
 }
 
 #[test]
-fn a_retired_late_path_cannot_be_used_as_a_new_private_label() {
+fn a_retired_late_path_cannot_be_used_as_a_title_or_a_new_private_label() {
     let mut s = Session::new("ask-first");
     let event = s.deferred();
     s.fill(&event);
@@ -97,6 +97,29 @@ fn a_retired_late_path_cannot_be_used_as_a_new_private_label() {
         .push_event(HarnessEvent::SteerUncertain { steer: s.steers()[0].0 });
     s.service.on_harness_readable(&mut s.log);
     assert!(!path.exists());
+    let title = drawer_list(&mut s.service, &mut s.log)["threads"][0]["title"].clone();
+    s.handle.push_event(HarnessEvent::TitleUpdated {
+        thread_id: s.thread.clone(),
+        title: format!("Read {}", path.display()),
+    });
+    let events = s.service.on_harness_readable(&mut s.log);
+    assert!(
+        events
+            .broadcasts
+            .iter()
+            .all(|b| !b.message.to_string().contains("/secrets/"))
+    );
+    assert_eq!(drawer_list(&mut s.service, &mut s.log)["threads"][0]["title"], title);
+    assert!(!s.resume().to_string().contains("/secrets/"));
+    s.handle.push_event(HarnessEvent::TitleUpdated {
+        thread_id: s.thread.clone(),
+        title: "Pair device".into(),
+    });
+    s.service.on_harness_readable(&mut s.log);
+    assert_eq!(
+        drawer_list(&mut s.service, &mut s.log)["threads"][0]["title"],
+        "Pair device"
+    );
     s.call["arguments"]["label"] = json!(path);
     s.call["arguments"]["clientRequestId"] = json!("other");
     let rejected = s.service.handle_request(5, false, true, &s.call, &mut s.log);

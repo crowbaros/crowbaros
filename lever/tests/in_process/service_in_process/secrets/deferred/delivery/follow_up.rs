@@ -163,10 +163,17 @@ fn a_refused_follow_up_keeps_earlier_closures_even_behind_a_report() {
         assert!(prompt.contains(first["request"].as_str().unwrap()));
         s.handle.report_own_turns();
         if source == "unattributed" {
-            s.handle.push_event(HarnessEvent::TextChunk {
-                thread_id: s.thread.clone(),
-                text: "Back.".into(),
-            });
+            s.handle.push_events([
+                HarnessEvent::TurnBound {
+                    thread_id: s.thread.clone(),
+                    turn: 2,
+                    reference: "unmatched-report".into(),
+                },
+                HarnessEvent::TextChunk {
+                    thread_id: s.thread.clone(),
+                    text: "Back.".into(),
+                },
+            ]);
             s.service.on_harness_readable(&mut s.log);
             assert_eq!(s.resume()["turns"][0]["requests"][1]["answer"], "delivering");
         }
@@ -215,6 +222,44 @@ fn a_refused_follow_up_keeps_earlier_closures_even_behind_a_report() {
 }
 
 #[test]
+fn advertised_commands_defer_private_outcomes_until_the_next_ordinary_prompt() {
+    let mut s = Session::new("ask-first");
+    let request = s.deferred();
+    s.finish();
+    assert_eq!(s.submit(&request, Value::Null)["reply"], "ok");
+    s.handle.push_event(HarnessEvent::Commands {
+        thread_id: Some(s.thread.clone()),
+        commands: vec![HarnessCommand {
+            kind: Default::default(),
+            name: "review".into(),
+            description: "Review".into(),
+            hint: None,
+        }],
+    });
+    s.service.on_harness_readable(&mut s.log);
+    for (turn, message) in [
+        (2, "Please run /review src/main.rs"),
+        (3, "/review src/main.rs\nCheck the tests."),
+    ] {
+        let reply = s.send(json!({"op":"send","thread":s.thread,"text":message}));
+        assert_eq!(reply["turn"], turn);
+        assert!(s.prompt(turn).is_empty());
+        assert!(s.handle.calls().iter().any(|call| matches!(call,
+            RecordedCall::SendPrompt { turn: sent, text, context: None, .. } if *sent == turn && text == message)));
+        s.finish_prompt(turn, TurnOutcome::Done);
+    }
+    let message = "/review in the quoted text";
+    let reply = s.send(json!({"op":"send","thread":s.thread,"text":message,"has_quotes":true}));
+    assert_eq!(reply["turn"], 4);
+    let context = s.prompt(4);
+    assert!(context.contains(request["request"].as_str().unwrap()));
+    assert!(context.contains("declined"));
+    s.finish_prompt(4, TurnOutcome::Done);
+    assert!(!s.person_message(5).contains(request["request"].as_str().unwrap()));
+    s.check_request_storage();
+}
+
+#[test]
 fn accepting_a_prompt_only_consumes_the_closures_it_included() {
     let mut s = Session::new("ask-first");
     let first = s.deferred();
@@ -255,7 +300,7 @@ fn only_the_receiving_prompt_can_acknowledge_delivery_and_does_so_once() {
     for event in ["accepted", "bound", "done", "act"] {
         let mut s = Session::new("ask-first");
         let (request, path) = s.dispatch_private_prompt();
-        if event != "act" {
+        if matches!(event, "accepted" | "done") {
             s.handle.report_own_turns();
         }
         let thread = s.thread.clone();

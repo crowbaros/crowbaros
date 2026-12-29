@@ -117,7 +117,9 @@ impl Service {
                 turn,
                 reference,
             } => {
-                self.record().private_prompt_accepted(&thread_id, turn, log);
+                if self.activity_can_confirm_prompt(&thread_id) {
+                    self.record().private_prompt_accepted(&thread_id, turn, log);
+                }
                 if let Err(err) = self.record().bind_turn_reference(&thread_id, turn, &reference) {
                     store_failed(log, &err);
                     self.request_kill_for_thread(&thread_id, "could not save the turn reference");

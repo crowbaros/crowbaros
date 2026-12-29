@@ -3853,6 +3853,7 @@ impl Service {
         let (
             turn,
             message,
+            harness_command,
             from_person,
             handoff_prompt,
             share_prompt,
@@ -3875,6 +3876,7 @@ impl Service {
             (
                 active.turn,
                 active.message.clone(),
+                active.harness_command,
                 active.from_person,
                 active.handoff_prompt.clone(),
                 active.share_prompt.clone(),
@@ -3986,7 +3988,7 @@ impl Service {
         } else {
             None
         };
-        let private_outcomes = if crate::handoff::is_harness_slash_command(&message) {
+        let private_outcomes = if harness_command {
             None
         } else {
             self.record().private_outcomes(thread_id).unwrap_or_else(|error| {

@@ -1423,8 +1423,9 @@ thread is free. Lever records submission, then marks delivery in progress
 before sending paths. A retry returns `submitted` while delivery is
 pending. The harness can confirm a follow-up by accepting the prompt,
 answering, taking an action, calling a tool or finishing successfully.
-A harness that can run its own turns must confirm the prompt by its
-turn number. Unattributed output can belong to a background report.
+A harness that can run its own turns must report acceptance or successful
+completion of that prompt. A turn reference or unattributed output can
+belong to a background report.
 Once the harness takes the prompt, the same key returns `provided`
 without paths. The Agent can ask for a correction with a fresh key
 in that turn. A later failure does not reverse the delivery.
@@ -1443,10 +1444,11 @@ restart close the card. Stopping current work closes every card in the
 thread. A Stop scoped to an older turn affects only that turn. Stopping
 a follow-up while it waits behind a report closes unsent input as
 `stopped` and leaves the report running. History keeps the request
-label, attribution and outcome. Lever tells the thread
-on its next prompt why input was unavailable or delivery was uncertain.
-Only when the harness takes that prompt does Lever clear the outcomes
-it included. A refusal leaves them for the next prompt. Restart closes
+label, attribution and outcome. Lever skips harness commands and uses
+the next ordinary prompt to tell the thread why input was unavailable
+or delivery was uncertain. Only when the harness takes that prompt
+does Lever clear the outcomes it included. A refusal leaves them for
+the next ordinary prompt. Restart closes
 unsent submissions as `restarted` and unconfirmed deliveries as `uncertain`.
 Deleting the thread also deletes its pending outcomes. A delivery that
 can start or is in progress holds off deletion. If the harness is off,

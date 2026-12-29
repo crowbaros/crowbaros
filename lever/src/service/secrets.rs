@@ -339,6 +339,11 @@ impl Delivery {
         self.retry = None;
     }
 
+    fn names_private_file(&self, text: &str) -> bool {
+        self.files.iter().any(|file| text.contains(&file.name))
+            || self.output_paths.iter().any(|path| text.contains(path))
+    }
+
     fn has_redactions(&self) -> bool {
         !self.patterns.is_empty() || !self.output_paths.is_empty()
     }
@@ -1015,19 +1020,12 @@ impl Secrets {
         self.active
             .iter()
             .filter(|entry| entry.origin.thread == thread)
-            .flat_map(|entry| {
-                entry
-                    .files
-                    .iter()
-                    .map(|file| file.name.as_str())
-                    .chain(entry.output_paths.iter().map(String::as_str))
-            })
-            .any(|name| text.contains(name))
+            .any(|entry| entry.names_private_file(text))
     }
 
     pub(super) fn private_on_this_machine(&self, text: &str) -> bool {
         self.active.iter().any(|entry| {
-            entry.files.iter().any(|file| text.contains(&file.name))
+            entry.names_private_file(text)
                 || entry.patterns.iter().any(|pattern| {
                     std::str::from_utf8(pattern.as_bytes())
                         .ok()
