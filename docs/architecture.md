@@ -58,6 +58,7 @@ in `PROGRAMS`.
 | Remote access, [`crowbar-remote`](../lever/remote/README.md) | runit for local control, network off by default ([`remote-run`](../base/desktop/remote-run)) | The person's account |
 | A harness | Lever, one process for each thread that needs one, in that thread's control group | The person's account |
 | Lever's tool bridge, `crowbar-lever mcp-bridge` | A harness, as the server of the Agent's tools | The person's account |
+| A shared MCP server, `crowbar-lever mcp-server` | A harness, for each server the person shares with it. Lever can also check the server for Studio Settings | The person's account |
 | The `crowbar` command | The person at a terminal, Lever for a thread's action, or the update check | The person's account |
 | The Agent's terminal client, `crowbar-agent` | The person at a terminal | The person's account |
 | The root helper, `crowbar-root-helper` | runit (`root-helper-run`) | root |
@@ -2252,6 +2253,32 @@ the protocol code `fulcrum-codegen` writes from the XML in
 `compositor/protocols/`. Every binding to the kernel and to C is in
 `fulcrum-sys`. [Fulcrum's README](../compositor/README.md#layout) and
 [Lever's](../lever/README.md) say what each module holds.
+
+### Shared MCP servers
+
+Studio Settings manages [the list in Lever](../lever/README.md#shared-mcp-servers)
+over the person socket. Only a person process can list, check or change
+servers. Lever runs keyring work and checks off the service loop. It
+compares the saved entry again before committing an edit. Public setup
+goes in Lever settings. Environment variables and HTTP headers have
+their values in the person's keyring, bound to the server, destination
+and revision. A replacement gets its own entry before the settings file
+changes. Failure discards the replacement.
+
+Lever takes a snapshot when it starts a thread's harness. It omits
+disabled servers, excluded instances and delegates limited to reading.
+The adapter registers each server separately, with a stable name for
+permission rules. No shared server gets the bridge's identity, authority
+or action permissions. Setup and launch leave the harness's own MCP list
+to the harness. The existing adapter checks on permission rules still
+apply.
+
+The harness launches `crowbar-lever mcp-server` with public setup. That
+process reads the values and talks to the program over standard I/O or
+to the address over Streamable HTTP. Only the configured program gets
+its variables and only the configured endpoint gets its headers. A
+locked keyring can prevent this server starting without preventing the
+thread starting. A running server keeps its own values.
 
 ### Paired machines in Lever
 

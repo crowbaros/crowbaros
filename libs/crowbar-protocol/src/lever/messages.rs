@@ -765,6 +765,11 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         total_bytes: Option<u64>,
     },
+    McpServers,
+    CheckMcpServer {
+        server: Box<super::SharedMcpServer>,
+    },
+    ChangeMcpServers(Box<super::McpChange>),
     McpListTools {
         auth: String,
     },
@@ -784,7 +789,7 @@ impl ClientRequest {
     pub fn write_to(&self, stream: &mut impl std::io::Write) -> std::io::Result<()> {
         if matches!(
             self,
-            Self::AnswerSecret { .. } | Self::Fleet(_) | Self::LinkedProject(_)
+            Self::AnswerSecret { .. } | Self::ChangeMcpServers(_) | Self::Fleet(_) | Self::LinkedProject(_)
         ) {
             crowbar_ipc::frames::write_private_frame(stream, self, 512 * 1024)
         } else {
@@ -1159,6 +1164,10 @@ pub enum Reply {
         code: ErrorCode,
         #[serde(default = "default_error_message")]
         message: String,
+    },
+    McpServers(super::McpSnapshot),
+    McpServerChecked {
+        tools: usize,
     },
     McpTools {
         #[serde(default)]

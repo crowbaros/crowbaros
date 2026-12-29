@@ -48,9 +48,7 @@ pub(crate) struct OpenCodeAcpDialect {
     /// gating OpenCode's legacy `task` subagent launcher heuristic and
     /// spawn-time MCP configuration.
     is_opencode_agent: bool,
-    /// True when `prepare_spawn_env` injected Lever's `crowbar` MCP server
-    /// into `OPENCODE_CONFIG_CONTENT` with `codemode: false`.
-    has_config_mcp: std::sync::atomic::AtomicBool,
+    configured_servers: std::sync::OnceLock<Vec<String>>,
     instructions: std::sync::OnceLock<InstructionFile>,
 }
 
@@ -116,13 +114,10 @@ impl AcpDialect for OpenCodeAcpDialect {
     }
 
     fn prepare_spawn_env(&self, config: &HarnessConfig, options: HarnessLaunchOptions) -> crate::acp::SpawnEnvResult {
-        self.has_config_mcp.store(
-            options
-                .mcp_server
-                .as_ref()
-                .is_some_and(|s| s.name == mcp::MCP_SERVER_NAME),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        let servers = options.mcp_server.iter().chain(&options.shared_mcp_servers);
+        let _ = self
+            .configured_servers
+            .set(servers.clone().map(|server| server.name.clone()).collect());
         let existing_config = configured_var(&config.env, "OPENCODE_CONFIG_CONTENT");
         let person = person_settings(&config.env);
         let instructions = options.thread_id.as_deref().filter(|_| !options.unsaved);
@@ -136,7 +131,7 @@ impl AcpDialect for OpenCodeAcpDialect {
             &person,
             options.free_hosted_models,
             options.background_compaction,
-            options.mcp_server.as_ref(),
+            servers,
             instructions.as_deref(),
         )
     }
@@ -434,7 +429,7 @@ impl AcpDialect for OpenCodeAcpDialect {
 
     fn enrich_mcp_server(&self, spec: &McpServerSpec) -> McpServerSpec {
         let mut enriched = spec.clone();
-        if !enriched.env.iter().any(|(k, _)| k == mcp::ENV_MCP_META_SESSION_KEY) {
+        if spec.name == mcp::MCP_SERVER_NAME && !enriched.env.iter().any(|(k, _)| k == mcp::ENV_MCP_META_SESSION_KEY) {
             enriched.env.push((
                 mcp::ENV_MCP_META_SESSION_KEY.to_string(),
                 OPENCODE_MCP_META_SESSION_KEY.to_string(),
@@ -445,8 +440,10 @@ impl AcpDialect for OpenCodeAcpDialect {
 
     fn include_acp_mcp_server(&self, spec: &McpServerSpec) -> bool {
         !(self.is_opencode_agent
-            && self.has_config_mcp.load(std::sync::atomic::Ordering::Relaxed)
-            && spec.name == mcp::MCP_SERVER_NAME)
+            && self
+                .configured_servers
+                .get()
+                .is_some_and(|names| names.contains(&spec.name)))
     }
 
     fn holds_prompt_during_subagent_request(&self) -> bool {

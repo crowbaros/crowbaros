@@ -374,6 +374,7 @@ impl HarnessFactory for ProductionHarnessFactory {
             }
             if options.limited.is_some()
                 || options.mcp_server.is_some()
+                || !options.shared_mcp_servers.is_empty()
                 || options.wayland_display.is_some()
                 || !options.unsaved
             {
@@ -382,6 +383,13 @@ impl HarnessFactory for ProductionHarnessFactory {
                         .into(),
                 ));
             }
+        }
+        if (options.limited.is_some() || options.unsaved || options.thread_id.is_none())
+            && !options.shared_mcp_servers.is_empty()
+        {
+            return Err(HarnessSpawnError::Harness(
+                "Only an ordinary thread can use shared MCP servers.".into(),
+            ));
         }
         if let Some(limited) = &options.limited {
             let fits = match limited.access {

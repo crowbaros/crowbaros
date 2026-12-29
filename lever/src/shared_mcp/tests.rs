@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crate::keyring::{KeyringError, MemoryKeyring};
+use crowbar_protocol::lever::{McpChange, McpKeyStatus, McpSetup};
+use proptest::prelude::*;
+use std::io::{BufReader, Write};
+use std::net::TcpListener;
+
+fn setup() -> McpSetup {
+    McpSetup {
+        name: "books".into(),
+        target: McpTarget::Command {
+            program: "books".into(),
+            args: vec![],
+        },
+        variables: vec!["KEY".into()],
+        enabled: true,
+        excluded: vec![],
+    }
+}
+
+fn save(keys: &dyn Keyring, setup: McpSetup, secret: &str) -> SharedMcpServer {
+    let edit = McpChange::Save {
+        expected: None,
+        setup,
+        values: [("KEY".into(), secret.into())].into(),
+    };
+    let mut change = Change::prepare(Vec::new(), edit, keys).unwrap();
+    change.cleanup(true, keys).unwrap();
+    change.servers.remove(0)
+}
+
+proptest! {
+    #[test]
+    fn shared_mcp_variable_values_cannot_change_a_launch_argument_or_enter_configuration(
+        raw in "[a-zA-Z0-9]{12,96}", enabled in any::<bool>(), choices in 0u32..32
+    ) {
+        let keys = MemoryKeyring::unlocked();
+        let value = format!("example-{raw}");
+        let mut configured = setup();
+        configured.enabled = enabled;
+        for index in 0..5 {
+            if choices & (1 << index) != 0 {
+                configured.excluded.push(format!("instance-{index}"));
+            }
+        }
+        let server = save(keys.as_ref(), configured, &value);
+        for index in 0..5 {
+            prop_assert_eq!(server.offered_to(&format!("instance-{index}")), enabled && choices & (1 << index) == 0);
+        }
+        let spec = registration(Path::new("/bin/lever"), &server).unwrap();
+        prop_assert_eq!(&spec.args, &[RUN_SERVER]);
+        let diagnostic = format!("{spec:?}");
+        prop_assert!(!diagnostic.contains(&value));
+        prop_assert!(spec.action_permissions.is_empty());
+        prop_assert!(!spec.name.starts_with("crowbar"));
+        let public = serde_json::to_string(&server).unwrap();
+        prop_assert!(!public.contains(&value));
+        let setup = &spec.env.iter().find(|(key,_)| key == ENV_SETUP).unwrap().1;
+        prop_assert_eq!(STANDARD.decode(setup).unwrap(), public.as_bytes());
+        prop_assert!(secrets::read(&server, keys.as_ref()).unwrap()["KEY"].as_str() == value);
+    }
+}
+
+#[test]
+fn saving_and_rolling_back_do_not_move_credentials_between_destinations() {
+    let keys = MemoryKeyring::unlocked();
+    let saved = save(keys.as_ref(), setup(), "first-example");
+    let mut changed = saved.clone();
+    changed.setup.target = McpTarget::Http {
+        address: "https://example.org/mcp".into(),
+    };
+    assert!(secrets::read(&changed, keys.as_ref()).is_err());
+    let edit = |setup, values| McpChange::Save {
+        expected: Some(saved.clone()),
+        setup,
+        values,
+    };
+    let stage = |change| Change::prepare(vec![saved.clone()], change, keys.as_ref());
+    assert!(stage(edit(changed.setup, Values::new())).is_err());
+    let rotate = || edit(setup(), [("KEY".into(), "replacement-example".into())].into());
+    keys.fail_next(KeyringError::Failed("example-error-details".into()));
+    let failure = stage(rotate()).err().unwrap();
+    assert!(!failure.contains("example-error-details"));
+    let aborted = stage(rotate()).unwrap();
+    assert_eq!(aborted.servers[0].registered_name(), saved.registered_name());
+    aborted.cleanup(false, keys.as_ref()).unwrap();
+    assert_eq!(key_status(&aborted.servers[0], keys.as_ref()), McpKeyStatus::Missing);
+    assert_eq!(key_status(&saved, keys.as_ref()), McpKeyStatus::Set);
+    let committed = stage(rotate()).unwrap();
+    committed.cleanup(true, keys.as_ref()).unwrap();
+    assert!(secrets::read(&saved, keys.as_ref()).is_err());
+    let next = &committed.servers[0];
+    assert!(secrets::read(next, keys.as_ref()).unwrap()["KEY"].as_str() == "replacement-example");
+    keys.set_locked(true);
+    assert_eq!(key_status(next, keys.as_ref()), McpKeyStatus::Locked);
+    assert!(check(next, keys.as_ref()).unwrap_err().contains("locked"));
+    keys.set_locked(false);
+    let removal = Change::prepare(
+        vec![next.clone()],
+        McpChange::Remove { expected: next.clone() },
+        keys.as_ref(),
+    )
+    .unwrap();
+    removal.cleanup(true, keys.as_ref()).unwrap();
+    assert_eq!(key_status(next, keys.as_ref()), McpKeyStatus::Missing);
+}
+
+#[test]
+fn shared_mcp_rejects_ambiguous_or_private_targets_before_accessing_the_keyring() {
+    for arg in [
+        "--api-key",
+        "--token=private",
+        "Bearer private",
+        "--password",
+        "--header",
+        "sk-example",
+        "https://user:pass@example.org",
+    ] {
+        let target = McpTarget::Command {
+            program: "books".into(),
+            args: vec![arg.into()],
+        };
+        assert!(validation::validate_setup(&McpSetup { target, ..setup() }).is_err());
+    }
+    for url in [
+        "http://example.org",
+        "https://name@example.org",
+        "https://example.org/?key=private",
+        "https://example.org/#private",
+        "file:///tmp/local",
+    ] {
+        let target = McpTarget::Http { address: url.into() };
+        assert!(validation::validate_setup(&McpSetup { target, ..setup() }).is_err());
+    }
+    let target = McpTarget::Http {
+        address: "https://example.org/mcp".into(),
+    };
+    for fields in [
+        vec!["Authorization", "authorization"],
+        vec!["Mcp-Session-Id"],
+        vec!["Host"],
+        vec!["\r\n"],
+    ] {
+        let variables = fields.into_iter().map(str::to_owned).collect();
+        assert!(
+            validation::validate_setup(&McpSetup {
+                target: target.clone(),
+                variables,
+                ..setup()
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn shared_mcp_checks_the_local_protocol_without_calling_tools_or_showing_server_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("fixture.py");
+    std::fs::write(
+        &file,
+        r#"import json,os,sys
+for line in sys.stdin:
+    message = json.loads(line)
+    method = message["method"]
+    assert os.environ["KEY"] == "private-example"
+    assert "CROWBAR_MCP_AUTH" not in os.environ
+    print(os.environ["KEY"], file=sys.stderr)
+    if method == "notifications/initialized": continue
+    if method == "initialize":
+        result = {"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}
+    elif method == "tools/list":
+        result = {"tools":[{"name":"read","inputSchema":{"type":"object"}}]}
+    else: raise ValueError(method)
+    print(json.dumps({"jsonrpc":"2.0","id":message["id"],"result":result}),flush=True)
+"#,
+    )
+    .unwrap();
+    let mut configured = setup();
+    configured.target = McpTarget::Command {
+        program: "python3".into(),
+        args: vec![file.display().to_string()],
+    };
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), configured, "private-example");
+    assert_eq!(check(&server, keys.as_ref()), Ok(1));
+    std::fs::write(&file, "import os; print(os.environ['KEY'],flush=True)").unwrap();
+    assert_eq!(check(&server, keys.as_ref()), Err(PROTOCOL));
+    let deadline = Instant::now() + Duration::from_millis(75);
+    std::fs::write(&file, "import time; print('{',end='',flush=True); time.sleep(10)").unwrap();
+    assert_eq!(
+        local::check("python3", &[file.display().to_string()], &Values::new(), deadline),
+        Err(TIMEOUT)
+    );
+}
+
+#[test]
+fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        for (index, method) in ["initialize", "notifications/initialized", "tools/list"]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut input = BufReader::new(&stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(input.read_line(&mut headers).unwrap() > 0);
+            }
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.contains("key: private-example"));
+            assert_eq!(headers.contains("mcp-session-id: local"), index != 0);
+            assert_eq!(headers.contains("mcp-protocol-version: 2025-06-18"), index != 0);
+            let size = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut body = vec![0; size];
+            input.read_exact(&mut body).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["method"], method);
+            let (status, kind, body) = match index {
+                0 => (
+                    "200 OK",
+                    "application/json",
+                    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"}}"#
+                        .to_owned(),
+                ),
+                1 => ("202 Accepted", "text/plain", String::new()),
+                _ => (
+                    "200 OK",
+                    "text/event-stream",
+                    format!(
+                        ": keepalive\n\ndata: {}\n\n",
+                        json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read","inputSchema":{}}]}})
+                    ),
+                ),
+            };
+            write!(stream,"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nMcp-Session-Id: local\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    let keys = MemoryKeyring::unlocked();
+    let server = save(
+        keys.as_ref(),
+        McpSetup {
+            target: McpTarget::Http { address },
+            ..setup()
+        },
+        "private-example",
+    );
+    assert_eq!(check(&server, keys.as_ref()), Ok(1));
+    worker.join().unwrap();
+}
+
+#[test]
+fn shared_mcp_exact_values_and_bearer_tokens_are_hidden_in_nested_output() {
+    let values = [("Authorization".into(), "Bearer example-private".into())].into();
+    let mut message =
+        json!({"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"Bearer example-private and example-private"}]}});
+    redact(&mut message, &values);
+    assert_eq!(message["result"]["content"][0]["text"], "[redacted] and [redacted]");
+}
+
+#[test]
+fn shared_mcp_rejects_a_credential_copied_into_an_argument_and_masks_it_in_a_result_key() {
+    let mut configured = setup();
+    configured.target = McpTarget::Command {
+        program: "task-server".into(),
+        args: vec!["--option=same-example".into()],
+    };
+    let values = [("KEY".into(), "same-example".into())].into();
+    assert!(validation::validate_setup(&configured).is_ok());
+    assert!(validation::validate_values(&configured, &values).is_err());
+    let values = [("A".into(), "bearer same-example".into()), ("B".into(), "abc".into())].into();
+    let mut response = json!({"jsonrpc":"2.0","id":1,"result":{"same-example":"example abc was echoed"}});
+    redact(&mut response, &values);
+    assert_eq!(response["result"]["[redacted]"], "example [redacted] was echoed");
+}
+
+#[test]
+fn shared_mcp_an_http_authentication_error_or_redirect_does_not_echo_the_server_reply() {
+    for (status, message) in [
+        ("403 Forbidden", "refused access"),
+        ("301 Moved Permanently", "redirected"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            let mut request = BufReader::new(&stream);
+            while !line.ends_with("\r\n\r\n") {
+                assert!(request.read_line(&mut line).unwrap() > 0);
+            }
+            let length: usize = line
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")
+                        .map(str::to_owned)
+                })
+                .unwrap()
+                .parse()
+                .unwrap();
+            request.read_exact(&mut vec![0; length]).unwrap();
+            write!(stream,"HTTP/1.1 {status}\r\nContent-Length: 15\r\nLocation: /secret\r\nConnection: close\r\n\r\nprivate-example").unwrap();
+        });
+        let keys = MemoryKeyring::unlocked();
+        let server = save(
+            keys.as_ref(),
+            McpSetup {
+                target: McpTarget::Http { address },
+                ..setup()
+            },
+            "private-example",
+        );
+        let reason = check(&server, keys.as_ref()).unwrap_err();
+        assert!(reason.contains(message), "{reason}");
+        assert!(!reason.contains("private-example"));
+        worker.join().unwrap();
+    }
+}

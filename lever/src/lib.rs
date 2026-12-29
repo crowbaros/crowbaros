@@ -38,6 +38,7 @@ pub mod server;
 pub mod service;
 pub(crate) mod service_report;
 pub mod settings;
+pub mod shared_mcp;
 pub mod skills;
 pub mod store;
 pub mod sys;

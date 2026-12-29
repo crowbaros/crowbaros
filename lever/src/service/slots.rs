@@ -48,6 +48,7 @@ enum ForkDiscardCheck {
 }
 
 struct ManagedHarness {
+    shared_mcp_servers: Vec<crate::mcp::McpServerSpec>,
     processes: processes::Processes,
     limited: Option<LimitedSession>,
     limited_store: Option<String>,
@@ -761,7 +762,14 @@ impl Service {
             Some(_) => return Vec::new(),
             None => self.actions.permission_specs(),
         };
-        self.mcp.servers_for_thread(thread_id, permissions)
+        let mut servers = self.mcp.servers_for_thread(thread_id, permissions);
+        if !servers.is_empty()
+            && let Some(slot) = self.harnesses.slots.get(&HarnessKey::Thread(thread_id.into()))
+            && slot.limited.is_none()
+        {
+            servers.extend_from_slice(&slot.shared_mcp_servers);
+        }
+        servers
     }
 
     pub(super) fn limited_slot(&self, thread: &str) -> Option<(&str, &LimitedSession, bool)> {
@@ -2069,7 +2077,15 @@ impl Service {
         let sensitive_env = self
             .instance_config(instance_id)
             .map_or_else(Vec::new, |instance| instance.sensitive_env.clone());
+        let shared_mcp_servers = mcp_server.as_ref().map_or_else(Vec::new, |bridge| {
+            self.shared_mcp_servers()
+                .iter()
+                .filter(|server| server.offered_to(instance_id))
+                .filter_map(|server| crate::shared_mcp::registration(&bridge.command, server))
+                .collect()
+        });
         let spawn_opts = HarnessLaunchOptions {
+            shared_mcp_servers: shared_mcp_servers.clone(),
             limited_home: limited_home.clone(),
             limited: limited.clone(),
             session_continuation_key: session_continuation_key.clone(),
@@ -2101,6 +2117,7 @@ impl Service {
                         background_compaction,
                         prompt_suggestions,
                         mcp_server,
+                        shared_mcp_servers: shared_mcp_servers.clone(),
                         thread_id: thread_id.clone(),
                         cgroup_dir: None,
                         wayland_display,
@@ -2141,6 +2158,7 @@ impl Service {
         self.harnesses.slots.insert(
             key,
             ManagedHarness {
+                shared_mcp_servers,
                 processes: Default::default(),
                 limited,
                 limited_store,
@@ -2867,6 +2885,7 @@ mod tests {
 
     fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, limited: bool) -> ManagedHarness {
         ManagedHarness {
+            shared_mcp_servers: Vec::new(),
             processes: Default::default(),
             limited: limited.then(|| LimitedSession {
                 collaborate: false,

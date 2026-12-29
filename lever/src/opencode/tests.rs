@@ -4432,3 +4432,39 @@ fn a_background_shell_reports_its_process_after_the_act_and_ignores_output_that_
     }
     open.end();
 }
+
+#[test]
+fn shared_mcp_tools_keep_their_native_permissions_and_skip_the_bridge_session_key() {
+    let bridge = sensor_catalog(1);
+    let shared = McpServerSpec {
+        name: "lever_books_f1e2d3c4b5a6".into(),
+        command: bridge.command.clone(),
+        args: vec!["mcp-server".into()],
+        env: vec![(crate::shared_mcp::ENV_SETUP.into(), "public".into())],
+        action_permissions: Vec::new(),
+    };
+    let rule = format!("{}*", shared.name);
+    let original = json!({"type":"remote","url":"https://example.org/books"});
+    let person = json!({"mcp":{"books":original},"permission":{&rule:"deny"}}).to_string();
+    for count in [1, 16] {
+        let copies = (0..count)
+            .map(|i| {
+                let mut copy = shared.clone();
+                copy.name.push_str(&i.to_string());
+                copy.env[0].1 = "public".repeat(1800);
+                copy
+            })
+            .collect::<Vec<_>>();
+        let servers = std::iter::once(&bridge).chain(&copies);
+        let (env, _) = build_harness_env_with_mcp(&[], Some(&person), &[], false, None, servers, None).unwrap();
+        let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+        assert_eq!(config["permission"][&rule], "deny");
+        assert_eq!(config["mcp"]["books"], original);
+        for copy in copies {
+            let entry = &config["mcp"][&copy.name];
+            assert_eq!(entry["codemode"], false);
+            assert_eq!(entry["environment"], json!({"CROWBAR_MCP_SERVER":copy.env[0].1}));
+            assert_eq!(entry["command"][1], "mcp-server");
+        }
+    }
+}

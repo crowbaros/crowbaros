@@ -42,7 +42,7 @@ rustix = { workspace = true, features = ["event", "fs", "net", "param", "pipe", 
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
-shlex = "2.0"
+shlex = { workspace = true }
 similar = "2.7"
 snow = { version = "0.10.3", default-features = false, features = ["use-curve25519", "use-chacha20poly1305", "use-getrandom", "use-sha2"] }
 tempfile = { workspace = true }

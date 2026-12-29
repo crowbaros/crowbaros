@@ -68,7 +68,7 @@ fn a_threads_server_keeps_a_name_of_its_own() {
             "rawInput":{"ServerName":name(bare),"ToolName":"list_waits","Arguments":{}}});
         assert!(dialect(bare).lever_call(&update).is_none());
     }
-    for unrelated in ["pictures", "crowbar_notes"] {
+    for unrelated in ["pictures", "crowbar_notes", "lever_books_f1e2d3c4b5a6"] {
         let mut other = spec();
         other.name = unrelated.into();
         assert_eq!(dialect(Some("t-1")).enrich_mcp_server(&other), other);
@@ -89,7 +89,15 @@ fn a_call_is_levers_only_when_the_cli_the_server_and_the_tool_all_say_so() {
         json!(null),
     ] {
         for kind in ["execute", "other", "read"] {
-            for source in ["crowbar", "pictures", &server, &renamed, &upper, ""] {
+            for source in [
+                "crowbar",
+                "pictures",
+                "lever_books_f1e2d3c4b5a6",
+                &server,
+                &renamed,
+                &upper,
+                "",
+            ] {
                 for tool in [
                     "list_waits",
                     "set_wait",

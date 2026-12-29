@@ -806,6 +806,34 @@ is open, selecting it leaves the defaults alone.
 | --- | --- |
 | ![Chromium has focus and Viewer is checked in One Dark](docs/assets/viewer-choices.webp) | ![Media Player with its app and purpose in One Light](docs/assets/media-player.webp) |
 
+## MCP Servers
+
+Open **MCP Servers** or run `crowbaros-studio-settings --page mcp-servers`.
+Choose **Add server**, name the server and enter its command with any
+arguments or its HTTPS address. Quote arguments containing spaces. Lever
+runs the program directly. Use only commands and addresses you trust.
+
+**Add field** adds an environment variable for a command or a header
+for an HTTP server. Put a credential in **Private value**. The command,
+address and field names are visible. Lever keeps values in the desktop
+keyring. Leave a saved value blank to keep it. Changing the command or
+address requires entering the values again. If the keyring is locked,
+unlock the desktop and refresh with **F5**. The thread can still start
+without the server.
+
+Turn off a harness under **Where to share** to leave it out. Choose
+**Save server**. **Check** connects and counts the tools without calling
+one. The switch beside the name turns sharing on or off. **Edit** changes
+the setup and **Remove** asks before deleting the shared copy and its
+keyring entry. Running threads keep their setup until they next start.
+Delegates limited to reading never get shared servers.
+
+The harness can also start a server with the same name. Both can run.
+Use the [name shown for permission rules](../../lever/README.md#shared-mcp-servers)
+to refer to the shared copy. Tab and Shift+Tab move among the controls.
+Press Space to change a switch, Enter to activate a button or save from
+a field, and Escape to cancel.
+
 ## About
 
 Open **About** to see the computer name, operating system, kernel,

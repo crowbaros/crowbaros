@@ -150,6 +150,7 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
             ("Power", "Button icon: power"),
             ("Date & Time", "Button icon: clock"),
             ("Default Apps", "Button icon: apps"),
+            ("MCP Servers", "Button icon: terminal"),
             ("About", "Button icon: info"),
             ("Storage", "Button icon: drive"),
         ] {

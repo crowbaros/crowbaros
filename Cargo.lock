@@ -2118,6 +2118,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
 ]
 

@@ -271,6 +271,10 @@ asked. Suggestions start on. With them off no lookup is made.
    The person sets their harnesses up in Lever Settings: which are on, how
    each starts, and where a new thread begins. They may have several of one
    harness, each with its own sign-in.
+   In Studio Settings they can share an MCP server across harnesses and
+   leave any instance out. The harness still loads its own servers and
+   applies its own rules. Sharing never gives these tools to a delegate
+   limited to reading. Changes take effect when a thread next starts.
 5. **Not intrusive.** The Agent's surface never comes up on its own. The
    Agent may work unseen on what the person set up: a long thread, a
    schedule, or a wait on something that happens on the machine. A mark shows whenever it is working, looking, or waiting for the

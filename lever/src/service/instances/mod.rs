@@ -4,6 +4,8 @@
 
 mod access;
 pub(super) use access::{collect_instance_access, handle_instance_access};
+mod mcp;
+pub(super) use mcp::McpOperation;
 mod ops;
 mod projects;
 mod providers;
@@ -82,6 +84,7 @@ pub(super) struct InstanceCoordinator {
     /// or change so hot-path ownership checks avoid filesystem syscalls.
     continuation_keys: HashMap<String, String>,
     access: Option<access::Pending>,
+    mcp: Option<mcp::Pending>,
     provider_keys: ProviderKeys,
     last_capabilities: Option<CapabilityStatus>,
 }
@@ -211,6 +214,7 @@ impl InstanceCoordinator {
             skills_sync: None,
             continuation_keys,
             access: None,
+            mcp: None,
             provider_keys,
             last_capabilities: None,
         }
@@ -227,6 +231,9 @@ impl InstanceCoordinator {
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_checks.retain(|(p, _, _)| *p != peer_id);
         self.provider_keys.forget(peer_id);
+        if let Some(pending) = &mut self.mcp {
+            pending.forget(peer_id);
+        }
         if self.project_watchers.remove(&peer_id) && self.project_watchers.is_empty() {
             self.next_project_scan = None;
         }
@@ -411,6 +418,14 @@ pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> 
 }
 
 impl Service {
+    pub(super) fn manage_mcp(&mut self, peer: u64, operation: McpOperation) -> super::wire::RequestOutcome {
+        self.instances.manage_mcp(peer, operation)
+    }
+
+    pub(super) fn collect_mcp(&mut self) -> Effects {
+        self.instances.collect_mcp()
+    }
+
     pub(super) fn capabilities(&mut self) -> Capabilities<'_> {
         let states = self
             .instances

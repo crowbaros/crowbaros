@@ -56,3 +56,28 @@ fn no_test_here_starts_a_process_of_its_own() {
         }
     }
 }
+
+pub(crate) fn mcp_request(
+    service: &mut crowbar_lever::service::Service,
+    log: &mut crowbar_lever::log::Log,
+    request: &serde_json::Value,
+) -> serde_json::Value {
+    let peer = 824;
+    let result = service.handle_request(peer, true, false, request, log);
+    if let Some(message) = result.reply {
+        return message;
+    }
+    let deadline = std::time::Instant::now() + LIMIT;
+    while std::time::Instant::now() < deadline {
+        if let Some(reply) = service
+            .on_probe_ready(log)
+            .replies
+            .into_iter()
+            .find(|r| r.peer_id == peer)
+        {
+            return reply.message;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("no reply to {}", request["op"]);
+}

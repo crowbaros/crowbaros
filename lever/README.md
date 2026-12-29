@@ -200,6 +200,54 @@ On Base:
   processes have ended; archiving keeps it. Without the option, Lever removes
   nothing there.
 
+### Shared MCP servers
+
+In [Studio Settings → MCP Servers](../apps/studio-settings/README.md#mcp-servers),
+add a command or a Streamable HTTP address once. Every enabled server
+goes to each instance unless the person leaves it out. A running harness
+keeps the list it started with. Checks, discovery, temporary sessions
+and delegates limited to reading get none of it. A harness can still
+load its own servers. Lever does not change its files.
+
+The person socket accepts `mcp-servers`, `check-mcp-server` and
+`change-mcp-servers`. The [wire types](../libs/crowbar-protocol/src/lever/mcp_servers.rs)
+carry public setup and the state of each server's keyring entry.
+An edit, removal or check names the saved entry it expects. A check
+starts the program or connects to the endpoint, sends `initialize`,
+`notifications/initialized` and `tools/list`, then stops. It calls no
+tool. It reports a count or a diagnostic without server output.
+
+The program, arguments, address and variable names are public. Put
+credentials only in the separate value fields. Lever sends the harness
+a command to run `crowbar-lever mcp-server` and the public setup. That
+process reads the keyring. For a command it starts the program directly
+with a small environment and the saved variables. For HTTP it sends
+the saved headers to that endpoint, follows no redirects and accepts
+JSON or event streams. A remote endpoint requires HTTPS. A local
+loopback endpoint can use HTTP. Lever discards a program's standard
+error and masks literal saved values in returned text. Only use servers
+you trust with those values. A server can use them outside Lever.
+
+**Names and permissions.** The harness keeps its own `books`. The shared
+copy uses a name like `lever_books_f1e2d3c4b5a6`, shown in Studio Settings,
+so both can run. That name stays the same across threads and edits to
+the destination. Renaming or removing and recreating the server changes
+the name to use in rules. Use the entire displayed name in each harness.
+See the [checks with four harnesses](../docs/development/lever-shared-mcp-2026-12-29.md).
+Shared tools get the harness's ordinary MCP permissions. OpenCode gets
+direct tools in its launch configuration. None inherit the Crowbar
+bridge's rules for guarded tools.
+
+Antigravity's shared and project rules belong to the CLI. For a tool
+called `shared_book`, use `mcp(lever_books_f1e2d3c4b5a6/shared_book)`
+with the actual registered name, or `mcp(*)` for every server.
+`mcp(books/shared_book)` names the original. A wildcard for part of a
+server name does not match. A CLI denial stops the call. When the CLI
+asks, the thread's mode applies, including Full access answering a
+one-time request. The
+[per-thread name and extra rule checks](../docs/development/antigravity-full-access-2026-12-23.md)
+for the Crowbar bridge apply only to that bridge.
+
 ### Harness instances and settings file
 
 Lever reads its harness instances and new-thread start settings from
@@ -3498,11 +3546,12 @@ Then select it for image generation.
 
 Lever writes the first applicable version of `lever.json` in this list.
 
-1. Use version 5 with a changed limit on delegates.
-2. Use version 4 with one or more `project_capabilities` entries.
-3. Use version 3 with Providers or a non-default global Capability choice.
-4. Use version 2 with project delegation limits.
-5. Use version 1 otherwise.
+1. Use version 6 with one or more shared `mcp_servers` entries.
+2. Use version 5 with a changed limit on delegates.
+3. Use version 4 with one or more `project_capabilities` entries.
+4. Use version 3 with Providers or a non-default global Capability choice.
+5. Use version 2 with project delegation limits.
+6. Use version 1 otherwise.
 
 Lever rejects a version mismatch and keeps the last good settings. Removing
 the last entry for a version restores the version for the remaining settings.
