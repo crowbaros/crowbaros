@@ -97,6 +97,9 @@ continue has less access than this thread. Tell the person when it matters to
 the work. If Lever can't confirm this thread's access, ask the
 person to check its mode. Never widen access to work around a refusal.
 
+If a target says `checking-sign-in` or the `message` says Lever is checking
+sign-in, wait a moment and ask again once.
+
 A target with the status `catalog-unknown` is one whose Models Lever hasn't
 read in this folder. Call `list_harnesses` with its instance, then ask again.
 Do the same when a refusal says so. It is no reason to leave a harness out.

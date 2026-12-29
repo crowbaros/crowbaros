@@ -1249,6 +1249,9 @@ class Desktop(BuildFixture):
                        'no permission to publish or delete'):
             self.assertIn(phrase, ' '.join(delegation.split()))
         for told in (delegation, council):
+            checking = next((part for part in told.split('\n\n') if '`checking-sign-in`' in part), '')
+            self.assertIn('ask again', ' '.join(checking.split()))
+            self.assertIn('`message`', checking)
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
             self.assertIn('`list_harnesses`', unread)
             self.assertIn('ask again', ' '.join(unread.split()))
