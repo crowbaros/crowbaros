@@ -398,6 +398,9 @@ fn usage_limit_a_retry_after_stop_gets_new_delegates_reports_and_leaves_old_grou
     });
     work.settle(&thread);
     assert_eq!(work.state(&thread), "failed");
+    work.pair.harness.mark_exited(&thread);
+    work.pair.service.on_wake(&mut work.pair.log);
+    work.pair.harness.take_calls();
     let stopped = person(&mut work.pair, &json!({"op":"stop","thread":thread}));
     assert_eq!(stopped["reply"], "ok", "{stopped}");
     let group = "SELECT delivery FROM task_groups WHERE parent_thread=?1 AND parent_turn=1";
@@ -406,21 +409,17 @@ fn usage_limit_a_retry_after_stop_gets_new_delegates_reports_and_leaves_old_grou
     choose["retry"]["repeat"] = json!(true);
     let scheduled = person(&mut work.pair, &choose);
     assert_eq!(scheduled["reply"], "ok", "{scheduled}");
-    let mut work = work.restart();
     make_retry_due(&work.pair.db);
     let pair = &mut work.pair;
-    drive_harness_start(&mut pair.service, &mut pair.log, &thread);
-    pair.peer = thread_process(&mut pair.service, &mut pair.log, &pair._dir, &thread);
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        &thread,
+        "main",
+        "full-access",
+    );
     pair.harness.set_process(&thread, pair.peer);
-    pair.harness.set_session_mode("main", "full-access");
-    pair.selected(HarnessEvent::Initialized);
-    pair.selected(HarnessEvent::SessionReady {
-        thread_id: thread.clone(),
-        session_id: "main".into(),
-        afresh: false,
-        catalog: Some(assignment_catalog(MODEL, &["full-access"])),
-        current_model: None,
-    });
     (pair.auth, pair.token) = mcp_credentials(&pair.harness, &thread);
     assert!(work.prompt_in(&thread, 2).unwrap().contains("Index"));
     let call = give(&work.pair, "two", None);
