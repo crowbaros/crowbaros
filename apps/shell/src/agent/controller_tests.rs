@@ -62,9 +62,9 @@ fn a_sign_in_check_that_could_finish_before_watch_gets_one_fresh_status() {
             .filter(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus)))
             .count()
     };
-    for checking in [false, true] {
+    for (checking, known) in [(true, true), (true, false), (false, true), (false, false)] {
         let mut ctrl = AgentController::new(true);
-        let mut initial = status(false, false);
+        let mut initial = status(false, known);
         initial.harnesses = vec!["codex".into()];
         initial.harness_ids = vec!["work".into()];
         initial.harness_started = false;
@@ -78,7 +78,7 @@ fn a_sign_in_check_that_could_finish_before_watch_gets_one_fresh_status() {
             resume_error: None,
         });
         if checking {
-            assert_eq!(ctrl.not_ready().unwrap().why, "Checking sign-in…");
+            assert!(ctrl.not_ready().unwrap().why.contains("Checking sign-in…"));
         }
         assert_eq!(refreshes(&effects), usize::from(checking));
         assert_eq!(refreshes(&ctrl.handle_event(AgentEvent::Status(initial.clone()))), 0);

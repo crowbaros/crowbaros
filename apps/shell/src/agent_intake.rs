@@ -177,6 +177,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn asking_during_a_sign_in_check_explains_where_the_draft_is(cx: &mut TestAppContext) {
+        let mut agent = connected_controller();
+        let status = serde_json::json!({
+            "reply": "status", "version": "test", "models_chosen": false,
+            "harnesses": [{"id": "work", "kind": "codex", "name": "Work", "state": "checking-sign-in"}]
+        });
+        agent.handle_event(parse_agent_event(&status).unwrap());
+        let model = model(agent, cx);
+        assert_eq!(
+            ask(&model, cx).unwrap().as_deref(),
+            Some("Checking sign-in… Your words are in a draft in the Agent’s surface.")
+        );
+        assert!(!is_sending(&model, cx));
+        assert_eq!(model.read_with(cx, |m, _| m.agent.current_draft().to_owned()), FIND);
+    }
+
+    #[gpui::test]
     fn an_agent_that_is_not_ready_keeps_the_words_and_says_what_the_launcher_says(cx: &mut TestAppContext) {
         let without_a_harness = || {
             let mut agent = connected_controller();
