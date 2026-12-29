@@ -119,16 +119,18 @@ questions from Lever's own tools that a phone can show in full:
 - send a message to another thread, or stop one
 - start an independent thread, or prepare a copy for one
 - search across projects
-- change a project, make one, or run a saved action
+- change a project's name, icon or pin, make a project, or run a saved action
 - remove a task's copies
 - generate an image
 - set or end a wait, or stop a task
 
 The rest can be answered only on the desktop. Root asks and shares are
-Fulcrum's. The drawer answers these questions from Lever's own tools with
-more than the phone can show:
+Fulcrum's. The drawer alone answers these questions from Lever's own tools.
+It shows more than the phone can, or a phone may not decide the matter:
 
 - give work to another thread, where the drawer warns what a Model receives
+- start a thread whose new copy runs setup, which trusts its commands
+- change a project's saved actions
 - choose a thread the Agent may read
 - keep a note, which the person can edit first
 - visit a child's window, bring it over, or return from it

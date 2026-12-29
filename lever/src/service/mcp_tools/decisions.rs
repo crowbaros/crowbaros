@@ -48,16 +48,14 @@ impl Service {
             return action.confirming().then_some(AnswerPlace::Phone);
         };
         Some(match held {
-            Confirmation::Removal(_)
-            | Confirmation::Secret(_)
-            | Confirmation::Search(_)
-            | Confirmation::Image(_)
-            | Confirmation::Launch(_) => AnswerPlace::Phone,
+            Confirmation::Removal(_) | Confirmation::Secret(_) | Confirmation::Search(_) | Confirmation::Image(_) => {
+                AnswerPlace::Phone
+            }
+            Confirmation::Launch(launch) if launch.runs_setup() => AnswerPlace::Desktop,
+            Confirmation::Launch(_) => AnswerPlace::Phone,
             Confirmation::Thread(_) | Confirmation::Note(_) => AnswerPlace::Desktop,
-            Confirmation::Project(action) => match action.decision_reason() {
-                DecisionReason::Script | DecisionReason::Project => AnswerPlace::Phone,
-                _ => AnswerPlace::Desktop,
-            },
+            Confirmation::Project(action) if action.is_a_phones() => AnswerPlace::Phone,
+            Confirmation::Project(_) => AnswerPlace::Desktop,
             Confirmation::Action(action) => match action.tool.as_str() {
                 mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_MAKE_PROJECT => {
                     AnswerPlace::Phone

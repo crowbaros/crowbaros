@@ -127,6 +127,11 @@ fn a_phone_is_asked_what_it_can_show_in_full_and_sees_every_other_question_wait_
         ("launch_thread", launch("root"), true),
         ("launch_thread", launch("copy"), true),
         ("update_project", json!({"project":project,"pinned":true}), true),
+        (
+            "update_project",
+            json!({"project":project,"expected_revision":saved["revision"],"scripts":[]}),
+            false,
+        ),
         ("list_threads", json!({"search":"draft"}), true),
         ("generate_image", json!({"prompt":"A pear"}), true),
         (

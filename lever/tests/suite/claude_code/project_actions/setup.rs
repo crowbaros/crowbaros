@@ -353,6 +353,8 @@ fn launch_thread_needs_person_review_even_in_full_access_and_never_reuses_one_ti
         if mode == "ask-first" {
             let prepare = next_card(&mut peer);
             assert_eq!(prepare["title"], "Prepare a separate project copy?");
+            let status = call(&mut person, json!({"op":"remote-status"}));
+            assert_eq!(status["prompts"][&parent][0]["request"], prepare["request"]);
             assert!(!prepare["detail"].as_str().unwrap().contains(command));
             assert_eq!(project(&mut person)["copies"], json!([]));
             answer(&mut person, &parent, &prepare, "once");
@@ -363,6 +365,8 @@ fn launch_thread_needs_person_review_even_in_full_access_and_never_reuses_one_ti
             card["answers"].to_string().contains("Trust setup and start once"),
             "{card}"
         );
+        let status = call(&mut person, json!({"op":"remote-status"}));
+        assert_eq!((&status["prompts"], &status["desktop"]), (&json!({}), &json!([parent])));
         let saved = project(&mut person);
         let path = Path::new(saved["copies"][0]["path"].as_str().unwrap());
         let detail = card["detail"].as_str().unwrap();

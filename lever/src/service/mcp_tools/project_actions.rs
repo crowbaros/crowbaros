@@ -214,6 +214,25 @@ pub(super) struct PendingProjectAction {
 }
 
 impl PendingProjectAction {
+    /// Whether the act is one a paired phone can also start by itself: to run a
+    /// saved action, or to change a project's name, icon or pin alone.
+    pub(super) fn is_a_phones(&self) -> bool {
+        match &self.operation {
+            Operation::Run(_) => true,
+            Operation::Update(UpdateProject {
+                project: _,
+                expected_revision: _,
+                name: _,
+                pinned: _,
+                icon: _,
+                defaults,
+                scripts,
+                trusted_setup,
+            }) => defaults.is_none() && scripts.is_none() && trusted_setup.is_none(),
+            Operation::List(_) | Operation::Check(..) | Operation::Integrate(..) => false,
+        }
+    }
+
     pub(super) fn decision_reason(&self) -> crowbar_protocol::lever::DecisionReason {
         use crowbar_protocol::lever::DecisionReason;
         match self.plan {
