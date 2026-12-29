@@ -108,6 +108,7 @@ EMBEDDED_READERS = {
     b"base/desktop/ghostty/config": ("crowbar-theme",),
     b"base/desktop/ghostty/ghostty.conf": ("crowbar-theme",),
     b"base/desktop/monitor-status-run": ("crowbar-protocol",),
+    b"base/desktop/skills/crowbaros/github.md": ("crowbar-lever",),
     b"base/desktop/skills/crowbaros/system.md": ("crowbar-actions",),
     b"base/desktop/spelling/SHA256SUMS": ("crowbar-spelling",),
     b"base/desktop/thread-profile.sh": ("crowbar-actions",),

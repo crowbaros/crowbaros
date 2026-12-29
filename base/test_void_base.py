@@ -1278,6 +1278,50 @@ class Desktop(BuildFixture):
         self.assertIn('delegation target', entry)
         self.assertIn('Hone', entry)
 
+    def test_github_waits_load_only_from_the_installed_github_guide(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros'
+        entry = (guide / 'SKILL.md').read_text()
+        self.assertNotIn('pull request', entry.split('---', 2)[1])
+        self.assertIn('pull request', next(line for line in entry.splitlines() if '(github.md)' in line))
+        recipe = (guide / 'github.md').read_text()
+        for term in ('gh pr view', 'process_exited', 'set_wait'):
+            self.assertNotIn(term, entry)
+            self.assertIn(term, recipe)
+        for phrase in ('end the turn', 'restart', 'unknown'):
+            self.assertIn(phrase, ' '.join(recipe.split()))
+
+    def test_github_watcher_ends_on_the_first_change_read_error_or_limit(self):
+        self.install_skills()
+        recipe = (self.work / 'staging/usr/share/crowbaros/skills/crowbaros/github.md').read_text()
+        command = recipe.split('```sh\n', 1)[1].split('```', 1)[0]
+        wait_for_exit = command.replace('setsid -f ', 'setsid -f --wait ', 1)
+        (self.work / 'sleep').symlink_to(shutil.which('true'))
+        gh = self.work / 'gh'
+        gh.write_text('''#!/bin/sh
+[ "$1 $2" = "pr view" ] || exit 1
+echo read >> calls
+case "$result-$(wc -l < calls)" in
+  changed-3) echo merged ;;
+  failed-3|unavailable-1) exit 1 ;;
+  *) echo pending ;;
+esac
+''')
+        gh.chmod(0o755)
+        reads = self.work / 'calls'
+        for result, count, code in [('changed', 3, 0), ('failed', 3, 1), ('unavailable', 1, 1), ('unchanged', 31, 8)]:
+            with self.subTest(result=result):
+                reads.write_text('')
+                ran = subprocess.run(['bash', '-o', 'pipefail', '-c', wait_for_exit], cwd=self.work,
+                                     env={'PATH': f'{self.work}:{os.defpath}', 'result': result},
+                                     timeout=10, capture_output=True, text=True)
+                self.assertEqual(ran.returncode, code, ran.stderr)
+                self.assertEqual(reads.read_text().splitlines(), ['read'] * count)
+                if count == 1:
+                    self.assertEqual(ran.stdout, '')
+                else:
+                    self.assertRegex(ran.stdout, r'^pending\npid=\d+\n$')
+
     def test_installed_guide_covers_visible_edits_with_and_without_viewer(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros'

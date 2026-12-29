@@ -1,3 +1,4 @@
+mod github_wait;
 mod ownership;
 
 use super::real_client::{PLAIN_CALLS, ready_when, real_codex};
@@ -213,8 +214,38 @@ fn quick_idle_in(dir: &Path, instance: Value, group: &Path, idle_ms: u64) -> Run
     )
 }
 
+fn scripted_shell(kind: &str, dir: &Path, calls: &Value) -> (real_client::Model, Value) {
+    match kind {
+        "codex" => real_codex(dir, PLAIN_CALLS, calls),
+        "claude" => real_claude::real_claude(dir, calls),
+        "opencode" => real_opencode::real_opencode(dir, calls),
+        _ => unreachable!(),
+    }
+}
+
+fn ask_shell(kind: &str, lever: &RunningLever, work: &Path, prompt: &str) -> (UnixStream, String) {
+    let mut peer = handshake(&lever.person);
+    let state = if kind == "opencode" {
+        "not-signed-in"
+    } else {
+        "signed-in"
+    };
+    let models = real_client::instance_ready(&mut peer, work, "real", state);
+    let (model, mode) = match kind {
+        "claude" => (real_claude::large_model(&models), "full-access"),
+        "opencode" => (real_opencode::MODEL.to_owned(), "full-access"),
+        _ => (PLAIN_CALLS.to_owned(), "unrestricted"),
+    };
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":work,"instance":"real","model":model,
+        "text":prompt,"mode":mode}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    (peer, sent["thread"].as_str().unwrap().to_owned())
+}
+
 fn command_without_a_socket(kind: &str, script: bool) {
-    use super::real_client::instance_ready;
     use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new();
     let work = dir.0.join("work");
@@ -263,33 +294,10 @@ raise SystemExit(7)
             _ => unreachable!(),
         }
     });
-    let calls = json!(calls);
-    let (_model, instance) = match kind {
-        "codex" => real_codex(&dir.0, PLAIN_CALLS, &calls),
-        "claude" => real_claude::real_claude(&dir.0, &calls),
-        "opencode" => real_opencode::real_opencode(&dir.0, &calls),
-        _ => unreachable!(),
-    };
+    let (_model, instance) = scripted_shell(kind, &dir.0, &json!(calls));
     let lever = quick_idle(&dir.0, instance);
-    let mut peer = handshake(&lever.person);
-    let state = if kind == "opencode" {
-        "not-signed-in"
-    } else {
-        "signed-in"
-    };
-    let models = instance_ready(&mut peer, &work, "real", state);
-    let (model, mode) = match kind {
-        "claude" => (real_claude::large_model(&models), "full-access"),
-        "opencode" => (real_opencode::MODEL.to_owned(), "full-access"),
-        _ => (PLAIN_CALLS.to_owned(), "unrestricted"),
-    };
-    let sent = call(
-        &mut peer,
-        json!({"op":"send","cwd":work,"instance":"real","model":model,
-        "text":"Make the calls.","mode":mode}),
-    );
-    assert_eq!(sent["reply"], "sent");
-    let thread = sent["thread"].as_str().unwrap();
+    let (mut peer, thread) = ask_shell(kind, &lever, &work, "Make the calls.");
+    let thread = thread.as_str();
     let events = turn_events(&mut peer, thread, 1);
     assert_eq!(events.last().unwrap()["event"], "done");
     let keep = read_pid_file(&work.join("keep"));
