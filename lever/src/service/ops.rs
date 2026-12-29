@@ -1532,7 +1532,7 @@ impl Service {
     /// Finishes what waited on the captures that came: tool calls, inline
     /// Shares, and `send` requests, each of which goes with its captures.
     pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
-        let effects = self.finish_captures(|service, id, mut send, effects| {
+        let mut effects = self.finish_captures(|service, id, mut send, effects| {
             if let Err(outcome) = service.check_conversation(&send.request, send.client.from_surface) {
                 send.refused = Some(outcome);
             }
@@ -1549,6 +1549,7 @@ impl Service {
             service.send_captured(*send, effects, log);
         });
         self.save_shared_pictures();
+        self.tell_threads_above(&mut effects.broadcasts, log);
         effects
     }
 

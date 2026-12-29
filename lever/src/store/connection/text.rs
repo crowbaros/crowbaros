@@ -25,6 +25,7 @@ enum Save<'a> {
     Due(Instant),
     All,
     Thread(&'a str),
+    Turn(i64),
     Stream(i64, &'a str),
 }
 
@@ -34,6 +35,7 @@ impl Save<'_> {
             Self::Due(now) => batch.deadline <= *now,
             Self::All => true,
             Self::Thread(thread) => *thread == batch.thread,
+            Self::Turn(turn) => *turn == batch.turn,
             Self::Stream(turn, thought) => *turn == batch.turn && *thought == batch.thought,
         }
     }
@@ -191,10 +193,18 @@ impl StoreConnection {
         failure.map_or(Ok(()), Err)
     }
 
-    fn save_ready(&self) {
-        if let Err(error) = self.save(&Save::Due(Instant::now())) {
+    fn try_save(&self, which: &Save<'_>) {
+        if let Err(error) = self.save(which) {
             self.text.warning.set(Some(error));
         }
+    }
+
+    fn save_ready(&self) {
+        self.try_save(&Save::Due(Instant::now()));
+    }
+
+    pub(in crate::store) fn save_before_answer(&self, turn: i64) {
+        self.try_save(&Save::Turn(turn));
     }
 
     pub(in crate::store) fn save_due_text(&self) -> Option<String> {

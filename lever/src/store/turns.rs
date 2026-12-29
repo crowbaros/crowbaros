@@ -611,6 +611,7 @@ impl Store {
             ""
         };
         if direct {
+            self.conn.save_before_answer(id);
             self.all_or_none("append answer", || {
                 self.conn
                     .execute(
