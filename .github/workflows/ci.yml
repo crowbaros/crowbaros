@@ -391,6 +391,14 @@ jobs:
         run: |
           python3 -u .github/workflows/lever_tests.py
 
+      - name: Test remote access to Lever
+        if: startsWith(matrix.suite, 'Lever 1 of ') || matrix.suite == 'Remote'
+        run: |
+          set -o pipefail
+          cargo build --locked --all-features --profile test -p crowbar-lever --bin crowbar-lever --example crowbar-stub-harness
+          export CROWBAR_LEVER="$PWD/target/debug/crowbar-lever" CROWBAR_STUB_HARNESS="$PWD/target/debug/examples/crowbar-stub-harness"
+          cargo test --locked --all-features -p crowbar-remote --lib real_lever -- --ignored 2>&1 | python3 -u .github/workflows/suite_times.py "Remote access to Lever"
+
       - name: Test Lever on real Codex
         if: startsWith(matrix.suite, 'Codex')
         env:

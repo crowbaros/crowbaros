@@ -177,6 +177,7 @@ prepared, build both programs and run the tests with
 python3 base/capacity.py run -- cargo build --locked --all-features --profile test -p crowbar-lever --bin crowbar-lever --example crowbar-stub-harness && CROWBAR_LEVER=$PWD/target/debug/crowbar-lever CROWBAR_STUB_HARNESS=$PWD/target/debug/examples/crowbar-stub-harness python3 base/capacity.py run -- cargo test --locked -p crowbar-remote --lib real_lever -- --ignored
 ```
 
+CI runs them when Lever, this service or the protocol they share changes.
 To add one, put a file under [`src/tests/real/`](src/tests/real/threads.rs).
 `RealLever::start` in [`real.rs`](src/tests/real.rs) takes the
 [stub harness's script](../examples/crowbar-stub-harness/script.rs).

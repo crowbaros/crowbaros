@@ -923,6 +923,36 @@ class Changes(unittest.TestCase):
                             self.assertEqual([step for step in steps if step in setup], needed)
             self.commit({path: 'as before\n' for path in files})
 
+    def test_one_leg_tests_remote_access_whenever_lever_or_its_remote_service_changes(self):
+        step = 'Test remote access to Lever'
+        for affected in ('', 'xtask', 'crowbar-fs', 'crowbar-agent', 'crowbar-lever', 'crowbar-remote',
+                         'crowbar-lever crowbar-remote', 'crowbar-fs crowbar-remote xtask'):
+            with self.subTest(affected):
+                wanted = bool({'crowbar-lever', 'crowbar-remote'} & set(affected.split()))
+                self.sandbox_only = 'false'
+                legs = classify.rust_legs({'rust_packages': affected})
+                ran = {leg: self.rust_steps(leg, 'pull_request', affected) for leg in legs}
+                self.assertEqual(sum(steps.count(step) for steps in ran.values()), wanted)
+                if 'Remote' in legs:
+                    self.assertEqual(ran['Remote'], [
+                        'Checkout', 'Install Rust', 'Restore Cargo cache', 'Prepare GPUI',
+                        'Align file times with cached build', 'Select Rust packages', step])
+        for path in ('lever/src/main.rs', 'lever/remote/src/lib.rs', 'libs/crowbar-protocol/src/lib.rs'):
+            graph = classify.load_workspace_graph(REPO_ROOT)
+            crate = next(name for folder, name in sorted(graph[0].items(), reverse=True) if path.startswith(f'{folder}/'))
+            affected = classify.transitive_dependents({crate}, graph[1])
+            self.assertTrue({'crowbar-lever', 'crowbar-remote'} & affected, path)
+        script = step_script(step)
+        tests = 0
+        for source in (REPO_ROOT / 'lever/remote/src').rglob('*.rs'):
+            text = source.read_text()
+            for name in re.findall(r'#\[ignore[^\n]*\]\n\s*fn (\w+)', text):
+                self.assertTrue(name.startswith('real_lever'), name)
+                tests += 1
+            for variable in re.findall(r'program\("(\w+)"\)', text):
+                self.assertIn(f' {variable}="$PWD/target/debug/', script)
+        self.assertTrue(tests)
+
     def test_a_job_that_fails_or_is_cancelled_fails_the_gate(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertNotIn('continue-on-error', job)
