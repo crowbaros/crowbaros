@@ -64,6 +64,7 @@ pub(super) enum Unsaved {
 
 /// What Lever holds in memory for one wait.
 pub(super) struct Live {
+    pub(super) retry: bool,
     pub(super) thread_id: String,
     pub(super) on: On,
     pub(super) repeat: bool,
@@ -227,6 +228,9 @@ pub(super) fn parse_on(record: &WaitRecord) -> Option<On> {
             command: text("command"),
         }),
         "time" => {
+            if spec.get("retry").is_some() && super::retry::plan(record).is_none() {
+                return None;
+            }
             checked_note(spec.get("note")?).ok()?;
             record.next_at?;
             match timing(&spec)? {
@@ -296,6 +300,7 @@ pub(super) fn advance_time(record: &mut WaitRecord, now: i64, clock: &Clock) -> 
 pub(super) fn wait_wire(record: &WaitRecord, clock: &Clock) -> WaitWire {
     let calendar = calendar(record);
     WaitWire {
+        retry_turn: super::retry::plan(record).map(|plan| plan.retry.turn),
         wait: record.id.clone(),
         thread: record.thread_id.clone(),
         on: record.kind.clone(),

@@ -84,7 +84,7 @@ fn instance_unavailable(reply: Option<&ReplyFrame>) -> bool {
     )
 }
 
-fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
+pub(super) fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
     SendDelegate::Exact {
         access: delegate.access,
         instance: delegate.instance.clone(),
@@ -1342,7 +1342,7 @@ impl Service {
                     hold = Some("goal-folder");
                     RequestOutcome::default()
                 }
-                StartFolder::Ready(folder) => match SendRequest::to_thread(&start.record.thread_id, &start.text) {
+                StartFolder::Ready(folder) => match self.wait_request(&start.record, &start.text) {
                     Ok(mut request) => {
                         request.catalog_folder = folder;
                         self.send_message(SendOrigin::Wait(&start.record), &request, None, None, log)
@@ -1350,6 +1350,21 @@ impl Service {
                     Err(outcome) => outcome,
                 },
             };
+            let refusal = if hold.is_some() {
+                Some("The working folder changed. Check it and choose Retry.")
+            } else {
+                outcome
+                    .reply
+                    .as_ref()
+                    .filter(|reply| reply.refusal_code() != Some(&ErrorCode::StorageError))
+                    .and_then(ReplyFrame::refusal_message)
+            };
+            if let Some(message) = refusal
+                && self.retry_not_sent(&start.record, message, &mut broadcasts, log)
+            {
+                broadcasts.extend(outcome.broadcasts);
+                continue;
+            }
             if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none()
                 && !instance_unavailable(outcome.reply.as_ref())
             {
@@ -2234,6 +2249,11 @@ impl Service {
                     Ok(turn) => turn,
                     Err(outcome) => return outcome,
                 };
+                if let Some(thread) = &request.thread
+                    && retry.at.is_some()
+                {
+                    return self.schedule_retry(thread, &turn, retry, request.expected_mode.as_deref(), log);
+                }
                 let sent_by = match self
                     .recorded()
                     .sent_by(request.thread.as_deref().unwrap_or_default(), retry.turn)
@@ -4057,7 +4077,9 @@ impl Service {
             }
         };
         let written = match prepared.origin {
-            SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
+            SendOrigin::Wait(wait) if request.retry.is_none() => {
+                self.record().wait_turn_begun(wait, &request.text, prepared.started_at)
+            }
             SendOrigin::TaskResult(group, inputs) => {
                 self.record()
                     .result_turn_begun(group, &request.text, prepared.started_at, inputs)
@@ -4077,7 +4099,11 @@ impl Service {
                     documents: documents_json.as_deref(),
                     delegate: delegate_json.as_deref(),
                     origin: request.origin.as_ref(),
-                    from_person: prepared.origin.is_person_message(),
+                    from_person: prepared.origin.is_person_message() || request.retry.is_some(),
+                    retry_wait: match prepared.origin {
+                        SendOrigin::Wait(wait) => Some(wait),
+                        _ => None,
+                    },
                     retried_turn: request.retry.map(|retry| retry.turn),
                     copy: copy.as_ref().zip(request.catalog_folder),
                     access: prepared.begun.as_ref(),
@@ -5013,7 +5039,7 @@ impl Service {
             broadcasts.extend(self.retried_wait(&target.thread_id, turn, &request.text, log));
         }
         let msg_event = match origin {
-            SendOrigin::Wait(wait) => EventFrame::WaitMessage(Box::new(WaitMessage {
+            SendOrigin::Wait(wait) if request.retry.is_none() => EventFrame::WaitMessage(Box::new(WaitMessage {
                 thread: target.thread_id.clone(),
                 turn,
                 text: request.text.clone(),

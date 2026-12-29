@@ -100,7 +100,7 @@ impl RetryOffer {
 
 /// Asks for a turn's message to be sent again, in place of a `send`
 /// request's own text and attachments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendRetry {
     /// The turn the person saw fail. Lever refuses one that is no longer the
@@ -109,4 +109,7 @@ pub struct SendRetry {
     /// The person was asked and chose to go on although work may happen twice.
     #[serde(default, skip_serializing_if = "super::serde_helpers::is_false")]
     pub repeat: bool,
+    /// Send once at the reset reported on this turn, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }

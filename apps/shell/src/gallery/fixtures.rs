@@ -1644,6 +1644,7 @@ pub(super) fn wait(
     turns: u64,
 ) -> WaitWire {
     WaitWire {
+        retry_turn: None,
         calendar: None,
         jobs: Vec::new(),
         wait: id.into(),

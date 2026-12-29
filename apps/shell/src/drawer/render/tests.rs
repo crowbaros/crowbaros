@@ -212,6 +212,7 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
     };
     let wait = |on: &str, repeat: bool, held: Option<&str>, next: Option<i64>, turns: u64, came: bool| {
         agent::types::WaitWire {
+            retry_turn: None,
             calendar: None,
             jobs: Vec::new(),
             wait: "w-1".into(),
@@ -10352,6 +10353,7 @@ fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds(
 
     let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 4).unwrap();
     let timed = crate::agent::types::WaitWire {
+        retry_turn: None,
         calendar: None,
         jobs: Vec::new(),
         wait: "w-1".into(),

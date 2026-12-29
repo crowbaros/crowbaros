@@ -2214,6 +2214,9 @@ pub struct WaitJob {
 /// or a `wait` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitWire {
+    /// The unanswered turn the person chose to retry when the account resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_turn: Option<u64>,
     /// Lever's ID for it, `w-...`.
     pub wait: String,
     pub thread: String,

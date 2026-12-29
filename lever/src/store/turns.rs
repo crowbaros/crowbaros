@@ -64,6 +64,7 @@ pub struct TurnAttachments<'a> {
     pub from_person: bool,
     /// The turn whose message this one sends again.
     pub retried_turn: Option<u64>,
+    pub(crate) retry_wait: Option<&'a super::WaitRecord>,
     pub(crate) copy: Option<(
         &'a crowbar_protocol::lever::ThreadLaunch,
         crate::project::FolderFingerprint,
@@ -236,6 +237,9 @@ impl Store {
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not begin a turn: {e}"))?;
+        if let Some(wait) = attachments.retry_wait {
+            self.take_retry_wait(thread_id, wait, attachments.retried_turn, now)?;
+        }
         if let Some(id) = attachments.queued_id
             && !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
         {

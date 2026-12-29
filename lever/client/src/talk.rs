@@ -1414,7 +1414,11 @@ fn retry_in(
                 expected_mode.clone_from(&record.mode);
                 *workspace = destination.expected_workspace();
             }
-            *retry = Some(SendRetry { turn, repeat });
+            *retry = Some(SendRetry {
+                turn,
+                repeat,
+                ..Default::default()
+            });
         }
         match deliver(lever, &request)? {
             Reply::Error {

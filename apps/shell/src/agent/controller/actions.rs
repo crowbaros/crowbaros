@@ -2430,7 +2430,11 @@ impl AgentController {
             workspace,
             request: Some(self.state.begin_sending(&message, None)),
             thread,
-            retry: SendRetry { turn, repeat },
+            retry: SendRetry {
+                turn,
+                repeat,
+                ..Default::default()
+            },
         };
         effects.push(self.dispatch(command, Vec::new(), false));
         effects.push(AgentEffect::Focus(FocusTarget::Composer));

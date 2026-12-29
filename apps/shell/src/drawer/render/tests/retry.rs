@@ -135,7 +135,11 @@ fn an_unanswered_message_says_why_and_retry_sends_it_once_leaving_the_draft_alon
     assert!(drawer.shows(says), "{:?}", drawer.labels());
     drawer.type_draft("Something else");
     drawer.click("retry:1");
-    let retry = SendRetry { turn: 1, repeat: false };
+    let retry = SendRetry {
+        turn: 1,
+        repeat: false,
+        ..Default::default()
+    };
     assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
     assert_eq!(drawer.draft(), "Something else");
     assert!(!drawer.offers("Retry"), "a second press has nothing to press");
@@ -178,7 +182,11 @@ fn work_that_ran_is_named_and_a_second_press_never_repeats_it(cx: &mut TestAppCo
         drawer.click("retry:1");
         focus_button(drawer.win, "Retry anyway");
         press_and_hold(drawer.win, "enter");
-        let retry = SendRetry { turn: 1, repeat: true };
+        let retry = SendRetry {
+            turn: 1,
+            repeat: true,
+            ..Default::default()
+        };
         assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
     }
 }
@@ -240,7 +248,11 @@ fn retry_on_a_wait_turn_asks_before_repeating_work(cx: &mut TestAppContext) {
         assert!(drawer.shows(RAN));
         assert!(drawer.retries().is_empty());
         drawer.click("confirm-retry:2");
-        let retry = SendRetry { turn: 2, repeat: true };
+        let retry = SendRetry {
+            turn: 2,
+            repeat: true,
+            ..Default::default()
+        };
         assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
         drawer.hear(&json!({"reply":"sent","thread":"parent","turn":3}));
         let latest = |m: &Model| {
@@ -395,7 +407,11 @@ fn work_heard_of_only_when_retry_is_pressed_still_asks_first(cx: &mut TestAppCon
     drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN,"request":"send-1"}));
     assert!(drawer.shows(RAN), "{:?}", drawer.labels());
     drawer.click("confirm-retry:1");
-    let retry = SendRetry { turn: 1, repeat: true };
+    let retry = SendRetry {
+        turn: 1,
+        repeat: true,
+        ..Default::default()
+    };
     assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
 }
 

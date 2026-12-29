@@ -56,7 +56,9 @@ impl Service {
             return Vec::new();
         }
         self.turns.personal_message_accepted(thread_id);
-        self.lift_waits(thread_id, log)
+        let mut events = self.end_scheduled_retries(thread_id, log);
+        events.extend(self.lift_waits(thread_id, log));
+        events
     }
 
     /// The person's turn a message sent now could be steered into, with its
