@@ -182,6 +182,32 @@ mod tests {
     }
 
     #[test]
+    fn completing_a_key_at_the_cursor_keeps_the_words_that_follow_it() {
+        for key in [
+            format!("ghp_{}", "a".repeat(36)),
+            format!("github_pat_{}_{}", "a".repeat(22), "b".repeat(59)),
+            format!("AIza{}", "b".repeat(35)),
+            format!("sk_test_{}", "c".repeat(24)),
+            format!("sk_live_{}", "d".repeat(128)),
+            format!("sk-proj-{}", "e".repeat(40)),
+            format!("sk-ant-api03-{}", "f".repeat(160)),
+        ] {
+            for split in 1..key.len() {
+                let prefix = format!("TOKEN={}", &key[..split]);
+                let tail = &key[split..];
+                let preview = format!("{prefix}{tail}notes");
+                let inserted = prefix.len()..prefix.len() + tail.len();
+                let offer = PrivatePaste::across_boundary(&preview, inserted).unwrap();
+                assert!(offer.single_value() == Some(key.as_str()));
+                assert_eq!(offer.edges(), Some((prefix.as_str(), "")));
+                let (public, values) = offer.private(&[]).unwrap();
+                assert_eq!(public, "TOKEN=[private]");
+                assert!(values["TOKEN"].as_str() == key);
+            }
+        }
+    }
+
+    #[test]
     fn a_complete_clipboard_key_stays_intact_beside_a_partial_one() {
         let prefix = "FIRST=ghp_";
         let tail = "a".repeat(36);
