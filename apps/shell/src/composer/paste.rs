@@ -7,6 +7,18 @@ use std::rc::{Rc, Weak};
 pub(crate) struct PastePoint(Rc<RefCell<Position>>);
 
 impl PastePoint {
+    pub(super) fn preview(&self, state: &TextBuffer, words: &str) -> Option<crowbar_protocol::lever::SecretValue> {
+        let (range, _) = self
+            .0
+            .borrow()
+            .insertion(state.text(), state.selected_range(), state.marked_range())?;
+        let mut result = TextBuffer::new_multiline("", state.max_len());
+        result.set_text_selected(state.text(), range);
+        result
+            .paste_text(words)
+            .then(|| crowbar_protocol::lever::SecretValue::new(result.take_text()))
+    }
+
     pub(super) fn exceeds_limit(&self, state: &TextBuffer, words: &str) -> bool {
         let point = self.0.borrow();
         let Some((range, _)) = point.insertion(state.text(), state.selected_range(), state.marked_range()) else {

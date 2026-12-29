@@ -1013,7 +1013,10 @@ exercise the choices and verify which prompts reach the harness.
   to advance, then **Add secret** to attach it. Escape cancels. The chip
   shows the name. Tab to its remove button to discard the value.
   Names, including names in messages and thread titles, are public.
-  Keep credentials out of names, commands and message text.
+  Keep credentials out of names, commands and message text. The drawer
+  refuses an edit or paste that repeats a staged value in the message
+  or a quote comment. If a paste mixes a staged value with other lines,
+  the whole paste stays out of the draft.
 - The drawer keeps unsent values in memory. Restarting the shell leaves
   an **Add again** chip for each missing value. Add it again or remove it
   before sending. Discarding the draft clears the values, even if you
@@ -1021,7 +1024,9 @@ exercise the choices and verify which prompts reach the harness.
 - On send, even in a new thread or a queued or steered message, Lever
   gives the Agent the name and a temporary file path. The thread needs
   access that allows edits. Apps on your account can read the file.
-  Stop clears the file, and it expires after about 24 hours. See
+  Stop clears the file, and it expires after about 24 hours. If a queued
+  file is gone, Lever drops that message and explains why. To retry a
+  message with a secret, attach it again in a new message. See
   [External credentials](../../docs/architecture.md#external-credentials)
   for the limits of redaction and cleanup.
 - When you paste into a message, the drawer checks locally for GitHub
@@ -1037,6 +1042,8 @@ exercise the choices and verify which prompts reach the harness.
   the one empty masked field of an open request for you to review.
   **Paste as text** puts the original text in the draft, where it can be
   saved and sent to the Model. Escape dismisses the offer without pasting.
+  A quote comment refuses a paste that looks like a key. Paste it into
+  the message box to choose how to share it.
 - Send waits for that draft's file choices and pastes to finish.
   The drawer returns as soon as Files closes. You can keep typing while
   the files are prepared. Pressing Enter early leaves the draft unsent.

@@ -338,3 +338,53 @@ fn a_late_first_message_receipt_cannot_replace_a_fresh_value_with_a_missing_copy
     assert_eq!(ctrl.render_snapshot().staged_secrets.len(), 1);
     assert!(!ctrl.render_snapshot().staged_secrets[0].missing);
 }
+
+#[test]
+fn private_draft_guards_edits_and_quotes_before_saving_them() {
+    let mut ctrl = new_draft();
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check".into()));
+    add(&mut ctrl);
+    let owner = active(&ctrl);
+    ctrl.handle_intent(quote(owner.clone(), "Read this"));
+    let id = ctrl.render_snapshot().staged_quotes[0].id;
+    for intent in [
+        AgentIntent::DraftChanged(format!("Check {SAMPLE}")),
+        quote(owner.clone(), SAMPLE),
+        AgentIntent::UpdateQuote {
+            id,
+            comment: SAMPLE.into(),
+        },
+        AgentIntent::RemoveQuote {
+            id,
+            comment: Some(SAMPLE.into()),
+        },
+    ] {
+        let effects = ctrl.handle_intent(intent);
+        for effect in &effects {
+            if let AgentEffect::SaveDrafts(drafts) = effect {
+                assert!(!serde_json::to_string(drafts).unwrap().contains(SAMPLE));
+            }
+        }
+        assert!(!format!("{ctrl:?} {effects:?} {:?}", ctrl.render_snapshot()).contains(SAMPLE));
+        assert_eq!(ctrl.current_draft(), "Check");
+    }
+    let clean = archive(&ctrl.handle_intent(AgentIntent::DraftChanged("Check again".into())));
+    assert!(!serde_json::to_string(&clean).unwrap().contains(SAMPLE));
+}
+
+#[test]
+fn private_draft_refuses_a_value_already_public_in_a_quote() {
+    for in_comment in [false, true] {
+        let mut ctrl = new_draft();
+        let mut draft = quote(active(&ctrl), if in_comment { SAMPLE } else { "Read this" });
+        if !in_comment && let AgentIntent::AddQuote(input) = &mut draft {
+            input.markdown = format!("**{SAMPLE}**");
+        }
+        ctrl.handle_intent(draft);
+        assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+        assert!(
+            ctrl.check_secrets(&[(NAME.into(), SecretValue::new(SAMPLE))].into())
+                .is_err()
+        );
+    }
+}

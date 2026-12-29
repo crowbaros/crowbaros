@@ -219,6 +219,7 @@ pub(crate) struct Composer {
     pastes: paste::Pastes,
     comment_session: Rc<()>,
     comment_paste_error: Option<PasteFailure>,
+    comment_guard: Option<CommentGuard>,
     whole_paste: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
@@ -233,6 +234,12 @@ pub(crate) struct Composer {
     is_selecting: bool,
     auto_closed_backtick_at: Option<usize>,
     writing: Writing,
+}
+
+struct CommentGuard {
+    model: WeakEntity<crate::model::Model>,
+    public: String,
+    notice: Option<&'static str>,
 }
 
 impl Composer {
@@ -251,6 +258,7 @@ impl Composer {
             pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
             comment_paste_error: None,
+            comment_guard: None,
             whole_paste: false,
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
@@ -294,6 +302,14 @@ impl Composer {
             ignored,
             cx,
         );
+    }
+
+    pub(crate) fn guard_comment(&mut self, model: &Entity<crate::model::Model>) {
+        self.comment_guard = Some(CommentGuard {
+            model: model.downgrade(),
+            public: String::new(),
+            notice: None,
+        });
     }
 
     pub(crate) fn begin_comment(&mut self, text: String, cx: &mut Context<Self>) {
@@ -345,6 +361,7 @@ impl Composer {
     pub(crate) fn take_comment(&mut self, cx: &mut Context<Self>) -> String {
         self.comment_session = Rc::default();
         self.comment_paste_error = None;
+        self.comment_guard = None;
         self.writing = Writing::default();
         cx.notify();
         self.state.take_text()
@@ -356,6 +373,17 @@ impl Composer {
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(guard) = &mut self.comment_guard {
+            if let Some(model) = guard.model.upgrade()
+                && model.read(cx).agent.check_public_text(self.state.text()).is_err()
+            {
+                self.state.set_text(&guard.public);
+                guard.notice = Some("Keep the secret out of the comment.");
+            } else {
+                guard.notice = None;
+                self.state.text().clone_into(&mut guard.public);
+            }
+        }
         self.comment_paste_error = None;
         self.goal_x = None;
         self.manual_scroll = false;
@@ -368,7 +396,7 @@ impl Composer {
     }
 
     pub(crate) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.whole_paste {
+        if self.whole_paste || self.comment_guard.is_some() {
             let point = self.paste_point();
             self.comment_paste_error = None;
             if !self.paste_at(point, text, cx) {
@@ -384,11 +412,24 @@ impl Composer {
         self.pastes.begin(&self.state)
     }
 
+    pub(crate) fn preview_paste(&self, point: &PastePoint, text: &str) -> Option<crowbar_protocol::lever::SecretValue> {
+        point.preview(&self.state, text)
+    }
+
     pub(crate) fn paste_whole_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
         !point.exceeds_limit(&self.state, text) && self.paste_at(point, text, cx)
     }
 
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(guard) = &mut self.comment_guard
+            && (crate::agent::private_paste::contains_key(text)
+                || point
+                    .preview(&self.state, text)
+                    .is_some_and(|result| crate::agent::private_paste::contains_key(result.as_str())))
+        {
+            guard.notice = Some("This looks like a key. Paste it in the message to choose.");
+            return false;
+        }
         if self.whole_paste && point.exceeds_limit(&self.state, text) {
             self.comment_paste_error = Some(PasteFailure::TooLong);
             return false;
@@ -761,7 +802,10 @@ impl Composer {
         if self.pasting_comment() {
             Some("Pasting text…")
         } else {
-            self.comment_paste_error.map(|_| "Paste failed. Try again.")
+            self.comment_guard
+                .as_ref()
+                .and_then(|guard| guard.notice)
+                .or_else(|| self.comment_paste_error.map(|_| "Paste failed. Try again."))
         }
     }
 

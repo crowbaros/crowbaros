@@ -1382,6 +1382,23 @@ impl AgentSurface {
         cx.notify();
     }
 
+    fn check_pasted_text<'a>(
+        &self,
+        point: &PastePoint,
+        text: &str,
+        mut private: impl Iterator<Item = &'a str>,
+        cx: &App,
+    ) -> Result<(), &'static str> {
+        let Some(result) = self.input.read(cx).preview_paste(point, text) else {
+            return Err("Couldn’t paste here. Try again.");
+        };
+        self.model.read(cx).agent.check_public_text(result.as_str())?;
+        if private.any(|value| result.as_str().contains(value)) {
+            return Err("Keep the secret value out of the message.");
+        }
+        Ok(())
+    }
+
     fn choose_paste(&mut self, action: PasteAs, window: &mut Window, cx: &mut Context<Self>) {
         use std::borrow::Cow;
 
@@ -1426,6 +1443,13 @@ impl AgentSurface {
             }
         };
         if !text.is_empty() {
+            let private = attached
+                .iter()
+                .flat_map(|values| values.values().map(SecretValue::as_str))
+                .chain(fill.as_ref().and_then(|_| choice.offer.single_value()));
+            if let Err(message) = self.check_pasted_text(&choice.point, &text, private, cx) {
+                return self.paste_failed(message, window, cx);
+            }
             if !self
                 .input
                 .update(cx, |composer, cx| composer.paste_whole_at(choice.point, &text, cx))
@@ -3362,7 +3386,7 @@ impl AgentSurface {
             is_code: extracted.is_code,
             code_language: extracted.code_language,
         });
-        self.quotes.card.begin(String::new(), cx);
+        self.quotes.card.begin(String::new(), &self.model, cx);
         self.quotes.card.focus_comment(window, cx);
         cx.notify();
         true
@@ -3390,7 +3414,7 @@ impl AgentSurface {
             is_code: quote.is_code,
             code_language: quote.code_language.clone(),
         });
-        self.quotes.card.begin(quote.comment.clone(), cx);
+        self.quotes.card.begin(quote.comment.clone(), &self.model, cx);
         self.focus_quote_edit(window, cx);
     }
 
@@ -3847,6 +3871,9 @@ impl AgentSurface {
                     Ok(offer) => return self.offer_private_paste(point, offer, cx),
                     Err(text) => text,
                 };
+                if let Err(message) = self.check_pasted_text(&point, text.as_str(), std::iter::empty(), cx) {
+                    return self.input_failed(message.into(), cx);
+                }
                 if self
                     .input
                     .update(cx, |composer, cx| composer.paste_at(point, text.as_str(), cx))

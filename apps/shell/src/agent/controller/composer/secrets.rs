@@ -15,6 +15,10 @@ impl AttachedSecrets {
         self.labels.get(key).map_or(&[], Vec::as_slice)
     }
 
+    pub(in crate::agent::controller) fn contains_value(&self, text: &str) -> bool {
+        self.values.values().any(|value| text.contains(value.as_str()))
+    }
+
     pub(in crate::agent::controller) fn check(
         &self,
         key: &str,
@@ -48,7 +52,7 @@ impl AttachedSecrets {
             if text.contains(value.as_str())
                 || values.keys().any(|label| label.contains(value.as_str()))
                 || existing.iter().any(|s| s.name.contains(value.as_str()))
-                || self.values.values().any(|secret| name.contains(secret.as_str()))
+                || self.contains_value(name)
             {
                 return Err("Keep the value out of public names and the message.");
             }

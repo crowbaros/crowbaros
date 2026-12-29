@@ -241,6 +241,21 @@ impl Composer {
         self.attached_documents.get(&key).cloned().unwrap_or_default()
     }
 
+    pub(super) fn quoted_text(&self, key: &str) -> impl Iterator<Item = &str> {
+        let removed = self
+            .removed_quotes
+            .as_ref()
+            .filter(|(owner, _)| owner == key)
+            .into_iter()
+            .flat_map(|(_, quotes)| quotes.iter().map(|(_, quote)| quote));
+        self.quotes
+            .get(key)
+            .into_iter()
+            .flatten()
+            .chain(removed)
+            .flat_map(|quote| quote_text(&quote.preview, &quote.markdown, &quote.comment, quote.source.as_ref()))
+    }
+
     pub(super) fn stage_secrets(
         &mut self,
         state: &AgentState,
@@ -1247,6 +1262,25 @@ pub(super) fn has_meaningful_draft_text(text: &str) -> bool {
         slash::Typed::Command { name, arg } => !arg.is_empty() && name.eq_ignore_ascii_case(slash::Own::Launch.name()),
         slash::Typed::Name(_) => false,
     }
+}
+
+pub(super) fn quote_text<'a>(
+    preview: &'a str,
+    markdown: &'a str,
+    comment: &'a str,
+    source: Option<&'a QuoteSource>,
+) -> impl Iterator<Item = &'a str> {
+    [preview, markdown, comment]
+        .into_iter()
+        .chain(source.into_iter().flat_map(|source| {
+            [
+                source.title.as_deref(),
+                source.url.as_deref(),
+                source.file_path.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+        }))
 }
 
 /// The key a thread's unsent words are kept under: its ID, or nothing for

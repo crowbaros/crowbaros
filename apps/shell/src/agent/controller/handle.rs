@@ -381,13 +381,38 @@ impl AgentController {
         if !self.composer_visible() || !self.accepts_files() || self.state.takes_text_only() {
             return Err("Open a message that accepts attachments.");
         }
-        self.composer
-            .secrets
-            .check(&self.current_draft_key(), self.current_draft(), values)
+        let key = self.current_draft_key();
+        self.composer.secrets.check(&key, self.current_draft(), values)?;
+        if self
+            .composer
+            .quoted_text(&key)
+            .any(|text| values.values().any(|value| text.contains(value.as_str())))
+        {
+            return Err("Keep the secret value out of quotes and comments.");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_public_text(&self, text: &str) -> Result<(), &'static str> {
+        if self.composer.secrets.contains_value(text) {
+            return Err("Keep the secret value out of the message.");
+        }
+        Ok(())
+    }
+
+    pub(super) fn accept_draft_text(&mut self, text: &str, effects: &mut Vec<AgentEffect>) -> bool {
+        let Err(message) = self.check_public_text(text) else {
+            return true;
+        };
+        self.composer.notices.text = Some(message.into());
+        effects.push(AgentEffect::SetComposerText(self.current_draft().to_owned()));
+        effects.push(AgentEffect::NotifyDrawer);
+        false
     }
 
     fn clear_ended_secrets(&mut self, event: &AgentEvent) {
         match event {
+            AgentEvent::Stopped { thread, .. } if self.in_hand.stopping.contains(thread) => {}
             AgentEvent::Stopped { thread, .. } | AgentEvent::Lifecycle { thread, .. } => {
                 self.composer.clear_secret_values(Some(thread));
             }
@@ -1809,6 +1834,9 @@ impl AgentController {
                 }
             }
             AgentIntent::DraftChanged(text) => {
+                if !self.accept_draft_text(&text, &mut effects) {
+                    return effects;
+                }
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
                 let text_changed = text != self.composer.current_draft;
                 if text_changed && !self.inserting_text() {
@@ -2261,6 +2289,13 @@ impl AgentController {
                     return effects;
                 }
             }
+            AgentIntent::UpdateQuote { ref comment, .. }
+            | AgentIntent::RemoveQuote {
+                comment: Some(ref comment),
+                ..
+            } if self.composer.secrets.contains_value(comment) => {
+                self.refuse("Keep the secret value out of the comment.".into(), &mut effects);
+            }
             AgentIntent::UpdateQuote { id, comment } => {
                 if self.composer.update_quote(&self.state, id, comment).is_some() {
                     effects.push(AgentEffect::SyncAgentView);
@@ -2492,6 +2527,12 @@ impl AgentController {
             source,
             images,
         } = input;
+        if super::composer::quote_text(&preview, &markdown, &comment, source.as_ref())
+            .any(|text| self.composer.secrets.contains_value(text))
+        {
+            self.refuse("Keep the secret value out of quotes and comments.".into(), effects);
+            return false;
+        }
         let (target, chosen) = match at {
             super::types::QuoteAt::Current => (self.composer.quote_target_in_view(&self.state), false),
             super::types::QuoteAt::Chosen(mut target) => {

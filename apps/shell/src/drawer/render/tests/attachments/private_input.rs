@@ -274,3 +274,72 @@ fn ordinary_text_pastes_immediately_and_a_stale_selection_cannot_stage_part_of_a
         assert!(snap.attachment_notice.is_some());
     });
 }
+
+#[gpui::test]
+fn private_draft_edits_and_overlapping_pastes_never_repeat_a_staged_value(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::SecretValue;
+    let sample = "dummy-example";
+    let key = format!("ghp_{}", "a".repeat(36));
+    for kind in ["mixed", "ordinary", "typed", "boundary", "late", "explicit"] {
+        let (view, win) = composer(cx, 0);
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.dispatch_intent(
+                    AgentIntent::StageSecrets([("Password".into(), SecretValue::new(sample))].into()),
+                    w,
+                    cx,
+                )
+            });
+        });
+        frame(win);
+        let mut expected = String::from("Review ");
+        match kind {
+            "mixed" | "explicit" => {
+                paste(win, &format!("KEY={key}\r\nPASSWORD={sample}"));
+                click_drawer_control(
+                    &view,
+                    win,
+                    if kind == "mixed" {
+                        "keep-private"
+                    } else {
+                        "paste-as-text"
+                    },
+                );
+            }
+            "typed" => win.simulate_input(sample),
+            "boundary" => {
+                win.simulate_input("dummy-");
+                expected.push_str("dummy-");
+                paste(win, &format!("example\nKEY={key}"));
+                click_drawer_control(&view, win, "keep-private");
+            }
+            "late" => {
+                win.update(|_, cx| {
+                    view.update(cx, |v, cx| {
+                        let (owner, _) = v.model.update(cx, |m, _| m.agent.attachment_intake_context());
+                        let delay = cx.background_executor().timer(std::time::Duration::from_secs(1));
+                        let read = cx.background_executor().spawn(async move {
+                            delay.await;
+                            Ok(b"dummy-".to_vec())
+                        });
+                        v.receive_pasted_text(owner, read, cx);
+                    });
+                });
+                win.simulate_input("example");
+                expected.push_str("example");
+                win.executor().advance_clock(std::time::Duration::from_secs(2));
+            }
+            _ => paste(win, sample),
+        }
+        frame(win);
+        hidden(&view, win, sample);
+        hidden(&view, win, &key);
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.draft, expected, "{kind}");
+            assert_eq!(snap.staged_secrets.len(), 1, "{kind}");
+            assert!(snap.attachment_notice.is_some(), "{kind}");
+            assert!(v.private_entry().is_none());
+        });
+    }
+}

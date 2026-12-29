@@ -2288,3 +2288,37 @@ fn a_long_link_and_comment_leave_the_quote_actions_inside_the_drawer(cx: &mut Te
         });
     }
 }
+
+#[gpui::test]
+fn private_draft_quote_comments_refuse_key_pastes_before_insertion(cx: &mut TestAppContext) {
+    for asynchronous in [false, true] {
+        let (view, win) = quote_exhibition_link(cx);
+        let field = view.read_with(win, |v, _| v.quote_comment_entity());
+        let key = format!("ghp_{}", "a".repeat(36));
+        field.update(win, |field, cx| {
+            field.paste_text("Check this", cx);
+            if asynchronous {
+                field.receive_comment_paste(gpui::Task::ready(Some(key.clone())), cx);
+            } else {
+                field.paste_text(&key, cx);
+            }
+        });
+        win.run_until_parked();
+        view.read_with(win, |_, cx| {
+            assert_eq!(field.read(cx).text(), "Check this");
+            assert!(
+                field
+                    .read(cx)
+                    .comment_paste_status()
+                    .is_some_and(|notice| notice.contains("key"))
+            );
+        });
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(!tree.nodes.iter().any(|(_, n)| {
+            [n.label(), n.description(), n.value()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.contains(&key))
+        }));
+    }
+}
