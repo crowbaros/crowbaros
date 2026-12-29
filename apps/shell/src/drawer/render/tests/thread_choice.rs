@@ -421,7 +421,9 @@ fn search_discloses_the_recipient_even_when_work_is_folded(cx: &mut TestAppConte
     let detail = "Excerpts and messages go to this thread’s harness (Codex) and Model (small).";
     let search = json!({"act":"found","kind":"list_threads","title":title,"state":"done","detail":detail});
     let other = json!({"act":"other","kind":"read","title":"Read the draft","state":"done"});
-    for acts in [json!([search]), json!([other, search])] {
+    let mut next = search.clone();
+    next["act"] = json!("found-again");
+    for acts in [json!([search]), json!([other, search]), json!([search, next])] {
         deliver(
             &view,
             win,
@@ -430,6 +432,9 @@ fn search_discloses_the_recipient_even_when_work_is_folded(cx: &mut TestAppConte
         );
         frame(win);
         assert!(has(win, Role::Label, &format!("{title}. {detail}")));
+        if acts[0]["act"] == "found" && acts[1]["act"] == "found-again" {
+            assert!(has(win, Role::Button, "Searched 2 times"));
+        }
     }
 }
 

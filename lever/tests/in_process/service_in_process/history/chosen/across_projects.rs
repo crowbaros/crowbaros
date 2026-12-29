@@ -420,6 +420,57 @@ fn a_search_does_not_change_reads_that_already_belong_to_this_project() {
 }
 
 #[test]
+fn a_search_read_after_a_move_out_of_the_project_can_be_taken_back() {
+    let mut h = History::start();
+    let source = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    let dest = h.project(json!({"op":"open-project","path":h.dir.0.join("Book"),"create":true}));
+    h.matched("project_id IS NOT NULL");
+    let target = h.target.clone();
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &target, 1);
+    let from = h.place(&source, "Manual/Pictures");
+    let to = h.place(&dest, "Book");
+    h.approve_search(json!({"search":"draft"}));
+    assert_eq!(h.read_found(&target)["ok"], true);
+    assert!(h.shown(0)[1]["choice"].get("readable").is_none());
+    let request = json!({"op":"move-to-project","thread":target,"turns":1,"from":from,"to":to});
+    assert_eq!(h.project(request), dest);
+    assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+    let page = h.search_again(json!({"search":"draft"}));
+    assert_eq!(page["threads"][0]["thread_id"], target);
+    assert_eq!(h.read_found(&target)["ok"], true);
+    let shown = h.shown(0);
+    let receipt = &shown[2];
+    assert_eq!(receipt["choice"]["readable"], true, "{shown}");
+    assert_eq!(receipt["choice"]["chosen"]["thread_id"], target);
+    assert_eq!(h.answer(&receipt["request"], "take-back", None).0["reply"], "ok");
+    assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+    h.end();
+}
+
+#[test]
+fn a_search_read_stops_showing_as_readable_when_the_model_changes() {
+    let mut h = History::start();
+    h.same_project();
+    h.set(&h.target, "project_id='p-two'");
+    let target = h.target.clone();
+    h.approve_search(json!({"search":"draft"}));
+    assert_eq!(h.read_found(&target)["ok"], true);
+    let before = h.shown(0);
+    assert_eq!(before[1]["choice"]["readable"], true);
+    h.handle.set_session_model("Caller", "changed");
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+    let resumed = h.shown(0);
+    assert!(resumed[1]["choice"].get("readable").is_none(), "{resumed}");
+    assert!(effects.broadcasts.iter().any(|event| {
+        event.message["event"] == "request"
+            && event.message["request"] == before[1]["request"]
+            && event.message["choice"].get("readable").is_none()
+    }));
+    h.end();
+}
+
+#[test]
 fn the_next_page_checks_the_model_session_mode_and_both_places() {
     for change in [
         "model",
