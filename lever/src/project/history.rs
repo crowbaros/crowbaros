@@ -13,6 +13,7 @@ use std::ops::Bound::{Excluded, Unbounded};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -36,6 +37,10 @@ const MAX_CHANGE_PATHS: usize = 64 * 1024;
 const MAX_DIFF: usize = 64 * 1024;
 const MAX_DIFFS: usize = 256 * 1024;
 const MAX_DIFF_LINES: usize = 16_384;
+const ALL: Holding<'static> = Holding {
+    large: true,
+    earlier: None,
+};
 pub(crate) const TIME_LIMITS: TimeLimits = TimeLimits {
     capture: Duration::from_millis(500),
     hash: Duration::from_millis(125),
@@ -81,7 +86,7 @@ impl Comparison {
 }
 
 pub(crate) enum Contents {
-    Text(String),
+    Text(Arc<String>),
     WatcherProbe(&'static str),
     Binary([u8; 32]),
     Digest([u8; 32]),
@@ -96,6 +101,14 @@ impl Contents {
         }
     }
 
+    pub(crate) fn into_text(self) -> Option<String> {
+        match self {
+            Self::Text(text) => Some(Arc::unwrap_or_clone(text)),
+            Self::WatcherProbe(text) => Some(text.into()),
+            Self::Binary(_) | Self::Digest(_) => None,
+        }
+    }
+
     pub(crate) fn digest(&self) -> [u8; 32] {
         match self {
             Self::Text(text) => Sha256::digest(text.as_bytes()).into(),
@@ -104,9 +117,17 @@ impl Contents {
         }
     }
 
+    /// The digest a capture already computed. Text has none until someone hashes it.
+    fn known_digest(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Binary(digest) | Self::Digest(digest) => Some(*digest),
+            Self::Text(_) | Self::WatcherProbe(_) => None,
+        }
+    }
+
     fn same(&self, other: &Self) -> bool {
         if let (Some(left), Some(right)) = (self.text(), other.text()) {
-            left == right
+            std::ptr::eq(left, right) || left == right
         } else {
             self.digest() == other.digest()
         }
@@ -222,8 +243,19 @@ pub(crate) fn changed_paths<'a>(before: &'a Snapshot, after: &'a Snapshot) -> BT
         .collect()
 }
 
+/// Which contents a capture holds on to besides the text it reads.
+#[derive(Clone, Copy)]
+pub(crate) struct Holding<'a> {
+    /// Whether contents known by their digest are kept for a recovery point.
+    pub(crate) large: bool,
+    /// The snapshot this capture will be compared with. Equal text is shared
+    /// with it, and equal large contents are not held again.
+    pub(crate) earlier: Option<&'a Snapshot>,
+}
+
 struct Scan<'a> {
     scope: &'a Scope,
+    holding: Holding<'a>,
     registered: &'a [String],
     others: HashSet<&'a str>,
     base: &'a Path,
@@ -280,14 +312,29 @@ pub(crate) fn common_base(folders: &[Folder]) -> Option<&Path> {
 }
 
 pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
-    scan(scope, registered, limits, true)
+    capture_holding(scope, registered, limits, ALL)
 }
 
 pub(crate) fn capture_project(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
-    scan(scope, registered, limits, true)
+    capture_holding(scope, registered, limits, ALL)
 }
 
-fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_project: bool) -> Snapshot {
+pub(crate) fn capture_holding(
+    scope: &Scope,
+    registered: &[String],
+    limits: TimeLimits,
+    holding: Holding<'_>,
+) -> Snapshot {
+    scan(scope, registered, limits, holding, true)
+}
+
+fn scan(
+    scope: &Scope,
+    registered: &[String],
+    limits: TimeLimits,
+    holding: Holding<'_>,
+    track_project: bool,
+) -> Snapshot {
     #[cfg(test)]
     let limits = NEXT_LIMITS.take().unwrap_or(limits);
     let deadline = Instant::now() + limits.capture;
@@ -303,6 +350,7 @@ fn scan(scope: &Scope, registered: &[String], limits: TimeLimits, track_project:
     };
     let mut scan = Scan {
         scope,
+        holding,
         registered,
         others: scope
             .excluded_identities
@@ -376,7 +424,11 @@ fn utf8_tail(bytes: &[u8]) -> Option<usize> {
     is_text(text).then_some(bytes.len() - text.len())
 }
 
-impl Scan<'_> {
+impl<'a> Scan<'a> {
+    fn earlier(&self, path: &Path) -> Option<&'a Contents> {
+        self.holding.earlier?.files.get(&self.relative(path))
+    }
+
     fn relative(&self, path: &Path) -> PathBuf {
         path.strip_prefix(self.base).unwrap_or(path).to_owned()
     }
@@ -579,7 +631,10 @@ impl Scan<'_> {
             bytes = match String::from_utf8(bytes) {
                 Ok(text) if is_text(&text[start - carry..]) => {
                     self.text += len;
-                    return Ok(Contents::Text(text));
+                    return Ok(Contents::Text(match self.earlier(path) {
+                        Some(Contents::Text(earlier)) if **earlier == text => earlier.clone(),
+                        _ => Arc::new(text),
+                    }));
                 }
                 Ok(text) => text.into_bytes(),
                 Err(error) => error.into_bytes(),
@@ -593,12 +648,14 @@ impl Scan<'_> {
         self.hashed += len;
         let mut hash = Sha256::new();
         hash.update(&bytes);
-        bytes.reserve_exact(len - bytes.len());
+        let mut remaining = len - bytes.len();
+        if self.holding.large {
+            bytes.reserve_exact(remaining);
+        }
         let mut buffer = [0u8; 16 * 1024];
         if let Some(n) = tail {
             buffer[..n].copy_from_slice(&bytes[bytes.len() - n..]);
         }
-        let mut remaining = len - bytes.len();
         self.read += remaining;
         while remaining > 0 {
             if Instant::now() >= self.deadline || start.elapsed() >= self.hash_left {
@@ -611,7 +668,9 @@ impl Scan<'_> {
             let chunk = &mut buffer[carry..end];
             file.read_exact(chunk)?;
             hash.update(&*chunk);
-            bytes.extend_from_slice(chunk);
+            if self.holding.large {
+                bytes.extend_from_slice(chunk);
+            }
             if tail.is_some() {
                 tail = utf8_tail(&buffer[..end]);
                 if let Some(n) = tail {
@@ -622,12 +681,15 @@ impl Scan<'_> {
         }
         self.hash_left = self.hash_left.saturating_sub(start.elapsed());
         let digest = hash.finalize().into();
-        self.snapshot.large.insert(digest, bytes);
-        Ok(if tail == Some(0) {
+        let contents = if tail == Some(0) {
             Contents::Digest(digest)
         } else {
             Contents::Binary(digest)
-        })
+        };
+        if self.holding.large && self.earlier(path).and_then(Contents::known_digest) != Some(digest) {
+            self.snapshot.large.insert(digest, bytes);
+        }
+        Ok(contents)
     }
 }
 

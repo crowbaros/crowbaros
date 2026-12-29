@@ -147,24 +147,25 @@ pub(crate) struct Ending {
 }
 
 impl Ending {
-    pub(crate) fn new(before: &Snapshot, after: &mut Snapshot) -> Self {
+    pub(crate) fn new(before: &Snapshot, mut after: Snapshot) -> Self {
         let mut large = after.take_large();
-        let changes = changed_paths(before, after)
+        let changed: Vec<_> = changed_paths(before, &after).into_iter().map(Path::to_owned).collect();
+        let changes = changed
             .into_iter()
             .filter_map(|path| {
                 let left = after
                     .files
-                    .get(path)
+                    .remove(&path)
                     .filter(|file| !matches!(file, Contents::WatcherProbe(_)));
                 let left = left.map(|contents| {
-                    let entry = entry(after, path, contents);
-                    let bytes = contents.text().map(|text| text.as_bytes().to_vec());
+                    let entry = entry(&after, &path, &contents);
+                    let bytes = contents.into_text().map(String::into_bytes);
                     Left {
                         entry,
                         bytes: bytes.or_else(|| large.remove(&entry.digest)),
                     }
                 });
-                Some((path.to_str()?.to_owned(), left))
+                Some((path.into_os_string().into_string().ok()?, left))
             })
             .collect();
         Self {
