@@ -1282,6 +1282,11 @@ fn limit_record(at: Option<i64>, offer: Value) -> Value {
     }]})
 }
 
+fn no_session_job(lever: &mut UnixStream) {
+    assert_eq!(read_framed(lever), json!({"op":"waits","thread":"t-1"}));
+    write_framed(lever, &json!({"reply":"waits","waits":[]}));
+}
+
 fn limit_harnesses(lever: &mut UnixStream, available: bool) {
     assert_eq!(read_framed(lever)["op"], "instances");
     let status = if available { "signed-in" } else { "not-signed-in" };
@@ -1311,10 +1316,7 @@ fn resume_limit(lab: &Lab, at: Option<i64>, offer: Value, command: &str) -> (Run
     let (mut client, mut lever) = resume_record(lab, record.clone());
     client.wait_for_err("Codex has reached a usage limit.");
     client.wait_for_err("Send it again with");
-    if at.is_some() {
-        assert_eq!(read_framed(&mut lever), json!({"op":"waits","thread":"t-1"}));
-        write_framed(&mut lever, &json!({"reply":"waits","waits":[]}));
-    }
+    no_session_job(&mut lever);
     let available = command.contains("--harness");
     limit_harnesses(&mut lever, available);
     if available {
@@ -1373,6 +1375,7 @@ fn usage_limit_in_the_terminal_asks_about_work_before_a_move_and_only_sends_afte
             json!({"ask":"Retry may repeat that work."}),
             "/retry --harness target",
         );
+        no_session_job(&mut lever);
         limit_harnesses(&mut lever, true);
         let mut input = client.child.stdin.take().unwrap();
         client.wait_for_err("Retry may repeat that work.");
@@ -7392,6 +7395,7 @@ fn usage_limit_the_terminal_checks_the_current_thread_after_a_live_refusal() {
     );
     assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
     write_framed(&mut lever, &record);
+    no_session_job(&mut lever);
     limit_harnesses(&mut lever, true);
     client.wait_for_err("crowbar-agent retry t-1 --harness target");
     drop(client.child.stdin.take());

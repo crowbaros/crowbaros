@@ -812,7 +812,7 @@ impl AgentSurface {
             .and_then(TurnFailure::sign_in)
             .filter(|id| controller.state.connected() && controller.state.can_sign_in_to(id))
             .map(str::to_owned);
-        if again && let Some(text) = state.limited_turn().and_then(|turn| state.retry_restriction(turn)) {
+        if again && let Some(text) = state.limited_turn().and_then(|turn| state.retry_move_restriction(turn)) {
             content = content.child(
                 div()
                     .id(format!("retry-parent:{number}"))
@@ -841,7 +841,7 @@ impl AgentSurface {
             actions = actions.child(self.failure_action(retry, "Retry", p, cx));
             if let Some(wait) = state.retry_wait(number) {
                 let pending = match wait.held.as_deref() {
-                    Some("stop") => "Stop is holding this retry.".to_owned(),
+                    Some("stop") => agent::types::WaitWire::STOPPED_RETRY.to_owned(),
                     Some(_) => "This retry is on hold.".to_owned(),
                     None if wait.came => "The reset time passed. Waiting to retry.".to_owned(),
                     None => reset.as_ref().map_or_else(

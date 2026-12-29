@@ -2275,6 +2275,22 @@ impl WaitWire {
     /// What Stop affects when a group of session jobs is visible.
     pub const JOB_NOTICE: &str = "Stop or restart ends all Claude Code jobs in this thread.";
 
+    /// Why a thread with session jobs must stay on its harness.
+    pub const SESSION_MOVE: &str =
+        "Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses.";
+
+    /// What to do with a scheduled retry held by Stop.
+    pub const STOPPED_RETRY: &str =
+        "Stop is holding this retry. A new message cancels it. Cancel it to choose the reset time again.";
+
+    /// Why the waits in this thread rule out a move to another harness.
+    pub fn move_restriction(waits: &[Self], thread: &str) -> Option<&'static str> {
+        waits
+            .iter()
+            .any(|wait| wait.thread == thread && wait.on == "session")
+            .then_some(Self::SESSION_MOVE)
+    }
+
     /// The saved note or the group's jobs with times in the person's clock format.
     pub fn display_note(&self, when: impl Fn(i64) -> String) -> Option<String> {
         if self.jobs.is_empty() {

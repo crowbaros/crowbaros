@@ -2012,7 +2012,7 @@ impl Service {
         if meta.session_owner() != instance_id && self.session_wait(thread_id).is_some() {
             return Err(error_outcome(
                 ErrorCode::Working,
-                "Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses.",
+                crowbar_protocol::lever::WaitWire::SESSION_MOVE,
             ));
         }
         let check_access = |mode: &str| {

@@ -626,7 +626,15 @@ fn usage_limit_choices_fit_and_take_the_keyboard_with_large_text_in_a_narrow_dra
 fn usage_limit_a_running_session_job_hides_only_the_switch_until_it_ends(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 320.);
     let at = crate::agent::types::unix_now() + 3600;
-    limited(&mut drawer, Some(at), false);
+    drawer.hear(&instances(&[
+        ("work", "claude-code", "Work account", "signed-in"),
+        ("claude", "claude-code", "Claude Code", "signed-in"),
+    ]));
+    let limit = json!({"cause":"usage-limit","instance":"work","harness":"Work account","resets_at":at});
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"parent","instance":"work","cwd":"/books",
+        "mode":"auto","turns":[failed(1, limit, json!({}))]}),
+    );
     available(&mut drawer, "claude", "Example");
     let mut job = json!({"on":"session","thread":"other","wait":"w-job","what":"Check the proof",
         "jobs":[{"label":"Every five minutes"}],"repeat":true});

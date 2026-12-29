@@ -3,7 +3,8 @@ use super::{
     build_send_request, deliver, plain, project, refused,
 };
 use crowbar_protocol::lever::{
-    CONTINUE_MESSAGE, FailureCause, ResumedWire, RetryMove, RetryOffer, SendRetry, TurnFailure, retry_restriction,
+    CONTINUE_MESSAGE, FailureCause, ResumedWire, RetryMove, RetryOffer, SendRetry, TurnFailure, WaitWire,
+    retry_restriction,
 };
 
 #[derive(Debug, PartialEq)]
@@ -56,6 +57,26 @@ fn checked_limit(record: &ResumedWire) -> std::result::Result<&TurnFailure, &'st
                 && record.pending_move.is_none()
         })
         .ok_or("Choose an unanswered message at the current harness’s usage limit.")
+}
+
+fn retry_waits(lever: &mut Connection, thread: &str) -> Result<Option<Vec<WaitWire>>> {
+    let reply = lever.request(&ClientRequest::Waits {
+        thread: Some(thread.to_owned()),
+        watch: false,
+    })?;
+    let Reply::Waits { waits } = reply else {
+        refused(&reply);
+        return Ok(None);
+    };
+    Ok(Some(waits))
+}
+
+fn may_move(waits: &[WaitWire], thread: &str) -> bool {
+    if let Some(reason) = WaitWire::move_restriction(waits, thread) {
+        eprintln!("{reason}");
+        return false;
+    }
+    true
 }
 
 fn retry_destinations(
@@ -151,18 +172,16 @@ pub(super) fn limit_choices(lever: &mut Connection, activity: &ThreadActivity, r
         }
     };
     let thread = &record.thread;
-    if failure.resets_at.is_some()
-        && let Reply::Waits { waits } = lever.request(&ClientRequest::Waits {
-            thread: Some(thread.clone()),
-            watch: false,
-        })?
-    {
+    let Some(waits) = retry_waits(lever, thread)? else {
+        return Ok(());
+    };
+    if failure.resets_at.is_some() {
         if let Some(wait) = waits
             .iter()
             .find(|wait| wait.thread == *thread && wait.retry_turn == Some(turn.turn))
         {
             let status = match wait.held.as_deref() {
-                Some("stop") => "Stop is holding this retry.",
+                Some("stop") => WaitWire::STOPPED_RETRY,
                 Some(_) => "This retry is on hold.",
                 None if wait.came => "The reset time passed. Waiting to retry.",
                 None => "Retry scheduled.",
@@ -176,6 +195,9 @@ pub(super) fn limit_choices(lever: &mut Connection, activity: &ThreadActivity, r
             let command = activity.retry_command(thread, " --at-reset");
             eprintln!("Continue once at {when} with {command}.");
         }
+    }
+    if !may_move(&waits, thread) {
+        return Ok(());
     }
     for target in retry_destinations(lever, record, None, None)? {
         let command = activity.retry_command(thread, &format!(" --harness {}", plain(&target.choice.instance)));
@@ -232,6 +254,12 @@ pub(super) fn retry_in(
                 next.at = Some(at);
             }
             RetryChoice::Harness { instance, model } => {
+                let Some(waits) = retry_waits(lever, thread)? else {
+                    return Ok(Ended::Refused);
+                };
+                if !may_move(&waits, thread) {
+                    return Ok(Ended::Refused);
+                }
                 let Some(target) = retry_destinations(lever, &record, Some(instance), model.as_deref())?.pop() else {
                     eprintln!("Choose another signed-in harness with a Model that supports this folder and access.");
                     return Ok(Ended::Refused);
