@@ -67,10 +67,7 @@ class Fixture(unittest.TestCase):
         before = self.tree()
         with self.assertRaisesRegex(outputs.Keep, reason):
             outputs.release(self.records, identifier, remove=True)
-        after = self.tree()
-        if outputs.TRASH + identifier not in before:
-            after.pop(outputs.TRASH + identifier, None)
-        self.assertEqual(before, after)
+        self.assertEqual(before, self.tree())
 
 
 class Release(Fixture):
@@ -241,6 +238,13 @@ class Release(Fixture):
         outside, inside = self.root / 'personal', self.folder / 'debug/build/app-0123456789abcdef/out'
         outside.mkdir()
         (outside / 'letter').write_text('mine')
+        self.assertIn("('debug/build', 'another folder is mounted in it')",
+                      self.release_with_a_mount(identifier, outside, inside))
+        self.assertEqual((outside / 'letter').read_text(), 'mine')
+        self.assertFalse((self.folder / 'debug/deps').exists())
+
+    def release_with_a_mount(self, identifier, outside, inside):
+        """What a release of this output keeps while `outside` is mounted on `inside`."""
         namespace = ['unshare', '--user', '--map-root-user', '--mount']
         if subprocess.run([*namespace, 'true'], capture_output=True).returncode:
             self.skipTest('needs a user namespace')
@@ -250,9 +254,21 @@ class Release(Fixture):
                                outside, inside, sys.executable, code, identifier], capture_output=True, text=True,
                               env=dict(os.environ, PYTHONPATH=str(BASE)))
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual((outside / 'letter').read_text(), 'mine')
-        self.assertIn("('debug/build', 'another folder is mounted in it')", done.stdout)
-        self.assertFalse((self.folder / 'debug/deps').exists())
+        return done.stdout
+
+    def test_a_profile_or_its_examples_mounted_from_elsewhere_is_kept_whole(self):
+        for number, name in enumerate(('debug', 'debug/examples')):
+            with self.subTest(name):
+                identifier = self.build()
+                inside, outside = self.folder / name, self.root / f'elsewhere {number}'
+                shutil.copytree(inside, outside, symlinks=True)
+                before = sorted(path.relative_to(outside) for path in outside.rglob('*'))
+                kept = self.release_with_a_mount(identifier, outside, inside)
+                self.assertIn(f"('{name}', 'another folder is mounted in it')", kept)
+                self.assertEqual(sorted(path.relative_to(outside) for path in outside.rglob('*')), before)
+                self.assertEqual(list(self.folder.glob(outputs.TRASH + '*')), [])
+        outputs.release(self.records, identifier, remove=True)
+        self.assertEqual([path.name for path in self.folder.glob('debug/*')], ['examples'])
 
     def test_links_are_removed_and_never_followed(self):
         identifier = self.build()
@@ -500,9 +516,7 @@ class Idle(Fixture):
 
                 with mock.patch.object(outputs, 'user_of', scan), self.assertRaisesRegex(outputs.Keep, reason):
                     outputs.release(self.records, identifier, remove=True)
-                left = self.tree()
-                left.pop(outputs.TRASH + identifier)
-                self.assertEqual(left, after[0])
+                self.assertEqual(self.tree(), after[0])
         self.assertEqual(len(self.records.all()), 3)
 
     def test_cargos_locks_move_after_the_last_look_and_then_nothing_is_put_back(self):
@@ -967,7 +981,7 @@ class RealCargo(Fixture):
                     self.assertNotIn('Compiling', cargo.stderr.read())
                 self.assertEqual(cargo.returncode, 0)
                 self.assertLessEqual(before.items(), self.tree().items())
-                left = [path.stat().st_ino for path in (self.folder / (outputs.TRASH + identifier)).iterdir()]
+                left = [path.stat().st_ino for path in self.folder.glob(f'{outputs.TRASH}{identifier}/*')]
                 self.assertLessEqual(set(left), {unlocked})
 
     def test_a_cargo_that_starts_while_files_are_deleted_builds_anew(self):

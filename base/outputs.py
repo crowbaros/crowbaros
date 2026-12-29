@@ -506,6 +506,14 @@ def _refuse_another(handle):
         raise Keep("it holds a checkout or another build's output")
 
 
+def _refuse_foreign(handle, parent, mount):
+    info = os.fstat(handle)
+    if not _is_ours(info):
+        raise Keep("someone else owns part of it")
+    if _mount(handle) != mount or info.st_dev != os.fstat(parent).st_dev:
+        raise Keep("another folder is mounted in it")
+
+
 def _measure(parent, name, mount):
     """Every file below an entry. Raises `Keep` for anything Cargo would not have put there."""
     info = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -515,8 +523,7 @@ def _measure(parent, name, mount):
     if not stat.S_ISDIR(info.st_mode):
         return files
     with _folder(name, parent) as handle:
-        if _mount(handle) != mount or os.fstat(handle).st_dev != os.fstat(parent).st_dev:
-            raise Keep("another folder is mounted in it")
+        _refuse_foreign(handle, parent, mount)
         _refuse_another(handle)
         for below, _ in _entries(handle):
             for key, (detail, names) in _measure(handle, below, mount).items():
@@ -547,6 +554,7 @@ def _survey(handle, record):
 
     def is_another(folder, *label):
         try:
+            _refuse_foreign(folder, handle, mount)
             _refuse_another(folder)
         except Keep as reason:
             plan.kept.append(("/".join(label), str(reason)))
@@ -775,6 +783,8 @@ def _set_aside(record, handle, plan):
         except BaseException:
             for part, name in reversed(moved):
                 _put_back(handle, aside, part, name)
+            with contextlib.suppress(OSError):
+                os.rmdir(trash, dir_fd=handle)
             raise
         for part in locks:
             move(part)
