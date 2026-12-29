@@ -1224,7 +1224,7 @@ fn a_stale_project_send_after_a_move_leaves_the_pending_archive_alone() {
     let from = open("Book");
     let to = open("Manual");
     let first = json!({"op":"send","project":from["project"],"conversation":from["project"],
-        "cwd":from["cwd"],"draft_key":"index","text":"Read the index"});
+        "cwd":from["cwd"],"draft_key":"index","text":"Read the index","mode":"ask-first"});
     let sent = desk
         .svc
         .handle_request(ELSEWHERE, true, false, &first, &mut desk.log)

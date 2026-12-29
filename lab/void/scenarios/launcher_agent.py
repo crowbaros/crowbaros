@@ -143,6 +143,8 @@ def run(session):
         session.capture('launcher-agent-10-result')
         session.key('esc')
 
+        saved = stub.lever_person({'op': 'set-default-mode', 'mode': 'ask-first'})
+        session.check('new threads ask before commands', saved.get('mode') == 'ask-first')
         ask('@working')
         session.key('ret')
         session.capture('launcher-agent-10a-no-work')

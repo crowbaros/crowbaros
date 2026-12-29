@@ -410,6 +410,13 @@ fn a_copy_without_the_hook_is_not_worked_in(dir: &Path, tried: &Tried<'_>, insta
 
 fn a_launch_there_takes_the_projects_own_access(dir: &Path, tried: &Tried<'_>, instance: Value) {
     let home = PathBuf::from(instance["config_dir"].as_str().unwrap());
+    if tried.id == "real" {
+        let path = home.join("config.toml");
+        let settings = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("approval_policy = \"on-request\"\n{settings}")).unwrap();
+    } else {
+        fs::write(home.join("configured"), r#"{"approval_policy":"on-request"}"#).unwrap();
+    }
     let folder = fresh_repository(dir, "trusted");
     with_settings(&folder);
     list(&home, &folder, "trusted");
@@ -518,7 +525,7 @@ fn delegates_in_their_own_copies_follow_the_projects_rules(dir: &Path, tried: &T
     let project = call(&mut peer, json!({"op":"open-project","path":folder}))["project"].clone();
     let parent = sent(
         &mut peer,
-        json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":folder,"text":"Look"}),
+        json!({"op":"send","instance":tried.id,"model":tried.model,"cwd":folder,"mode":"workspace-write","text":"Look"}),
     );
     crate::common::wait_within(real_client::PATIENCE, "the parent's project", || {
         call(&mut peer, json!({"op":"list"}))["threads"][0]["project"] == project

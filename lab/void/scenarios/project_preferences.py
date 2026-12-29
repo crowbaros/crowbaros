@@ -200,5 +200,5 @@ def exercise(stub, chosen, other):
 def answered(state, project, message, model):
     turns = state.get('turns', [])
     return (len(turns) == 1 and turns[0]['message'] == message and turns[0]['state']['kind'] == 'done'
-            and state.get('cwd') == project['primary'] and state.get('model') == model and state.get('mode') == 'ask-first'
+            and state.get('cwd') == project['primary'] and state.get('model') == model and state.get('mode') == 'full-access'
             and any(t['thread'] == state.get('thread') and t.get('project') == project['id'] for t in state['threads']))

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::sync::Arc;
 
-const READS: &str = "models,efforts,switches,modes,forbidden,access_source,requires_mode";
+const READS: &str = "models,efforts,switches,modes,forbidden,access_source,requires_mode:v2";
 
 fn fingerprint(config: &HarnessInstanceConfig, version: Option<&str>) -> Result<[u8; 32], String> {
     let launch = (

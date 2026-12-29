@@ -759,7 +759,7 @@ fn an_acp_command_can_leave_a_running_job_without_native_background_metadata() {
     let mut peer = handshake(&lever.person);
     let reply = call(
         &mut peer,
-        json!({"op":"send","instance":"work","cwd":dir.0,"text":"start a job"}),
+        json!({"op":"send","instance":"work","cwd":dir.0,"text":"start a job","mode":"ask-first"}),
     );
     let thread = reply["thread"].as_str().unwrap();
     let events = turn_events(&mut peer, thread, 1);

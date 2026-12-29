@@ -256,10 +256,14 @@ fn a_terminal_leaves_the_conversation_when_its_thread_moves_away() {
 }
 
 fn project_connection(lab: &Lab, args: &[&str]) -> (Running, UnixStream) {
+    client_connection(lab, || Running::start(lab.agent(args)))
+}
+
+fn client_connection<T>(lab: &Lab, start: impl FnOnce() -> T) -> (T, UnixStream) {
     let socket = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir(&socket).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
-    let client = Running::start(lab.agent(args));
+    let client = start();
     let (mut connection, _) = listener.accept().unwrap();
     connection.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     assert_eq!(read_framed(&mut connection), json!({"version":1}));
@@ -268,10 +272,78 @@ fn project_connection(lab: &Lab, args: &[&str]) -> (Running, UnixStream) {
 }
 
 #[test]
+fn the_terminal_remembers_a_codex_choice_before_the_first_message_when_auto_is_unavailable() {
+    let lab = Lab::empty();
+    let (mut keys, screen) = terminal();
+    let (mut child, mut connection) = client_connection(&lab, || {
+        lab.agent(&[])
+            .stdin(screen.try_clone().unwrap())
+            .stderr(screen)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    });
+    let request = read_framed(&mut connection);
+    assert_eq!(request["op"], "models");
+    write_framed(
+        &mut connection,
+        &json!({"reply":"models","instance":"fixture","supported":true,
+            "default":"reader","models":[{"id":"writer"},{"id":"reader"}],
+            "modes":[{"id":"read-only","name":"Read only"},{"id":"workspace-write","name":"Workspace write"},
+                     {"id":"unrestricted","name":"Full access"}]}),
+    );
+    assert_eq!(read_framed(&mut connection)["op"], "instances");
+    write_framed(
+        &mut connection,
+        &json!({"reply":"instances","instances":[
+            {"kind":"codex","id":"fixture","name":"Fixture","program":"harness","enabled":true,"state":"signed-in"}
+        ]}),
+    );
+    let mut shown = Vec::new();
+    screen_until(&mut keys, &mut shown, "Mode: ");
+    let prompt = String::from_utf8_lossy(&shown);
+    for choice in [
+        "read-only  Read only",
+        "workspace-write  Workspace write",
+        "unrestricted  Full access",
+    ] {
+        assert!(prompt.contains(choice), "{prompt}");
+    }
+    assert!(
+        !prompt.contains("workspace-write+automatic") && !prompt.contains("> "),
+        "{prompt}"
+    );
+    keys.write_all(b"remember-read-only\n").unwrap();
+    assert_eq!(
+        read_framed(&mut connection),
+        json!({"op":"remember-mode","instance":"fixture","cwd":request["cwd"],"model":"reader","mode":"read-only"})
+    );
+    write_framed(&mut connection, &json!({"reply":"ok"}));
+    screen_until(&mut keys, &mut shown, "> ");
+    keys.write_all(b"Check the references\n").unwrap();
+    let send = read_framed(&mut connection);
+    assert_eq!(send["op"], "send", "{send}");
+    assert_eq!(send["text"], "Check the references");
+    assert_eq!(send["mode"], "read-only");
+    write_framed(&mut connection, &json!({"reply":"sent","thread":"t-1","turn":1}));
+    write_framed(&mut connection, &json!({"event":"done","thread":"t-1","turn":1}));
+    shown.clear();
+    screen_until(&mut keys, &mut shown, "> ");
+    keys.write_all(&[4]).unwrap();
+    assert_eq!(connection.read(&mut [0]).unwrap(), 0);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn the_terminal_checks_inherited_auto_before_taking_a_message() {
-    for (project, remembered) in [
-        (json!({"mode":"auto","model":"reader"}), "plan"),
-        (json!({"instance":"other","mode":"plan","model":"writer"}), "auto"),
+    for (project, settings) in [
+        (json!({"mode":"auto","model":"reader"}), json!({"mode":"full-access"})),
+        (
+            json!({"instance":"other","mode":"plan","model":"writer"}),
+            json!({"remembered_modes":{"fixture":"auto"}}),
+        ),
+        (json!({}), json!({"mode":"auto"})),
+        (json!({}), json!({})),
     ] {
         let lab = Lab::empty();
         let (mut client, mut connection) = project_connection(&lab, &[]);
@@ -288,7 +360,7 @@ fn the_terminal_checks_inherited_auto_before_taking_a_message() {
             &mut connection,
             &json!({"reply":"instances","instances":[
                 {"kind":"claude-code","id":"fixture","name":"Fixture","program":"harness","enabled":true,"state":"signed-in"}
-            ],"new_thread":{"remembered_modes":{"fixture":remembered}},"last_pick":{"instance":"fixture","model":"reader"}}),
+            ],"new_thread":settings,"last_pick":{"instance":"fixture","model":"reader"}}),
         );
         client.wait_for_err("Choose an available mode with --mode.");
         assert_eq!(client.ended(), 1);
@@ -353,6 +425,131 @@ fn the_terminal_checks_auto_only_on_the_effective_model_when_models_are_hidden()
     }
 }
 
+fn codex_start(
+    lab: &Lab,
+    args: &[&str],
+    project: Value,
+    settings: Value,
+    auto: bool,
+    blocked_model: bool,
+) -> (Running, UnixStream) {
+    let (mut client, mut connection) = project_connection(lab, args);
+    assert_eq!(read_framed(&mut connection)["op"], "models");
+    writeln!(client.child.stdin.as_mut().unwrap(), "Check the references").unwrap();
+    let mut modes = vec![
+        json!({"id":"read-only","name":"Read only"}),
+        json!({"id":"workspace-write","name":"Workspace write"}),
+    ];
+    if auto {
+        modes.push(json!({"id":"workspace-write+automatic","name":"Auto"}));
+    }
+    write_framed(
+        &mut connection,
+        &json!({"reply":"models","instance":"fixture","supported":true,"project_start":project,
+            "default":"writer","models":[{"id":"writer","auto_unavailable":blocked_model}],"modes":modes}),
+    );
+    assert_eq!(read_framed(&mut connection)["op"], "instances");
+    write_framed(
+        &mut connection,
+        &json!({"reply":"instances","instances":[
+            {"kind":"codex","id":"fixture","name":"Codex","program":"codex","enabled":true,"state":"signed-in"}
+        ],"new_thread":settings}),
+    );
+    (client, connection)
+}
+
+#[test]
+fn codex_auto_requires_an_offered_alternative_before_the_terminal_sends() {
+    for (args, project, settings, blocked_model) in [
+        (&[][..], json!({}), json!({}), false),
+        (&[][..], json!({"mode":"auto"}), json!({}), false),
+        (&[][..], json!({}), json!({"mode":"auto"}), false),
+        (
+            &["--mode", "workspace-write+automatic"][..],
+            json!({}),
+            json!({}),
+            false,
+        ),
+        (&[][..], json!({}), json!({}), true),
+    ] {
+        let lab = Lab::empty();
+        let (mut client, mut connection) = codex_start(&lab, args, project, settings, blocked_model, blocked_model);
+        assert_eq!(connection.read(&mut [0]).unwrap(), 0);
+        assert_eq!(client.ended(), 1);
+        let err = client.err.lock().unwrap();
+        let reason = if blocked_model {
+            crowbar_protocol::lever::MODEL_WITHOUT_AUTO
+        } else {
+            crowbar_protocol::lever::HARNESS_WITHOUT_AUTO
+        };
+        assert!(err.contains(reason), "{err}");
+        assert!(
+            err.contains("read-only  Read only") && err.contains("workspace-write  Workspace write"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("unrestricted") && !err.contains("workspace-write+automatic"),
+            "{err}"
+        );
+        assert!(err.contains("Choose an available mode with --mode."), "{err}");
+    }
+}
+
+#[test]
+fn codex_auto_is_not_substituted_when_the_harness_has_only_generic_auto() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &["--mode", "workspace-write+automatic"]);
+    assert_eq!(read_framed(&mut connection)["op"], "models");
+    writeln!(client.child.stdin.take().unwrap(), "Check the references").unwrap();
+    write_framed(
+        &mut connection,
+        &json!({"reply":"models","instance":"claude","supported":true,
+            "default":"writer","models":[{"id":"writer"}],"modes":[{"id":"auto","name":"Auto"}]}),
+    );
+    assert_eq!(connection.read(&mut [0]).unwrap(), 0);
+    assert_eq!(client.ended(), 1);
+    let err = client.err.lock().unwrap();
+    assert!(err.contains("Choose a mode offered by this harness."), "{err}");
+}
+
+#[test]
+fn codex_auto_uses_the_offered_id_for_an_explicit_terminal_choice() {
+    for (instance, modes) in [("claude", json!([{"id":"auto","name":"Auto"}])), ("acp", json!([]))] {
+        let lab = Lab::empty();
+        let (mut client, mut connection) = codex_start(
+            &lab,
+            &["--mode", "auto"],
+            json!({}),
+            json!({"mode":"ask-first"}),
+            true,
+            false,
+        );
+        let send = read_framed(&mut connection);
+        assert_eq!(send["op"], "send", "{send}");
+        assert_eq!(send["text"], "Check the references");
+        assert_eq!(send["mode"], "workspace-write+automatic");
+        write_framed(
+            &mut connection,
+            &json!({"reply":"error","code":"project-error","message":"The project changed."}),
+        );
+        client.wait_for_err("The project changed.");
+        writeln!(client.child.stdin.take().unwrap(), "Check the index").unwrap();
+        assert_eq!(read_framed(&mut connection)["op"], "models");
+        write_framed(
+            &mut connection,
+            &json!({"reply":"models","instance":instance,"supported":true,"project_start":{"instance":instance},
+            "default":"writer","models":[{"id":"writer"}],"modes":modes}),
+        );
+        let next = read_framed(&mut connection);
+        assert_eq!(next["op"], "send", "{next}");
+        assert_eq!(next["text"], "Check the index");
+        assert_eq!(next["mode"], "auto");
+        write_framed(&mut connection, &json!({"reply":"sent","thread":"t-1","turn":1}));
+        write_framed(&mut connection, &json!({"event":"done","thread":"t-1","turn":1}));
+        assert_eq!(client.ended(), 0);
+    }
+}
+
 fn project_list(connection: &mut UnixStream, threads: Value) {
     for (op, reply) in [
         (
@@ -383,9 +580,27 @@ fn configured_project(connection: &mut UnixStream) -> Value {
         assert_eq!(read_framed(connection)["op"], op);
         write_framed(connection, &reply);
     }
-    json!({"reply":"models","instance":"fixture","supported":true,
+    json!({"reply":"models","instance":"fixture","supported":true,"access_source":"user",
         "default":"writer","models":[{"id":"writer","name":"Writer"}],
         "modes":[{"id":"unrestricted","name":"Full access"},{"id":"read-only","name":"Read only"}]})
+}
+
+#[test]
+fn the_terminal_stops_before_taking_a_message_when_codex_requires_a_mode_but_offers_none() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &[]);
+    assert_eq!(read_framed(&mut connection)["op"], "models");
+    writeln!(client.child.stdin.take().unwrap(), "Check the references").unwrap();
+    write_framed(
+        &mut connection,
+        &json!({"reply":"models","instance":"fixture","supported":true,
+            "default":"writer","models":[{"id":"writer"}],"requires_mode":true,"modes":[]}),
+    );
+    let mut byte = [0];
+    assert_eq!(connection.read(&mut byte).unwrap(), 0);
+    assert_eq!(client.ended(), 1);
+    let err = client.err.lock().unwrap();
+    assert!(err.contains("Codex offers no access modes in this folder."), "{err}");
 }
 
 #[test]

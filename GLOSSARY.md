@@ -368,7 +368,7 @@ The pointer, keyboard, and clipboard the compositor gives a thread to work in ap
 _Avoid_: Synthetic input, fake input
 
 **Mode**:
-What a thread's harness can do and when it asks first. Each harness offers its own choices. In Codex, Read only can run commands and planning is a separate choice. A thread keeps its last effective access until the person chooses more or the harness restricts it further. No mode lets an act as root go without an ask.
+What a thread's harness can do and when it asks first. New threads start in Auto with Claude Code, Codex and Antigravity, Full access with OpenCode and Ask first with other ACP programs. A choice for the thread, project or harness instance, a saved setting or explicit Codex settings can change that. In Codex, Read only can run commands and planning is a separate choice. A thread keeps its last effective access until the person chooses more or the harness restricts it further. No mode lets an act as root go without an ask.
 _Avoid_: Permission mode
 
 **Full access**:

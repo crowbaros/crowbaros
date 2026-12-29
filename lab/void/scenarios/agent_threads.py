@@ -793,6 +793,10 @@ def _ask_first_and_requests(stub):
     s.wait('drawer opens for thread check', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'n')
     s.wait('new thread composer opens', lambda: not s.agent_view()['state']['list_view'])
+    s.type('/mode ask-first')
+    s.key('ret')
+    s.wait('the new draft uses Ask first for the command check',
+           lambda: s.agent_view()['state'].get('pending_mode') == 'ask-first')
     s.type('please run-cmd')
     s.key('ret')
     asked = s.wait(
@@ -805,7 +809,7 @@ def _ask_first_and_requests(stub):
     s.capture('19a-drawer-request-command')
     request = stub.waiting_request(asked)
     s.check(
-        'a new thread starts in Ask first, and its command waits on a request with the exact command and '
+        'the thread uses the selected Ask first mode, and its command waits on a request with the exact command and '
         'the answers once, always, and no',
         asked['state'].get('mode') == 'ask-first'
         and request['kind'] == 'command'
@@ -947,6 +951,10 @@ def _thread_act_as_root(stub):
         s.wait('drawer opens for the act as root', lambda: s.agent_view()['drawer_up'])
     s.key('ctrl', 'n')
     s.wait('new thread composer opens for the act as root', lambda: not s.agent_view()['state']['list_view'])
+    s.type('/mode ask-first')
+    s.key('ret')
+    s.wait('the new draft uses Ask first for the root and mode checks',
+           lambda: s.agent_view()['state'].get('pending_mode') == 'ask-first')
     s.type('please root-install')
     s.key('ret')
     s.key(*AGENT_SUMMON)

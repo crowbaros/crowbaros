@@ -1212,6 +1212,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     let fulcrum = common::fake_fulcrum::FakeFulcrum::start(&dir.0, Vec::new());
     fulcrum.refuse_thread_sockets("unused");
     let stub = Stub::new(&script).lever_args(&["--fulcrum-wayland-socket", fulcrum.socket.to_str().unwrap()]);
+    crowbar_lever::settings::write_settings_file(&dir.0.join("lever-settings.json"), &Default::default()).unwrap();
     let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.surface);
     let mut seen_replies: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
@@ -1306,7 +1307,7 @@ fn lever_speaks_every_message_documented_in_readme() {
 
     write_frame(
         &mut peer,
-        &json!({ "op": "send", "thread": thread_id, "text": "Ask first" }),
+        &json!({ "op": "send", "thread": thread_id, "mode": "ask-first", "text": "Ask first" }),
     )
     .unwrap();
     record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);

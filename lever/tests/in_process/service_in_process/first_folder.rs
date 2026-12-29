@@ -17,8 +17,12 @@ struct Desk {
 
 impl Desk {
     fn new() -> Self {
+        Self::with_config(fake_config())
+    }
+
+    fn with_config(config: HarnessConfig) -> Self {
         let state = TempDir::new();
-        let (svc, harness, log, database) = build_service(&state, full_capabilities(), None);
+        let (svc, harness, log, database) = build_with_config(&state, full_capabilities(), None, config);
         Self {
             home: TempDir::new(),
             state,
@@ -348,6 +352,31 @@ fn limits_on_the_original_folder_hold_in_its_copy() {
 
 fn codex(access: &str) -> Value {
     json!({"kind":"exact","access":access,"instance":"review-codex","model":"gpt-5.4","effort":"high"})
+}
+
+#[test]
+fn opencode_project_auto_gives_a_first_message_delegate_the_displayed_full_access() {
+    let mut desk = Desk::with_config(HarnessConfig {
+        kind: HarnessKind::OpenCode,
+        ..fake_config()
+    });
+    let folder = desk.folder("Book");
+    let project = desk.open(&folder);
+    desk.add_codex();
+    desk.offer("review-codex", folder.to_str().unwrap(), "gpt-5.4");
+    let start = json!({"instance":"fake","mode":"auto"});
+    let save = json!({"op":"set-project-start","project":project,"expected":{},"start":start});
+    let saved = desk
+        .svc
+        .handle_request(1, true, false, &save, &mut desk.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, 1));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let sent = desk.call(&json!({"op":"send","project":project,"cwd":folder,"draft_key":KEY,
+        "text":"Review the parser","expected_start":start,
+        "delegate":codex("parent")}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(desk.threads()[0]["mode"], "full-access");
 }
 
 #[test]

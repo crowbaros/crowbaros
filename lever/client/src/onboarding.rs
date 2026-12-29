@@ -8,7 +8,7 @@ use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
     AccessMode, ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, OPENCODE_INSTANCE_ID, Offer,
-    ProjectStart, Reply, StartDefaults, expand_tilde,
+    ProjectStart, Reply, StartDefaults, expand_tilde, full_mode_name, is_auto_mode, is_known_mode,
 };
 use std::io::{Result, Write, stderr};
 use std::os::unix::process::ExitStatusExt;
@@ -234,10 +234,11 @@ pub(crate) fn login(requested: Option<&str>) -> ExitCode {
 }
 
 pub(crate) fn effective_access(offer: &Offer, snapshot: &InstancesSnapshot, selected: Option<&str>) -> Option<String> {
-    let instance = offer.instance.as_deref()?;
-    let id = selected
-        .or_else(|| snapshot.new_thread.access_for(instance))
-        .or_else(|| offer.initial_mode().map(|m| m.id.as_str()))?;
+    let instance = snapshot
+        .instances
+        .iter()
+        .find(|i| Some(&i.config.id) == offer.instance.as_ref())?;
+    let id = selected.unwrap_or_else(|| snapshot.new_thread.mode_in(&instance.config, offer.configured_mode()).0);
     offer
         .modes
         .iter()
@@ -250,7 +251,8 @@ pub(crate) fn check_project_mode(offer: &Offer, snapshot: &InstancesSnapshot, mo
         .instances
         .iter()
         .find(|i| Some(&i.config.id) == offer.instance.as_ref());
-    let baseline = offer.initial_mode().map(|m| m.id.as_str());
+    let baseline = offer.starting_access();
+    let mode = instance.map_or(mode, |i| i.config.kind.starting_mode(mode));
     if instance.is_some_and(|i| {
         snapshot
             .new_thread
@@ -302,25 +304,44 @@ pub(crate) fn empty_catalog_target(
     lever: &mut Connection,
     instance: Option<&str>,
 ) -> Result<Option<HarnessInstanceConfig>> {
+    Ok(empty_catalog_context(lever, instance)?.map(|(target, _)| target))
+}
+
+fn empty_catalog_context(
+    lever: &mut Connection,
+    instance: Option<&str>,
+) -> Result<Option<(HarnessInstanceConfig, InstancesSnapshot)>> {
     let Some(id) = instance.filter(|id| crowbar_protocol::lever::is_valid_instance_id(id)) else {
         return Ok(None);
     };
     let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
         return Ok(None);
     };
-    Ok(snapshot
+    let target = snapshot
         .instances
-        .into_iter()
-        .map(|i| i.config)
-        .find(|c| c.id == id && c.enabled))
+        .iter()
+        .map(|i| &i.config)
+        .find(|c| c.id == id && c.enabled)
+        .cloned();
+    Ok(target.map(|target| (target, snapshot)))
 }
 
 #[derive(Default)]
 pub(crate) struct Selection<'a> {
     pub(crate) instance: Option<&'a str>,
     pub(crate) model: Option<&'a str>,
-    pub(crate) mode: Option<&'a str>,
+    pub(crate) mode: Option<String>,
     pub(crate) project: Option<Box<ProjectStart>>,
+    pub(crate) codex_access: bool,
+}
+
+impl Selection<'_> {
+    pub(crate) fn mode_id(&self) -> Option<&str> {
+        match self.mode.as_deref() {
+            Some("auto") if self.codex_access => Some(AccessMode::AUTO_ID),
+            mode => mode,
+        }
+    }
 }
 
 fn check_project_effort(
@@ -409,8 +430,12 @@ fn hidden_choice(
     Ok(HiddenChoice::Refused)
 }
 
+fn lacks_auto(offer: &Offer) -> bool {
+    !offer.modes.is_empty() && !offer.modes.iter().any(|m| is_auto_mode(&m.id))
+}
+
 fn auto_problem(offer: &Offer, model: Option<&str>) -> Option<&'static str> {
-    if !offer.modes.is_empty() && !offer.modes.iter().any(|mode| mode.id == "auto") {
+    if lacks_auto(offer) {
         return Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO);
     }
     let model = model.or(offer.default_model.as_deref())?;
@@ -424,18 +449,20 @@ fn auto_problem(offer: &Offer, model: Option<&str>) -> Option<&'static str> {
 fn choose_start_access(
     lever: &mut Connection,
     offer: &Offer,
-    selected: &mut Option<&str>,
+    selected: &mut Option<String>,
     model: Option<&str>,
     interactive: bool,
     reason: &str,
 ) -> Result<Option<Ended>> {
-    let options: Vec<_> = crowbar_protocol::lever::CANONICAL_MODES
-        .into_iter()
-        .filter(|(id, _)| *id != "auto" && offer.modes.iter().any(|m| m.id == *id))
+    let options: Vec<_> = offer
+        .modes
+        .iter()
+        .map(|m| m.id.as_str())
+        .filter(|id| is_known_mode(id) && !is_auto_mode(id))
         .collect();
     eprintln!("{reason}");
-    for (id, label) in &options {
-        eprintln!("  {id}  {label}");
+    for id in &options {
+        eprintln!("  {id}  {}", full_mode_name(id));
     }
     if options.is_empty() {
         eprintln!("This harness offers no other modes. Choose another harness or Model.");
@@ -456,9 +483,10 @@ fn choose_start_access(
         };
         let typed = line.trim();
         let save = typed.strip_prefix("remember-");
-        let Some(&(mode, _)) = options.iter().find(|(id, _)| *id == save.unwrap_or(typed)) else {
+        let mode = save.unwrap_or(typed);
+        if !options.contains(&mode) {
             continue;
-        };
+        }
         if save.is_some() {
             let Some(instance) = offer.instance.as_ref() else {
                 return Ok(Some(Ended::Failed));
@@ -473,7 +501,7 @@ fn choose_start_access(
                 return Ok(Some(Ended::Failed));
             }
         }
-        *selected = Some(mode);
+        *selected = Some(mode.to_owned());
         return Ok(None);
     }
 }
@@ -484,13 +512,24 @@ fn check_start_choices(
     selection: &mut Selection<'_>,
     interactive: bool,
 ) -> Result<Option<Ended>> {
+    if offer.requires_mode && offer.modes.is_empty() {
+        eprintln!(
+            "Codex offers no access modes in this folder. Choose another harness or check the folder’s settings."
+        );
+        return Ok(Some(Ended::Failed));
+    }
     let empty = ProjectStart::default();
     let project = selection.project.as_deref().unwrap_or(&empty);
     let has_modes = offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some());
     let missing = |id: &str| !offer.models.iter().any(|m| m.id == id);
-    let check_auto = selection.mode.is_none_or(|m| m == "auto")
+    selection.codex_access = has_modes;
+    if !has_modes && selection.mode.as_deref() == Some(AccessMode::AUTO_ID) {
+        eprintln!("Choose a mode offered by this harness.");
+        return Ok(Some(Ended::Failed));
+    }
+    let check_auto = selection.mode.as_deref().is_none_or(is_auto_mode)
         && (offer.models.iter().any(|m| m.auto_unavailable)
-            || (!offer.modes.is_empty() && !offer.modes.iter().any(|m| m.id == "auto"))
+            || lacks_auto(offer)
             || selection.model.is_some_and(missing)
             || project.model.as_deref().is_some_and(missing)
             || offer.default_model.as_deref().is_some_and(missing));
@@ -510,14 +549,12 @@ fn check_start_choices(
         let id = offer.instance.as_deref()?;
         defaults.model_in(id, Some(offer)).map(|(model, _)| model)
     });
-    let mode = selection.mode.or_else(|| {
-        let instance = snapshot
-            .instances
-            .iter()
-            .find(|i| Some(&i.config.id) == offer.instance.as_ref())?;
-        defaults.mode(instance, None).map(|(mode, _)| mode)
-    });
-    if mode == Some("auto") {
+    let instance = snapshot
+        .instances
+        .iter()
+        .find(|i| Some(&i.config.id) == offer.instance.as_ref());
+    let inherited = instance.map(|i| defaults.mode(&i.config, None, offer.configured_mode()).0);
+    if selection.mode_id().or(inherited).is_some_and(is_auto_mode) {
         let complete;
         let checked = if model.is_some_and(missing) {
             let Some(all) = complete_offer(lever, offer, project)? else {
@@ -545,8 +582,7 @@ fn check_start_choices(
         if selection.mode.is_none() && project_mode.is_some_and(|mode| !check_project_mode(offer, &snapshot, mode)) {
             return Ok(Some(Ended::Failed));
         }
-        let requested = selection.mode.or(project_mode);
-        let Some(access) = effective_access(offer, &snapshot, requested) else {
+        let Some(access) = effective_access(offer, &snapshot, selection.mode_id().or(inherited)) else {
             eprintln!("Choose an available mode with `crowbar-agent modes`.");
             return Ok(Some(Ended::Failed));
         };
@@ -582,7 +618,7 @@ pub(crate) fn ensure_model_choice(
     if !offer.supported || !offer.models.is_empty() {
         return check_start_choices(lever, &offer, selection, interactive);
     }
-    let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
+    let (target, snapshot) = empty_catalog_context(lever, offer.instance.as_deref().or(instance))?.unzip();
     match hidden_choice(lever, &offer, target.as_ref(), selection)? {
         HiddenChoice::Selected(checked) => return check_start_choices(lever, &checked, selection, interactive),
         HiddenChoice::Refused => return Ok(Some(Ended::Failed)),
@@ -598,6 +634,21 @@ pub(crate) fn ensure_model_choice(
     };
     let resolved_instance = Some(target.id.clone());
 
+    if let Some(snapshot) = snapshot {
+        let empty = ProjectStart::default();
+        let defaults = StartDefaults {
+            project: selection.project.as_deref().unwrap_or(&empty),
+            settings: &snapshot.new_thread,
+            last: &snapshot.last_pick,
+            default_instance: snapshot.default_instance(),
+        };
+        let modes = defaults.setup_modes(
+            &snapshot.instances,
+            resolved_instance.as_deref().zip(selection.mode.as_deref()),
+            |id| (offer.instance.as_deref() == Some(id)).then_some(&offer),
+        );
+        eprintln!("{}", crate::connection::plain(&modes));
+    }
     eprintln!("No Model is available yet. Choose how to connect {}:", target.id);
     eprintln!("  1. Use OpenCode's free hosted Models (requests go to OpenCode's makers)");
     eprintln!(
@@ -738,10 +789,14 @@ mod tests {
 
     #[test]
     fn thread_access_overrides_its_instance_then_follows_the_folder_offer() {
-        let mut snapshot = InstancesSnapshot::default();
-        let offer = Offer {
+        let mut snapshot: InstancesSnapshot = serde_json::from_value(serde_json::json!({
+            "instances":[{"id":"work","kind":"codex","name":"Work","program":"codex","state":"ready"}]
+        }))
+        .unwrap();
+        let mut offer = Offer {
             instance: Some("work".into()),
-            modes: ["unrestricted", "workspace-write", "read-only"]
+            access_source: Some(crowbar_protocol::lever::AccessSource::User),
+            modes: ["unrestricted", "workspace-write", "read-only", AccessMode::AUTO_ID]
                 .into_iter()
                 .map(|id| crowbar_protocol::lever::ModeInfo {
                     id: id.into(),
@@ -750,11 +805,18 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        snapshot.new_thread.mode = Some("ask-first".into());
         assert_eq!(
             effective_access(&offer, &snapshot, None).as_deref(),
             Some("unrestricted")
         );
+        offer.access_source = None;
+        assert_eq!(
+            effective_access(&offer, &snapshot, None).as_deref(),
+            Some(AccessMode::AUTO_ID)
+        );
+        offer.access_source = Some(crowbar_protocol::lever::AccessSource::User);
+        snapshot.new_thread.mode = Some("ask-first".into());
+        assert_eq!(effective_access(&offer, &snapshot, None).as_deref(), Some("read-only"));
         snapshot.new_thread.mode = Some("workspace-write".into());
         snapshot.new_thread.instance = Some("personal".into());
         assert_eq!(

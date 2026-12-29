@@ -114,14 +114,27 @@ fn options(view: &LeverSettingsView, project: &ProjectSummary, field: Field) -> 
             .collect(),
         Field::Mode => {
             let modes = offer.map_or(&[][..], |o| o.modes.as_slice());
-            let ids = if modes.is_empty() && !instance.config.kind.configured_access() {
+            let mut ids = if modes.is_empty() && !instance.config.kind.configured_access() {
                 STARTING_MODES.to_vec()
             } else {
                 modes.iter().map(|m| m.id.as_str()).collect()
             };
+            if instance.config.kind.starting_mode("auto") == "full-access" && !ids.contains(&"auto") {
+                let at = ids.iter().position(|id| *id == "full-access").unwrap_or(ids.len());
+                ids.insert(at, "auto");
+            }
             ids.into_iter()
                 .filter(|mode| permits_mode(snapshot, instance, offer, mode))
-                .map(|mode| (mode.to_string(), mode_name(mode, modes).into()))
+                .map(|mode| {
+                    let label = if mode == "read-only" && instance.config.kind.configured_access() {
+                        "Ask first (Read only)".to_string()
+                    } else if mode == "auto" && instance.config.kind.starting_mode("auto") == "full-access" {
+                        "Auto (Full access)".to_string()
+                    } else {
+                        mode_name(mode, modes)
+                    };
+                    (mode.to_string(), label.into())
+                })
                 .collect()
         }
         Field::Harness => Vec::new(),
@@ -166,7 +179,14 @@ fn preference(
         Some(id) => entries.iter().find(|(key, _)| key == id).map_or_else(
             || {
                 if field == Field::Mode {
-                    mode_name(id, &[]).into()
+                    let instance = defaults(&project.start, snapshot)
+                        .instance(&snapshot.instances)
+                        .and_then(|(key, _)| view.state.instance(key));
+                    if id == "auto" && instance.is_some_and(|i| i.config.kind.starting_mode("auto") == "full-access") {
+                        "Auto (Full access)".into()
+                    } else {
+                        mode_name(id, &[]).into()
+                    }
                 } else {
                     id.to_string().into()
                 }

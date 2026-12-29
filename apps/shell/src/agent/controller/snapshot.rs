@@ -202,6 +202,8 @@ impl AgentRenderSnapshot {
             Some("Choose an available Model")
         } else if !state.can_send() {
             Some("Check the harness in Lever Settings")
+        } else if state.awaiting_instance_access() {
+            Some("Checking access for this harness…")
         } else if state.draft_problem().is_some() {
             Some("Check the choices for this folder")
         } else if state.side_draft().is_none()

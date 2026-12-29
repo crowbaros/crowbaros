@@ -4798,6 +4798,7 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
     let mut state = AgentState::new(true);
     let mut st = sample_status(vec!["OpenCode"]);
     st.new_thread.mode = Some("full-access".into());
+    st.default_mode.clone_from(&st.new_thread.mode);
     st.new_thread.model = Some("acme/large".into());
     st.new_thread.effort = Some("high".into());
     state.apply(
@@ -4844,7 +4845,7 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         titles: Default::default(),
     };
     assert!(state.apply(AgentEvent::Instances(cleared), true));
-    assert_eq!(state.default_mode(), Some("ask-first"));
+    assert_eq!(state.default_mode(), Some("auto"));
     assert_eq!(state.last_model(), None);
     assert_eq!(state.last_effort(), None);
 }
@@ -8378,6 +8379,104 @@ fn a_missing_model_points_to_the_selected_harness_even_with_opencode_first() {
 }
 
 #[test]
+fn fresh_drafts_show_each_harness_mode_before_the_first_message() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    let expected = [
+        ("opencode", "full-access"),
+        ("claude-code", "auto"),
+        ("codex", "workspace-write+automatic"),
+        ("antigravity", "auto"),
+        ("acp", "ask-first"),
+    ];
+    let mut snapshot = InstancesSnapshot {
+        instances: expected.iter().map(|(id, _)| harness_instance(id, id, id)).collect(),
+        ..Default::default()
+    };
+    state.apply(AgentEvent::Instances(snapshot.clone()), true);
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("codex".into()),
+            modes: ["read-only", "workspace-write+automatic", "unrestricted"]
+                .into_iter()
+                .map(|id| ModeInfo {
+                    id: id.into(),
+                    name: id.into(),
+                })
+                .collect(),
+            ..offer()
+        }),
+        true,
+    );
+    for (id, mode) in expected {
+        state.pick_instance_model(id, "one");
+        assert_eq!(state.shown_mode().as_deref(), Some(mode), "{id}");
+    }
+    snapshot.new_thread.mode = Some("ask-first".into());
+    state.apply(AgentEvent::Instances(snapshot.clone()), true);
+    let setup = state.setup_modes();
+    assert!(setup.contains("opencode starts in Ask first."), "{setup}");
+    assert!(setup.contains("codex starts in Read only."), "{setup}");
+    snapshot.new_thread.mode = Some("full-access".into());
+    snapshot
+        .new_thread
+        .remembered_modes
+        .insert("antigravity".into(), "ask-first".into());
+    state.apply(AgentEvent::Instances(snapshot), true);
+    let setup = state.setup_modes();
+    assert!(setup.contains("antigravity starts in Ask first."), "{setup}");
+    assert!(setup.contains("claude-code starts in Full access."), "{setup}");
+    for (id, mode) in [
+        ("antigravity", "ask-first"),
+        ("codex", "unrestricted"),
+        ("claude-code", "full-access"),
+    ] {
+        state.pick_instance_model(id, "one");
+        assert_eq!(state.shown_mode().as_deref(), Some(mode), "{id}");
+    }
+}
+
+#[test]
+fn a_codex_draft_without_auto_offers_a_choice_the_person_can_remember() {
+    for mode in [None, Some("auto".into())] {
+        let mut state = AgentState::new(true);
+        state.set_connected_for_test(true);
+        state.apply(
+            AgentEvent::Instances(InstancesSnapshot {
+                instances: vec![harness_instance("work", "codex", "Work")],
+                new_thread: NewThreadStart {
+                    mode,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            true,
+        );
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some("work".into()),
+                modes: vec![ModeInfo {
+                    id: "read-only".into(),
+                    name: "Read only".into(),
+                }],
+                access_source: None,
+                ..offer()
+            }),
+            true,
+        );
+        assert_eq!(
+            state.access_problem(),
+            Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO)
+        );
+        assert_eq!(
+            state.shown_mode().as_deref(),
+            Some(crowbar_protocol::lever::CHOOSE_ACCESS)
+        );
+        assert_eq!(state.remembered_choice("read-only"), Some("work"));
+    }
+}
+
+#[test]
 fn the_drawer_offers_full_access_for_an_antigravity_draft() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);
@@ -8398,7 +8497,12 @@ fn the_drawer_offers_full_access_for_an_antigravity_draft() {
     for (instance, model) in [("work", "one"), ("other", "two"), ("work", "one")] {
         state.pick_instance_model(instance, model);
         assert!(state.modes().is_empty());
-        assert_eq!(state.picker_modes(), ["ask-first", "full-access"], "{instance}");
+        let expected: &[&str] = if instance == "work" {
+            &["ask-first", "auto", "full-access"]
+        } else {
+            &["ask-first", "full-access"]
+        };
+        assert_eq!(state.picker_modes(), expected, "{instance}");
         assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{instance}");
     }
     let offered = ["ask-first", "accept-edits", "auto", "plan", "full-access"];
@@ -10853,6 +10957,51 @@ fn a_codex_draft_explains_why_its_selected_auto_mode_is_no_longer_offered() {
 }
 
 #[test]
+fn a_draft_that_picked_auto_before_learning_the_harness_must_not_turn_into_full_access() {
+    let mut state = AgentState::new(true);
+    let mut status = sample_status(vec!["Work"]);
+    status.harness_ids = vec!["work".into()];
+    state.apply(
+        AgentEvent::Connected {
+            status,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        },
+        true,
+    );
+    state.choose_destination(None);
+    assert_eq!(state.pick_mode("auto"), ModePick::Pending);
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![harness_instance("work", "opencode", "Work")],
+            ..Default::default()
+        }),
+        true,
+    );
+    assert!(state.needs_access_choice(false));
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("work".into()),
+            modes: vec![ModeInfo {
+                id: "full-access".into(),
+                name: "Full access".into(),
+            }],
+            ..offer()
+        }),
+        true,
+    );
+    assert_eq!(state.pending_mode(), Some("auto"));
+    assert_eq!(
+        state.access_problem(),
+        Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO)
+    );
+    assert_eq!(state.pick_mode("auto"), ModePick::Refused);
+    assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+}
+
+#[test]
 fn a_model_that_loses_auto_requires_a_pick_and_remembers_it_only_on_request() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);
@@ -10906,12 +11055,15 @@ fn a_model_that_loses_auto_requires_a_pick_and_remembers_it_only_on_request() {
 fn a_remembered_mode_only_applies_to_its_instance_and_requires_a_new_choice_if_unavailable() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);
-    state.set_default_mode_for_test(Some("full-access".into()));
     let mut snapshot = InstancesSnapshot {
         instances: vec![
             harness_instance("personal", "claude-code", "Personal"),
             harness_instance("work", "claude-code", "Work"),
         ],
+        new_thread: NewThreadStart {
+            mode: Some("full-access".into()),
+            ..Default::default()
+        },
         ..Default::default()
     };
     snapshot
@@ -10980,5 +11132,155 @@ fn reconnecting_does_not_share_a_remembered_full_access_choice_with_other_instan
         state.pick_instance_model("personal", "acme/small"),
         SettingPick::Pending
     );
-    assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
+    assert_eq!(state.shown_mode(), None);
+    assert_eq!(state.starting_choice(), "auto");
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("work", "claude-code", "Work"),
+                harness_instance("personal", "claude-code", "Personal"),
+            ],
+            new_thread: NewThreadStart {
+                remembered_modes: [("work".into(), "full-access".into())].into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        true,
+    );
+    assert_eq!(state.shown_mode().as_deref(), Some("auto"));
+    state.pick_instance_model("work", "acme/small");
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+}
+
+#[test]
+fn an_early_offer_uses_the_default_harness_access_only_for_that_harness() {
+    for saved in [None, Some("auto")] {
+        let mut state = AgentState::new(true);
+        let mut status = sample_status(vec!["Work", "Personal"]);
+        status.harness_ids = vec!["work".into(), "personal".into()];
+        status.default_mode = Some("full-access".into());
+        status.new_thread.mode = saved.map(str::to_owned);
+        status.last_pick.instance = Some("work".into());
+        if saved.is_none() {
+            status.new_thread.remembered_modes.insert("other".into(), "plan".into());
+        }
+        state.apply(AgentEvent::Status(status.clone()), true);
+        state.apply(AgentEvent::Disconnected, true);
+        state.apply(
+            AgentEvent::Connected {
+                status,
+                resumed: None,
+                preserved_thread: None,
+                resume_error: None,
+            },
+            true,
+        );
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some("work".into()),
+                modes: vec![ModeInfo {
+                    id: "full-access".into(),
+                    name: "Full access".into(),
+                }],
+                ..offer()
+            }),
+            true,
+        );
+        assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+        assert_eq!(state.starting_choice(), "auto");
+        assert_eq!(state.remember_instance(), None);
+        state.pick_instance_model("personal", "acme/small");
+        assert_eq!(state.shown_mode(), None);
+        assert!(state.awaiting_instance_access());
+    }
+}
+
+#[test]
+fn restoring_a_kept_auto_pick_uses_the_selected_harness_spelling_or_requires_a_choice() {
+    use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS};
+    for (kind, expected) in [
+        ("opencode", CHOOSE_ACCESS),
+        ("codex", AccessMode::AUTO_ID),
+        ("antigravity", "auto"),
+        ("claude-code", "auto"),
+    ] {
+        let mut state = AgentState::new(true);
+        state.choose_destination(None);
+        let kept = if kind == "codex" { "auto" } else { AccessMode::AUTO_ID };
+        state.restore_new_thread_pick(Some("other"), true, None, Some(kept.into()), None, Default::default());
+        state.apply(
+            AgentEvent::Instances(InstancesSnapshot {
+                instances: vec![harness_instance("work", kind, "Work")],
+                new_thread: NewThreadStart {
+                    mode: Some("full-access".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            true,
+        );
+        if kind == "opencode" {
+            assert_eq!(state.setup_modes(), "Choose access for Work before starting a thread.");
+            assert!(state.needs_access_choice(false));
+        }
+        let mode = if kind == "opencode" { "full-access" } else { expected };
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some("work".into()),
+                modes: vec![ModeInfo {
+                    id: mode.into(),
+                    name: mode.into(),
+                }],
+                ..offer()
+            }),
+            true,
+        );
+        assert_eq!(state.shown_mode().as_deref(), Some(expected), "{kind}");
+        assert_eq!(state.draft_problem().is_some(), kind == "opencode", "{kind}");
+        if kind != "opencode" {
+            assert_eq!(state.draft_picks().mode.as_deref(), Some(expected), "{kind}");
+        }
+    }
+}
+
+#[test]
+fn an_early_offer_uses_the_codex_access_lever_resolved_for_the_saved_choice() {
+    for (saved, effective) in [
+        ("ask-first", "read-only"),
+        ("auto", crowbar_protocol::lever::AccessMode::AUTO_ID),
+        ("full-access", "unrestricted"),
+    ] {
+        let mut state = AgentState::new(true);
+        let mut status = sample_status(vec!["Work", "Personal"]);
+        status.harness_ids = vec!["work".into(), "personal".into()];
+        status.default_mode = Some(effective.into());
+        status.new_thread.mode = Some(saved.into());
+        state.apply(
+            AgentEvent::Connected {
+                status,
+                resumed: None,
+                preserved_thread: None,
+                resume_error: None,
+            },
+            true,
+        );
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some("work".into()),
+                modes: vec![ModeInfo {
+                    id: effective.into(),
+                    name: effective.into(),
+                }],
+                ..offer()
+            }),
+            true,
+        );
+        assert_eq!(state.shown_mode().as_deref(), Some(effective));
+        assert_eq!(state.starting_choice(), saved);
+        assert!(!state.awaiting_instance_access());
+        state.pick_instance_model("personal", "acme/small");
+        assert!(state.awaiting_instance_access());
+        assert_eq!(state.shown_mode(), None);
+    }
 }

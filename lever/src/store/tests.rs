@@ -147,7 +147,14 @@ fn a_request_ends_once_and_one_the_database_did_not_take_leaves_nothing_behind()
     assert_eq!(rec.mode, STARTING_MODE);
     assert_eq!(rec.turns[0].mode, None);
     assert!(rec.turns[0].requests.is_empty());
-    assert_eq!(store.default_mode().unwrap(), STARTING_MODE);
+    assert_eq!(store.default_mode().unwrap(), None);
+    for mode in ["ask-first", "auto", "full-access"] {
+        store.set_default_mode(Some(mode)).unwrap();
+        assert_eq!(store.default_mode().unwrap().as_deref(), Some(mode));
+        assert_eq!(store.get_thread("t-book").unwrap().unwrap().mode, STARTING_MODE);
+    }
+    store.set_default_mode(None).unwrap();
+    assert_eq!(store.default_mode().unwrap(), None);
 
     store.set_thread_mode("t-book", "plan", 3).unwrap();
     let turn = store.begin_turn("t-book", None, "again", None, 3).unwrap();

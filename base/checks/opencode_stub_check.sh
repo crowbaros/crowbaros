@@ -169,7 +169,7 @@ rc=$?
 echo "models-rc $rc"
 printf '%s\n' "$models_out" | sed 's/^/models-out /'
 
-hello_out=$(su -s /bin/sh "$u" -c '/usr/local/bin/crowbar-agent "hello"' 2>"$tmp/hello.err")
+hello_out=$(su -s /bin/sh "$u" -c '/usr/local/bin/crowbar-agent --mode ask-first "hello"' 2>"$tmp/hello.err")
 rc=$?
 echo "hello-rc $rc"
 printf '%s\n' "$hello_out" | sed 's/^/hello-out /'

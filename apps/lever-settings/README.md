@@ -180,6 +180,12 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   of its own. An install made at a terminal shows at Lever's next look and
   switches nothing on.
 - **Threads** sets the starting harness, Model, effort, switches and mode.
+  **Auto (default)** leaves the starting mode unset. Claude Code, Codex
+  and Antigravity start in Auto, OpenCode in Full access and other ACP
+  programs in Ask first. Codex uses explicit access from `config.toml`
+  when available. Choose **Auto**, **Ask first** or **Full access** to
+  override that file. OpenCode has no Auto and uses Full access for Auto.
+  Changing the starting mode leaves existing threads alone.
   With a pinned Model, each switch it has shows what it costs and starts off.
   Picking a different harness clears the pinned Model, effort and switches, and
   picking a different Model clears the effort and switches. With a pinned harness,

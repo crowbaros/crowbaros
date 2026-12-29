@@ -156,7 +156,7 @@ def exercise(stub, repo, project):
         stub.empty_the_box()
         return view['state']['thread']
 
-    source = send(FIRST, cwd=repo, project=project)
+    source = send(FIRST, cwd=repo, project=project, mode='ask-first')
     open_row(source)
     first = pending()
     click('thread-more')

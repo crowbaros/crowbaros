@@ -1121,7 +1121,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
         menu.note = Some(why);
         return menu;
     }
-    if !state.offer_known() {
+    if !starting && !state.offer_known() {
         menu.wants = Some(Wants::Offer);
         if state.modes().is_empty() {
             menu.note = Some(
@@ -1132,34 +1132,46 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
             return menu;
         }
     }
-    let current = if starting {
-        state.default_mode().map(str::to_string)
+    let items: Vec<(Item, String)> = if starting {
+        crowbar_protocol::lever::STARTING_MODES
+            .into_iter()
+            .map(|id| {
+                let name = agent::mode_name(id, &[]);
+                let detail = if id == "auto" {
+                    crowbar_protocol::lever::AUTO_START_HINT.to_owned()
+                } else {
+                    crowbar_protocol::lever::mode_description(id)
+                };
+                let (item, _) = choice(
+                    id,
+                    name.clone(),
+                    detail,
+                    state.starting_choice() == id,
+                    Run::PickDefaultMode(id.to_owned()),
+                );
+                (item, format!("{name} {id}"))
+            })
+            .collect()
     } else {
-        state.shown_mode()
+        let current = state.shown_mode();
+        state
+            .modes()
+            .iter()
+            .filter(|mode| state.permits_mode(&mode.id))
+            .filter(|mode| !crowbar_protocol::lever::is_auto_mode(&mode.id) || state.auto_unavailable().is_none())
+            .map(|mode| {
+                let name = agent::mode_name(&mode.id, state.modes());
+                let (item, _) = choice(
+                    &mode.id,
+                    name.clone(),
+                    mode.description(),
+                    Some(&mode.id) == current.as_ref(),
+                    Run::PickMode(mode.id.clone()),
+                );
+                (item, format!("{name} {}", mode.id))
+            })
+            .collect()
     };
-    let items: Vec<(Item, String)> = state
-        .modes()
-        .iter()
-        .filter(|mode| state.permits_mode(&mode.id))
-        .filter(|mode| !crowbar_protocol::lever::is_auto_mode(&mode.id) || state.auto_unavailable().is_none())
-        .filter(|mode| !starting || crowbar_protocol::lever::starting_mode(&mode.id))
-        .map(|mode| {
-            let name = agent::mode_name(&mode.id, state.modes());
-            let run = if starting {
-                Run::PickDefaultMode(mode.id.clone())
-            } else {
-                Run::PickMode(mode.id.clone())
-            };
-            let (item, _) = choice(
-                &mode.id,
-                name.clone(),
-                mode.description(),
-                Some(&mode.id) == current.as_ref(),
-                run,
-            );
-            (item, format!("{name} {}", mode.id))
-        })
-        .collect();
     if items.is_empty() {
         menu.note = Some("This harness offers no modes.".into());
         return menu;
@@ -1355,7 +1367,7 @@ mod tests {
                 })
                 .to_vec(),
         );
-        state.set_default_mode_for_test(Some("ask-first".into()));
+        state.apply(crate::agent::types::AgentEvent::DefaultMode("ask-first".into()), true);
         state.set_models_for_test(vec![
             model("acme/small", "Small", "acme"),
             model("acme/large", "Large", "acme"),
@@ -1691,7 +1703,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_and_default_mode_list_what_the_harness_offers() {
+    fn thread_modes_follow_the_harness_and_starting_modes_apply_across_harnesses() {
         let mut state = ready();
         state.set_thread_for_test(Some("t-1".into()));
         state.set_mode_for_test(Some("plan".into()));
@@ -1708,10 +1720,15 @@ mod tests {
         let starting = menu("/default-mode ", &state, None).unwrap();
         assert_eq!(
             (labels(&starting), starting.start()),
-            (vec!["Ask first", "Full access"], 0)
+            (vec!["Ask first", "Auto", "Full access"], 0)
+        );
+        assert!(starting.items[1].detail.contains("OpenCode has no Auto"));
+        assert_eq!(
+            resolve("/default-mode auto", &state),
+            Resolve::Run(Run::PickDefaultMode("auto".into()))
         );
         assert_eq!(
-            starting.items[1].take,
+            starting.items[2].take,
             Take::Run(Run::PickDefaultMode("full-access".into()))
         );
 
@@ -1828,7 +1845,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_command_offers_all_five_modes_while_default_mode_keeps_two() {
+    fn mode_command_offers_all_five_modes_while_default_mode_keeps_three() {
         let mut state = ready();
         state.set_modes_for_test(vec![
             ModeInfo {
@@ -1866,7 +1883,7 @@ mod tests {
 
         let default_menu = menu("/default-mode ", &state, None).unwrap();
         assert_eq!(default_menu.kind, MenuKind::DefaultModes);
-        assert_eq!(labels(&default_menu), ["Ask first", "Full access"]);
+        assert_eq!(labels(&default_menu), ["Ask first", "Auto", "Full access"]);
     }
 
     #[test]

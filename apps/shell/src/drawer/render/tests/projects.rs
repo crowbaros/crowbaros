@@ -875,6 +875,7 @@ fn a_project_conversation_shows_folder_access_before_sending_the_first_message(c
     let reply = parse_agent_event(&json!({
         "reply":"models","instance":"fixture","supported":true,
         "models":[{"id":"fixture/model","name":"Fixture"}],"default":"fixture/model",
+        "access_source":"project",
         "modes":[{"id":"unrestricted","name":"Full access"},{"id":"read-only","name":"Read only"}]
     }))
     .unwrap();
@@ -887,7 +888,7 @@ fn a_project_conversation_shows_folder_access_before_sending_the_first_message(c
             reply: Box::new(reply),
         },
     );
-    assert!(has(win, Role::Button, "Full access"));
+    assert!(has(win, Role::Button, "Full access · Project config.toml"));
     assert!(control_bounds(&view, win, "mode").is_some());
     assert_send(win, true, "Send message · Enter");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
@@ -1937,10 +1938,16 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
                 {"thread":"chapter","title":"Footnotes","project":"one","cwd":"/work/Books","instance":"codex"}
             ]}),
         );
-        win.simulate_keystrokes("ctrl-l right");
-        click_drawer_control(&view, win, "thread-details:chapter");
         let opener = "Instructions, skills and tools for this thread";
-        super::focus_button(win, opener);
+        win.simulate_keystrokes("ctrl-l right down down down right tab tab");
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(id, node)| *id == tree.focus && node.role() == Role::Button && node.label() == Some(opener)),
+            "{width}"
+        );
         win.simulate_keystrokes("enter");
         assert!(has(win, Role::Status, "Checking…"), "{width}");
         let source = |path: &str, state: &str| json!({"path":path,"state":state});
@@ -1991,7 +1998,7 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
             Role::Button,
             "Edit this project’s instructions in Lever Settings"
         ));
-        super::focus_button(win, opener);
+        assert_eq!(super::focus_button(win, opener), 1, "{width}");
         for (sources, said) in [
             (
                 json!([source(own, "applies")]),
@@ -3988,6 +3995,7 @@ fn picker_shows_where_a_project_drafts_choices_came_from_and_where_to_reset_them
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
     win.simulate_resize(size(px(427.), px(936.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver_event(&view, win, AgentEvent::DefaultMode("ask-first".into()));
     let mut list = projects();
     list["projects"][1]["start"] = json!({"instance":"opencode","model":"acme/big","effort":"high"});
     deliver(&view, win, list.clone());
@@ -4470,6 +4478,7 @@ fn an_unconfirmed_delivery_can_be_checked_after_editing_or_clearing_the_message(
         status.harnesses = vec!["OpenCode".into()];
         status.harness_ids = vec!["opencode".into()];
         status.models_chosen = true;
+        status.default_mode = Some("full-access".into());
         status.new_thread.instance = Some("opencode".into());
         m.agent.handle_event(connected);
         m.agent.handle_intent(AgentIntent::DrawerOpened);

@@ -2722,6 +2722,90 @@ fn a_harness_without_model_selection_can_clear_both_pins(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_saved_codex_mode_names_the_instance_it_applies_to(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{AccessMode, HarnessKind, ModeInfo, Offer};
+    for (mode, label) in [(AccessMode::AUTO_ID, "Auto"), ("unrestricted", "Full access")] {
+        let (view, window) = open("threads", cx);
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let mut snapshot = v.state.snapshot().clone();
+                let config = &mut snapshot.instances[0].config;
+                config.kind = HarnessKind::from_word("codex").unwrap();
+                config.name = "Work".into();
+                let instance = Some(config.id.clone());
+                snapshot.new_thread.instance.clone_from(&instance);
+                snapshot.new_thread.mode = Some(mode.into());
+                v.state.apply_snapshot(snapshot);
+                v.state.apply_offer(Offer {
+                    instance,
+                    supported: true,
+                    modes: vec![ModeInfo {
+                        id: mode.into(),
+                        name: label.into(),
+                    }],
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let trigger = "Default mode for new threads";
+        let scoped = format!("{label} (Work only)");
+        let tree = assert_window_tree(window);
+        assert_eq!(
+            tree.assert_visible(Role::ComboBox, trigger).value.as_deref(),
+            Some(scoped.as_str())
+        );
+        click(window, Role::ComboBox, trigger);
+        let menu = assert_window_tree(window);
+        menu.assert_visible(Role::ListBoxOption, label);
+        menu.assert_visible(Role::ListBoxOption, &scoped);
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn keyboard_distinguishes_the_default_from_a_saved_auto_and_can_restore_it(cx: &mut TestAppContext) {
+    use crowbar_ui::crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+    cx.update(crate::bind_settings_keys);
+    for theme in [nullkeel_dark(), nullkeel_light()] {
+        let (view, window) = open("threads", cx);
+        window.simulate_resize(size(px(720.), px(600.)));
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.palette = crowbar_ui::UiPalette::from_theme(&theme);
+                v.sync_input_palettes(cx);
+                let mut snapshot = v.state.snapshot().clone();
+                snapshot.new_thread = Default::default();
+                v.state.apply_snapshot(snapshot);
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let trigger = "Default mode for new threads";
+        tab_to(window, trigger);
+        for (label, saved, keys) in [
+            ("Auto (default)", None, "enter tab tab tab enter"),
+            ("Auto", Some("auto"), "enter tab enter"),
+            ("Auto (default)", None, "enter escape"),
+        ] {
+            let tree = assert_window_tree(window);
+            let control = tree.assert_visible(Role::ComboBox, trigger);
+            assert_eq!(control.value.as_deref(), Some(label));
+            assert!(control.focused);
+            let bounds = control.bounds.unwrap();
+            let scale = f64::from(window.update(|w, _| w.scale_factor()));
+            assert!(bounds.x0 >= 0. && bounds.x1 <= 720. * scale, "{bounds:?}");
+            view.read_with(window, |v, _| {
+                assert_eq!(v.state.snapshot().new_thread.mode.as_deref(), saved);
+            });
+            window.simulate_keystrokes(keys);
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn a_new_harness_keeps_its_own_model_and_permission_defaults(cx: &mut TestAppContext) {
     let (view, window) = open("threads", cx);
     let harness = "Default harness for new threads";

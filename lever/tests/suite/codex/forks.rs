@@ -3,6 +3,7 @@ use crate::common::steer;
 
 fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("with-forks"), "").unwrap();
+    std::fs::write(dir.join("configured"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
     let lever = start(dir);
     let mut peer = handshake(&lever.person);
     let (source, n) = send(&mut peer, None, "first");
@@ -948,6 +949,7 @@ fn parked_orphan_archive_never_dispatches_to_a_slot_with_an_active_turn() {
         std::fs::write(home.join("with-forks"), "").unwrap();
     }
     std::fs::write(home_main.join("record-fork-replies"), "").unwrap();
+    std::fs::write(home_main.join("configured"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
 
     let lever = start_in(
         &dir.0,

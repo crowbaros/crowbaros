@@ -209,6 +209,8 @@ fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
     assert_eq!(status["reply"], "status");
     assert_eq!(status["harnesses"].as_array().unwrap().len(), 1, "{status}");
     assert_eq!(status["harnesses"][0]["id"], "opencode");
+    assert_eq!(status["default_mode"], "full-access");
+    assert!(insts["new_thread"]["mode"].is_null());
 
     for id in ["opencode", "claude-code", "builtin-codex", "builtin-antigravity"] {
         write_frame(&mut person, &json!({ "op": "remove-instance", "id": id })).unwrap();
@@ -284,6 +286,7 @@ fn two_instances_run_concurrent_threads_with_own_catalogs_and_persist_across_res
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
         "version": 1,
+        "new_thread": {"mode":"ask-first"},
         "instances": [
             {
                 "id": "oc-work",
@@ -463,6 +466,7 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
     let settings_path = dir.0.join("lever.json");
     let v1_cfg = json!({
         "version": 1,
+        "new_thread": {"mode":"ask-first"},
         "instances": [{
             "id": "alpha",
             "kind": "opencode",
@@ -488,6 +492,7 @@ fn live_file_change_applies_to_next_process_without_stopping_turn_and_bad_file_k
 
     let v2_cfg = json!({
         "version": 1,
+        "new_thread": {"mode":"ask-first"},
         "instances": [
             {
                 "id": "alpha",
@@ -1129,6 +1134,7 @@ fn mid_reload_new_thread_starts_with_new_settings_while_active_thread_finishes()
     let make_cfg = |tag: &str| {
         json!({
             "version": 1,
+            "new_thread": {"mode":"ask-first"},
             "instances": [
                 {
                     "id": "oc-1",
@@ -1239,7 +1245,7 @@ fn disabling_new_thread_instance_falls_through_and_independent_instances_share_s
                 "args": ["--script", script_b.to_str().unwrap()]
             }
         ],
-        "new_thread": { "instance": "inst-a" }
+        "new_thread": { "instance": "inst-a", "mode": "ask-first" }
     });
     write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg).unwrap());
     let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
@@ -1983,7 +1989,10 @@ fn antigravity_names_the_instance_to_sign_in_to_when_opening_a_session() {
         assert_eq!(reply["code"], "harness-error", "{reply}");
         assert_eq!(reply["message"], expected, "{reply}");
     }
-    let sent = ask_lever(&mut peer, json!({ "op": "send", "instance": "work", "text": "hello" }));
+    let sent = ask_lever(
+        &mut peer,
+        json!({ "op": "send", "instance": "work", "text": "hello", "mode": "ask-first" }),
+    );
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap();
     let events = turn_events(&mut peer, thread, 1);
@@ -2097,7 +2106,10 @@ fn antigravity_names_worker_launches_and_board_actions_without_claiming_the_work
     );
     let mut lever = start_antigravity_stub(&dir, &script);
     let mut peer = handshake(&lever.person);
-    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"Check both."}));
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","mode":"ask-first","text":"Check both."}),
+    );
     let thread = sent["thread"].as_str().unwrap();
     let events = turn_events(&mut peer, thread, 1);
     let record = resume(&mut peer, thread);
@@ -2851,7 +2863,10 @@ fn antigravity_does_not_send_a_prompt_when_the_harness_cannot_confirm_the_mode()
     );
     let mut lever = start_antigravity_stub(&dir, &script);
     let mut peer = handshake(&lever.person);
-    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"hello"}));
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","mode":"ask-first","text":"hello"}),
+    );
     assert_eq!(sent["reply"], "sent", "{sent}");
     let end = read_until(&mut peer, |event| {
         event["event"] == "failed" || event["event"] == "done"
@@ -2958,7 +2973,7 @@ fn antigravity_ask_first_goes_directly_to_one_private_request() {
 }
 
 #[test]
-fn a_full_access_default_applies_to_new_antigravity_threads() {
+fn antigravity_starts_in_auto_and_respects_a_full_access_default() {
     let dir = TempDir::new();
     let script = write_script(
         &dir.0,
@@ -2970,6 +2985,10 @@ fn a_full_access_default_applies_to_new_antigravity_threads() {
     );
     let mut lever = start_antigravity_stub(&dir, &script);
     let mut peer = handshake(&lever.person);
+    let first = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"hello"}));
+    let id = first["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut peer, id, 1).last().unwrap()["event"], "done");
+    assert_eq!(resume(&mut peer, id)["mode"], "auto");
     for new_thread in [
         json!({"mode":"full-access"}),
         json!({"instance":"work","mode":"full-access"}),
@@ -3000,7 +3019,10 @@ fn antigravity_resumes_after_restart_only_in_the_original_folder() {
     );
     let mut lever = start_antigravity_stub(&dir, &script);
     let mut peer = handshake(&lever.person);
-    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"hello"}));
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","mode":"ask-first","text":"hello"}),
+    );
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap();
     let events = turn_events(&mut peer, thread, 1);

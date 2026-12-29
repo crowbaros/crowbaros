@@ -70,6 +70,168 @@ fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, u64
     (sent["thread"].as_str().unwrap().into(), sent["turn"].as_u64().unwrap())
 }
 
+#[test]
+fn status_only_reports_a_codex_default_after_checking_the_home_folder() {
+    for (configured, expected) in [(false, "workspace-write+automatic"), (true, "read-only")] {
+        let dir = TempDir::new();
+        let home = dir.0.join("lever-home");
+        std::fs::create_dir(&home).unwrap();
+        if configured {
+            instances::replace(&dir.0, "configured", &json!({"sandbox_mode":"read-only"}));
+        }
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        assert_eq!(call(&mut peer, json!({"op":"status"}))["default_mode"], "configured");
+        let offer = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":home}));
+        assert_eq!(offer["reply"], "models", "{offer}");
+        assert_eq!(call(&mut peer, json!({"op":"status"}))["default_mode"], expected);
+    }
+}
+
+#[test]
+fn codex_requires_a_choice_when_policy_leaves_no_mode_even_without_a_file() {
+    let dir = TempDir::new();
+    instances::replace(
+        &dir.0,
+        "requirements",
+        &json!({"allowedApprovalPolicies":["untrusted"]}),
+    );
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let request = json!({"op":"models","instance":"fixture","cwd":"/tmp"});
+    for _ in 0..2 {
+        let offer = call(&mut peer, request.clone());
+        assert_eq!(offer["reply"], "models", "{offer}");
+        assert!(!offer["models"].as_array().unwrap().is_empty(), "{offer}");
+        assert_eq!(offer["modes"], json!([]), "{offer}");
+        assert_eq!(offer["requires_mode"], true, "{offer}");
+    }
+}
+
+#[test]
+fn codex_requires_a_choice_when_policy_blocks_the_file_or_untrusted_folder() {
+    for probe in [false, true] {
+        for untrusted in [false, true] {
+            let dir = TempDir::new();
+            if untrusted {
+                std::fs::write(dir.0.join("untrusted"), "/tmp\n").unwrap();
+            } else {
+                instances::replace(
+                    &dir.0,
+                    "configured",
+                    &json!({"sandbox_mode":"read-only","approval_policy":"untrusted"}),
+                );
+            }
+            instances::replace(
+                &dir.0,
+                "requirements",
+                &json!({"allowedApprovalPolicies":["on-request"]}),
+            );
+            let lever = start(&dir.0);
+            let mut peer = handshake(&lever.person);
+            if probe {
+                let offer = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+                assert_eq!(offer["requires_mode"], true, "{offer}");
+                assert!(offer["access_source"].is_null(), "{offer}");
+            }
+            let mut request = json!({"op":"send","cwd":"/tmp","instance":"fixture","text":"hello"});
+            let implicit = call(&mut peer, request.clone());
+            if implicit["reply"] == "sent" {
+                let events = turn_events(&mut peer, implicit["thread"].as_str().unwrap(), 1);
+                assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+            } else {
+                assert_eq!(implicit["code"], "invalid-mode", "{implicit}");
+            }
+            assert!(!dir.0.join("access").exists());
+            request["mode"] = json!("read-only");
+            let picked = call(&mut peer, request);
+            assert_eq!(picked["reply"], "sent", "{picked}");
+            let thread = picked["thread"].as_str().unwrap();
+            assert_eq!(text_of(&turn_events(&mut peer, thread, 1)), "answered");
+            assert_eq!(resume(&mut peer, thread)["mode"], "read-only");
+        }
+    }
+}
+
+#[test]
+fn codex_respects_an_untrusted_folder_on_first_use_and_after_a_probe() {
+    for probe in [false, true] {
+        for (trust, expected) in [
+            (None, "workspace-write+automatic"),
+            (Some("trusted"), "workspace-write+automatic"),
+            (Some("untrusted"), "workspace-write+untrusted"),
+        ] {
+            let dir = TempDir::new();
+            if let Some(level) = trust {
+                std::fs::write(dir.0.join(level), "/tmp\n").unwrap();
+            }
+            let lever = start(&dir.0);
+            let mut peer = handshake(&lever.person);
+            if probe {
+                let offer = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+                assert_eq!(
+                    offer["access_source"].as_str(),
+                    (trust == Some("untrusted")).then_some("user"),
+                    "{offer}"
+                );
+            }
+            let (thread, turn) = send(&mut peer, None, "hello");
+            let events = turn_events(&mut peer, &thread, turn);
+            assert_eq!(text_of(&events), "answered", "{events:?}");
+            assert_eq!(resume(&mut peer, &thread)["mode"], expected, "{trust:?} {probe}");
+        }
+    }
+}
+
+#[test]
+fn new_codex_threads_use_auto_unless_the_folder_or_the_person_chose_access() {
+    for probe in [false, true] {
+        for (configured, saved, expected) in [
+            (None, None, "workspace-write+automatic"),
+            (Some("tighten-at-open"), None, "read-only"),
+            (Some("tighten-at-open"), Some("auto"), "workspace-write+automatic"),
+            (Some("read-only"), None, "read-only"),
+            (Some("read-only"), Some("auto"), "workspace-write+automatic"),
+            (Some("read-only"), Some("full-access"), "unrestricted"),
+            (Some("workspace-write"), Some("ask-first"), "read-only"),
+        ] {
+            let dir = TempDir::new();
+            if configured == Some("tighten-at-open") {
+                std::fs::write(dir.0.join("tighten-at-open"), "").unwrap();
+            } else if let Some(mode) = configured {
+                std::fs::write(dir.0.join("configured"), json!({"sandbox_mode": mode}).to_string()).unwrap();
+            }
+            let lever = start(&dir.0);
+            let mut peer = handshake(&lever.person);
+            if probe {
+                let offer = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+                let source = configured.filter(|mode| *mode != "tighten-at-open").map(|_| "user");
+                assert_eq!(offer["access_source"].as_str(), source, "{offer}");
+            }
+            if let Some(mode) = saved {
+                let reply = call(&mut peer, json!({"op":"set-default-mode","mode":mode}));
+                assert_eq!(reply["reply"], "default-mode", "{reply}");
+            }
+            let (thread, turn) = send(&mut peer, None, "hello");
+            if probe && configured == Some("tighten-at-open") && saved.is_none() {
+                let choice = read_until(&mut peer, |v| {
+                    matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+                });
+                assert_eq!(choice["kind"], "choose-access", "{choice}");
+                let answer = json!({"op":"answer","thread":thread,"request":choice["request"],"answer":"read-only"});
+                assert_eq!(call(&mut peer, answer)["reply"], "ok");
+            }
+            let events = turn_events(&mut peer, &thread, turn);
+            assert_eq!(text_of(&events), "answered", "{events:?}");
+            let record = resume(&mut peer, &thread);
+            assert_eq!(
+                record["mode"], expected,
+                "probe={probe} configured={configured:?} saved={saved:?} {record}"
+            );
+        }
+    }
+}
+
 pub(crate) fn exercise_status_examples() -> Vec<Value> {
     let dir = TempDir::new();
     let lever = start(&dir.0);
@@ -2258,6 +2420,7 @@ fn a_limited_task_queued_during_a_failed_start_verifies_a_fresh_session() {
 #[test]
 fn a_task_requires_codex_to_confirm_the_parents_inline_access_choice() {
     let dir = TempDir::new();
+    std::fs::write(dir.0.join("configured"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
     std::fs::write(dir.0.join("workspace"), "example").unwrap();
     let mut lever = start(&dir.0);
     let mut peer = handshake(&lever.person);

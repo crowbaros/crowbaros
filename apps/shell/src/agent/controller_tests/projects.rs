@@ -1770,7 +1770,8 @@ fn an_unavailable_project_choice_keeps_the_text_quotes_and_attachments_for_a_del
 
 #[test]
 fn project_modes_cannot_widen_settings_and_removed_harnesses_do_not_fall_back() {
-    let mut ctrl = project_controller();
+    let mut ctrl = project_with_settings();
+    ctrl.handle_event(AgentEvent::DefaultMode("ask-first".into()));
     let mut project = with_start();
     project.start.mode = Some("full-access".into());
     ctrl.handle_event(AgentEvent::Projects(vec![], vec![project.clone()], None));
@@ -1927,4 +1928,339 @@ fn a_changed_inherited_start_does_not_submit_a_draft_waiting_for_folder_capabili
     assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
     assert!(!ctrl.render_snapshot().checking_start);
     assert!(ctrl.state().error().is_some_and(|e| e.contains("again")));
+}
+
+#[test]
+fn a_kept_auto_pick_uses_the_new_harness_mode_even_with_full_access_saved() {
+    use crate::agent::slash::Run;
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::{AccessMode, InstancesSnapshot, NewThreadStart};
+    let instances = |default: &str| {
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("coding", "codex", "Coding"),
+                harness_instance("writing", "antigravity", "Writing"),
+            ],
+            new_thread: NewThreadStart {
+                instance: Some(default.into()),
+                mode: Some("full-access".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    let offer = |id: &str, auto: &str| {
+        let mut offer = sample_offer();
+        offer.instance = Some(id.into());
+        offer.modes.push(ModeInfo {
+            id: auto.into(),
+            name: "Auto".into(),
+        });
+        AgentEvent::Offer(offer)
+    };
+    for reconnect in [false, true] {
+        let mut ctrl = project_controller();
+        ctrl.handle_event(instances("coding"));
+        act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        ctrl.handle_event(offer("coding", AccessMode::AUTO_ID));
+        ctrl.handle_intent(AgentIntent::Pick(Run::PickMode(AccessMode::AUTO_ID.into())));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Check this".into()));
+        assert_eq!(ctrl.state().pending_mode(), Some(AccessMode::AUTO_ID));
+        if reconnect {
+            ctrl.handle_event(AgentEvent::Disconnected);
+            no_start(&ctrl.handle_intent(AgentIntent::Enter));
+            assert!(!ctrl.state().error().is_some_and(|e| e.contains("Checking access")));
+            let connected = ctrl.handle_event(AgentEvent::Connected {
+                status: StatusInfo {
+                    harnesses: vec!["Coding".into(), "Writing".into()],
+                    harness_ids: vec!["coding".into(), "writing".into()],
+                    default_mode: Some("full-access".into()),
+                    new_thread: NewThreadStart {
+                        instance: Some("writing".into()),
+                        mode: Some("full-access".into()),
+                        ..Default::default()
+                    },
+                    ..status(true, true)
+                },
+                resumed: None,
+                preserved_thread: None,
+                resume_error: None,
+            });
+            let early = ctrl.handle_event(offer("writing", "auto"));
+            assert_eq!(ctrl.state().active_instance(), Some("writing"));
+            assert_eq!(ctrl.state().shown_mode(), None);
+            assert!(ctrl.state().draft_problem().is_none());
+            assert_eq!(
+                ctrl.render_snapshot().send_blocker(),
+                Some("Checking access for this harness…")
+            );
+            let held = ctrl.handle_intent(AgentIntent::Enter);
+            no_start(&held);
+            assert!(
+                [connected, early, held]
+                    .iter()
+                    .any(|effects| has_command(effects, |cmd| matches!(cmd, AgentCommand::FetchInstances)))
+            );
+            assert_eq!(ctrl.current_draft(), "Check this");
+        }
+        ctrl.handle_event(instances("writing"));
+        ctrl.handle_event(offer("writing", "auto"));
+        assert_eq!(ctrl.state().shown_mode().as_deref(), Some("auto"));
+        assert!(ctrl.state().picker_modes().contains(&"auto"));
+        assert!(ctrl.state().draft_problem().is_none());
+        assert!(has_command(
+            &ctrl.handle_intent(AgentIntent::Enter),
+            |cmd| matches!(cmd, AgentCommand::Send { instance: Some(instance), mode: Some(mode), .. }
+            if instance == "writing" && mode == "auto")
+        ));
+    }
+}
+
+#[test]
+fn an_offer_before_the_instance_snapshot_cannot_send_with_the_wrong_default() {
+    use crate::agent::slash::Run;
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::{InstancesSnapshot, NewThreadStart};
+    let mut ctrl = project_controller();
+    let settings = NewThreadStart {
+        instance: Some("work".into()),
+        remembered_modes: [("work".into(), "full-access".into())].into(),
+        ..Default::default()
+    };
+    ctrl.handle_event(AgentEvent::Status(StatusInfo {
+        harnesses: vec!["Work".into(), "Personal".into()],
+        harness_ids: vec!["work".into(), "personal".into()],
+        default_mode: Some("full-access".into()),
+        new_thread: settings.clone(),
+        ..status(true, true)
+    }));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let pick = ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
+        instance: "personal".into(),
+        model: "acme/small".into(),
+    }));
+    let offer = Offer {
+        instance: Some("personal".into()),
+        ..sample_offer()
+    };
+    let offered = ctrl.handle_event(AgentEvent::Offer(offer.clone()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Review this".into()));
+    let send = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&send);
+    assert!(
+        [pick, offered, send]
+            .iter()
+            .any(|effects| has_command(effects, |cmd| matches!(cmd, AgentCommand::FetchInstances)))
+    );
+    assert_eq!(ctrl.state().shown_mode(), None);
+    assert_eq!(ctrl.current_draft(), "Review this");
+    no_start(&ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            harness_instance("work", "claude-code", "Work"),
+            harness_instance("personal", "opencode", "Personal"),
+        ],
+        new_thread: settings,
+        ..Default::default()
+    })));
+    assert!(ctrl.state().modes().is_empty());
+    no_start(&ctrl.handle_event(AgentEvent::Offer(offer)));
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+    assert!(has_command(
+        &ctrl.handle_intent(AgentIntent::Enter),
+        |cmd| matches!(cmd, AgentCommand::Send { instance: Some(instance), mode: None, .. } if instance == "personal")
+    ));
+}
+
+#[test]
+fn the_project_ceiling_waits_for_the_harness_even_when_the_offer_arrives_first() {
+    use crate::agent::slash::Run;
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::{InstancesSnapshot, NewThreadStart};
+    for (mode, explicit) in [
+        ("ask-first", false),
+        ("auto", false),
+        ("full-access", false),
+        ("ask-first", true),
+    ] {
+        let mut ctrl = project_controller();
+        let settings = NewThreadStart {
+            mode: Some("full-access".into()),
+            ..Default::default()
+        };
+        ctrl.handle_event(AgentEvent::Status(StatusInfo {
+            harnesses: vec!["Work".into()],
+            harness_ids: vec!["work".into()],
+            default_mode: Some("full-access".into()),
+            new_thread: settings.clone(),
+            ..status(true, true)
+        }));
+        let mut project = saved("one", "/work/Books");
+        project.start.mode = Some(mode.into());
+        ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
+        let opened = act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        let mut offer = sample_offer();
+        offer.instance = Some("work".into());
+        offer.modes.push(ModeInfo {
+            id: "auto".into(),
+            name: "Auto".into(),
+        });
+        let offered = ctrl.handle_event(AgentEvent::Offer(offer.clone()));
+        if explicit {
+            ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
+        }
+        ctrl.handle_intent(AgentIntent::DraftChanged("Read this".into()));
+        if !explicit {
+            let held = ctrl.handle_intent(AgentIntent::Enter);
+            no_start(&held);
+            assert!(
+                [opened, offered, held]
+                    .iter()
+                    .any(|effects| has_command(effects, |cmd| matches!(cmd, AgentCommand::FetchInstances)))
+            );
+            assert!(ctrl.state().draft_problem().is_none());
+            assert!(!ctrl.state().error().is_some_and(|e| e.contains("widen")));
+            assert_eq!(ctrl.current_draft(), "Read this");
+            no_start(&ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+                instances: vec![harness_instance("work", "claude-code", "Work")],
+                new_thread: settings,
+                ..Default::default()
+            })));
+            no_start(&ctrl.handle_event(AgentEvent::Offer(offer)));
+            assert_eq!(ctrl.state().shown_mode().as_deref(), Some(mode));
+        }
+        let picked = explicit.then_some("full-access");
+        assert!(has_command(
+            &ctrl.handle_intent(AgentIntent::Enter),
+            |cmd| matches!(cmd, AgentCommand::Send { project: Some(project), mode: choice, .. }
+                if choice.as_deref() == picked && project.start.mode.as_deref() == Some(mode))
+        ));
+    }
+}
+
+#[test]
+fn the_folder_check_tracks_effective_access_even_when_the_settings_alone_do_not_tell_it() {
+    let mut ctrl = project_controller();
+    let mut info = status(true, true);
+    info.default_mode = Some("full-access".into());
+    info.new_thread.mode = Some("auto".into());
+    ctrl.handle_event(AgentEvent::Status(info.clone()));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("full-access"));
+    info.new_thread.mode = None;
+    ctrl.handle_event(AgentEvent::Status(info.clone()));
+    assert_eq!(ctrl.state().catalog_scope(), scope);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Review this".into()));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.render_snapshot().checking_start);
+    info.default_mode = Some("ask-first".into());
+    no_start(&ctrl.handle_event(AgentEvent::Status(info)));
+    assert_ne!(ctrl.state().catalog_scope(), scope);
+    assert!(!ctrl.render_snapshot().checking_start);
+    no_start(&ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer()))));
+    assert_eq!(ctrl.current_draft(), "Review this");
+}
+
+#[test]
+fn an_early_offer_never_uses_codex_home_access_in_place_of_the_project_file() {
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::{AccessMode, AccessSource, InstancesSnapshot, NewThreadStart};
+    for (home, folder, disabled) in [
+        (AccessMode::AUTO_ID, Some("unrestricted"), false),
+        ("read-only", Some("unrestricted"), false),
+        ("unrestricted", Some("read-only"), false),
+        ("read-only", Some("unrestricted"), true),
+        (AccessMode::AUTO_ID, None, false),
+    ] {
+        let mut ctrl = project_controller();
+        let settings = NewThreadStart {
+            instance: disabled.then(|| "offline".into()),
+            mode: disabled.then(|| "read-only".into()),
+            ..Default::default()
+        };
+        let updated = ctrl.handle_event(AgentEvent::Status(StatusInfo {
+            harnesses: vec!["Work".into()],
+            harness_ids: vec!["work".into()],
+            default_mode: Some(home.into()),
+            new_thread: settings.clone(),
+            ..status(true, true)
+        }));
+        let opened = act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+        let offer = Offer {
+            instance: Some("work".into()),
+            access_source: folder.map(|_| AccessSource::Project),
+            requires_mode: folder.is_none(),
+            modes: [folder.unwrap_or("read-only"), home]
+                .map(|id| ModeInfo {
+                    id: id.into(),
+                    name: id.into(),
+                })
+                .to_vec(),
+            ..sample_offer()
+        };
+        let offered = ctrl.handle_event(AgentEvent::Offer(offer.clone()));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Review this".into()));
+        let held = ctrl.handle_intent(AgentIntent::Enter);
+        no_start(&held);
+        assert!(
+            [updated, opened, offered, held]
+                .iter()
+                .any(|effects| has_command(effects, |cmd| matches!(cmd, AgentCommand::FetchInstances)))
+        );
+        assert_eq!(ctrl.current_draft(), "Review this");
+        assert!(ctrl.state().awaiting_instance_access());
+        assert_eq!(ctrl.state().shown_mode(), None);
+        no_start(&ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![harness_instance("work", "codex", "Work")],
+            new_thread: settings,
+            ..Default::default()
+        })));
+        no_start(&ctrl.handle_event(AgentEvent::Offer(offer)));
+        let Some(folder) = folder else {
+            assert_eq!(
+                ctrl.render_snapshot().send_blocker(),
+                Some("Choose access before sending")
+            );
+            no_start(&ctrl.handle_intent(AgentIntent::Enter));
+            assert_eq!(ctrl.current_draft(), "Review this");
+            continue;
+        };
+        assert_eq!(ctrl.state().shown_mode().as_deref(), Some(folder));
+        assert_eq!(ctrl.state().shown_access_source(), Some("Project config.toml"));
+        assert!(has_command(&ctrl.handle_intent(AgentIntent::Enter), |cmd| matches!(
+            cmd,
+            AgentCommand::Send {
+                project: Some(_),
+                mode: None,
+                ..
+            }
+        )));
+    }
+}
+
+#[test]
+fn a_project_waiting_for_access_still_reports_when_all_harnesses_are_off() {
+    let mut ctrl = project_controller();
+    let mut project = saved("one", "/work/Books");
+    project.start.instance = Some("work".into());
+    project.start.mode = Some("auto".into());
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_event(AgentEvent::Status(StatusInfo {
+        harnesses: Vec::new(),
+        harness_ids: Vec::new(),
+        ..status(false, false)
+    }));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Review this".into()));
+    assert!(ctrl.state().awaiting_instance_access());
+    assert_eq!(
+        ctrl.render_snapshot().send_blocker(),
+        Some("Turn on a harness in Lever Settings")
+    );
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert_eq!(
+        ctrl.state().error(),
+        Some("Draft not sent. Turn on a harness in Lever Settings.")
+    );
+    assert_eq!(ctrl.current_draft(), "Review this");
 }

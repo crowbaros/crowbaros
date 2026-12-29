@@ -101,6 +101,7 @@ fn a_project_can_queue_a_second_reviewed_message_before_the_harness_confirms_con
     assert!(svc.on_harness_readable(&mut log).replies.is_empty());
     finish_checks(&mut svc, &mut log, idle);
     let catalog = ModelCatalog {
+        access_source: Some(crowbar_protocol::lever::AccessSource::User),
         modes: vec!["read-only".into(), "unrestricted".into()],
         ..one_model_catalog("writer")
     };

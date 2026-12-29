@@ -59,7 +59,10 @@ fn start(dir: &TempDir, script: &Value) -> (RunningLever, std::os::unix::net::Un
     let path = write_script(&dir.0, script);
     let lever = start_antigravity_stub(dir, &path);
     let mut peer = handshake(&lever.person);
-    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"check"}));
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","text":"check","mode":"ask-first"}),
+    );
     (lever, peer, sent["thread"].as_str().unwrap().to_owned())
 }
 

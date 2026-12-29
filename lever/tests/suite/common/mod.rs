@@ -158,6 +158,12 @@ impl Stub {
     }
 
     pub(crate) fn start_with_env(&self, dir: &Path, uid: u32, env: &[(&str, &str)]) -> RunningLever {
+        let path = dir.join("lever-settings.json");
+        if !path.exists() {
+            let mut settings = LeverSettings::default();
+            settings.new_thread.mode = Some("ask-first".into());
+            write_settings_file(&path, &settings).unwrap();
+        }
         RunningLever::configured(dir, uid, uid, Some(self.instance.clone()), &self.lever_args, env)
     }
 }

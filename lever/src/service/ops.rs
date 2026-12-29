@@ -2123,9 +2123,11 @@ impl Service {
                     } else {
                         let parent_instance = instance.as_deref().or(project_start.instance.as_deref());
                         let parent_mode = mode.as_deref().or_else(|| {
-                            parent_instance
-                                .or(default_inst.as_deref())
-                                .and_then(|id| project_start.mode_for(id, default_inst.as_deref()))
+                            parent_instance.or(default_inst.as_deref()).and_then(|id| {
+                                let kind = self.instance_config(id)?.kind;
+                                let mode = project_start.mode_for(id, default_inst.as_deref())?;
+                                Some(kind.starting_mode(mode))
+                            })
                         });
                         (parent_instance, parent_mode)
                     };

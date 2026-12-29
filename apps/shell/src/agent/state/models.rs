@@ -66,8 +66,24 @@ impl AgentState {
         }
     }
 
+    pub(super) fn draft_mode_pick(&self) -> Option<&str> {
+        let picked = self.pending_mode.as_deref()?;
+        if is_auto_mode(picked)
+            && let Some(id) = self.active_instance()
+            && let Some(instance) = self.instances.iter().find(|i| i.config.id == id)
+        {
+            return Some(if instance.config.kind.configured_access() {
+                crowbar_protocol::lever::AccessMode::AUTO_ID
+            } else {
+                "auto"
+            });
+        }
+        Some(picked)
+    }
+
     pub(crate) fn pending_mode(&self) -> Option<&str> {
-        self.pending_mode.as_deref().filter(|mode| self.permits_mode(mode))
+        self.draft_mode_pick()
+            .filter(|mode| is_auto_mode(mode) || self.permits_mode(mode))
     }
 
     pub(crate) fn draft_project(&self) -> Option<&crowbar_protocol::lever::ProjectSummary> {
@@ -106,7 +122,7 @@ impl AgentState {
             instance: self.pending_instance.clone(),
             model: self.pending_model.clone(),
             effort: self.pending_effort.clone(),
-            mode: self.pending_mode.clone(),
+            mode: self.draft_mode_pick().map(str::to_owned),
             switches: self.new_thread.switches.clone(),
         }
     }
@@ -164,15 +180,7 @@ impl AgentState {
         let harness = start
             .instance(self.instances.as_slice())
             .map_or(StartSource::Settings, |(_, source)| source);
-        let mode = if self.project_mode().is_some() {
-            Some(StartSource::Project)
-        } else if self.configured_access(self.active_instance())
-            && self.new_thread.settings.access_for(self.active_instance()?).is_none()
-        {
-            Some(StartSource::Harness)
-        } else {
-            Some(StartSource::Settings)
-        };
+        let mode = self.draft_mode().map(|(_, source)| source);
         let mut sources = vec![
             ("Harness", source(&self.pending_instance, Some(harness))),
             (
@@ -203,20 +211,82 @@ impl AgentState {
         Some(sources)
     }
 
+    pub(crate) fn setup_modes(&self) -> String {
+        let empty = ProjectStart::default();
+        let start = self.project_defaults().unwrap_or_else(|| self.defaults_for(&empty));
+        start.setup_modes(
+            self.instances.as_slice(),
+            self.active_instance().zip(self.pending_mode()),
+            |id| self.instance_offers.get(id),
+        )
+    }
+
+    fn draft_mode(&self) -> Option<(&str, StartSource)> {
+        let id = self.active_instance()?;
+        let Some(instance) = self.instances.iter().find(|i| i.config.id == id) else {
+            if let Some(start) = self.project_defaults()
+                && let Some(mode) = start.project.mode_for(id, start.default_instance)
+            {
+                return Some((mode, StartSource::Project));
+            }
+            if let Some(mode) = self.new_thread.settings.remembered_modes.get(id) {
+                return Some((mode, StartSource::Remembered));
+            }
+            if self.default_instance.as_deref() == Some(id)
+                && let Some(mode) = self
+                    .default_mode()
+                    .filter(|mode| crowbar_protocol::lever::starting_mode(mode))
+            {
+                let settings = &self.new_thread.settings;
+                let source = if settings.mode.as_deref().is_some_and(|m| STARTING_MODES.contains(&m))
+                    || settings.access_for(id).is_some()
+                {
+                    StartSource::Settings
+                } else if STARTING_MODES.contains(&mode) {
+                    StartSource::BuiltIn
+                } else {
+                    return None;
+                };
+                return Some((mode, source));
+            }
+            return None;
+        };
+        let configured = self.instance_offers.get(id).and_then(Offer::configured_mode);
+        if let Some(start) = self.project_defaults() {
+            return Some(start.mode(&instance.config, None, configured));
+        }
+        Some(self.new_thread.settings.mode_in(&instance.config, configured))
+    }
+
+    pub(crate) fn awaiting_instance_access(&self) -> bool {
+        if self.thread.is_some() || self.in_side() || self.instances.known() || self.active_instance().is_none() {
+            return false;
+        }
+        if let Some(mode) = self.pending_mode() {
+            return is_auto_mode(mode);
+        }
+        self.draft_mode()
+            .is_none_or(|(_, source)| source == StartSource::Project)
+    }
+
     pub(super) fn project_mode(&self) -> Option<&str> {
-        self.project_defaults()?
-            .project
-            .mode_for(self.active_instance()?, self.default_instance.as_deref())
+        self.draft_mode()
+            .filter(|(_, source)| *source == StartSource::Project)
+            .map(|(mode, _)| mode)
+    }
+
+    pub(crate) fn default_mode(&self) -> Option<&str> {
+        self.default_mode.as_deref()
+    }
+
+    pub(crate) fn starting_choice(&self) -> &str {
+        self.new_thread.settings.start_mode(None)
     }
 
     pub(super) fn project_mode_allowed(&self, mode: &str) -> bool {
         let Some(id) = self.active_instance() else { return false };
         let instance = self.instances.iter().find(|i| i.config.id == id).map(|i| &i.config);
-        let baseline = self
-            .modes
-            .first()
-            .filter(|_| !self.instance_offers.get(id).is_some_and(|o| o.requires_mode))
-            .map(|first| first.id.as_str());
+        let baseline = self.instance_offers.get(id).and_then(Offer::starting_access);
         self.new_thread.settings.permits_project_mode(instance, baseline, mode)
     }
 
@@ -233,20 +303,18 @@ impl AgentState {
             self.draft_project()?;
             return self.pending_mode().or_else(|| self.project_mode()).map(|id| (id, None));
         }
-        if let Some(id) = self
-            .pending_mode
-            .as_deref()
-            .or_else(|| self.project_mode())
-            .or_else(|| self.new_thread.settings.access_for(instance))
-        {
-            return (is_auto_mode(id) || self.modes.iter().any(|mode| mode.id == id)).then_some((id, None));
-        }
-        let offer = self.instance_offers.get(instance);
-        if offer.is_some_and(|o| o.requires_mode) {
-            return None;
-        }
-        let source = offer.and_then(|o| o.access_source);
-        Some((&self.modes.first()?.id, source))
+        let (id, origin) = self
+            .pending_mode()
+            .map_or_else(|| self.draft_mode(), |id| Some((id, StartSource::Settings)))?;
+        let Some(mode) = self.modes.iter().find(|mode| mode.id == id) else {
+            return (is_auto_mode(id) && self.auto_unavailable().is_some()).then_some((id, None));
+        };
+        let source = self
+            .instance_offers
+            .get(instance)
+            .filter(|_| origin == StartSource::Harness)
+            .and_then(|offer| offer.access_source);
+        Some((&mode.id, source))
     }
 
     pub(crate) fn access_source(&self) -> Option<AccessSource> {
@@ -273,6 +341,12 @@ impl AgentState {
     }
 
     pub(crate) fn auto_unavailable(&self) -> Option<&'static str> {
+        if self
+            .pending_mode()
+            .is_some_and(|mode| is_auto_mode(mode) && !self.permits_mode(mode))
+        {
+            return Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO);
+        }
         if !self.offer_known || self.offer_instance.as_deref() != self.active_instance() {
             return None;
         }
@@ -334,29 +408,18 @@ impl AgentState {
     fn selected_mode(&self) -> Option<String> {
         if self.thread.is_some() {
             self.mode.clone()
+        } else if self.awaiting_instance_access() {
+            None
         } else if self.configured_access(self.active_instance()) {
             self.configured_mode().map(|(mode, _)| mode.to_owned())
         } else {
             self.pending_mode()
-                .or_else(|| self.project_mode())
-                .map(str::to_string)
+                .or_else(|| self.draft_mode().map(|(id, _)| id))
                 .or_else(|| {
-                    if let Some(start) = self.project_defaults()
-                        && let Some(instance) = self
-                            .instances
-                            .iter()
-                            .find(|i| Some(i.config.id.as_str()) == self.active_instance())
-                    {
-                        return start.mode(instance, None).map(|(id, _)| id.to_owned());
-                    }
-                    if let Some(mode) = self.remembered_mode() {
-                        return Some(mode.to_owned());
-                    }
-                    self.default_mode
-                        .as_deref()
-                        .filter(|id| STARTING_MODES.contains(id))
-                        .map(|mode| if self.permits_mode(mode) { mode } else { "ask-first" }.to_string())
+                    self.default_mode()
+                        .filter(|id| self.active_instance().is_none() && STARTING_MODES.contains(id))
                 })
+                .map(str::to_owned)
         }
     }
 
@@ -1001,7 +1064,12 @@ impl AgentState {
         self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
     }
 
-    pub(super) fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) -> bool {
+    pub(super) fn apply_new_thread_defaults(
+        &mut self,
+        new_thread: &NewThreadStart,
+        last_pick: &LastPick,
+        effective_mode: Option<String>,
+    ) -> bool {
         let previous = (self.draft_project().is_some() && !self.sending.waits_from(self.thread.as_deref()))
             .then(|| self.resolved_start());
         let previous_instance = self.default_instance.clone();
@@ -1010,6 +1078,9 @@ impl AgentState {
             self.update_starting_picks(new_thread, last_pick);
             self.new_thread.settings.clone_from(new_thread);
             self.server_last_pick.clone_from(last_pick);
+        }
+        if effective_mode.is_some() {
+            self.default_mode = effective_mode;
         }
         self.recompute_default_instance();
         if previous.is_some_and(|before| before != self.resolved_start()) {
@@ -1022,8 +1093,8 @@ impl AgentState {
     fn update_starting_picks(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) {
         if new_thread.mode.is_some() {
             self.default_mode.clone_from(&new_thread.mode);
-        } else if self.new_thread.settings.mode.is_some() {
-            self.default_mode = Some("ask-first".to_string());
+        } else if self.new_thread.settings.mode.is_some() || !self.new_thread.settings.remembered_modes.is_empty() {
+            self.default_mode = Some("auto".to_string());
         }
         let last_pick_matches_start = new_thread.instance.is_none() || new_thread.instance == last_pick.instance;
         if new_thread.model.is_some() {

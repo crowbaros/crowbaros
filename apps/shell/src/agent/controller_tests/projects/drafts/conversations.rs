@@ -117,6 +117,7 @@ fn a_project_message_only_continues_after_a_folder_check_with_access_already_in_
         )));
         let mut offer = sample_offer();
         offer.instance = Some("fixture".into());
+        offer.access_source = Some(crowbar_protocol::lever::AccessSource::Project);
         offer.modes = vec![
             ModeInfo {
                 id: "unrestricted".into(),

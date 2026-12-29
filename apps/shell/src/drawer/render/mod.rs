@@ -846,7 +846,7 @@ impl Render for AgentSurface {
                                     .text_size(p.interface.px(style::UI))
                                     .line_height(p.interface.line(20.))
                                     .text_color(rgb(p.muted))
-                                    .child(says),
+                                    .child(format!("{says} {}", state.setup_modes())),
                             )
                             .child(
                                 div().pt(px(6.)).flex().items_center().flex_wrap().gap(px(8.)).map(

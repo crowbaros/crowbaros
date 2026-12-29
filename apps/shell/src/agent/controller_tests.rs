@@ -1305,6 +1305,7 @@ fn a_drafts_default_switch_shows_and_can_go_off_while_what_its_model_has_is_unre
             new_thread: crowbar_protocol::lever::NewThreadStart {
                 instance: Some("work".into()),
                 model: Some("acme/large".into()),
+                mode: Some("ask-first".into()),
                 switches: switches(&[("fast", true)]),
                 ..Default::default()
             },

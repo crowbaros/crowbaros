@@ -24,7 +24,6 @@ pub use crate::departing::Departing;
 
 pub(crate) mod task_failure;
 
-/// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
 pub(crate) const FULL_ACCESS: &str = "full-access";
 pub(crate) const GIVEN: &str = "given:";
@@ -1895,6 +1894,7 @@ pub struct HarnessKindSpec {
     pub continuation_key: ContinuationKeyResolver,
     /// Canonical Lever modes this harness kind is known to offer before live probing.
     pub known_modes: &'static [&'static str],
+    pub default_mode: &'static str,
     /// Whether the Models this kind offers, and its default, depend on the
     /// working directory a session opens in.
     pub models_follow_cwd: bool,

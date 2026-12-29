@@ -87,7 +87,7 @@ class ProjectPreferences(unittest.TestCase):
             return dict(draft=text, state=dict(cwd=project['primary'], models=[dict(id=m) for m in models], **state))
 
         def answer(tid, text, model, effort):
-            return draft('', self.second, [], thread=tid, model=model, mode='ask-first', effort=effort,
+            return draft('', self.second, [], thread=tid, model=model, mode='full-access', effort=effort,
                          turns=[dict(message=text, state=dict(kind='done'))],
                          threads=[dict(thread=tid, project=self.second['id'])])
 

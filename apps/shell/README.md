@@ -955,9 +955,15 @@ exercise the choices and verify which prompts reach the harness.
   **Plan** alone gives no guarantee that files stay unchanged.
   Switching harnesses clears an incompatible pick.
   Choose access before continuing a terminal Codex thread or moving between
-  harnesses whose restrictions Lever cannot compare. Use `/default-mode` to choose
-  how new threads start, `/effort` to choose effort and `/model` to pick a
-  Model. On an enabled OpenCode instance, `/free-models` switches its free
+  harnesses whose restrictions Lever cannot compare. The drawer shows the
+  mode before you send. With no choice made, Claude Code, Codex and
+  Antigravity start in **Auto**, OpenCode in **Full access** and other ACP
+  programs in **Ask first**. Use `/default-mode` to save **Ask first**,
+  **Auto** or **Full access**. OpenCode has no Auto and uses Full access
+  for that choice. The thread's own pick comes first, then the project,
+  a choice remembered for this harness instance, the saved mode, explicit
+  Codex settings and finally the built-in default. Use `/effort` to choose
+  effort and `/model` to pick a Model. On an enabled OpenCode instance, `/free-models` switches its free
   hosted Models on or off. When the active harness offers sign-in,
   `/sign-in` opens that instance's sign-in command in a terminal.
   A failed turn that needs a sign-in has its own **Sign in** for the

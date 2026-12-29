@@ -114,7 +114,7 @@ crowbar-agent waits                    # list what the threads wait on
 crowbar-agent end-wait W               # end wait W
 crowbar-agent free-models [--harness ID] [on|off]
                                        # show or switch OpenCode's free hosted Models
-crowbar-agent default-mode [MODE]      # show or set the mode new threads start in
+crowbar-agent default-mode [ask-first|auto|full-access]      # show or set the mode new threads start in
 crowbar-agent default-start [--harness ID] [--model M] [--effort E]
               [--switch NAME=on|off]... [--mode MODE] [--clear]
                                        # show or set how new threads start
@@ -911,15 +911,23 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **Modes.** Run `crowbar-agent modes --harness ID` in the working folder to
   see which modes the instance offers. Use an ID from that list with
   `--mode MODE` to start a thread or `--resume ID --mode MODE` to change
-  its access for the next turn.
+  its access for the next turn. To set the starting mode for all harnesses,
+  run `crowbar-agent default-mode auto`, `ask-first` or `full-access`.
+  With no choice made, Claude Code, Codex and Antigravity start in Auto
+  and other ACP programs in Ask first. OpenCode has no Auto and starts
+  in Full access both by default and when you choose Auto.
+  Until Lever checks the home folder, `default-mode` and `status` explain
+  how Codex uses `config.toml` when set and otherwise starts in Auto.
 - **Codex access.** Read only can still run commands. Workspace write may
   include temporary folders. **Auto** (`--mode workspace-write+automatic`)
   lets Codex write in the workspace and temporary folders, restricts the
   network and sends requests for more access to the Codex reviewer.
   Full access permits writes anywhere your
   account can write and allows network access. Check the description for
-  each mode's network and approval rules. A new thread uses the folder's
-  Codex settings, including Full access when configured. To set a starting
+  each mode's network and approval rules. Lever takes the first choice
+  that applies, in order from the thread, project, remembered choice for
+  this instance, Lever Settings, `config.toml` and the built-in default.
+  Ask first selects Read only with requests reviewed by you. To set a starting
   mode for a specific instance, use
   `crowbar-agent default-start --harness ID --mode read-only`. A choice
   for one thread takes precedence. Codex policy still applies.

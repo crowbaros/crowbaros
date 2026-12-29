@@ -770,20 +770,38 @@ impl Service {
     }
 
     pub(super) fn start_access(&self, instance: &str) -> String {
-        self.new_thread_start()
-            .start_mode(self.instance_config(instance))
-            .to_string()
+        let Some(config) = self.instance_config(instance) else {
+            return self.new_thread_start().start_mode(None).to_owned();
+        };
+        if let Some((mode, _)) = self.new_thread_start().chosen_mode(config) {
+            return mode.to_owned();
+        }
+        if config.kind.configured_access() {
+            return CONFIGURED_ACCESS.to_owned();
+        }
+        factory::describe(config.kind).default_mode.to_owned()
     }
 
     pub(super) fn default_mode(&self) -> String {
         let Some(instance) = self.default_instance_id() else {
-            return crate::harness::STARTING_MODE.into();
+            return self.new_thread_start().start_mode(None).into();
         };
-        let start = self.start_access(&instance);
-        if start == CONFIGURED_ACCESS
-            && let Some(mode) = self.home_catalog(&instance).and_then(|c| c.initial_mode())
-        {
-            return mode.clone();
+        self.instance_start_mode(&instance)
+    }
+
+    pub(super) fn instance_start_mode(&self, instance: &str) -> String {
+        let start = self.start_access(instance);
+        if start == CONFIGURED_ACCESS {
+            let Some(catalog) = self.home_catalog(instance) else {
+                return start;
+            };
+            if catalog.requires_mode {
+                return CHOOSE_ACCESS.into();
+            }
+            if catalog.access_source.is_some() {
+                return catalog.initial_mode().cloned().unwrap_or(start);
+            }
+            return AccessMode::AUTO.id();
         }
         start
     }
@@ -2569,12 +2587,12 @@ impl Service {
         if !starting_mode(mode) {
             return error_outcome(ErrorCode::InvalidMode, "Choose an available starting mode.");
         }
-        let default_inst = self.default_instance_id();
-        if let Err(outcome) = self.check_mode(default_inst.as_deref(), None, mode) {
-            return outcome;
-        }
         let mut next = self.instances.settings().clone();
         if AccessMode::parse(mode).is_some() {
+            let default_inst = self.default_instance_id();
+            if let Err(outcome) = self.check_mode(default_inst.as_deref(), None, mode) {
+                return outcome;
+            }
             next.new_thread.instance = default_inst;
         }
         next.new_thread.mode = Some(mode.to_string());
@@ -2582,7 +2600,7 @@ impl Service {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
         }
-        if let Err(err) = self.store.set_default_mode(mode) {
+        if let Err(err) = self.store.set_default_mode(Some(mode)) {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
         }

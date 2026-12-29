@@ -142,7 +142,9 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent end-wait W               end wait W
        crowbar-agent free-models [--harness ID] [on|off]
                                               show or switch OpenCode's free hosted Models
-       crowbar-agent default-mode [MODE]      show or set the mode new threads start in
+       crowbar-agent default-mode [auto|ask-first|full-access]
+                                              show or set the mode new threads start in
+                                              OpenCode has no Auto and starts in Full access
        crowbar-agent default-start [--harness ID] [--model M] [--effort E]
                      [--switch NAME=on|off]... [--mode MODE] [--clear]
                                               show or set how new threads start

@@ -118,7 +118,7 @@ fn read_start(lever: &mut Connection, options: &LaunchThread, project: ProjectSt
     let mode = options
         .mode
         .as_deref()
-        .or_else(|| start.mode_for(selected?, default))
+        .or_else(|| Some(config?.config.kind.starting_mode(start.mode_for(selected?, default)?)))
         .unwrap_or_else(|| snapshot.new_thread.start_mode(config.map(|i| &i.config)))
         .to_owned();
     Ok(Some(Box::new(Start {

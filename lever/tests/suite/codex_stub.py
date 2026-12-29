@@ -550,8 +550,14 @@ for line in sys.stdin:
             result["config"].update(json.loads((home / "configured").read_text()))
         if params.get("includeLayers"):
             settings = json.loads((home / "configured").read_text()) if (home / "configured").exists() else {}
-            if full:
-                settings.update({"sandbox_mode": "danger-full-access", "approval_policy": "never"})
+            if full or (home / "never-asks").exists():
+                settings.update({"sandbox_mode": result["config"]["sandbox_mode"], "approval_policy": "never"})
+            if tightened:
+                settings["sandbox_mode"] = "read-only"
+            if (home / "reviews-itself").exists():
+                settings["approvals_reviewer"] = "auto_review"
+            for folder in result["config"].get("projects", {}):
+                settings[f"projects.{folder}.trust_level"] = True
             result["origins"] = {key: {"name": {"type": "user", "profile": None}} for key in settings}
         if params.get("includeLayers") and (home / "access-source").exists():
             source = json.loads((home / "access-source").read_text())

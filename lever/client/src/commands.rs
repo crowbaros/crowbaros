@@ -670,7 +670,17 @@ pub(crate) fn make_project(
     Ok(Ended::Done)
 }
 
-/// `crowbar-agent default-mode [ask-first|full-access]`: show or set the mode
+fn show_start_mode(mode: &str) {
+    match mode {
+        crowbar_protocol::lever::CONFIGURED_ACCESS => {
+            println!("Codex uses config.toml when set and otherwise starts in Auto.");
+        }
+        crowbar_protocol::lever::CHOOSE_ACCESS => println!("Choose access before starting a thread."),
+        _ => println!("New threads start in {}.", mode_name(mode)),
+    }
+}
+
+/// `crowbar-agent default-mode [auto|ask-first|full-access]`: show or set the mode
 /// new threads start in.
 pub(crate) fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result<Ended> {
     let Some(mode) = mode else {
@@ -682,7 +692,10 @@ pub(crate) fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result
             return Ok(Ended::Failed);
         };
         let default = status.default_mode.unwrap_or_default();
-        println!("New threads start in {}.", mode_name(&default));
+        show_start_mode(&default);
+        if crowbar_protocol::lever::is_auto_mode(&default) {
+            println!("{}", crowbar_protocol::lever::AUTO_START_HINT);
+        }
         return Ok(Ended::Done);
     };
     let reply = lever.request(&ClientRequest::SetDefaultMode { mode: mode.to_string() })?;
@@ -693,6 +706,9 @@ pub(crate) fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result
         return Ok(Ended::Failed);
     };
     eprintln!("New threads start in {}.", mode_name(&mode));
+    if mode == "auto" {
+        eprintln!("{}", crowbar_protocol::lever::AUTO_START_HINT);
+    }
     Ok(Ended::Done)
 }
 
@@ -722,7 +738,8 @@ pub(crate) fn modes(lever: &mut Connection, instance: Option<&str>) -> Result<En
         .find(|i| Some(&i.config.id) == offer.instance.as_ref());
     let access = crate::onboarding::effective_access(&offer, &snapshot, None);
     let start = if let Some(mode) = project_mode {
-        crate::onboarding::check_project_mode(&offer, &snapshot, mode).then_some(mode)
+        crate::onboarding::check_project_mode(&offer, &snapshot, mode)
+            .then(|| instance.map_or(mode, |i| i.config.kind.starting_mode(mode)))
     } else {
         Some(
             access
@@ -1869,10 +1886,7 @@ pub(crate) fn status(lever: &mut Connection) -> Result<Ended> {
         .collect();
     let running = if info.harness_started { "running" } else { "idle" };
     println!("Lever {version}: {} ({running}).", names.join(", "));
-    println!(
-        "New threads start in {}.",
-        mode_name(info.default_mode.as_deref().unwrap_or_default())
-    );
+    show_start_mode(info.default_mode.as_deref().unwrap_or_default());
     let activity = lever.request(&ClientRequest::Watch)?;
     if refused(&activity).is_some() {
         return Ok(Ended::Failed);

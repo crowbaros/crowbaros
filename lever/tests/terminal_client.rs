@@ -162,6 +162,10 @@ impl Lab {
     }
 
     fn start_lever(&mut self, person_uid: u32, script: Option<&Value>) {
+        self.start_with_mode(person_uid, script, Some("ask-first"));
+    }
+
+    fn start_with_mode(&mut self, person_uid: u32, script: Option<&Value>, mode: Option<&str>) {
         let mut cmd = self.lever_command();
         cmd.arg("--state")
             .arg(self.state())
@@ -180,6 +184,7 @@ impl Lab {
             fs::write(&script_path, serde_json::to_string(script).unwrap()).expect("write stub script");
             json!({
                 "version": 1,
+                "new_thread": {"mode":mode},
                 "instances": [{
                     "id": self.kind,
                     "kind": self.kind,
@@ -2260,7 +2265,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let status = lab.run(&["status"], "");
     assert_eq!(status.status, 0, "{status:?}");
-    assert!(status.out.contains("New threads start in Ask first."), "{status:?}");
+    assert!(status.out.contains("New threads start in Full access."), "{status:?}");
     assert!(status.out.contains("Working: t-01a2b3c4d5e6."), "{status:?}");
     assert_eq!(lab.run(&["--list"], "").status, 0);
     let resumed = lab.run(&["--resume", "t-01a2b3c4d5e6"], "");
@@ -4414,6 +4419,8 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
     running.wait_for_err("Choice [1/2]: ");
     {
         let err = running.err.lock().unwrap();
+        assert!(err.contains("Stub starts in Ask first."), "{err}");
+        assert!(!err.contains("starts in Full access."), "{err}");
         assert!(err.contains("1. Use OpenCode's free hosted Models"), "{err}");
         assert!(err.contains("crowbar-agent login --harness opencode"), "{err}");
         assert!(!err.contains("opencode auth login"), "{err}");
@@ -4574,12 +4581,51 @@ fn a_request_is_answered_at_the_prompt_on_a_terminal() {
 }
 
 #[test]
+fn the_terminal_describes_codex_settings_until_its_access_is_known() {
+    let mut lab = Lab::empty();
+    lab.kind = "codex";
+    lab.start_with_mode(uid(), Some(&asking_script()), None);
+    for command in ["default-mode", "status"] {
+        let shown = lab.run(&[command], "");
+        assert_eq!(shown.status, 0, "{shown:?}");
+        assert!(
+            shown
+                .out
+                .contains("Codex uses config.toml when set and otherwise starts in Auto."),
+            "{shown:?}"
+        );
+    }
+}
+
+#[test]
+fn querying_auto_explains_how_opencode_starts() {
+    let mut lab = Lab::empty();
+    lab.kind = "claude-code";
+    lab.start_with_mode(uid(), Some(&asking_script()), None);
+    let shown = lab.run(&["default-mode"], "");
+    assert_eq!(shown.status, 0, "{shown:?}");
+    assert!(shown.out.contains("New threads start in Auto."), "{shown:?}");
+    assert!(
+        shown.out.contains("OpenCode has no Auto and starts in Full access."),
+        "{shown:?}"
+    );
+}
+
+#[test]
 fn a_thread_s_mode_and_the_starting_mode_are_set_from_the_terminal() {
-    let lab = Lab::with_script(asking_script());
+    let mut lab = Lab::empty();
+    lab.start_with_mode(uid(), Some(&asking_script()), None);
     let shown = lab.run(&["default-mode"], "");
     assert_eq!(
         (shown.status, shown.out.as_str()),
-        (0, "New threads start in Ask first.\n")
+        (0, "New threads start in Full access.\n")
+    );
+    let auto = lab.run(&["default-mode", "auto"], "");
+    assert_eq!(auto.status, 0, "{auto:?}");
+    assert!(auto.err.contains("OpenCode has no Auto and starts in Full access."));
+    assert_eq!(
+        lab.run(&["default-mode"], "").out,
+        "New threads start in Full access.\n"
     );
 
     let full = lab.run(&["--mode", "full-access", "please run it"], "");

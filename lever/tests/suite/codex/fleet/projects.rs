@@ -251,7 +251,7 @@ fn linked_receipt_survives_a_lost_answer_restart_and_colliding_thread_ids() {
     assert_eq!(target.place, offer.place);
     assert_eq!(choices.instance.as_deref(), Some("fixture"));
     assert_eq!(choices.model.as_deref(), Some("fixture"));
-    assert_eq!(choices.mode.as_deref(), Some("read-only"));
+    assert_eq!(choices.mode.as_deref(), Some("workspace-write+automatic"));
     assert!(threads(&visitor).is_empty());
     unrelated_thread(&visitor, &target.thread);
     let mut local_peer = handshake(&visitor.person);

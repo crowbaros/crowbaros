@@ -49,11 +49,6 @@ pub(crate) const ACCENT_SWATCHES: &[(&str, &str)] = &[
 const NO_MODELS: &str = "No Models listed";
 const MODELS_FAILED: &str = "Models didn’t load";
 
-pub(crate) const STARTING_MODES: &[(&str, &str); crowbar_protocol::lever::STARTING_MODES.len()] = &[
-    (crowbar_protocol::lever::STARTING_MODES[0], "Ask first"),
-    (crowbar_protocol::lever::STARTING_MODES[1], "Full access"),
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PageId {
     Harnesses,
@@ -659,15 +654,10 @@ impl LeverSettingsState {
         }
         let mut next = self.instances.new_thread.clone();
         if next.instance != instance {
-            if [next.instance.as_deref(), instance.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|id| self.instance(id).is_some_and(|i| i.config.kind.configured_access()))
-                || instance.as_deref().and_then(|id| self.instance(id)).is_some_and(|i| {
-                    next.mode
-                        .as_deref()
-                        .is_some_and(|mode| !i.config.kind.permits_mode(mode))
-                })
+            if next
+                .mode
+                .as_deref()
+                .is_some_and(|id| crowbar_protocol::lever::AccessMode::parse(id).is_some())
             {
                 next.mode = None;
             }

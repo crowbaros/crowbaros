@@ -56,13 +56,21 @@ impl LaunchReview {
     fn matches(&self, owner: &Service, choice: &LaunchChoice) -> bool {
         let expected = &self.expected;
         let instance = choice.instance.as_str();
-        let mode = if choice.configured_access {
+        let Some(config) = owner.instance_config(instance) else {
+            return false;
+        };
+        let mode = if choice.configured_access
+            || (expected.mode.as_deref() == Some(CONFIGURED_ACCESS)
+                && config.kind.configured_access()
+                && choice.mode == config.kind.default_mode()
+                && owner.new_thread_start().chosen_mode(config).is_none())
+        {
             CONFIGURED_ACCESS
         } else {
             &choice.mode
         };
         if expected.instance.as_deref() != Some(instance)
-            || expected.mode.as_deref() != Some(mode)
+            || expected.mode.as_deref().map(|m| config.kind.starting_mode(m)) != Some(mode)
             || expected.model.as_ref().is_some_and(|id| *id != choice.model)
             || (expected.effort.is_some() && expected.effort != choice.effort)
         {

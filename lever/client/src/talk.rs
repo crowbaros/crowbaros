@@ -158,7 +158,7 @@ fn build_send_request(
         cwd: if thread.is_none() { cwd } else { None },
         workspace: None,
         instance: selection.instance.map(str::to_string),
-        mode: selection.mode.map(str::to_string),
+        mode: selection.mode_id().map(str::to_owned),
         model: selection.model.map(str::to_string),
         effort: None,
         switches: thread.is_none().then(Switches::new),
@@ -1338,8 +1338,8 @@ pub(crate) fn once(
     let mut selection = Selection {
         instance,
         model,
-        mode,
-        project: None,
+        mode: mode.map(str::to_owned),
+        ..Default::default()
     };
     if resumed.is_none() {
         if let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, false, true)? {
@@ -1459,8 +1459,8 @@ pub(crate) fn repl(
         Selection {
             instance,
             model,
-            mode,
-            project: None,
+            mode: mode.map(str::to_owned),
+            ..Default::default()
         },
         None,
     )
@@ -2070,8 +2070,8 @@ mod tests {
                 &Selection {
                     instance: Some("opencode"),
                     model: Some("openai/gpt-5"),
-                    mode: Some("plan"),
-                    project: None
+                    mode: Some("plan".into()),
+                    ..Default::default()
                 },
                 Some(SendDelegate::Named {
                     name: "codex/gpt-5.4/high".into(),
