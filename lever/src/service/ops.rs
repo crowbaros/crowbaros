@@ -3123,6 +3123,19 @@ impl Service {
         } else {
             meta.working_turn.is_some() || self.thread_busy(tid)
         };
+        if busy
+            && parsed.has_secrets
+            && meta.mode == CONFIGURED_ACCESS
+            && let Some(active) = self.turns.working_turn(tid)
+            && !matches!(
+                active.dispatch,
+                TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+            )
+            && let Some(initial) = &active.access
+            && AccessMode::parse(initial).is_some()
+        {
+            meta.mode.clone_from(initial);
+        }
         let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
         if requested_different_target
             && (busy

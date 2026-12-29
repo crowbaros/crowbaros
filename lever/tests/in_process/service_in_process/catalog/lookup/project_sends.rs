@@ -647,6 +647,16 @@ fn a_busy_project_rejects_choices_before_reading_offers_and_keeps_steering_and_q
 
 #[test]
 fn a_private_message_can_queue_while_codex_confirms_the_configured_workspace_access() {
+    for (mode, private_first) in [
+        ("workspace-write", true),
+        ("workspace-write", false),
+        ("read-only", false),
+    ] {
+        check_configured_private_queue(mode, private_first);
+    }
+}
+
+fn check_configured_private_queue(initial: &str, private_first: bool) {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = TempDir::new();
@@ -669,18 +679,31 @@ fn a_private_message_can_queue_while_codex_confirms_the_configured_workspace_acc
         cwd: dir.0.to_str().unwrap().into(),
         result: Ok(ModelCatalog {
             access_source: Some(crowbar_protocol::lever::AccessSource::User),
-            modes: vec!["workspace-write".into(), "read-only".into()],
+            modes: vec![initial.into()],
             ..one_model_catalog("writer")
         }),
     });
     let offer = &project_replies(&mut svc, &mut log, 1)[0].message;
-    assert_eq!(offer["modes"][0]["id"], "workspace-write", "{offer}");
+    assert_eq!(offer["modes"][0]["id"], initial, "{offer}");
     let private = json!({"Key":"sample-private"});
-    let first = json!({"op":"send","cwd":dir.0,"text":"Check","secrets":private});
+    let mut first = json!({"op":"send","cwd":dir.0,"text":"Check"});
+    if private_first {
+        first["secrets"] = private.clone();
+    }
     let sent = send_reply(&mut svc, &mut log, &first);
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = &sent["thread"];
     let send = json!({"op":"send","thread":thread,"text":"Next","secrets":private});
     let queued = send_reply(&mut svc, &mut log, &send);
-    assert_eq!(queued["reply"], "queued", "{queued}");
+    if initial == "read-only" {
+        assert_eq!(queued["code"], "refused", "{queued}");
+    } else {
+        assert_eq!(queued["reply"], "queued", "{queued}");
+    }
+    let list = send_reply(&mut svc, &mut log, &json!({"op":"list"}));
+    assert_eq!(
+        list["threads"][0]["mode"],
+        crowbar_protocol::lever::CONFIGURED_ACCESS,
+        "{list}"
+    );
 }
