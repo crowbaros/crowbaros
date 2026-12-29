@@ -420,11 +420,7 @@ impl Composer {
         self.pastes.begin(&self.state)
     }
 
-    pub(crate) fn preview_paste(
-        &self,
-        point: &PastePoint,
-        text: &str,
-    ) -> Option<(crowbar_protocol::lever::SecretValue, Range<usize>)> {
+    pub(crate) fn preview_paste(&self, point: &PastePoint, text: &str) -> Option<paste::PastePreview> {
         point.preview(&self.state, text)
     }
 
@@ -434,17 +430,18 @@ impl Composer {
 
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
         if let Some(guard) = &mut self.comment_guard {
-            let Some((result, _)) = point.preview(&self.state, text) else {
+            let Some(preview) = point.preview(&self.state, text) else {
                 return false;
             };
             if crate::agent::private_paste::contains_key(text)
-                || crate::agent::private_paste::contains_key(result.as_str())
+                || crate::agent::private_paste::contains_key(preview.text.as_str())
+                || preview.private_offer().is_some()
             {
                 guard.notice = Some("This looks like a key. Paste it in the message to choose.");
                 return false;
             }
             if let Some(model) = guard.model.upgrade()
-                && model.read(cx).agent.check_public_text(result.as_str()).is_err()
+                && model.read(cx).agent.check_public_text(preview.text.as_str()).is_err()
             {
                 guard.notice = Some("Keep the secret out of the comment.");
                 return false;

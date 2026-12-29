@@ -1038,7 +1038,8 @@ exercise the choices and verify which prompts reach the harness.
   (`sk-ant-api03-`) and Stripe keys (`sk_live_` and `sk_test_`).
   The check includes keys that the paste completes at the cursor.
   If a key is complete at the end of the paste, words you type
-  while the clipboard is loading stay in your draft.
+  while the clipboard is loading stay in your draft. Replacing a selection
+  in a key checks the whole word, including the part after the selection.
   It sends nothing to check the text. This short list **cannot find
   every key**. Use **Add a secret** when you know you have one.
 - The drawer holds a match outside the draft while you keep typing.

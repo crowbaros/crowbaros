@@ -7,20 +7,38 @@ use std::rc::{Rc, Weak};
 
 pub(crate) struct PastePoint(Rc<RefCell<Position>>);
 
+pub(crate) struct PastePreview {
+    pub(crate) text: SecretValue,
+    pub(crate) inserted: Range<usize>,
+    replacing: bool,
+}
+
+impl PastePreview {
+    pub(crate) fn private_offer(&self) -> Option<crate::agent::private_paste::PrivatePaste> {
+        crate::agent::private_paste::PrivatePaste::across_boundary(
+            self.text.as_str(),
+            self.inserted.clone(),
+            self.replacing,
+        )
+    }
+}
+
 impl PastePoint {
     pub(crate) fn include_edges(&self, before: &str, after: &str) {
         self.0.borrow_mut().edges = Some((before.to_owned(), after.to_owned()));
     }
 
-    pub(super) fn preview(&self, state: &TextBuffer, words: &str) -> Option<(SecretValue, Range<usize>)> {
+    pub(super) fn preview(&self, state: &TextBuffer, words: &str) -> Option<PastePreview> {
         let point = self.0.borrow();
         let (range, _) = point.insertion(state.text(), state.selected_range(), state.marked_range())?;
         let start = range.start;
+        let replacing = !range.is_empty();
         let mut result = TextBuffer::new_multiline("", state.max_len());
         result.set_text_selected(state.text(), range);
-        point.replace(&mut result, words).then(|| {
-            let inserted = start..result.cursor_offset();
-            (SecretValue::new(result.take_text()), inserted)
+        point.replace(&mut result, words).then(|| PastePreview {
+            inserted: start..result.cursor_offset(),
+            text: SecretValue::new(result.take_text()),
+            replacing,
         })
     }
 
@@ -159,7 +177,6 @@ mod tests {
 
     #[test]
     fn a_paste_can_complete_every_missing_part_of_a_key_without_replacing_the_rest_of_the_line() {
-        use crate::agent::private_paste::PrivatePaste;
         for key in [
             format!("ghp_{}", "a".repeat(36)),
             format!("sk_test_{}{}", "a".repeat(24), "b".repeat(8)),
@@ -173,8 +190,7 @@ mod tests {
                     let mut pastes = Pastes::default();
                     let point = pastes.begin(&field);
                     let clipboard = &key[start..end];
-                    let (preview, inserted) = point.preview(&field, clipboard).unwrap();
-                    let edge = PrivatePaste::across_boundary(preview.as_str(), inserted);
+                    let edge = point.preview(&field, clipboard).unwrap().private_offer();
                     if clipboard == key {
                         assert!(edge.is_none());
                         continue;
@@ -215,9 +231,9 @@ mod tests {
                 });
                 for index in order {
                     let point = points[index].take().unwrap();
-                    let (public, _) = point.preview(&field, &words[index]).unwrap();
+                    let public = point.preview(&field, &words[index]).unwrap();
                     prop_assert!(pastes.insert(point, &mut field, &words[index]));
-                    prop_assert_eq!(field.text(), public.as_str());
+                    prop_assert_eq!(field.text(), public.text.as_str());
                 }
                 prop_assert_eq!(field.selected_range(), expected.len()..expected.len());
                 prop_assert_eq!(field.text(), format!("{expected}{suffix}"));
@@ -274,10 +290,7 @@ mod tests {
             let paste = pastes.begin(&field);
             assert!(field.paste_text(" here"));
             let preview = paste.preview(&field, "éé");
-            assert_eq!(
-                preview.as_ref().map(|(text, _)| text.as_str()),
-                changed.then_some(expected)
-            );
+            assert_eq!(preview.as_ref().map(|p| p.text.as_str()), changed.then_some(expected));
             assert_eq!(pastes.insert(paste, &mut field, "éé"), changed);
             assert_eq!(field.text(), expected);
             assert_eq!(field.cursor_offset(), expected.len());

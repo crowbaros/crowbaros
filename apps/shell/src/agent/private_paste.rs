@@ -24,21 +24,27 @@ impl PrivatePaste {
         }
     }
 
-    pub(crate) fn across_boundary(preview: &str, inserted: Range<usize>) -> Option<Self> {
+    pub(crate) fn across_boundary(preview: &str, inserted: Range<usize>, replacing: bool) -> Option<Self> {
         if inserted.is_empty() {
             return None;
         }
         let mut covered = inserted.clone();
         for word in words(preview) {
             let pasted = word.start.max(inserted.start)..word.end.min(inserted.end);
-            if pasted.is_empty() || format_name(&preview[pasted.clone()]).is_some() {
+            if pasted.is_empty() || pasted == word {
                 continue;
             }
-            let candidates = [word.start..pasted.end, pasted.start..word.end, word];
-            if let Some(key) = candidates
-                .into_iter()
-                .find(|span| format_name(&preview[span.clone()]).is_some())
-            {
+            let complete = |span: &Range<usize>| format_name(&preview[span.clone()]).is_some();
+            let key = if replacing && complete(&word) {
+                Some(word)
+            } else if complete(&pasted) {
+                None
+            } else {
+                [word.start..pasted.end, pasted.start..word.end, word]
+                    .into_iter()
+                    .find(complete)
+            };
+            if let Some(key) = key {
                 covered.start = covered.start.min(key.start);
                 covered.end = covered.end.max(key.end);
             }
@@ -190,7 +196,7 @@ mod tests {
             for length in min..=max {
                 let key = format!("{prefix}{}", "a".repeat(length));
                 let preview = format!("{key}notes");
-                assert!(PrivatePaste::across_boundary(&preview, 0..key.len()).is_none());
+                assert!(PrivatePaste::across_boundary(&preview, 0..key.len(), false).is_none());
             }
         }
     }
@@ -211,7 +217,7 @@ mod tests {
                 let tail = &key[split..];
                 let preview = format!("{prefix}{tail}notes");
                 let inserted = prefix.len()..prefix.len() + tail.len();
-                let offer = PrivatePaste::across_boundary(&preview, inserted).unwrap();
+                let offer = PrivatePaste::across_boundary(&preview, inserted, false).unwrap();
                 assert!(offer.single_value() == Some(key.as_str()));
                 assert_eq!(offer.edges(), Some((prefix.as_str(), "")));
                 let (public, values) = offer.private(&[]).unwrap();
@@ -229,7 +235,7 @@ mod tests {
         let clipboard = format!("{tail}\nSECOND={second}");
         let preview = format!("{prefix}{clipboard}notes");
         let inserted = prefix.len()..prefix.len() + clipboard.len();
-        let offer = PrivatePaste::across_boundary(&preview, inserted).unwrap();
+        let offer = PrivatePaste::across_boundary(&preview, inserted, false).unwrap();
         let (public, values) = offer.private(&[]).unwrap();
         assert_eq!(public, "FIRST=[private]\nSECOND=[private]");
         assert!(values["FIRST"].as_str() == format!("ghp_{tail}"));
