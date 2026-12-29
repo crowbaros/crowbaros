@@ -75,8 +75,12 @@ fn target_text(target: &McpTarget) -> String {
 
 fn parse_target(raw: &str) -> Result<McpTarget, &'static str> {
     let raw = raw.trim();
-    if raw.starts_with("https://") || raw.starts_with("http://") {
-        return Ok(McpTarget::Http { address: raw.into() });
+    if let Some((scheme, rest)) = raw.split_once("://")
+        && (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+    {
+        return Ok(McpTarget::Http {
+            address: format!("{}://{rest}", scheme.to_ascii_lowercase()),
+        });
     }
     let mut words = shlex::split(raw).ok_or("Check the quotes in the command.")?.into_iter();
     let program = words.next().ok_or("Enter a command or an HTTPS address.")?;

@@ -823,10 +823,11 @@ without the server.
 
 Turn off a harness under **Where to share** to leave it out. Choose
 **Save server**. **Check** connects and counts the tools without calling
-one. The switch beside the name turns sharing on or off. **Edit** changes
-the setup and **Remove** asks before deleting the shared copy and its
-keyring entry. Running threads keep their setup until they next start.
-Delegates limited to reading never get shared servers.
+one. It also refreshes the keyring status. The switch beside the name
+turns sharing on or off. **Edit** changes the setup and **Remove** asks
+before deleting the shared copy and its keyring entry. Running threads
+keep their setup until they next start. Delegates limited to reading
+never get shared servers.
 
 The harness can also start a server with the same name. Both can run.
 Use the [name shown for permission rules](../../lever/README.md#shared-mcp-servers)
@@ -837,9 +838,16 @@ a field, and Escape to cancel.
 ### Import from a harness
 
 Choose **Import** to read the [harness settings](../../lever/README.md#import-from-a-harness)
-and preview their servers. The preview hides arguments, address paths
-and private values. It lists identical entries once and explains which
-ones Lever cannot copy. Nothing is selected at first.
+and preview their servers. Look for a program, package or address to tell
+servers apart. Lever hides private values and some command and address
+details. Check the full original before sharing it. The preview lists
+identical entries once and explains which ones Lever cannot copy.
+Nothing is selected at first.
+
+If comparing a saved server requires unlocking the keyring, you can still
+choose other entries. Unlock and open **Import** again to compare that
+server. For names containing spaces or dots, Lever suggests a shared
+name with hyphens. You can edit it before saving.
 
 Use Tab and Space to choose the servers to copy. If two different
 setups have the same name, choose one or edit **Shared name** for each

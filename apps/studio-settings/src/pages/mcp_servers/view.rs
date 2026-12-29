@@ -270,7 +270,7 @@ impl View<'_, '_> {
                 .aria_label(format!("Remove {}", setup.name)),
             );
         let group = column()
-            .child(switch)
+            .child(switch.aria_description(format!("{kind}{keys}")))
             .child(self.note(format!("{kind}{keys}")))
             .child(self.note(format!("Name for permission rules · {}", server.registered_name())))
             .child(actions);
@@ -295,7 +295,7 @@ impl View<'_, '_> {
             .gap_3()
             .child(self.heading("Import from harnesses"))
             .child(self.note(
-                "Check the original before sharing. This preview hides arguments and address paths. \
+                "Check the full command or address in the original before sharing. This preview hides some details. \
                  Lever saves commands and addresses in settings and keeps variable and header values in your keyring.",
             ))
             .child(self.note(

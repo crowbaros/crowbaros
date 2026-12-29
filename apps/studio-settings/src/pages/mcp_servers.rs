@@ -8,7 +8,9 @@ mod view;
 use super::{PageId, SettingsPage, common::tab_focus};
 use crate::{Settings, async_state::AsyncState, theme::Palette};
 pub(crate) use backend::{Backend, request};
-use crowbar_protocol::lever::{ClientRequest, MAX_MCP_SERVERS, McpChange, McpSnapshot, Reply, SharedMcpServer};
+use crowbar_protocol::lever::{
+    ClientRequest, MAX_MCP_SERVERS, McpChange, McpKeyStatus, McpSnapshot, Reply, SharedMcpServer,
+};
 use editor::Editor;
 use gpui::{Context, Div, FocusHandle, Window};
 use import::Import;
@@ -77,16 +79,32 @@ impl McpPage {
             return;
         }
         let backend = self.backend.clone();
+        let request = ClientRequest::CheckMcpServer {
+            server: Box::new(server.clone()),
+        };
         let task = cx.background_executor().spawn(async move {
-            backend(&ClientRequest::CheckMcpServer {
-                server: Box::new(server),
-            })
+            let reply = backend(&request);
+            (reply, list(&backend))
         });
         cx.spawn(async move |this, cx| {
-            let reply = task.await;
+            let (reply, snapshot) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let state = &mut this.pages.mcp_servers.state;
                 state.busy = false;
+                match snapshot {
+                    Ok(snapshot) => state.sync_value(snapshot),
+                    Err(error) => {
+                        if matches!(reply, Ok(Reply::McpServerChecked { .. }))
+                            && !server.setup.variables.is_empty()
+                            && let Some(row) = state
+                                .value_mut()
+                                .and_then(|v| v.servers.iter_mut().find(|r| r.server == server))
+                        {
+                            row.key = McpKeyStatus::Set;
+                        }
+                        state.finish_load_failed(error);
+                    }
+                }
                 match reply {
                     Ok(Reply::McpServerChecked { tools }) => {
                         let noun = if tools == 1 { "tool" } else { "tools" };

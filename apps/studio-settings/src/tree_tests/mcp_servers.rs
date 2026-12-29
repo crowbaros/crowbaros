@@ -21,6 +21,13 @@ fn activate(cx: &mut VisualTestContext, role: Role, name: &str) {
     keypress(cx, if role == Role::Switch { "space" } else { "enter" });
 }
 
+fn assert_key_status(cx: &mut VisualTestContext, expected: &str) {
+    let id = assert_window_tree(cx).assert_visible(Role::Switch, "books").id;
+    let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+    let (_, row) = tree.nodes.iter().find(|(node, _)| *node == id).unwrap();
+    assert!(row.description().unwrap().contains(expected));
+}
+
 fn edit(cx: &mut VisualTestContext, name: &str, value: &str) {
     reach(cx, name);
     let role = if name.starts_with("Private value ") {
@@ -131,8 +138,10 @@ fn shared_mcp_keyboard_setup_masks_values_excludes_an_instance_checks_and_confir
     assert!(error.unwrap().contains(FAILED));
     fake.lock().unwrap().servers[0].key = McpKeyStatus::Locked;
     keypress(cx, "f5");
+    assert_key_status(cx, "Keyring locked");
     fake.lock().unwrap().servers[0].key = McpKeyStatus::Set;
     activate(cx, Role::Button, "Check books");
+    assert_key_status(cx, "Values in keyring");
     assert_window_omits(cx, "Keyring locked");
     assert_eq!(
         cx.read(|cx| view.read(cx).pages.active(PageId::McpServers).footer_status()),
@@ -334,4 +343,57 @@ fn shared_mcp_empty_import_keeps_cancel_in_reach_without_offering_a_save(cx: &mu
     focused(cx, Role::Button, "Cancel");
     keypress(cx, "enter");
     focused(cx, Role::Button, "Import");
+}
+
+#[gpui::test]
+fn shared_mcp_failed_check_refreshes_the_row_when_the_keyring_locks(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let seen = reads.clone();
+    let locked = Mutex::new(false);
+    backends.mcp = Arc::new(move |request| match request {
+        ClientRequest::McpServers => {
+            let key = if *locked.lock().unwrap() {
+                McpKeyStatus::Locked
+            } else {
+                McpKeyStatus::Set
+            };
+            seen.lock().unwrap().push(key);
+            Ok(Reply::McpServers(McpSnapshot {
+                harnesses: vec![],
+                servers: vec![McpServerStatus {
+                    key,
+                    server: SharedMcpServer {
+                        id: "123456789abc".into(),
+                        revision: "a".repeat(32),
+                        setup: McpSetup {
+                            name: "books".into(),
+                            enabled: true,
+                            excluded: vec![],
+                            variables: vec!["KEY".into()],
+                            target: McpTarget::Command {
+                                program: "books".into(),
+                                args: vec![],
+                            },
+                        },
+                    },
+                }],
+            }))
+        }
+        ClientRequest::CheckMcpServer { .. } => {
+            *locked.lock().unwrap() = true;
+            Err("Unlock the keyring.".into())
+        }
+        _ => panic!("unexpected request"),
+    });
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::McpServers, w, cx));
+    resize(cx, 920., 760.);
+    activate(cx, Role::Button, "Check books");
+    let error = cx.read(|cx| view.read(cx).pages.active(PageId::McpServers).error());
+    assert!(error.unwrap().contains("Unlock the keyring."));
+    assert_eq!(*reads.lock().unwrap(), [McpKeyStatus::Set, McpKeyStatus::Locked]);
+    assert_key_status(cx, "Keyring locked");
+    focused(cx, Role::Button, "Check books");
 }
