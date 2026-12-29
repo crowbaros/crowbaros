@@ -83,7 +83,7 @@ input, observed result and any state that could not be reached.
 
 ## Scripted validation record
 
-On 2026-12-28, revision `c65c4accb7` was tested against base
+On 2026-12-28, revision `8a745cfed0` was tested against base
 `cf04e440a1`. The in-process workflow command above passed once and then five
 repeated runs. The held assignment-result workflow passed once and then five
 repeated runs. The terminal project suite passed 44 tests. The scripted run
