@@ -129,7 +129,11 @@ fn shared_mcp_keyboard_setup_masks_values_excludes_an_instance_checks_and_confir
     activate(cx, Role::Button, "Check books");
     let error = cx.read(|cx| view.read(cx).pages.active(PageId::McpServers).error());
     assert!(error.unwrap().contains(FAILED));
+    fake.lock().unwrap().servers[0].key = McpKeyStatus::Locked;
+    keypress(cx, "f5");
+    fake.lock().unwrap().servers[0].key = McpKeyStatus::Set;
     activate(cx, Role::Button, "Check books");
+    assert_window_omits(cx, "Keyring locked");
     assert_eq!(
         cx.read(|cx| view.read(cx).pages.active(PageId::McpServers).footer_status()),
         "books connected and listed 2 tools."

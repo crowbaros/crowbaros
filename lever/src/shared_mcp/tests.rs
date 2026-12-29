@@ -268,7 +268,7 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
                     "200 OK",
                     "text/event-stream",
                     format!(
-                        ": keepalive\n\ndata: {}\n\n",
+                        ": keepalive\n\nid: initial\ndata: \n\ndata: {}\n\n",
                         json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read","inputSchema":{}}]}})
                     ),
                 ),
@@ -287,6 +287,82 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
     );
     assert_eq!(check(&server, keys.as_ref()), Ok(1));
     worker.join().unwrap();
+}
+
+#[test]
+fn shared_mcp_http_answers_a_ping_before_the_list_finishes() {
+    use std::os::fd::AsRawFd;
+    fn request(listener: &TcpListener) -> (std::net::TcpStream, Value) {
+        let mut poll = [libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        assert_eq!(crate::sys::poll(&mut poll, 3000).unwrap(), 1, "No request arrived");
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut input = BufReader::new(&stream);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(input.read_line(&mut headers).unwrap() > 0);
+        }
+        let size = headers
+            .to_ascii_lowercase()
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut body = vec![0; size];
+        input.read_exact(&mut body).unwrap();
+        (stream, serde_json::from_slice(&body).unwrap())
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut stream, list) = request(&listener);
+        assert_eq!(list["method"], "tools/list");
+        let ping = format!("data: {}\n\n", json!({"jsonrpc":"2.0","id":"alive","method":"ping"}));
+        let result = format!("data: {}\n\n", json!({"jsonrpc":"2.0","id":42,"result":{"tools":[]}}));
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping}",ping.len()+result.len()).unwrap();
+        let (mut second, answer) = request(&listener);
+        assert_eq!(answer, json!({"jsonrpc":"2.0","id":"alive","result":{}}));
+        write!(
+            second,
+            "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        stream.write_all(result.as_bytes()).unwrap();
+    });
+    let answer = http::Client::new(&address, &Values::new()).exchange(
+        &json!({"jsonrpc":"2.0","id":42,"method":"tools/list"}),
+        Some(Instant::now() + CHECK_TIME),
+        |_| Ok(()),
+    );
+    worker.join().unwrap();
+    assert_eq!(answer.unwrap()["result"]["tools"], json!([]));
+}
+
+#[test]
+fn shared_mcp_private_values_do_not_change_the_wire_format() {
+    let values = [
+        ("LOG_FORMAT".into(), "json".into()),
+        ("OUTPUT_FORMAT".into(), "text".into()),
+        ("EXAMPLE".into(), "sample-private".into()),
+    ]
+    .into();
+    let mut reply = json!({"jsonrpc":"2.0","id":42,"result":{
+        "content":[{"type":"text","text":"sample-private"}],
+        "structuredContent":{"item":"sample-private","sample-private":"text"}
+    }});
+    redact(&mut reply, &values);
+    assert_eq!(
+        reply,
+        json!({"jsonrpc":"2.0","id":42,"result":{
+            "content":[{"type":"text","text":"[redacted]"}],
+            "structuredContent":{"item":"[redacted]","[redacted]":"[redacted]"}
+        }})
+    );
 }
 
 #[test]

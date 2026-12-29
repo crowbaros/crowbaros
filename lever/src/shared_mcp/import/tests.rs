@@ -16,6 +16,31 @@ fn add(catalog: &mut Catalog, source: &str, name: &str, value: &str, enabled: bo
         });
 }
 
+#[test]
+fn shared_mcp_only_header_names_are_case_insensitive_when_matching_imports() {
+    let keys = MemoryKeyring::unlocked();
+    for http in [false, true] {
+        let mut catalog = Catalog::default();
+        for field in ["Authorization", "authorization"] {
+            let entry = json!({"books":{"values":{(field):"example-value"}}});
+            catalog
+                .source(field.into())
+                .servers(&json!({"servers":entry}), "servers", |entry| {
+                    if http {
+                        Definition::http(&json!("https://example.org/mcp"), entry.get("values"))
+                    } else {
+                        Definition::command(&json!("books"), None, entry.get("values"))
+                    }
+                });
+        }
+        catalog.compare(&[], keys.as_ref());
+        let (preview, _) = catalog.preview().unwrap();
+        assert_eq!(preview.entries.len(), if http { 1 } else { 2 }, "{preview:?}");
+        assert_eq!(preview.entries[0].sources.len(), if http { 2 } else { 1 });
+        assert!(preview.entries.iter().all(|e| e.selectable && e.conflict != http));
+    }
+}
+
 proptest! {
     #[test]
     fn shared_mcp_preview_combines_only_equal_settings_without_exposing_the_values(
