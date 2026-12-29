@@ -1,20 +1,34 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Deref;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+mod text;
 
 pub(super) struct StoreConnection {
     db: Connection,
+    text_deadline: Cell<Option<Instant>>,
     request_ends: PendingEnds,
     desktop_ends: PendingEnds,
 }
 
 impl StoreConnection {
+    pub(super) fn reader(path: &Path) -> rusqlite::Result<Connection> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        text::prepare(&db)?;
+        Ok(db)
+    }
+
     pub(super) fn new(db: Connection) -> Result<Self, String> {
+        text::prepare(&db).map_err(|e| format!("could not prepare streamed text: {e}"))?;
         let request_ends = PendingEnds::register(&db, "request_ended")?;
         let desktop_ends = PendingEnds::register(&db, "desktop_ask_ended")?;
         Ok(Self {
             db,
+            text_deadline: Cell::new(None),
             request_ends,
             desktop_ends,
         })

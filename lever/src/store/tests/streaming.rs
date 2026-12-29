@@ -1,0 +1,256 @@
+use super::*;
+use proptest::prelude::*;
+use std::time::Duration;
+
+fn write_size(bytes: usize, thought: bool) -> u64 {
+    let store = store_in_temp("stream-size");
+    begin_thread(&store, "t", "Tell me");
+    store.conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    let wal = store.path().with_extension("sqlite-wal");
+    let before = wal.metadata().unwrap().len();
+    let piece = "abcdefgh";
+    for i in 0..bytes / piece.len() {
+        if thought {
+            store.append_thought("t", 1, Some("idea"), piece, 12).unwrap();
+        } else {
+            store.append_answer("t", 1, piece, 12).unwrap();
+        }
+        if i % 10 == 9 {
+            store.save_text(None).unwrap();
+        }
+    }
+    store.finish_turn("t", 1, &TurnState::Done, None, 13).unwrap();
+    let written = wal.metadata().unwrap().len() - before;
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    let text = if thought { &turn.thoughts[0].text } else { &turn.answer };
+    assert_eq!(text, &piece.repeat(bytes / piece.len()));
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM text_parts", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    discard(store);
+    written
+}
+
+#[test]
+fn four_times_the_answer_or_thought_writes_about_four_times_the_wal() {
+    for thought in [false, true] {
+        let short = write_size(8192, thought);
+        let long = write_size(32768, thought);
+        assert!(
+            short > 0 && long <= 5 * short,
+            "thought={thought} short={short} long={long}"
+        );
+        assert!(long < 8 * 1024 * 1024, "thought={thought} long={long}");
+    }
+}
+
+fn act(store: &Store, id: &str) -> (u64, u64) {
+    let (_, act) = store
+        .upsert_act(
+            &ActPatch {
+                thread_id: "t",
+                turn_number: 1,
+                harness_call_id: id,
+                is_new: true,
+                kind: Some("read"),
+                title: Some("Read"),
+                state: Some(&ActState::Done),
+                detail: None,
+                replace_detail: false,
+            },
+            12,
+        )
+        .unwrap();
+    (act.at.unwrap(), act.seq.unwrap())
+}
+
+fn check_stream(steps: Vec<(u8, &str, bool)>, stopped: bool) {
+    let store = store_in_temp("stream-order");
+    begin_thread(&store, "t", "Tell me");
+    let mut answer = String::new();
+    let mut thoughts = Vec::<(&str, String, u64, u64)>::new();
+    let mut acts = vec![];
+    let mut split = false;
+    for (index, (kind, words, save)) in steps.into_iter().enumerate() {
+        let at = answer.len() as u64;
+        let seq = (thoughts.len() + acts.len()) as u64 + 1;
+        match kind {
+            0 => {
+                let place = act(&store, &format!("call-{index}"));
+                assert_eq!(place, (at, seq));
+                assert_eq!(store.text_wait(), None);
+                acts.push(place);
+                split = true;
+            }
+            1 | 2 => {
+                let key = if kind == 1 { "first" } else { "second" };
+                let (_, offset, order, new) = store.append_thought("t", 1, Some(key), words, 12).unwrap();
+                if let Some((_, body, start, first)) = thoughts.iter_mut().find(|item| item.0 == key) {
+                    assert_eq!((offset, order, new), (*start, *first, false));
+                    body.push_str(words);
+                } else {
+                    assert_eq!((offset, order, new), (at, seq, true));
+                    thoughts.push((key, words.to_string(), at, seq));
+                    split = true;
+                }
+            }
+            _ => {
+                let lead = if split && !answer.is_empty() && !answer.ends_with("\n\n") && !words.starts_with("\n\n") {
+                    "\n\n"
+                } else {
+                    ""
+                };
+                assert_eq!(store.append_answer("t", 1, words, 12).unwrap(), lead);
+                answer.push_str(lead);
+                answer.push_str(words);
+                split = false;
+            }
+        }
+        if save {
+            store.save_text(None).unwrap();
+        }
+        let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+        assert_eq!(turn.answer, answer);
+        assert_eq!(turn.thoughts.len(), thoughts.len());
+        for (seen, (_, body, offset, order)) in turn.thoughts.iter().zip(&thoughts) {
+            assert_eq!((&seen.text, seen.at, seen.seq), (body, *offset, *order));
+        }
+        assert_eq!(
+            turn.acts
+                .iter()
+                .map(|a| (a.at.unwrap(), a.seq.unwrap()))
+                .collect::<Vec<_>>(),
+            acts
+        );
+    }
+    let before = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    let end = if stopped { TurnState::Stopped } else { TurnState::Done };
+    store.finish_turn("t", 1, &end, None, 13).unwrap();
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let store = Store::open(&path, 14).unwrap();
+    let after = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(after.state, end);
+    assert_eq!(after.answer, before.answer);
+    assert_eq!(after.thoughts, before.thoughts);
+    discard(store);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+    #[test]
+    fn saving_between_any_two_pieces_keeps_the_same_words_breaks_and_byte_positions(
+        steps in prop::collection::vec(
+            (0..6u8, prop::sample::select(vec!["Ü", "\n", "\n\n", "日a", "word", "…\n\n"]), any::<bool>()),
+            1..36,
+        ),
+        stopped in any::<bool>(),
+    ) {
+        check_stream(steps, stopped);
+    }
+}
+
+#[test]
+fn a_question_saves_the_complete_stream_and_a_failed_flush_can_be_retried_once() {
+    let store = store_in_temp("stream-retry");
+    begin_thread(&store, "t", "Tell me");
+    store.append_answer("t", 1, "One", 11).unwrap();
+    store.append_answer("t", 1, " two", 12).unwrap();
+    assert!(store.text_wait().is_some_and(|wait| wait <= Duration::from_millis(50)));
+    store
+        .conn
+        .execute_batch("CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    assert!(store.save_text(None).is_err());
+    assert_eq!(store.get_thread("t").unwrap().unwrap().turns[0].answer, "One two");
+    store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+    store
+        .insert_request(
+            &NewRequest {
+                thread_id: "t",
+                turn_number: 1,
+                act: None,
+                subagent: None,
+                kind: "question",
+                title: "Which one?",
+                detail: None,
+                path: None,
+                answers: &[],
+                questions: &[],
+            },
+            13,
+        )
+        .unwrap();
+    assert_eq!(store.text_wait(), None);
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open(&path, 14).unwrap();
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.answer, "One two");
+    assert_eq!(turn.state, TurnState::Interrupted);
+    assert_eq!(turn.requests[0].state, RequestState::Withdrawn);
+    discard(store);
+}
+
+#[test]
+fn a_steer_keeps_its_prefix_through_a_restart_even_when_another_stream_cannot_be_saved() {
+    let store = store_in_temp("stream-steer");
+    for thread in ["first", "other"] {
+        begin_thread(&store, thread, "Tell me");
+        store.append_answer(thread, 1, "See ", 11).unwrap();
+    }
+    store.append_answer("first", 1, "東京", 12).unwrap();
+    store.append_answer("other", 1, "later", 12).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts
+         WHEN NEW.turn_id=(SELECT id FROM turns WHERE thread_id='other')
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(store.save_text(None).is_err());
+    store
+        .insert_steer(NewSteer {
+            thread_id: "first",
+            turn_number: 1,
+            text: "And Kyoto?",
+            shares: None,
+            images: None,
+            documents: None,
+            now: 13,
+        })
+        .unwrap();
+    assert!(store.text_wait().is_some());
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open(&path, 14).unwrap();
+    let turn = store.get_thread("first").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.answer, "See 東京");
+    assert_eq!(turn.steered[0].at, turn.answer.len() as u64);
+    assert_eq!(store.get_thread("other").unwrap().unwrap().turns[0].answer, "See ");
+    discard(store);
+}
+
+#[test]
+fn rolling_back_an_act_restores_the_pending_words_and_their_deadline() {
+    let store = store_in_temp("stream-rollback");
+    begin_thread(&store, "t", "Tell me");
+    store.append_answer("t", 1, "Read", 11).unwrap();
+    store.append_answer("t", 1, " it", 12).unwrap();
+    let transaction = store.conn.unchecked_transaction().unwrap();
+    assert_eq!(act(&store, "a"), (7, 1));
+    transaction.rollback().unwrap();
+    assert!(store.text_wait().is_some());
+    assert_eq!(act(&store, "b"), (7, 1));
+    assert_eq!(store.text_wait(), None);
+    store.finish_turn("t", 1, &TurnState::Done, None, 13).unwrap();
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.answer, "Read it");
+    assert_eq!(turn.acts.len(), 1);
+    discard(store);
+}

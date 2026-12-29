@@ -766,6 +766,26 @@ CREATE TABLE thoughts (
     UNIQUE(thread_id, turn_number, harness_thought_id)
 );
 CREATE INDEX thoughts_by_turn ON thoughts(thread_id, turn_number);
+CREATE TABLE text_parts (
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    thought TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY(turn_id,thought,bytes)
+) WITHOUT ROWID;
+CREATE VIEW saved_text AS
+    SELECT turn_id,thought,group_concat(text,'' ORDER BY bytes) AS body
+    FROM text_parts GROUP BY turn_id,thought;
+CREATE TRIGGER finish_text AFTER UPDATE OF state ON turns
+WHEN OLD.state='working' AND NEW.state<>'working'
+ AND EXISTS(SELECT 1 FROM text_parts WHERE turn_id=NEW.id)
+BEGIN
+    UPDATE turns SET answer=answer||s.body FROM saved_text s
+        WHERE turns.id=NEW.id AND s.turn_id=NEW.id AND s.thought='';
+    UPDATE thoughts SET text=text||s.body FROM saved_text s
+        WHERE s.turn_id=NEW.id AND s.thought=thoughts.id;
+    DELETE FROM text_parts WHERE turn_id=NEW.id;
+END;
 CREATE TABLE compactions (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

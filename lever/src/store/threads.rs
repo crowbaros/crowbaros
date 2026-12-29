@@ -261,7 +261,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         (SELECT text FROM (
                             SELECT a.title AS text, a.seq AS seq FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn
                             UNION ALL
-                            SELECT substr(th.text,1,256) AS text, th.seq AS seq FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
+                            SELECT substr(th.body,1,256) AS text, th.seq AS seq FROM live_thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
                         ) ORDER BY seq DESC LIMIT 1)
                     ) WHEN t.ended_at IS NOT NULL THEN (
                         SELECT COALESCE(nullif(substr(p.answer,1,512),''), p.act_title)
@@ -609,8 +609,8 @@ impl Store {
     pub(crate) fn waited_turn(&self, thread: &str, turn: Option<u64>) -> rusqlite::Result<WaitedTurn> {
         self.conn
             .prepare_cached(
-                "SELECT substr(t.title,1,256), a.turn_number, a.state, substr(a.answer,1,512)
-               FROM threads t LEFT JOIN turns a ON a.thread_id=t.id
+                "SELECT substr(t.title,1,256), a.turn_number, a.state, substr(a.reply,1,512)
+               FROM threads t LEFT JOIN live_turns a ON a.thread_id=t.id
                 AND a.turn_number=COALESCE(?2,(SELECT turn_number FROM thread_activity WHERE thread_id=t.id))
               WHERE t.id=?1 AND (?2 IS NULL OR a.turn_number=?2)",
             )?
@@ -3846,9 +3846,9 @@ impl Store {
         let mut turn_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, message, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
+                "SELECT turn_number, message, shares, reply, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
                         c.file_count, c.incomplete, failure, turns.incomplete, turns.sender
-                 FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
+                 FROM live_turns turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
                      SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
                      AND project_state IN ('matched','chosen')
                  ) WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC",
@@ -3957,8 +3957,8 @@ impl Store {
         let mut thought_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, at, seq \
-                 FROM thoughts WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
+                "SELECT turn_number, id, body, at, seq \
+                 FROM live_thoughts WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare thoughts query: {e}"))?;
         let thought_rows = thought_stmt

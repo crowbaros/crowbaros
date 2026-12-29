@@ -19,6 +19,7 @@ mod recordings;
 mod retry;
 mod review_returns;
 mod secrets;
+mod streaming;
 mod subagent_order;
 mod thread_actions;
 mod videos;

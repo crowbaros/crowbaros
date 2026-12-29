@@ -1011,6 +1011,10 @@ impl<'a> Recorded<'a> {
             .map(|parent| parent.join(folder).join(thread))
     }
 
+    pub(super) fn text_wait(&self) -> Option<Duration> {
+        self.store.text_wait()
+    }
+
     /// How long until Lever tries again to save an end the store did not
     /// take, when it holds one.
     pub(super) fn retry_wait(&self) -> Option<Duration> {
@@ -2656,6 +2660,20 @@ impl<'a> Recorder<'a> {
     pub(super) fn lost_part(&mut self, thread_id: &str, turn: u64, err: &str, log: &mut Log) {
         store_failed(log, err);
         self.journal.mark_incomplete(thread_id, turn);
+    }
+
+    pub(super) fn save_due_text(&self, log: &mut Log) {
+        if self.store.text_wait() == Some(Duration::ZERO)
+            && let Err(err) = self.store.save_text(None)
+        {
+            store_failed(log, &err);
+        }
+    }
+
+    pub(super) fn save_text(&mut self, thread: &str, log: &mut Log) {
+        if let Err(err) = self.store.save_text(Some(thread)) {
+            self.could_not_save(thread, &err, log);
+        }
     }
 
     /// Tries again to save each end the store did not take.

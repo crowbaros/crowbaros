@@ -148,7 +148,7 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
                 let turn = point.turn as i64;
                 let (id, at, answer) = conn
                     .query_row(
-                        "SELECT s.id,s.at,t.answer FROM steers s JOIN turns t USING (thread_id,turn_number)
+                        "SELECT s.id,s.at,t.reply FROM steers s JOIN live_turns t USING (thread_id,turn_number)
                      WHERE s.thread_id=?1 AND s.turn_number=?2 ORDER BY s.id LIMIT 1 OFFSET ?3",
                         params![source, turn, index],
                         |r| {
@@ -176,7 +176,7 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
             ForkMessage::Steer(index) => {
                 let (id, at, answer) = conn
                     .query_row(
-                        "SELECT s.id,s.at,t.answer FROM steers s JOIN turns t USING (thread_id,turn_number)
+                        "SELECT s.id,s.at,t.reply FROM steers s JOIN live_turns t USING (thread_id,turn_number)
                      WHERE s.thread_id=?1 AND s.turn_number=?2 ORDER BY s.id LIMIT 1 OFFSET ?3",
                         params![source, turn, index],
                         |r| {
@@ -203,11 +203,11 @@ fn inherit(conn: &Connection, thread: &str, origin: &ForkOrigin) -> Result<(), P
             CASE WHEN origin='task-result' THEN 'Task results omitted.'
                  WHEN message='' AND (images IS NOT NULL OR documents IS NOT NULL) THEN 'Attachment omitted.'
                  ELSE message END,
-            CASE WHEN turn_number=?3 THEN coalesce(?4,answer) ELSE answer END,
+            CASE WHEN turn_number=?3 THEN coalesce(?4,reply) ELSE reply END,
             CASE WHEN turn_number=?3 AND ?4 IS NOT NULL THEN 'done'
                  WHEN state='working' THEN 'interrupted' ELSE state END,
             mode,origin,created_at,CASE WHEN turn_number=?3 AND ?4 IS NOT NULL THEN NULL ELSE ended_at END,sender,sent_input
-         FROM turns WHERE thread_id=?2 AND turn_number<=?3 ORDER BY turn_number",
+         FROM live_turns WHERE thread_id=?2 AND turn_number<=?3 ORDER BY turn_number",
         params![thread, source, turn, prefix],
     )?;
     conn.execute(
