@@ -14,7 +14,7 @@ use std::io::Write;
 use std::sync::{Arc, mpsc::SyncSender};
 use std::time::{Duration, Instant};
 
-type Event = session::Event<Response, (Client, bool)>;
+type Event = session::Event<Response, Client>;
 
 enum Response {
     Message(u64, Value),
@@ -47,12 +47,42 @@ impl Calls {
         std::thread::Builder::new()
             .spawn(move || {
                 let deadline = Instant::now() + CHECK_TIME;
-                let mut changed = false;
-                let result = tools::list(|request| endpoint.discovery(&request, deadline, &mut changed));
-                let _ = tx.send(Event::Server(Response::Refreshed(generation, result, changed)));
+                let mut pages = tools::Pages::default();
+                let result = pages.list(|request, changed| endpoint.discovery(&request, deadline, changed));
+                let _ = tx.send(Event::Server(Response::Refreshed(
+                    generation,
+                    result,
+                    pages.interrupted(),
+                )));
             })
             .map_err(|_| FAILED)?;
         Ok(())
+    }
+
+    fn refreshed(
+        &mut self,
+        list: &mut session::LiveList,
+        generation: u64,
+        result: Result<Tools>,
+        changed: bool,
+        output: &mut impl Write,
+    ) -> Result<()> {
+        if self.expired || generation != self.generation {
+            if changed {
+                list.schedule(true);
+            }
+            return Ok(());
+        }
+        if changed {
+            list.interrupted();
+        }
+        if result == Err(EXPIRED) {
+            self.expired = true;
+            self.questions.clear();
+            list.expire(EXPIRED, output)
+        } else {
+            list.finish(result, output)
+        }
     }
 
     fn live(&self, serial: u64) -> bool {
@@ -227,7 +257,12 @@ impl Client {
         Ok(())
     }
 
-    fn discovery(&mut self, request: &Value, deadline: Instant, changed: &mut bool) -> Result<Value> {
+    pub(in crate::shared_mcp) fn discovery(
+        &mut self,
+        request: &Value,
+        deadline: Instant,
+        changed: &mut bool,
+    ) -> Result<Value> {
         let endpoint = self.clone();
         self.exchange(request, Some(deadline), |message| {
             if message.get("id").is_some() {
@@ -240,12 +275,12 @@ impl Client {
     }
 
     pub(in crate::shared_mcp) fn serve(mut self, opening: Option<Opening>, cache: SessionCache) -> Result<()> {
-        let mut inbox = Inbox::<Response, (Self, bool)>::new(cache)?;
+        let mut inbox = Inbox::<Response, Self>::new(cache)?;
         let mut output = std::io::stdout().lock();
         let hello = opening.as_ref().map(|o| o.hello.clone());
         if let Some(opening) = opening {
             let workers = Arc::new(());
-            let Some((_, (client, changed))) = inbox.start(opening, &mut output, |_| {
+            let Some((_, client)) = inbox.start(opening, &mut output, |_| {
                 if Arc::strong_count(&workers) > session::STARTING_LIMIT {
                     return Err("Too many pending requests. Wait for one to finish.");
                 }
@@ -255,23 +290,19 @@ impl Client {
                 let mut client = self.clone();
                 Ok((active, move |hello, deadline| {
                     let _worker = worker;
-                    let mut changed = false;
-                    let tools = start_exchange(hello, |request| {
+                    let tools = start_exchange(hello, |request, changed| {
                         if attempt.strong_count() == 0 {
                             return Err(FAILED);
                         }
-                        client.discovery(&request, deadline, &mut changed)
+                        client.discovery(&request, deadline, changed)
                     })?;
-                    Ok(((client, changed), tools))
+                    Ok((client, tools))
                 }))
             })?
             else {
                 return Ok(());
             };
             self = client;
-            if changed {
-                inbox.list.schedule(true);
-            }
         }
         let mut calls = Calls {
             tx: inbox.tx.clone(),
@@ -345,18 +376,7 @@ impl Client {
                     }
                 }
                 Event::Server(Response::Refreshed(generation, result, changed)) => {
-                    if !calls.expired && generation == calls.generation {
-                        if changed {
-                            inbox.list.schedule(true);
-                        }
-                        if result == Err(EXPIRED) {
-                            calls.expired = true;
-                            calls.questions.clear();
-                            inbox.list.expire(EXPIRED, &mut output)?;
-                        } else {
-                            inbox.list.finish(result, &mut output)?;
-                        }
-                    }
+                    calls.refreshed(&mut inbox.list, generation, result, changed, &mut output)?;
                 }
             }
         }
@@ -369,11 +389,9 @@ mod tests {
     use super::*;
     use std::sync::mpsc::sync_channel;
 
-    #[test]
-    fn shared_mcp_releases_every_question_when_the_call_ends_or_the_server_cancels() {
+    fn calls() -> Calls {
         let (tx, _rx) = sync_channel(8);
-        let client = Client::new("http://127.0.0.1:1", &Default::default());
-        let mut calls = Calls {
+        Calls {
             tx,
             pending: HashMap::from([(
                 1,
@@ -389,7 +407,43 @@ mod tests {
             generation: 1,
             expired: false,
             hello: None,
-        };
+        }
+    }
+
+    #[test]
+    fn shared_mcp_refresh_carries_a_late_change_into_the_next_http_session() {
+        use crate::shared_mcp::{ToolCache, Values};
+
+        let server = serde_json::from_value(json!({
+            "id":"0123456789ab","revision":"1".repeat(32),
+            "setup":{"name":"books","enabled":true,"target":{"transport":"http","address":"https://example.org/mcp"}}
+        }))
+        .unwrap();
+        for (expired, generation) in [(true, 1), (false, 2)] {
+            let mut calls = calls();
+            let mut list = session::LiveList::new(ToolCache::default().session(&server, &Values::new()));
+            let mut output = Vec::new();
+            list.update(Tools::default(), false, &mut output).unwrap();
+            assert!(list.schedule(false) && list.begin());
+            list.expire(EXPIRED, &mut output).unwrap();
+            calls.expired = expired;
+            calls.generation = generation;
+            calls
+                .refreshed(&mut list, 1, Ok(Tools::default()), true, &mut output)
+                .unwrap();
+            assert!(output.is_empty() && list.begin());
+            list.finish(Err(FAILED), &mut output).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output).unwrap()["method"],
+                tools::CHANGED
+            );
+        }
+    }
+
+    #[test]
+    fn shared_mcp_releases_every_question_when_the_call_ends_or_the_server_cancels() {
+        let client = Client::new("http://127.0.0.1:1", &Default::default());
+        let mut calls = calls();
         let mut output = Vec::new();
         for id in 1..=32 {
             let question = json!({"jsonrpc":"2.0","id":id,"method":"roots/list"});

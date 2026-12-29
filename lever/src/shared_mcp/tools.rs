@@ -59,6 +59,8 @@ pub(super) struct Pages {
     names: HashSet<String>,
     cursors: HashSet<String>,
     bytes: usize,
+    pub(super) changed: bool,
+    restarted: bool,
 }
 
 impl Pages {
@@ -92,9 +94,36 @@ impl Pages {
         Ok(())
     }
 
+    pub(super) fn interrupted(&self) -> bool {
+        self.changed || self.restarted
+    }
+
+    pub(super) fn list(&mut self, mut exchange: impl FnMut(Value, &mut bool) -> Result<Value>) -> Result<Tools> {
+        let mut params = json!({});
+        loop {
+            let request = list_request(params);
+            let id = request["id"].clone();
+            let response = exchange(request, &mut self.changed)?;
+            let Some(next) = self.accept(response, &id)? else {
+                return Ok(std::mem::take(&mut self.tools));
+            };
+            params = next;
+        }
+    }
+
     pub(super) fn accept(&mut self, mut list: Value, id: &Value) -> Result<Option<Value>> {
         if list["jsonrpc"] != "2.0" || list.get("id") != Some(id) || list.get("error").is_some() {
             return Err("The server could not list its tools. Check its permissions.");
+        }
+        if self.changed {
+            if self.restarted {
+                return Err("The server’s tools kept changing. Try listing them again.");
+            }
+            *self = Self {
+                restarted: true,
+                ..Self::default()
+            };
+            return Ok(Some(json!({})));
         }
         let definitions = list
             .get_mut("result")
@@ -124,20 +153,6 @@ pub(super) fn list_request(params: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params})
 }
 
-pub(super) fn list(mut exchange: impl FnMut(Value) -> Result<Value>) -> Result<Tools> {
-    let mut pages = Pages::default();
-    let mut params = json!({});
-    loop {
-        let request = list_request(params);
-        let id = request["id"].clone();
-        let response = exchange(request)?;
-        let Some(next) = pages.accept(response, &id)? else {
-            return Ok(pages.tools);
-        };
-        params = next;
-    }
-}
-
 pub(super) fn may_be_gone(reply: &Value) -> bool {
     matches!(reply["error"]["code"].as_i64(), Some(-32601 | -32602)) || reply["result"]["isError"] == true
 }
@@ -158,7 +173,7 @@ mod tests {
             json!({"tools":[{"name":"wrong","inputSchema":null}]}),
             json!({"tools":[],"nextCursor":"x".repeat(2049)}),
         ] {
-            let result = list(|message| {
+            let result = Pages::default().list(|message, _| {
                 let page = if message["params"]["cursor"].is_null() {
                     json!({"tools":[tool],"nextCursor":"more"})
                 } else {

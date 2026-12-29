@@ -98,21 +98,25 @@ fn initialize() -> Value {
     }})
 }
 
-fn check_exchange(mut exchange: impl FnMut(Value) -> Result<Value>) -> Result<Tools> {
-    start_exchange(initialize(), &mut exchange)
+fn check_exchange(exchange: impl FnMut(Value, &mut bool) -> Result<Value>) -> Result<Tools> {
+    start_exchange(initialize(), exchange)
 }
 
-fn start_exchange(hello: Value, mut exchange: impl FnMut(Value) -> Result<Value>) -> Result<Tools> {
+fn start_exchange(hello: Value, mut exchange: impl FnMut(Value, &mut bool) -> Result<Value>) -> Result<Tools> {
+    let mut pages = tools::Pages::default();
     let id = hello["id"].clone();
-    let hello = exchange(hello)?;
+    let hello = exchange(hello, &mut pages.changed)?;
     if hello["jsonrpc"] != "2.0" || hello["id"] != id || !hello["result"]["protocolVersion"].is_string() {
         return Err("The server refused MCP initialization. Check its setup and credentials.");
     }
     if !hello["result"]["capabilities"]["tools"].is_object() {
         return Err("This MCP server does not offer tools.");
     }
-    exchange(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-    let mut tools = tools::list(exchange)?;
+    exchange(
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        &mut pages.changed,
+    )?;
+    let mut tools = pages.list(exchange)?;
     tools.instructions = hello["result"]["instructions"].as_str().map(str::to_owned);
     Ok(tools)
 }
@@ -122,7 +126,7 @@ fn discover(server: &SharedMcpServer, values: &Values, deadline: Instant) -> Res
         McpTarget::Command { program, args } => local::check(program, args, values, deadline),
         McpTarget::Http { address } => {
             let mut client = http::Client::new(address, values);
-            check_exchange(|request| client.exchange(&request, Some(deadline), |_| Ok(())))
+            check_exchange(|request, changed| client.discovery(&request, deadline, changed))
         }
     }
 }

@@ -323,6 +323,10 @@ impl LiveList {
         self.running.is_some()
     }
 
+    pub(super) fn interrupted(&mut self) {
+        self.running = Some(Refresh::Changed);
+    }
+
     pub(super) fn has_waiters(&self) -> bool {
         !self.waiting.is_empty()
     }

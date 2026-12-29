@@ -114,6 +114,73 @@ fn shared_mcp_cache_uses_the_same_settings_directory_through_aliases() {
 }
 
 #[test]
+fn shared_mcp_cache_follows_the_settings_parent_created_by_the_first_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    fs::create_dir_all(real.join("child")).unwrap();
+    let link = dir.path().join("alias");
+    symlink(real.join("child"), &link).unwrap();
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&real.join("books.py")), None, "dummy-key");
+    let parent = link.join("../new/subdir");
+    let cache = ToolCache::for_settings(Some(&parent.join("settings")));
+    assert!(cache.reserve(&server).is_err());
+    assert!(!real.join("new").exists());
+    fs::create_dir_all(&parent).unwrap();
+    cache.reserve(&server).unwrap();
+    cache.session(&server, &Values::new()).save(&Tools::default()).unwrap();
+    let direct = ToolCache::for_settings(Some(&real.join("new/subdir/settings")));
+    assert_eq!(direct.load(&server).unwrap(), Tools::default());
+    let mut spec = crate::shared_mcp::registration(Path::new("/bin/lever"), &server).unwrap();
+    cache.register(&mut spec);
+    let (_, encoded) = spec.env.iter().find(|(key, _)| key == ENV_CACHE).unwrap();
+    assert_eq!(
+        STANDARD.decode(encoded).unwrap(),
+        direct.path.unwrap().as_os_str().as_bytes()
+    );
+}
+
+#[test]
+fn shared_mcp_background_discovery_restarts_a_changed_command_list_from_the_first_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("books.py");
+    fs::write(
+        &source,
+        r#"import json, sys
+page = 0
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["method"] == "initialize":
+        result = {"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}
+    elif message["method"] == "notifications/initialized":
+        continue
+    else:
+        assert message["method"] == "tools/list"
+        page += 1
+        assert message["params"] == ({"cursor":"more"} if page == 2 else {})
+        if page == 1:
+            result = {"tools":[{"name":"old","inputSchema":{}}],"nextCursor":"more"}
+        elif page == 2:
+            print(json.dumps({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}), flush=True)
+            result = {"tools":[]}
+        else:
+            assert page == 3
+            result = {"tools":[{"name":"new","inputSchema":{}}]}
+    print(json.dumps({"jsonrpc":"2.0","id":message["id"],"result":result}), flush=True)
+"#,
+    )
+    .unwrap();
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&source), None, "dummy-key");
+    cache.refresh(&server, keys.as_ref(), &AtomicBool::new(false));
+    assert_eq!(
+        list(&cache, &server)["result"]["tools"],
+        json!([{"name":"new","inputSchema":{}}])
+    );
+}
+
+#[test]
 fn shared_mcp_cache_fits_guidance_beside_a_full_tool_list() {
     let dir = tempfile::tempdir().unwrap();
     let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
@@ -125,12 +192,13 @@ fn shared_mcp_cache_fits_guidance_beside_a_full_tool_list() {
         "dummy-private-key",
     );
     cache.reserve(&server).unwrap();
-    let mut tools = tools::list(|request| {
-        Ok(json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[{
-            "name":"read","inputSchema":{},"description":"x".repeat(tools::MAX_BYTES - 2048)
-        }]}}))
-    })
-    .unwrap();
+    let mut tools = tools::Pages::default()
+        .list(|request, _| {
+            Ok(json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[{
+                "name":"read","inputSchema":{},"description":"x".repeat(tools::MAX_BYTES - 2048)
+            }]}}))
+        })
+        .unwrap();
     tools.instructions = Some("y".repeat(4096));
     cache.session(&server, &Values::new()).save(&tools).unwrap();
     assert_eq!(cache.load(&server).unwrap(), tools);

@@ -223,7 +223,7 @@ for line in sys.stdin:
 #[test]
 fn shared_mcp_check_stops_on_a_repeated_cursor_without_echoing_it() {
     let mut requests = 0;
-    let result = check_exchange(|request| {
+    let result = check_exchange(|request, _| {
         requests += 1;
         let result = match request["method"].as_str().unwrap() {
             "initialize" => json!({"protocolVersion":"2025-06-18", "capabilities":{"tools":{}}}),
@@ -243,7 +243,7 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/mcp", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
-        for (index, method) in ["initialize", "notifications/initialized", "tools/list"]
+        for (index, method) in ["initialize", "notifications/initialized", "tools/list", "tools/list"]
             .into_iter()
             .enumerate()
         {
@@ -276,6 +276,15 @@ fn shared_mcp_http_negotiates_a_session_and_lists_tools_over_events() {
                         .to_owned(),
                 ),
                 1 => ("202 Accepted", "text/plain", String::new()),
+                2 => (
+                    "200 OK",
+                    "text/event-stream",
+                    format!(
+                        "data: {}\n\ndata: {}\n\n",
+                        json!({"jsonrpc":"2.0","method":tools::CHANGED}),
+                        json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[]}})
+                    ),
+                ),
                 _ => (
                     "200 OK",
                     "text/event-stream",

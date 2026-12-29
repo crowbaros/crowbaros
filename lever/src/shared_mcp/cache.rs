@@ -33,6 +33,7 @@ pub(super) const UNAVAILABLE: &str =
 #[derive(Clone, Default)]
 pub(crate) struct ToolCache {
     path: Option<PathBuf>,
+    resolve_parent: bool,
     updates: Arc<Mutex<Updates>>,
 }
 
@@ -94,18 +95,31 @@ impl Saved {
 
 impl ToolCache {
     pub(crate) fn for_settings(settings: Option<&Path>) -> Self {
+        let mut resolve_parent = false;
         Self {
             path: settings.and_then(|p| std::path::absolute(p).ok()).and_then(|p| {
                 let parent = p.parent()?;
-                let dir = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+                let dir = parent.canonicalize().unwrap_or_else(|_| {
+                    resolve_parent = true;
+                    parent.to_path_buf()
+                });
                 Some(dir.join(p.file_name()?).with_added_extension("mcp-tools"))
             }),
+            resolve_parent,
             ..Self::default()
         }
     }
 
+    fn location(&self) -> Option<PathBuf> {
+        let path = self.path.as_ref()?;
+        if self.resolve_parent {
+            return Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+        }
+        Some(path.clone())
+    }
+
     pub(crate) fn register(&self, spec: &mut crate::mcp::McpServerSpec) {
-        if let Some(path) = &self.path {
+        if let Some(path) = self.location() {
             spec.env
                 .push((ENV_CACHE.into(), STANDARD.encode(path.as_os_str().as_bytes())));
         }
@@ -124,7 +138,7 @@ impl ToolCache {
     }
 
     fn dir(&self, create: bool) -> Option<OwnedFd> {
-        let path = self.path.as_ref()?;
+        let path = self.location()?;
         let uid = sys::current_uid();
         let parent = runtime_dir::open_verified_root_dir(path.parent()?, Some(uid))?;
         let component = path.file_name()?.to_str()?;

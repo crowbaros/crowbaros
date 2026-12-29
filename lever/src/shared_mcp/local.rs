@@ -253,8 +253,15 @@ fn relay(
         let Some(reply) = checked_reply(message, values, |reply| transmit(input, reply.clone()))? else {
             continue;
         };
-        if reply["method"] == tools::CHANGED && reply.get("id").is_none() && inbox.list.schedule(true) {
-            continue;
+        if reply["method"] == tools::CHANGED && reply.get("id").is_none() {
+            if let Some(check) = &mut requests.refresh {
+                check.pages.changed = true;
+                inbox.list.interrupted();
+                continue;
+            }
+            if inbox.list.schedule(true) {
+                continue;
+            }
         }
         if reply.get("method").is_none() {
             let tool = requests.pending.remove(&reply["id"]).ok_or(PROTOCOL)?;
@@ -288,10 +295,10 @@ pub(super) fn serve(
             let (process, (mut input, mut output)) = launch()?;
             let keys = values.clone();
             let connect = move |hello, deadline| {
-                let tools = start_exchange(hello, |request| {
+                let tools = start_exchange(hello, |request, changed| {
                     send(&mut input, &request)?;
                     match request.get("id") {
-                        Some(id) => response(&mut output, &mut input, id, deadline, &keys),
+                        Some(id) => response(&mut output, &mut input, id, deadline, &keys, changed),
                         None => Ok(Value::Null),
                     }
                 })?;
@@ -330,6 +337,7 @@ fn response(
     id: &Value,
     deadline: Instant,
     values: &Values,
+    changed: &mut bool,
 ) -> Result<Value> {
     let mut bytes = Vec::new();
     let mut left = MAX_MESSAGE + 1;
@@ -367,10 +375,12 @@ fn response(
                         Err(PROTOCOL)
                     };
                 }
-                if let Some(request) = server_request(message, values, false, |reply| send(input, reply))?
-                    && request.get("id").is_some()
-                {
-                    send(input, &server_answer(&request))?;
+                if let Some(request) = server_request(message, values, false, |reply| send(input, reply))? {
+                    if request.get("id").is_some() {
+                        send(input, &server_answer(&request))?;
+                    } else if request["method"] == tools::CHANGED {
+                        *changed = true;
+                    }
                 }
                 bytes.clear();
             }
@@ -385,10 +395,10 @@ pub(super) fn check(program: &str, args: &[String], values: &Values, deadline: I
     sys::set_nonblocking(output.get_ref().as_raw_fd()).map_err(|_| FAILED)?;
     let mut input = process.child().stdin.take().ok_or(FAILED)?;
     sys::set_nonblocking(input.as_raw_fd()).map_err(|_| FAILED)?;
-    check_exchange(|request| {
+    check_exchange(|request, changed| {
         send(&mut input, &request)?;
         match request.get("id") {
-            Some(id) => response(&mut output, &mut input, id, deadline, values),
+            Some(id) => response(&mut output, &mut input, id, deadline, values, changed),
             None => Ok(Value::Null),
         }
     })

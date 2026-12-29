@@ -20,6 +20,7 @@ if case == "server":
 started = threading.Event()
 retrying = threading.Event()
 reconnect_failed = threading.Event()
+startup_changed = threading.Event()
 cancelled = threading.Event()
 answered = threading.Event()
 release = threading.Event()
@@ -100,6 +101,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if case == "lazy-http" and method == "tools/list":
             assert request["id"] not in (1, 2) and request["id"] not in list_requests
+            if not startup_changed.is_set():
+                startup_changed.set()
+                stale = {"jsonrpc": "2.0", "id": request["id"], "result": {"tools": []}}
+                data = f"data: {json.dumps(changed())}\n\ndata: {json.dumps(stale)}\n\n"
+                self.reply(200, data.encode(), "text/event-stream")
+                return
             list_requests.append(request["id"])
             if len(list_requests) == 2:
                 self.reply(503)
@@ -113,7 +120,10 @@ class Handler(BaseHTTPRequestHandler):
             name = "next" if seen else "check"
             result = {"tools": [tool("renewed" if len(list_requests) in (5, 6) else name)]}
             reply = {"jsonrpc": "2.0", "id": request["id"], "result": result}
-            if len(list_requests) == 6:
+            if len(list_requests) > 11:
+                self.reply(503)
+                return
+            if len(list_requests) == 6 or len(list_requests) >= 8:
                 data = f"data: {json.dumps(changed())}\n\ndata: {json.dumps(reply)}\n\n"
                 self.reply(200, data.encode(), "text/event-stream")
                 return
@@ -201,6 +211,10 @@ def local_server():
                 print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": error}), flush=True)
                 continue
             result = {"tools": [tool(Path("current").read_text())]}
+            if Path("interrupt-list").exists():
+                Path("interrupt-list").unlink()
+                print(json.dumps(changed()), flush=True)
+                result = {"tools": []}
             if request.get("params", {}).get("cursor") == "mine":
                 result["nextCursor"] = "following"
         elif method == "notifications/cancelled":
@@ -219,6 +233,7 @@ def local_server():
                 continue
             if request["id"] == 7:
                 Path("current").write_text("next")
+                Path("interrupt-list").touch()
                 print(json.dumps(changed()), flush=True)
                 if select.select([sys.stdin], [], [], 0.25)[0]:
                     time.sleep(11)
@@ -314,6 +329,7 @@ def command_case():
             stop()
             return
         assert "error" in start() and not Path("starts").exists()
+        Path("interrupt-list").touch()
         send(2, "tools/call", name="read")
         send(3, "tools/call", name="read")
         for expected in (2, 3):
@@ -447,6 +463,14 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 send(22, "tools/list")
                 assert receive()["result"]["tools"] == [tool("next")]
                 assert len(list_requests) == 7 and seen == [2, 17, 19, 21] and initialized == 2
+                send(23, "tools/call", name="next")
+                replies = [receive(), receive()]
+                assert changed() in replies and any(r.get("id") == 23 and "result" in r for r in replies), replies
+                assert len(list_requests) == 9
+                send(24, "tools/list")
+                failure = receive()
+                assert failure["id"] == 24 and "kept changing" in failure["error"]["message"], failure
+                assert len(list_requests) == 11
             elif case == "invalid":
                 assert hello["id"] == 1 and "error" in hello and "MCP" in hello["error"]["message"]
                 assert child.wait(timeout=4) != 0
