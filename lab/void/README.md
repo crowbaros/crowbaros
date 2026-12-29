@@ -1595,7 +1595,8 @@ guest takes:
 
 - `run.json` is for this directory and names this file as the disk the run made.
 - The check has ended and its guest is gone. The guest inherits the run's
-  lock, so the lock outlives a check that was killed.
+  lock, so the lock outlives a check that was killed. A guest that has just
+  powered off can hold it for a few seconds.
 - The disk is not on hold, and no program has it open for writing.
 - No part of the path under the checkout is a link, and the disk has no second
   name.
@@ -1605,8 +1606,10 @@ hand once you have looked at them.
 
 A release gives the disk's apparent size, its allocated size and the change in
 free space. They differ: the disk is sparse, and on Btrfs or XFS it shares
-blocks with Base's image, which stay in use. Other programs writing at the same
-time also move the free space.
+blocks with Base's image. A copy of the current image can free almost nothing.
+Once a later build has replaced that image, the last disk that shares its
+blocks frees them. Other programs writing at the same time also move the
+free space.
 
 ## The compositor check
 
