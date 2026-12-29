@@ -46,6 +46,9 @@ pub struct AskSide {
     pub draft_key: String,
     pub source: super::thread::SideSource,
     pub text: String,
+    /// The drawer composed this prose with quotes. Slash words in it are literal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_quotes: bool,
 }
 
 /// Gives work to one to three other threads.
@@ -299,6 +302,9 @@ pub enum ClientRequest {
         thread: String,
         task: String,
         text: String,
+        /// The drawer composed this prose with quotes. Slash words in it are literal.
+        #[serde(default, skip_serializing_if = "is_false")]
+        has_quotes: bool,
         /// The client's own ID for this message. A refusal carries it back.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
@@ -361,6 +367,9 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
         text: String,
+        /// The drawer composed this prose with quotes. Slash words in it are literal.
+        #[serde(default, skip_serializing_if = "is_false")]
+        has_quotes: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
         /// Where a new thread in `project` works. Left out, it works in the

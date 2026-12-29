@@ -1478,6 +1478,8 @@ ACP today:
   a move or a failed resume. If a message with a possible command needs
   history, Lever allows a quarter second for the new session’s command
   list to follow the session reply. A later list applies to later messages.
+  If Stop ends the wait and the session remains open, Lever records it
+  for the next turn without sending the stopped message.
   A match before or during session startup saves the fresh session’s
   `<thread-history>`, assignments and goals for the next ordinary message.
   A single-line message can start with a command before the harness
@@ -1485,6 +1487,12 @@ ACP today:
   their history. Mentions of drawer commands such as `Please /stop` stay
   ordinary text. The drawer handles its own actions when the person picks
   one or types it as a standalone command.
+  The drawer checks the draft before composing it with quotes. A command
+  leaves them staged. For ordinary prose sent with quotes, the drawer
+  sets `has_quotes` on `send`, `ask-side` or `recheck`. Lever keeps the
+  exact text and treats slash words in it as prose, including in quote
+  comments. This also holds when the message waits in the queue or the
+  person retries it after a restart.
   For Codex, `/compact` alone uses `thread/compact/start`. That call accepts
   no prompt. When the thread offers `/compact`, Lever forwards a message
   such as `Please /compact` intact through `turn/start`. Codex’s `/plan`,

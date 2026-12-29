@@ -63,7 +63,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(|e| format!("could not track interrupted reports: {e}"))?;
 
     conn.execute_batch(
-        "CREATE TEMP TRIGGER access_answered AFTER UPDATE OF state ON main.requests
+        "CREATE TEMP TRIGGER turn_quotes_removed AFTER DELETE ON main.turns BEGIN
+             DELETE FROM meta WHERE key='turn_quotes:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER queued_quotes_removed AFTER DELETE ON main.queued BEGIN
+             DELETE FROM meta WHERE key='queued_quotes:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER access_answered AFTER UPDATE OF state ON main.requests
          WHEN OLD.kind='choose-access' AND NEW.state<>'waiting' BEGIN
              DELETE FROM meta WHERE key='held_access:'||OLD.id;
          END;

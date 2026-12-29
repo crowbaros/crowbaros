@@ -153,6 +153,7 @@ impl Service {
             expected_start,
             expected_mode,
             text,
+            has_quotes,
             instance,
             mode,
             model,
@@ -185,6 +186,9 @@ impl Service {
                 ),
             )
             .map_err(|_| error_outcome(ErrorCode::InvalidRequest, "Check the message and its attachments."))?;
+            if *has_quotes {
+                hasher.update(b"has_quotes");
+            }
             if let Some(work) = goal {
                 serde_json::to_writer(&mut hasher, work)
                     .map_err(|_| error_outcome(ErrorCode::InvalidRequest, "Check the goal and its revision."))?;

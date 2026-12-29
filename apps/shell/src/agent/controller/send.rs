@@ -535,7 +535,8 @@ impl AgentController {
                 effects,
             );
         }
-        let text = if command_candidate && staged_quotes.is_empty() {
+        let has_quotes = !staged_quotes.is_empty();
+        let text = if command_candidate && !has_quotes {
             query.clone()
         } else {
             compose_message_with_quotes(&staged_quotes, trimmed)
@@ -570,6 +571,7 @@ impl AgentController {
                     source,
                     draft_key,
                     text,
+                    has_quotes,
                 }))
             } else {
                 AgentCommand::Send {
@@ -583,6 +585,7 @@ impl AgentController {
                     thread: self.state.thread().map(str::to_owned),
                     instance: None,
                     text,
+                    has_quotes,
                     mode: None,
                     model: None,
                     effort: None,
@@ -841,6 +844,7 @@ impl AgentController {
                 thread,
                 task,
                 text,
+                has_quotes,
                 request,
             }
         } else {
@@ -858,6 +862,7 @@ impl AgentController {
                 thread,
                 instance,
                 text,
+                has_quotes,
                 mode,
                 model,
                 effort,

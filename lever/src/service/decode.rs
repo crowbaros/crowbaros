@@ -91,6 +91,7 @@ pub(super) struct SendRequest {
     pub(super) origin: Option<crowbar_protocol::lever::TurnOrigin>,
     pub(super) recheck: Option<String>,
     pub(super) text: String,
+    pub(super) has_quotes: bool,
     pub(super) cwd: Option<String>,
     pub(super) workspace: Option<LaunchWorkspace>,
     pub(super) copy_limits: Option<crate::project::copies::CopyLimits>,
@@ -125,6 +126,7 @@ impl SendRequest {
             expected_start: None,
             project: launch.project_id.clone(),
             text: message.to_string(),
+            has_quotes: false,
             cwd: Some(launch.cwd.clone()),
             workspace: None,
             instance: Some(launch.instance.clone()),
@@ -156,6 +158,7 @@ impl SendRequest {
             thread: Some(thread.to_string()),
             retry: None,
             text: text.to_string(),
+            has_quotes: false,
             cwd: None,
             workspace: None,
             instance: None,
@@ -199,6 +202,7 @@ impl SendRequest {
             retry: None,
             origin: None,
             text: text.to_string(),
+            has_quotes: false,
             cwd: None,
             workspace: None,
             copy_limits: None,
@@ -234,6 +238,7 @@ impl From<SendRequest> for ClientRequest {
             thread: request.thread,
             retry: request.retry,
             text: request.text,
+            has_quotes: request.has_quotes,
             cwd: request.cwd,
             workspace: request.workspace,
             instance: request.instance,
@@ -1008,9 +1013,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("A recheck needs a task and a message.");
             };
             if value.as_object().is_none_or(|fields| {
-                fields
-                    .keys()
-                    .any(|name| !matches!(name.as_str(), "op" | "thread" | "task" | "text" | "request"))
+                fields.keys().any(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "op" | "thread" | "task" | "text" | "has_quotes" | "request"
+                    )
+                })
             }) {
                 return refused("Send text only for a recheck.");
             }
@@ -1018,6 +1026,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 thread: thread(value)?,
                 task: task.into(),
                 text: text.into(),
+                has_quotes: optional_bool(value, "has_quotes", "Expected has_quotes to be true or false.")?,
                 request: request_key(value)?,
             }
         }
@@ -2042,6 +2051,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         retry,
         origin: None,
         text: text.to_string(),
+        has_quotes: optional_bool(value, "has_quotes", "Expected has_quotes to be true or false.")?,
         cwd,
         workspace,
         copy_limits: None,
@@ -2170,7 +2180,7 @@ fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{delegate_request, request, unread_frame_writes_settings, validate_group, writes_settings};
+    use super::{delegate_request, request, to_wire, unread_frame_writes_settings, validate_group, writes_settings};
     use crowbar_protocol::lever::{
         AddedModel, CapabilitySettings, CapabilityTarget, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind,
         InstanceModelsConfig, LastPick, NewThreadStart, ProjectCapabilityQuery, ProjectCapabilityScope, ProviderConfig,
@@ -2340,6 +2350,7 @@ mod tests {
                     effort: "high".into(),
                 },
                 text: "Why?".into(),
+                has_quotes: true,
                 draft_key: "1".repeat(32),
             }),
             ClientRequest::PromoteSide {
@@ -2363,6 +2374,7 @@ mod tests {
                 thread: thread(),
                 task: "task".into(),
                 text: "Check the fix".into(),
+                has_quotes: true,
                 request: some("send-2"),
             },
             ClientRequest::Tasks {
@@ -2462,6 +2474,7 @@ mod tests {
                 thread: some("t-1"),
                 retry: None,
                 text: "hello".into(),
+                has_quotes: true,
                 cwd: some("/tmp"),
                 workspace: None,
                 instance: some("opencode"),
@@ -2528,6 +2541,7 @@ mod tests {
                 thread: None,
                 retry: None,
                 text: "hello".into(),
+                has_quotes: false,
                 cwd: some("/work/Book"),
                 workspace: Some(crowbar_protocol::lever::LaunchWorkspace::ExistingCopy {
                     id: some("c-edits"),
@@ -2779,6 +2793,7 @@ mod tests {
                 thread: Some(thread()),
                 retry: None,
                 text: "Check the legend".into(),
+                has_quotes: false,
                 cwd: None,
                 workspace: Some(crowbar_protocol::lever::LaunchWorkspace::Root {
                     folder: some("/work/Book"),
@@ -3353,6 +3368,25 @@ mod tests {
             ops_the_wire_defines(),
             "this test writes a request of every kind the wire defines"
         );
+    }
+
+    #[test]
+    fn command_lookup_quote_flags_are_boolean_and_cannot_override_a_retry() {
+        for op in ["send", "recheck"] {
+            let mut frame = json!({"op":op, "thread":"t-one", "text":"> /review\n\nGo on"});
+            if op == "recheck" {
+                frame["task"] = json!("task");
+            }
+            let ordinary = request(op, &frame).unwrap_or_else(|outcome| panic!("{:?}", outcome.reply));
+            assert!(to_wire(&ordinary).get("has_quotes").is_none());
+            frame["has_quotes"] = json!(true);
+            let quoted = request(op, &frame).unwrap_or_else(|outcome| panic!("{:?}", outcome.reply));
+            assert_eq!(to_wire(&quoted)["has_quotes"], true);
+            frame["has_quotes"] = json!("yes");
+            assert!(request(op, &frame).is_err());
+        }
+        let retry = json!({"op":"send","thread":"t-one","retry":{"turn":2}, "has_quotes":true});
+        assert!(request("send", &retry).is_err());
     }
 
     #[test]

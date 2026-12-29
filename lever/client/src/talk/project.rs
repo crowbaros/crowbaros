@@ -452,6 +452,7 @@ impl Destination {
             thread: thread.clone(),
             retry: None,
             text: line,
+            has_quotes: false,
             cwd: options.cwd.clone(),
             workspace: options.workspace.clone(),
             instance: options.instance.clone(),

@@ -60,7 +60,7 @@ fn inline_commands_send_the_whole_message_and_leave_the_quote_staged() {
         assert!(
             has_command(
                 &effects,
-                |cmd| matches!(cmd, AgentCommand::Send { text, images, documents, .. }
+                |cmd| matches!(cmd, AgentCommand::Send { text, has_quotes: false, images, documents, .. }
                     if text == draft && images.is_empty() && documents.is_empty())
             ),
             "{draft:?}: {effects:?}"
@@ -560,7 +560,7 @@ fn prose_and_paths_need_no_command_read_to_send_a_quote() {
         );
         assert!(has_command(
             &effects,
-            |cmd| matches!(cmd,AgentCommand::Send{text,..} if text == &format!("> for later\n\n{draft}"))
+            |cmd| matches!(cmd, AgentCommand::Send { text, has_quotes: true, .. } if text == &format!("> for later\n\n{draft}"))
         ));
     }
 }

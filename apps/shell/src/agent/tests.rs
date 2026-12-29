@@ -4710,6 +4710,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         thread: None,
         instance: None,
         text: "hello".into(),
+        has_quotes: false,
         mode: Some("plan".into()),
         model: Some("acme/large".into()),
         effort: Some("high".into()),

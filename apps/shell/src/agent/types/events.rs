@@ -648,6 +648,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         task: String,
         text: String,
+        has_quotes: bool,
         request: Option<String>,
     },
     TaskEvidence {
@@ -797,6 +798,7 @@ pub(crate) enum AgentCommand {
         thread: Option<String>,
         instance: Option<String>,
         text: String,
+        has_quotes: bool,
         mode: Option<String>,
         model: Option<String>,
         effort: Option<String>,

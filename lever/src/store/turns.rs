@@ -53,6 +53,7 @@ pub(crate) struct InterruptedThreadWork {
 pub struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
     pub(crate) sent_by: Option<MessageSource>,
+    pub(crate) has_quotes: bool,
     pub draft_key: Option<&'a str>,
     pub(crate) linked: Option<&'a super::LinkedMessage>,
     pub(crate) conversation: Option<&'a super::ConversationSend>,
@@ -95,6 +96,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) catalog_folder: Option<QueuedFolder>,
     pub(crate) turn_number: u64,
     pub(crate) text: &'a str,
+    pub(crate) has_quotes: bool,
     pub(crate) from_surface: bool,
     pub(crate) from_person: bool,
     pub(crate) requires_caller: bool,
@@ -255,6 +257,9 @@ impl Store {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, attachments.origin.cloned(), now)?;
+        if attachments.has_quotes {
+            self.mark_turn_quotes(thread_id, turn)?;
+        }
         if attachments.from_person {
             self.person_wrote(thread_id, turn, attachments.retried_turn)?;
         }
@@ -435,6 +440,28 @@ impl Store {
             .execute("UPDATE threads SET finished=0 WHERE id=?1 AND finished=1", [thread_id])
             .map_err(|e| format!("Could not reactivate the thread. {e}"))?;
         Ok(())
+    }
+
+    pub(super) fn mark_turn_quotes(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO meta (key,value) SELECT 'turn_quotes:'||id, '1' FROM turns
+                 WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+            )
+            .map_err(|e| format!("could not mark quotes in the message: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn turn_has_quotes(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM turns t JOIN meta m ON m.key='turn_quotes:'||t.id
+                 WHERE t.thread_id=?1 AND t.turn_number=?2)",
+                params![thread, turn as i64],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not check the message for quotes: {e}"))
     }
 
     pub(super) fn create_turn(
@@ -1482,6 +1509,7 @@ impl Store {
             catalog_folder,
             turn_number,
             text,
+            has_quotes,
             from_surface,
             from_person,
             requires_caller,
@@ -1547,6 +1575,11 @@ impl Store {
             if state == QueuedState::Queued {
                 self.reactivate_on_message(thread_id)?;
             }
+            if has_quotes {
+                self.conn
+                    .execute("INSERT INTO meta (key,value) VALUES ('queued_quotes:'||?1,'1')", [&id])
+                    .map_err(|e| format!("could not mark quotes in the queued message: {e}"))?;
+            }
             if let Some(folder) = catalog_folder {
                 let value = serde_json::to_string(&folder).map_err(|_| "could not encode the queued folder")?;
                 self.conn
@@ -1558,6 +1591,7 @@ impl Store {
         Ok(QueuedRecord {
             id,
             text: text.to_string(),
+            has_quotes,
             from_surface,
             from_person,
             requires_caller,
@@ -1705,7 +1739,8 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender
+                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender,
+                        EXISTS (SELECT 1 FROM meta WHERE key='queued_quotes:'||queued.id)
                  FROM queued WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -1719,6 +1754,7 @@ impl Store {
                     QueuedRecord {
                         id: r.get(1)?,
                         text: r.get(2)?,
+                        has_quotes: r.get(13)?,
                         from_surface: r.get::<_, i64>(3)? != 0,
                         from_person: r.get(8)?,
                         requires_caller: r.get(9)?,

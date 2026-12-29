@@ -1013,8 +1013,15 @@ exercise the choices and verify which prompts reach the harness.
   a possible command into a reopened thread with something attached, the
   drawer checks the thread’s commands before sending. It waits for a
   pending check, even if typing opened the list first. Editing the draft
-  cancels that send. If the check ends without a list, words such as
-  `/tmp` in `Read /tmp first` keep the attachments.
+  cancels that send. Moving the pointer over the list leaves it pending.
+  If the check ends without a list, words such as `/tmp` in `Read /tmp first`
+  keep the attachments. A slash word in a quote or its comment leaves the
+  message's history in place.
+  When a thread reopens, the harness's general list may lack a command
+  offered only in that project. Until the session lists it, a mention in
+  prose can send the quotes and files with the message. To keep them
+  staged, start a single-line message with the command or pick it once
+  it appears.
   Use whitespace around a command in prose. Paths like `/tmp/foo`, URLs,
   `//comment`, `a/b` and unlisted names in sentences stay ordinary text.
 - When the harness offers skills, type `$` at the start of a word to

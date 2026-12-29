@@ -643,3 +643,71 @@ fn command_lookup_stopping_during_a_fork_open_keeps_the_session_for_restart() {
         handle.calls()
     );
 }
+
+#[test]
+fn command_lookup_queued_quotes_keep_their_history_after_restart_and_retry() {
+    let dir = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    let (mut svc, handle, mut log, path) = build_service(&dir, caps, None);
+    let db = Connection::open(path).unwrap();
+    seed(&db, &dir.0);
+    let forked = call(&mut svc, &mut log, fork_request("queue"));
+    let thread = forked["thread"].as_str().unwrap();
+    let report = || HarnessEvent::Commands {
+        thread_id: Some(thread.into()),
+        commands: vec![HarnessCommand {
+            kind: Default::default(),
+            name: "review".into(),
+            description: "Review".into(),
+            hint: None,
+        }],
+    };
+    let sent = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":thread,"text":"/review"}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "separate", "ask-first");
+    handle.push_event(report());
+    svc.on_harness_readable(&mut log);
+    let message = "> Résumé\n\nPlease /review\n\nGo on";
+    let queued = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":thread,"text":message,"has_quotes":true}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    finish_turn(&mut svc, &handle, &mut log, thread, 3);
+    let check = |svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, expected| {
+        wait_for_project_prompt(svc, handle, log, thread, expected);
+        assert!(
+            handle.calls().iter().any(|call| matches!(call,
+                RecordedCall::SendPrompt { turn, text, context: Some(history), .. }
+                    if *turn == expected && text == message && history.contains("an egret")
+            )),
+            "{:?}",
+            handle.calls()
+        );
+    };
+    check(&mut svc, &handle, &mut log, 4);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.into(),
+        turn: 4,
+        outcome: TurnOutcome::Failed("Not available".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    drop(svc);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let retried = call(
+        &mut svc,
+        &mut log,
+        json!({"op":"send","thread":thread,"retry":{"turn":4,"repeat":true}}),
+    );
+    assert_eq!(retried["turn"], 5, "{retried}");
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "separate", "ask-first");
+    handle.push_event(report());
+    svc.on_harness_readable(&mut log);
+    check(&mut svc, &handle, &mut log, 5);
+}

@@ -4022,3 +4022,28 @@ fn command_lookup_a_cold_acp_move_waits_for_the_new_sessions_command_report() {
         assert_eq!(rpc_loads(&log).len(), usize::from(retry));
     }
 }
+
+#[test]
+fn command_lookup_words_in_a_quote_or_its_comment_leave_history_with_the_draft() {
+    for text in [
+        "> Please /review before lunch\n\nContinue the introduction.",
+        "> Last paragraph\n\nPlease /review before lunch\n\nContinue the introduction.",
+    ] {
+        let (_dir, _lever, mut peer, thread, log) = move_with_commands(false, false, None);
+        write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
+        assert_eq!(read_reply(&mut peer)["commands"][0]["name"], "review");
+        let (_, turn) = send_req(
+            &mut peer,
+            &json!({"op":"send","thread":thread,"text":text,"has_quotes":true}),
+        );
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Reviewed.");
+        let messages = stub_prompts(&log);
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0].contains("<thread-history>") && messages[0].contains("Save the introduction."),
+            "{messages:?}"
+        );
+        assert!(messages[0].ends_with(text), "{messages:?}");
+        assert_eq!(resume(&mut peer, &thread)["turns"][1]["message"], text);
+    }
+}

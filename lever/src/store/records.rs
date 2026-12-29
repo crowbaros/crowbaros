@@ -1287,6 +1287,7 @@ pub struct QueuedRecord {
     /// Lever's ID for it, `q-...`.
     pub id: String,
     pub text: String,
+    pub(crate) has_quotes: bool,
     /// True when queued from the Agent's surface (drawer).
     pub from_surface: bool,
     pub from_person: bool,

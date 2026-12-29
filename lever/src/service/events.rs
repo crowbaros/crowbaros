@@ -890,6 +890,7 @@ impl Service {
 
         if let Some(active) = self.turns.working_turn(thread_id)
             && !active.harness_command
+            && !active.has_quotes
             && self.has_harness_command(Some(thread_id), scope_instance, &active.message)
             && let Some(active) = self.turns.working_turn_mut(thread_id)
         {

@@ -157,6 +157,7 @@ pub(super) struct WorkingTurn {
     pub(super) turn: u64,
     pub(super) message: String,
     pub(super) harness_command: bool,
+    pub(super) has_quotes: bool,
     pub(super) from_person: bool,
     pub(super) given_by_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
@@ -248,6 +249,7 @@ impl WorkingTurn {
             turn,
             message: String::new(),
             harness_command: false,
+            has_quotes: false,
             recovery: None,
             wait_spec: None,
             delivery: None,

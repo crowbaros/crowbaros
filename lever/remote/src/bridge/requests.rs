@@ -78,6 +78,7 @@ impl Session<'_> {
             retry: None,
             project,
             text,
+            has_quotes: false,
             cwd,
             workspace: None,
             instance,

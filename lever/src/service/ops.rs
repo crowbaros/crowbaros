@@ -1149,6 +1149,7 @@ impl Service {
         ) {
             Ok(mut request) => {
                 request.queued_id = Some(queued.id.clone());
+                request.has_quotes = queued.has_quotes;
                 request.catalog_folder = folder;
                 request.resolved_delegate = resolved_delegate;
                 request.mode = queued
@@ -2097,6 +2098,7 @@ impl Service {
                 expected_mode,
                 expected_start,
                 text,
+                has_quotes,
                 cwd,
                 workspace,
                 instance,
@@ -2164,6 +2166,7 @@ impl Service {
                     origin: None,
                     project,
                     text,
+                    has_quotes,
                     cwd,
                     workspace,
                     copy_limits,
@@ -2234,15 +2237,18 @@ impl Service {
                     Ok(turn) => turn,
                     Err(outcome) => return outcome,
                 };
-                let sent_by = match self
-                    .recorded()
-                    .sent_by(request.thread.as_deref().unwrap_or_default(), retry.turn)
-                {
+                let thread = request.thread.as_deref().unwrap_or_default();
+                let sent_by = match self.recorded().sent_by(thread, retry.turn) {
                     Ok(sent_by) => sent_by,
+                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                };
+                let has_quotes = match self.recorded().turn_has_quotes(thread, retry.turn) {
+                    Ok(found) => found,
                     Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                 };
                 again = SendRequest {
                     sent_by,
+                    has_quotes,
                     text: turn.message,
                     pre_saved_images: turn.images,
                     pre_saved_documents: turn.documents,
@@ -4070,6 +4076,7 @@ impl Service {
                 crate::store::TurnAttachments {
                     queued_id: request.queued_id.as_deref(),
                     sent_by: request.sent_by,
+                    has_quotes: request.has_quotes,
                     draft_key: request.draft_key.as_deref(),
                     linked: request.linked.as_deref(),
                     conversation: request.conversation.as_ref(),
@@ -4685,6 +4692,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
         message.catalog_folder = plan.catalog_folder;
+        message.has_quotes = request.has_quotes;
         let now = unix_now();
         let start = crate::store::SideStart {
             request,
@@ -5077,7 +5085,7 @@ impl Service {
         }
 
         let session = target.move_commit.is_none().then_some(target.thread_id.as_str());
-        let is_slash = self.has_harness_command(session, &target.instance_id, &request.text);
+        let is_slash = !request.has_quotes && self.has_harness_command(session, &target.instance_id, &request.text);
         let defer_goals = target.needs_handoff
             && !origin.is_person_message()
             && self.recorded().has_open_goals(&target.thread_id).unwrap_or(true);
@@ -5177,6 +5185,7 @@ impl Service {
                 turn,
                 message: request.text.clone(),
                 harness_command: is_slash,
+                has_quotes: request.has_quotes,
                 from_person: origin.is_person_message(),
                 given_by_person,
                 wait_spec: match origin {

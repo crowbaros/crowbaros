@@ -1980,6 +1980,10 @@ impl<'a> Recorded<'a> {
         self.store.sent_by(thread_id, turn)
     }
 
+    pub(super) fn turn_has_quotes(&self, thread_id: &str, turn: u64) -> Result<bool, String> {
+        self.store.turn_has_quotes(thread_id, turn)
+    }
+
     pub(super) fn message_sender(
         &self,
         thread: &str,

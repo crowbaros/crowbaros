@@ -81,6 +81,7 @@ impl Service {
     ) -> Effects {
         if let Some(active) = self.turns.working_turn(&thread)
             && !active.harness_command
+            && !active.has_quotes
             && (afresh
                 || active.move_commit.is_some()
                 || active.handoff_pending

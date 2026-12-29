@@ -725,6 +725,7 @@ impl Service {
                 thread_id,
                 turn,
                 text,
+                has_quotes: false,
                 from_surface: false,
                 from_person: false,
                 requires_caller: false,

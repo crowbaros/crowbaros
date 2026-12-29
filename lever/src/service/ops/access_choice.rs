@@ -131,6 +131,10 @@ impl Service {
             };
             let mut active = WorkingTurn::harness(turn, meta.clone(), TurnDispatch::ChoosingAccess);
             active.message = message.message;
+            let Ok(has_quotes) = self.recorded().turn_has_quotes(&thread, turn) else {
+                continue;
+            };
+            active.has_quotes = has_quotes;
             active.harness_command = held
                 .harness_command
                 .unwrap_or_else(|| crate::handoff::is_harness_slash_command(&active.message));
