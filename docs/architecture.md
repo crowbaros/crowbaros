@@ -2287,12 +2287,27 @@ or action permissions. Setup and launch leave the harness's own MCP list
 to the harness. The existing adapter checks on permission rules still
 apply.
 
-The harness launches `crowbar-lever mcp-server` with public setup. That
-process reads the values and talks to the program over standard I/O or
-to the address over Streamable HTTP. Only the configured program gets
-its variables and only the configured endpoint gets its headers. A
-locked keyring can prevent this server starting without preventing the
-thread starting. A running server keeps its own values.
+Lever discovers the tools of an enabled server independently of threads.
+It keeps the checked definitions beside the settings in a private
+directory, one file per server setup and keyring revision. A worker
+refreshes missing lists, lists older than a day and lists whose program
+changed. A new setup has its own list. Removing the old file also stops
+a running session from publishing to it again.
+
+For each registration the harness launches `crowbar-lever mcp-server`.
+By default this adapter answers discovery from the saved tools. On the
+first tool call it reads the keyring, starts the command or connects
+over Streamable HTTP and checks the live list before forwarding the
+call. A changed list reaches the harness and the saved copy. A missing
+tool fails the call. Lever never retries a call to refresh the list.
+**Start with each session** connects at launch for servers that need
+their full initialization exchange with the harness.
+
+Each thread owns its adapters and local servers in the harness control
+group. Stop, archive and idle shutdown end them together. Only the
+configured command gets its variables and only the configured endpoint
+gets its headers. A locked keyring can prevent a server starting while
+the thread continues. A running server keeps its own values.
 
 ### Paired machines in Lever
 

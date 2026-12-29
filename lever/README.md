@@ -216,7 +216,36 @@ An edit, removal or check names the saved entry it expects. A check
 starts the program or connects to the endpoint, sends `initialize`,
 `notifications/initialized` and `tools/list`, following up to 64 pages
 within ten seconds. It calls no tool. It reports a count or a diagnostic
-without server output.
+without server output. **Check** also works on a disabled server.
+
+Saving an enabled server makes a separate connection to list its tools.
+The setup stays saved even if discovery fails. Use **Check** to see why.
+Enabling a server, confirming an import, reloading changed settings and
+unlocking the desktop also request a refresh. Lever checks enabled
+entries once a minute and discovers the tools again if a list is missing,
+24 hours old or the program changed. For a command it checks the resolved
+executable and an absolute file in the first argument. Changes inside
+a package or at a remote address can require **Check**.
+
+The private directory beside the settings file, `lever.json.mcp-tools`
+by default, holds up to 2,048 checked tool definitions or 4 MiB per
+server. A change to setup or saved variables selects a new list. If a
+refresh fails, Lever can still show the last good list for that setup.
+With no list it directs the Agent to **Check** in Settings.
+
+The default adapter answers initialization, pings and tool listings
+without starting the server in the thread. It advertises tools only.
+The first tool call starts a separate server for the thread and checks
+the live list. Calls can wait up to ten seconds for startup. A missing
+tool gives an error. Lever refreshes the list on
+`notifications/tools/list_changed` and checks again after a tool error.
+It never resends a call. Stop, Stop all, archive and idle shutdown end
+the corresponding adapters and local servers, even between turns.
+
+Select **Start with each session** (`start_with_session: true` in the
+setup) for a server that needs to run as soon as the harness starts
+or advertise other capabilities. Leaving the field out starts the
+server on demand.
 
 The program, arguments, address and variable names are public. Put
 credentials only in the separate value fields. Both Save and Import
@@ -330,9 +359,10 @@ path components. It shows some option names and hides their values,
 script directories and opaque path components. Unknown option names
 also stay hidden. Entries that still look alike get an entry number.
 Set up Docker commands that supply environment variables manually.
-Check the original before sharing. No server
-runs as part of import. Adding a server by hand, refreshing the list and
-starting a thread never request an import.
+Check the original before sharing. Preview starts no server. Once you
+confirm, Lever connects to enabled copies to list their tools. Adding
+a server by hand, refreshing the list and starting a thread never
+request an import.
 
 | Harness | Where to find the original in that instance | How to stop the original starting |
 | --- | --- | --- |
