@@ -239,11 +239,13 @@ preserves those choices in JSON text. It checks the original text and
 decoded strings for private values. It replaces only affected strings,
 including field names, leaving other tokens, number formats and spacing
 intact. Masking a field name leaves the same rules in place for its
-children. If a server cuts a string between two halves of a UTF-16
-surrogate pair, Lever preserves the escape in an untouched string.
-It checks replacements again after escaping them. If a private value
-crosses JSON fields or cannot be hidden without changing a number or
-boolean, Lever refuses the result.
+children. In JSON carried inside a text result, Lever preserves an
+unpaired UTF-16 escape in an untouched string. A malformed MCP
+message itself still fails. Lever checks replacements again after
+escaping them. A private value can match the encoded text even when
+it spans an escape and the following word. Lever refuses the result
+if it cannot mask that match, if a private value crosses JSON fields
+or if masking would change a number or boolean.
 
 Lever treats unknown values, paths and HTTP headers as private. It
 masks a folder even inside a longer file path. In text, values shorter
