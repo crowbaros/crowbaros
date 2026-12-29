@@ -923,6 +923,48 @@ class Changes(unittest.TestCase):
                             self.assertEqual([step for step in steps if step in setup], needed)
             self.commit({path: 'as before\n' for path in files})
 
+    def test_one_leg_tests_remote_access_whenever_lever_or_its_remote_service_changes(self):
+        step = 'Test remote access to Lever'
+        for affected in ('', 'xtask', 'crowbar-fs', 'crowbar-agent', 'crowbar-lever', 'crowbar-remote',
+                         'crowbar-lever crowbar-remote', 'crowbar-fs crowbar-remote xtask'):
+            with self.subTest(affected):
+                wanted = bool({'crowbar-lever', 'crowbar-remote'} & set(affected.split()))
+                self.sandbox_only = 'false'
+                legs = classify.rust_legs({'rust_packages': affected})
+                ran = {leg: self.rust_steps(leg, 'pull_request', affected) for leg in legs}
+                self.assertEqual(sum(steps.count(step) for steps in ran.values()), wanted)
+                if 'Remote' in legs:
+                    self.assertEqual(ran['Remote'], [
+                        'Checkout', 'Install Rust', 'Restore Cargo cache', 'Prepare GPUI',
+                        'Align file times with cached build', 'Select Rust packages', step])
+        for path in ('lever/src/main.rs', 'lever/remote/src/lib.rs', 'libs/crowbar-protocol/src/lib.rs'):
+            graph = classify.load_workspace_graph(REPO_ROOT)
+            crate = next(name for folder, name in sorted(graph[0].items(), reverse=True) if path.startswith(f'{folder}/'))
+            affected = classify.transitive_dependents({crate}, graph[1])
+            self.assertTrue({'crowbar-lever', 'crowbar-remote'} & affected, path)
+        script = step_script(step)
+        self.assertIn('-p crowbar-remote --lib real_lever -- --ignored ', script)
+        for said, code, passes in [('ok. 2 passed; 0 failed', 0, True), ('ok. 0 passed; 0 failed', 0, False),
+                                   ('FAILED. 1 passed; 1 failed', 101, False), ('', 101, False)]:
+            with self.subTest(said=said), tempfile.TemporaryDirectory() as temp:
+                cargo = f'cargo() {{ if [[ "$1" == test ]]; then echo "test result: {said};"; return {code}; fi; }}\n'
+                result = subprocess.run(['bash', '-e', '-c', cargo + script], cwd=REPO_ROOT, capture_output=True,
+                                        env=dict(os.environ, RUNNER_TEMP=temp))
+                self.assertEqual(result.returncode == 0, passes, result.stderr)
+        tests = REPO_ROOT / 'lever/remote/src/tests'
+        rig = (tests / 'real.rs').read_text()
+        variables = re.findall(r'program\("(\w+)"\)', rig)
+        self.assertTrue(variables)
+        for variable in variables:
+            self.assertIn(f' {variable}="$PWD/target/debug/', script)
+        files = sorted((tests / 'real').rglob('*.rs'))
+        self.assertEqual(sorted(re.findall(r'^mod (\w+);$', rig, re.M)), [path.stem for path in files])
+        for path in files:
+            text = path.read_text()
+            names = re.findall(r'#\[test\]\n#\[ignore[^\n]*\]\nfn (real_lever\w*)\(', text)
+            self.assertTrue(names, path)
+            self.assertEqual(len(names), text.count('#[test]'), path)
+
     def test_a_job_that_fails_or_is_cancelled_fails_the_gate(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertNotIn('continue-on-error', job)

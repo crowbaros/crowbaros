@@ -7,9 +7,9 @@ use super::*;
 use client::{Phone, now};
 use crowbar_protocol::remote::{Cursor, Frame, lever::Event};
 use person::{PNG, Person};
-use std::{os::unix::net::UnixListener, time::Duration};
+use std::{net::SocketAddr, os::unix::net::UnixListener, path::PathBuf, time::Duration};
 
-const TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Host {
     _server: server::Server,
@@ -20,20 +20,29 @@ struct Host {
     dir: TempDir,
 }
 
-fn start() -> Host {
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("person");
-    let listener = UnixListener::bind(&path).unwrap();
-    let mut auth = open(&dir);
-    let grant = auth.pair(Scopes::PAIRING, now()).unwrap();
-    let read = auth.pair(Scopes::READ_ONLY, now()).unwrap();
+/// Serve the Lever at `person` with its private state in `dir`, and offer one pairing for each set of scopes.
+pub(crate) fn serve<const N: usize>(
+    dir: &TempDir,
+    person: PathBuf,
+    offers: [Scopes; N],
+) -> (server::Server, SocketAddr, [PairingGrant; N]) {
+    let mut auth = open(dir);
+    let grants = offers.map(|scopes| auth.pair(scopes, now()).unwrap());
     let tcp = server::bind(0).unwrap();
     let address = tcp.local_addr().unwrap();
     assert_eq!(address.ip(), Ipv4Addr::LOCALHOST);
     let stream = stream::Stream::new().unwrap();
     let feed = stream.feed();
-    let bridge = bridge::start(path, stream).unwrap();
+    let bridge = bridge::start(person, stream).unwrap();
     let server = server::serve(tcp, server::Authority::start(auth).unwrap(), bridge, feed).unwrap();
+    (server, address, grants)
+}
+
+fn start() -> Host {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("person");
+    let listener = UnixListener::bind(&path).unwrap();
+    let (server, address, [grant, read]) = serve(&dir, path, [Scopes::PAIRING, Scopes::READ_ONLY]);
     let person = Person::accept(&listener, "Initial");
     let phone = Phone::pair(address, grant);
     let reader = Phone::pair(address, read);

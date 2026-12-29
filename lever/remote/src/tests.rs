@@ -316,6 +316,8 @@ mod policy;
 
 pub(crate) mod host;
 
+mod real;
+
 #[test]
 fn agreed_features_survive_a_refused_offer_and_a_restart() {
     let dir = tempfile::tempdir().unwrap();

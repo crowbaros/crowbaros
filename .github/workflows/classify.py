@@ -335,8 +335,10 @@ def rust_legs(outputs):
     packages = outputs["rust_packages"].split()
     if not packages:
         return []
-    lever = [f"Lever {share} of {LEVER_SHARES}" for share in range(1, LEVER_SHARES + 1)]
-    return ["Lint", "Crates", *([*lever, "Codex oldest", "Codex newest"] if "crowbar-lever" in packages else [])]
+    if "crowbar-lever" in packages:
+        lever = [f"Lever {share} of {LEVER_SHARES}" for share in range(1, LEVER_SHARES + 1)]
+        return ["Lint", "Crates", *lever, "Codex oldest", "Codex newest"]
+    return ["Lint", "Crates", *(["Remote"] if "crowbar-remote" in packages else [])]
 
 
 def sandbox_only(outputs, event):

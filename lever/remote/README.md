@@ -163,3 +163,22 @@ Local revocation reports whether the device existed. A failed save still
 cuts off access in memory. The service must report the storage error and
 keep running the expiry timer to retry the write. Until that write succeeds,
 a restart can restore the last saved session.
+
+## Tests against a running Lever
+
+Most tests here use a scripted Lever. The ignored tests named `real_lever`
+start a built `crowbar-lever` with the stub harness, pair a phone, and
+open a second person connection in the desktop's place. Each has its own
+temporary home, state and sockets. They fail when `CROWBAR_LEVER` or
+`CROWBAR_STUB_HARNESS` is not set. From the repository root, with GPUI
+prepared, build both programs and run the tests with
+
+```sh
+python3 base/capacity.py run -- cargo build --locked --all-features --profile test -p crowbar-lever --bin crowbar-lever --example crowbar-stub-harness && CROWBAR_LEVER=$PWD/target/debug/crowbar-lever CROWBAR_STUB_HARNESS=$PWD/target/debug/examples/crowbar-stub-harness python3 base/capacity.py run -- cargo test --locked -p crowbar-remote --lib real_lever -- --ignored
+```
+
+CI runs them when Lever, this service or the protocol they share changes.
+To add one, put a file under [`src/tests/real/`](src/tests/real/threads.rs)
+and name it with a `mod` line in `real.rs`.
+`RealLever::start` in [`real.rs`](src/tests/real.rs) takes the
+[stub harness's script](../examples/crowbar-stub-harness/script.rs).
