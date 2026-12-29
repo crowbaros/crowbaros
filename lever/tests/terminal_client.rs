@@ -7089,6 +7089,28 @@ fn terminal_selection_review_and_recovery_work_without_a_display_or_a_goal() {
 }
 
 #[test]
+fn the_terminal_labels_search_approval_as_search() {
+    let lab = Lab::empty();
+    let (mut client, mut stream) = resume_for_links(&lab, json!([]));
+    write_framed(
+        &mut stream,
+        &json!({"event":"message","thread":"t-1","turn":1,"text":"Find it"}),
+    );
+    write_framed(
+        &mut stream,
+        &json!({"event":"request","thread":"t-1","turn":1,"request":"r-1","kind":"list_threads",
+            "title":"Search across projects?","state":"waiting","answers":[
+                {"answer":"once","name":"Allow this turn"},{"answer":"no","name":"Decline"}]}),
+    );
+    client.wait_for_err("Search across projects?");
+    let shown = client.err.lock().unwrap().clone();
+    assert!(shown.contains("[request] Search: Search across projects?"), "{shown}");
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
 fn the_terminal_names_and_links_search_reads_live_and_on_resume() {
     let lab = Lab::empty();
     let receipt = json!({"request":"r-1","kind":"read_thread","title":"Read a thread found by search",

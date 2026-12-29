@@ -230,6 +230,21 @@ fn only_a_returned_match_can_be_read_and_its_cursor_is_bound_to_the_turn_and_wor
 }
 
 #[test]
+fn search_treats_null_optional_arguments_as_absent() {
+    let mut h = History::start();
+    let ordinary = h.approve_search(json!({"search":"draft"}));
+    for arguments in [
+        json!({"search":"draft","cursor":null}),
+        json!({"search":"draft","include_archived":null}),
+        json!({"search":"draft","cursor":null,"limit":null,"include_archived":null}),
+    ] {
+        assert_eq!(h.search_again(arguments), ordinary);
+    }
+    h.refused_search(json!({"search":null,"cursor":null}));
+    h.end();
+}
+
+#[test]
 fn invalid_input_cannot_prompt_or_change_an_ordinary_listing() {
     let mut h = History::start();
     let before = h.list(json!({}));
@@ -451,6 +466,84 @@ fn matching_the_callers_folder_to_a_project_preserves_its_search_question_and_re
         h.svc.on_wake(&mut h.log);
         assert_eq!(h.read_found(&target)["ok"], true);
         assert_eq!(h.shown(0)[1]["choice"]["readable"], true);
+        h.end();
+    }
+}
+
+#[test]
+fn a_result_still_belongs_to_its_folder_when_the_person_confirms_the_project_match() {
+    for opened in [false, true] {
+        let mut h = History::with_caller_in("Work");
+        h.db.execute(
+            "INSERT INTO projects (id,name) VALUES ('p-book','Book'),('p-work','Work')",
+            [],
+        )
+        .unwrap();
+        let target = h.target.clone();
+        h.approve_search(json!({"search":"draft"}));
+        if opened {
+            assert_eq!(h.read_found(&target)["ok"], true);
+        }
+        h.set(&target, "project_state='matched',project_id='p-book'");
+        h.svc.on_wake(&mut h.log);
+        h.set(&target, "project_state='chosen'");
+        h.svc.on_wake(&mut h.log);
+        assert_eq!(h.read_found(&target)["ok"], true);
+        assert_eq!(h.shown(0)[1]["choice"]["readable"], true);
+        h.set(&target, "project_id='p-work'");
+        h.svc.on_wake(&mut h.log);
+        assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+        assert!(h.shown(0)[1]["choice"].get("readable").is_none());
+        h.end();
+    }
+}
+
+#[test]
+fn losing_the_recipient_permanently_ends_search_but_keeps_independent_reads() {
+    for change in ["mode", "session", "model"] {
+        let mut h = History::start();
+        h.same_project();
+        let target = h.target.clone();
+        h.set(&target, "project_id='p-two'");
+        h.add_thread("t-other", "Other");
+        let chosen = h.allow("t-other");
+        h.approve_search(json!({"search":"draft"}));
+        assert_eq!(h.read_found(&target)["ok"], true);
+        let before = h.shown(0);
+        let receipt = &before[2]["request"];
+        let model = h.handle.session_current_model("Caller");
+        match change {
+            "mode" => h.handle.set_session_mode("Caller", "full-access"),
+            "session" => h.set(&h.caller, "harness_session_id='other'"),
+            _ => h.handle.set_session_model("Caller", "another"),
+        }
+        let effects = h.svc.on_harness_readable(&mut h.log);
+        let resumed = h.shown(0);
+        assert_eq!(resumed[0]["request"], chosen);
+        assert_eq!(resumed[0]["choice"]["readable"], true);
+        assert!(resumed[2]["choice"].get("readable").is_none(), "{change}: {resumed}");
+        assert!(
+            effects.broadcasts.iter().any(|event| {
+                event.message["event"] == "request"
+                    && event.message["request"] == *receipt
+                    && event.message["choice"].get("readable").is_none()
+            }),
+            "{change}"
+        );
+        match change {
+            "mode" => h.handle.set_session_mode("Caller", "ask-first"),
+            "session" => h.set(&h.caller, "harness_session_id='Caller'"),
+            _ => match model {
+                Some(model) => h.handle.set_session_model("Caller", &model),
+                None => h.handle.forget_session_model("Caller"),
+            },
+        }
+        h.svc.on_harness_readable(&mut h.log);
+        assert_eq!(h.read_found(&target)["ok"], false);
+        h.refused_search(json!({"search":"draft"}));
+        assert!(h.reads("t-other"));
+        let caller = h.caller.clone();
+        assert!(h.reads(&caller));
         h.end();
     }
 }

@@ -415,6 +415,38 @@ fn the_search_question_names_the_recipient_and_offers_only_this_turn_or_decline(
 }
 
 #[gpui::test]
+fn a_settled_search_approval_is_labeled_search(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    for (state, answer) in [("answered", "once"), ("withdrawn", "timed_out")] {
+        let ask = json!({"request":"find","kind":"list_threads","title":"Search across projects?",
+            "state":state,"answer":answer,"answers":[
+                {"answer":"once","name":"Allow this turn"},{"answer":"no","name":"Decline"}]});
+        show(&view, win, &ask, "done");
+        assert!(has(win, Role::Label, "Request · Search"));
+    }
+}
+
+#[gpui::test]
+fn a_list_without_detail_cannot_hide_the_search_that_follows_it(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"state":"done","message":"Search","answer":"Done.","acts":[
+                {"act":"list","kind":"list_threads","title":"Listed threads","state":"done"},
+                {"act":"found","kind":"list_threads","title":"Searched messages across projects","state":"done",
+                    "detail":"Excerpts go to the current harness and Model."}]}]}),
+    );
+    frame(win);
+    assert!(has(
+        win,
+        Role::Label,
+        "Searched messages across projects. Excerpts go to the current harness and Model."
+    ));
+}
+
+#[gpui::test]
 fn search_discloses_the_recipient_even_when_work_is_folded(cx: &mut TestAppContext) {
     let (view, win) = card(cx, None);
     let title = "Searched messages across projects";
@@ -423,7 +455,12 @@ fn search_discloses_the_recipient_even_when_work_is_folded(cx: &mut TestAppConte
     let other = json!({"act":"other","kind":"read","title":"Read the draft","state":"done"});
     let mut next = search.clone();
     next["act"] = json!("found-again");
-    for acts in [json!([search]), json!([other, search]), json!([search, next])] {
+    for (acts, count) in [
+        (json!([search]), 1),
+        (json!([other, search]), 1),
+        (json!([search, next]), 2),
+        (json!([search, other, next]), 2),
+    ] {
         deliver(
             &view,
             win,
@@ -431,9 +468,33 @@ fn search_discloses_the_recipient_even_when_work_is_folded(cx: &mut TestAppConte
             {"turn":1,"state":"done","message":"Find it","answer":"The north bank.","acts":acts}]}),
         );
         frame(win);
-        assert!(has(win, Role::Label, &format!("{title}. {detail}")));
-        if acts[0]["act"] == "found" && acts[1]["act"] == "found-again" {
-            assert!(has(win, Role::Button, "Searched 2 times"));
+        for expanded in [false, true] {
+            if expanded {
+                view.update_in(win, |v, w, cx| {
+                    v.action(ThreadAction::WorkBurst("burst:other".into()), w, cx)
+                });
+                frame(win);
+            }
+            let label = format!("{title}. {detail}");
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let receipts = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == Role::Label && node.label() == Some(&label))
+                .count();
+            assert_eq!(receipts, count, "{acts}");
+            assert!(
+                !tree.nodes.iter().any(|(_, node)| {
+                    let name = node.label().unwrap_or_default();
+                    node.role() == Role::Button && name.to_lowercase().contains("searched")
+                        || name == title
+                        || name == detail
+                }),
+                "{acts}"
+            );
+            if !acts.as_array().unwrap().iter().any(|act| act["act"] == "other") {
+                break;
+            }
         }
     }
 }

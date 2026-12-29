@@ -893,6 +893,39 @@ fn antigravity_a_helper_can_still_read_its_own_thread_by_id() {
 }
 
 #[test]
+fn antigravity_helpers_keep_local_reads_but_never_borrow_a_chosen_thread() {
+    let mut caller = Caller::start("1.6.3", "full-access");
+    crate::common::search_target(&caller.lever);
+    let target = json!({"thread_id":"t-atlas"});
+    let request = caller.request("request_thread", Some(MAIN), &json!({"reason":"Check the draft"}));
+    write_frame(&mut caller.bridge, &request).unwrap();
+    let event = read_until(&mut caller.peer, |v| v["event"] == "request");
+    let allowed = call(
+        &mut handshake(&caller.lever.person),
+        json!({"op":"answer","thread":caller.thread,"request":event["request"],"answer":"once","responses":{"thread":"t-atlas"}}),
+    );
+    assert_eq!(allowed["reply"], "ok", "{allowed}");
+    assert_eq!(read_until(&mut caller.bridge, |v| v.get("ok").is_some())["ok"], true);
+    assert_eq!(caller.call("read_thread", Some(MAIN), &target)["ok"], true);
+    for agent in [None, Some(HELPER), Some("other-agent"), Some("unknown")] {
+        let read = caller.call("read_thread", agent, &target);
+        assert_eq!(read["ok"], false, "{agent:?}: {read}");
+        assert!(!read.to_string().contains("north bank"));
+    }
+    let db = rusqlite::Connection::open(caller.lever.database()).unwrap();
+    db.execute(
+        "UPDATE threads SET project_state='chosen',project_id='p-atlas' WHERE id=?1",
+        [&caller.thread],
+    )
+    .unwrap();
+    assert_eq!(caller.call("read_thread", Some("other-agent"), &target)["ok"], true);
+    assert_eq!(caller.call("read_thread", Some("unknown"), &target)["ok"], false);
+    let mut stale = caller.request("read_thread", Some("other-agent"), &target);
+    stale["session"] = json!("earlier");
+    assert_eq!(call(&mut caller.bridge, stale)["ok"], false);
+}
+
+#[test]
 fn antigravity_search_across_projects_requires_the_main_conversation_on_both_calls() {
     for mode in ["full-access", "ask-first", "auto"] {
         let mut caller = Caller::start("1.6.3", mode);
