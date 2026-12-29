@@ -24,15 +24,22 @@ impl Service {
     pub(super) fn reap_harnesses(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = wire::Effects::default();
         for key in self.harnesses.exited_keys() {
-            if self.harnesses.holds(&key) {
-                effects.extend(self.drain_harness_readable_only(&key, log));
-            }
-            if self.harnesses.has_exited(&key) {
-                effects.extend(self.on_harness_exited_for(&key, log));
-            }
+            effects.extend(self.read_last_words_and_tear_down_if_exited(&key, log));
         }
         self.harvest_reaped_orphans();
         effects.extend(self.process_waits());
+        effects
+    }
+
+    fn read_last_words_and_tear_down_if_exited(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
+        if !self.harnesses.has_exited(key) {
+            return wire::Effects::default();
+        }
+        let mut effects = self.drain_harness_readable_only(key, log);
+        let still_the_exited_one = self.harnesses.has_exited(key);
+        if still_the_exited_one {
+            effects.extend(self.on_harness_exited_for(key, log));
+        }
         effects
     }
 
@@ -102,15 +109,9 @@ impl Service {
         }
         let ok = self.harnesses.harness_mut(key).is_none_or(|h| h.on_writable());
         if !ok {
-            let mut effects = wire::Effects::default();
-            if self
-                .harnesses
-                .harness(key)
-                .is_some_and(crate::harness::Harness::has_pending_events)
-            {
-                effects.extend(self.drain_harness_readable_only(key, log));
-            }
-            if self.harnesses.holds(key) {
+            let mut effects = self.drain_harness_readable_only(key, log);
+            let replaced_by_the_read = self.harnesses.harness_mut(key).is_none_or(|h| h.on_writable());
+            if !replaced_by_the_read {
                 effects.extend(self.on_harness_exited_for(key, log));
             }
             self.collect_abandoned_fork_archives(log);
@@ -256,9 +257,7 @@ impl Service {
         self.mark_own_turn_changes();
         let mut effects = self.drain_harness_readable_only(key, log);
         // Tear down exited harness groups even without stdout EOF (surviving child) before reaping/draining (#427).
-        if self.harnesses.has_exited(key) {
-            effects.extend(self.on_harness_exited_for(key, log));
-        }
+        effects.extend(self.read_last_words_and_tear_down_if_exited(key, log));
         effects.extend(self.finish_stopped_groups(log));
         self.collect_abandoned_fork_archives(log);
         self.recheck_deferred_fork_discards();
