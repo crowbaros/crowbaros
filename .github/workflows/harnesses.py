@@ -266,7 +266,8 @@ def suite():
         if message.get('executable'):
             [kind] = message['target']['kind']
             made[kind, message['target']['name']] = message['executable']
-    examples = (path.stem for path in (ROOT / 'lever/examples').iterdir())
+    examples = (path.stem for path in (ROOT / 'lever/examples').iterdir()
+                if path.suffix == '.rs' or (path / 'main.rs').is_file())
     needed = {('test', 'suite'), ('bin', 'crowbar-lever'), *(('example', name) for name in examples)}
     missing = sorted(name for kind, name in needed if not Path(made.get((kind, name), '')).is_file())
     if missing:

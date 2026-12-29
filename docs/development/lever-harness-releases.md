@@ -26,10 +26,11 @@ it starts, each test and each second try included:
 - It cannot answer for Lever's tests. They report the tools a delegate was
   offered on a connection they open before the harness starts.
 
-Each job builds the `suite` test program, Lever's own programs and every
-example under `lever/examples`, which the tests start as stand-ins. It
-builds no other test program. If Cargo leaves one of these out, the
-result names it and no test runs.
+The Codex, OpenCode and Claude Code jobs build the `suite` test program,
+Lever's own programs and the examples under `lever/examples`, which the tests
+start as stand-ins. They build no other test program. If Cargo leaves out
+`suite`, `crowbar-lever` or an example, the result names it and no test runs.
+Antigravity's job runs none of Lever's tests, so it builds nothing.
 
 What it prints is shown in the job's log only after the runner is told to act
 on nothing in it.

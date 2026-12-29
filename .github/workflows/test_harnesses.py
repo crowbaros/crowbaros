@@ -547,9 +547,9 @@ class RealTests(unittest.TestCase):
     def build(self, folder, programs, code=0):
         """What `suite` gives when Cargo reports these programs, and Cargo's arguments."""
         examples = folder / 'lever/examples'
-        (examples / 'one-stub').mkdir(parents=True, exist_ok=True)
-        (examples / 'one-stub.rs').touch()
-        (examples / 'other-stub.rs').touch()
+        for path in ('one-stub/part.rs', 'one-stub.rs', 'other-stub/main.rs', 'shared/part.rs', 'README.md'):
+            (examples / path).parent.mkdir(parents=True, exist_ok=True)
+            (examples / path).touch()
         lines = [{'reason': 'compiler-artifact', 'target': {'kind': ['lib'], 'name': 'crowbar_lever'},
                   'executable': None}, {'reason': 'build-finished', 'success': not code}]
         lines += [{'reason': 'compiler-artifact', 'target': {'kind': [kind], 'name': name},
