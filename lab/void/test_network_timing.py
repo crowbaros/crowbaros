@@ -31,7 +31,7 @@ class NetworkTiming(unittest.TestCase):
 
     def test_the_model_must_receive_one_of_each_question_in_order(self):
         links = lab.Network(False).links
-        requests = [lab.Delivery(i, self, links[0][1], "http") for i in range(2)]
+        requests = [lab.Delivery(i, self, links[0][1], "http", False) for i in range(2)]
         for size in range(5):
             for sequence in itertools.product(requests, repeat=size):
                 with self.subTest(indices=[call.index for call in sequence]):
@@ -56,11 +56,11 @@ class NetworkTiming(unittest.TestCase):
 
     def test_connection_identity_source_transport_and_thread_starts_are_independent(self):
         links = lab.Network(True).links
-        first = lab.Delivery(0, object(), links[0][1], "websocket")
+        first = lab.Delivery(0, object(), links[0][1], "websocket", False)
         second = first._replace(index=1)
-        new = second._replace(connection=object(), source=links[1][1])
+        new = second._replace(connection=object(), source=links[1][1], first_answer=True)
         for case, expected, starts in [("partial", second, 1), ("survives", second, 1), ("command", second, 1),
-                                       ("route", new, 2), ("address", new, 2)]:
+                                       ("offline", second, 1), ("route", new, 2), ("address", new, 2)]:
             with self.subTest(case=case):
                 lab.check_delivery("codex", case, [first, expected], starts, links)
                 with self.assertRaises(RuntimeError):
@@ -74,6 +74,16 @@ class NetworkTiming(unittest.TestCase):
         lab.check_delivery("codex-http", "address", http, 1, links)
         with self.assertRaises(RuntimeError):
             lab.check_delivery("codex-http", "address", http, 2, links)
+        with self.assertRaises(RuntimeError):
+            lab.check_delivery("codex", "route", [first, new._replace(first_answer=False)], 2, links)
+
+    def test_a_new_connection_needs_the_first_answer_from_the_assistant(self):
+        for field in ("messages", "input"):
+            for content in (lab.ANSWERS[0], [{"text": lab.ANSWERS[0]}]):
+                with self.subTest(field=field, content=content):
+                    for role in ("user", "assistant", "developer"):
+                        body = {field: [{"role": role, "content": content}]}
+                        self.assertEqual(lab.remembers_answer(body), role == "assistant")
 
     def test_both_original_turns_must_be_saved_once(self):
         first, second = [dict(turn=i + 1, message=prompt, answer=lab.ANSWERS[i], state="done")

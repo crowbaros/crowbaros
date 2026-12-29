@@ -19,8 +19,8 @@ import time
 from typing import NamedTuple
 
 CASES = ("idle", "survives", "address", "route")
-TRIALS = {"claude": (*CASES, "scheduled", "command"),
-          "codex": (*CASES, "partial", "command"),
+TRIALS = {"claude": (*CASES, "offline", "scheduled", "command"),
+          "codex": (*CASES, "partial", "offline", "command"),
           "codex-http": CASES}
 PROMPTS = ("First question.", "Second question.")
 ANSWERS = ("First answer.", "Second answer.")
@@ -32,13 +32,23 @@ class Delivery(NamedTuple):
     connection: socket.socket
     source: str
     transport: str
+    first_answer: bool
+
+
+def message_texts(item):
+    content = item.get("content", [])
+    return [content] if isinstance(content, str) else [block.get("text", "") for block in content]
+
+
+def remembers_answer(body):
+    messages = body.get("messages", body.get("input", []))
+    return any(item.get("role") == "assistant" and ANSWERS[0] in message_texts(item) for item in messages)
 
 
 def prompt_number(body):
     messages = body.get("messages", body.get("input", []))
     user = next((item for item in reversed(messages) if item.get("role") == "user"), {})
-    content = user.get("content", [])
-    texts = [content] if isinstance(content, str) else [block.get("text", "") for block in content]
+    texts = message_texts(user)
     for index, prompt in enumerate(PROMPTS):
         if any(prompt == text.strip() for text in texts):
             return index
@@ -117,7 +127,8 @@ class Model(BaseHTTPRequestHandler):
             return events(body, 0)
         index = prompt_number(body)
         if index is not None:
-            self.server.calls.append(Delivery(index, self.connection, self.client_address[0], transport))
+            self.server.calls.append(Delivery(index, self.connection, self.client_address[0], transport,
+                                              remembers_answer(body)))
         return events(body, index, self.server.work if index == 0 else None)
 
     def do_GET(self):
@@ -248,8 +259,14 @@ class Network:
             old = json.loads(subprocess.check_output(["ip", "-j", self.family, "addr", "show", "dev", "path0"]))
             if any(info["local"] == self.links[0][1] for link in old for info in link["addr_info"]):
                 raise RuntimeError("the old source address is still assigned")
-        if case == "route":
+        if case in ("route", "offline"):
             self.ip("rule", "add", "from", self.links[0][1], "blackhole")
+        if case == "offline":
+            self.ip("route", "del", "default")
+            self.check_route(first, False)
+            if subprocess.run(["ip", self.family, "route", "get", self.model], capture_output=True).returncode != 2:
+                raise RuntimeError("a new route is still available")
+            return
         if established(first) and case != "address":
             self.check_route(first, case != "route")
         probe = HTTPConnection(self.model, server.server_port, timeout=2)
@@ -407,6 +424,8 @@ def check_delivery(harness, case, calls, launches, links):
     reuse = persistent and not reconnect
     if (first.connection is second.connection) != reuse:
         raise RuntimeError("unexpected connection reuse")
+    if not reuse and not second.first_answer:
+        raise RuntimeError("the Model did not get the previous answer on the new connection")
     expected_source = links[0][1] if reuse or case == "idle" else links[1][1]
     if first.source != links[0][1] or second.source != expected_source:
         raise RuntimeError("unexpected connection source")
@@ -449,7 +468,8 @@ def measure(harness, case, idle, limit, family):
             signal.alarm(limit)
             began = time.monotonic()
             try:
-                restore = (lambda: network.restore_route(server, thread)) if server.work else None
+                outage = server.work or case == "offline"
+                restore = (lambda: network.restore_route(server, thread)) if outage else None
                 turn(stream, thread, 1, model, restore=restore)
                 answered = True
             except TimeoutError:
@@ -500,7 +520,7 @@ def main():
     parser = argparse.ArgumentParser(description="Time Lever sends to an isolated scripted Model.")
     parser.add_argument("--harness", choices=TRIALS)
     parser.add_argument("--ipv6", action="store_true", help="use IPv6 for both links and the Model")
-    parser.add_argument("--case", choices=(*CASES, "partial", "scheduled", "command"), action="append")
+    parser.add_argument("--case", choices=(*CASES, "partial", "offline", "scheduled", "command"), action="append")
     parser.add_argument("--idle", type=float, default=2, help="seconds to leave the thread idle")
     parser.add_argument("--limit", type=int, default=20, help="seconds to wait for the next answer")
     parser.add_argument("--runs", type=int, default=1)

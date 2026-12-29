@@ -276,14 +276,17 @@ idle and when a changed default route still carries it. Codex should also
 keep it when only its spare WebSocket loses its route. Removing the old
 address or blocking its route should start one replacement harness.
 Codex over HTTP opens a fresh connection itself. The check counts each
-question at the Model and reads both exchanges back from Lever.
+question at the Model, looks for the first answer on a new connection
+and reads both exchanges back from Lever.
 
 Two controls keep work running in the isolated home. `--case command`
 starts a background command in each program and `--case scheduled`
 asks Claude Code for a session job. The check cuts the route before the
 second send and restores it 750 ms after Lever accepts the send. These
 answers include the outage. Check that each keeps the original harness,
-connection and job or command.
+connection and job or command. One more control, `--case offline`, leaves
+no route for a new connection either. Both programs should keep their
+original connection until its route returns.
 
 ### Review a drawer change
 
