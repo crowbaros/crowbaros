@@ -1044,8 +1044,11 @@ fn reset_passed(dir: &TempDir) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
     let due = unix_now() - 1;
     assert_eq!(
-        db.execute("UPDATE waits SET next_at=?1,spec=json_set(spec,'$.retry.at',?1)", [due])
-            .unwrap(),
+        db.execute(
+            "UPDATE waits SET next_at=?1,spec=json_set(spec,'$.retry.retry.at',?1)",
+            [due]
+        )
+        .unwrap(),
         1
     );
     assert_eq!(
@@ -1095,7 +1098,7 @@ fn usage_limit_reset_resends_the_same_message_once_after_restart_before_queued_w
     assert!(
         woke.broadcasts
             .iter()
-            .any(|b| b.message["event"] == "wait" && b.message["state"] == "ended"),
+            .any(|b| b.message["event"] == "wait" && b.message["state"] == "ended" && b.message["why"] == "came"),
         "{:?}",
         woke.broadcasts.iter().map(|b| &b.message).collect::<Vec<_>>()
     );
@@ -1205,5 +1208,6 @@ fn usage_limit_reset_never_changes_access_when_the_thread_has_moved_on() {
         json!([])
     );
     assert_eq!(rig.turns().len(), 1);
-    assert!(rig.turns()[0]["notes"].to_string().contains("settings changed"));
+    let notes = &rig.turns()[0]["notes"];
+    assert!(notes.to_string().contains("settings changed"), "{notes}");
 }
