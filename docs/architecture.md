@@ -4735,6 +4735,11 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 | [`frames/`](../compositor/tests/fixtures/frames/README.md) | The bytes of two frames | `crowbar-ipc` |
 | [`thread-cgroup/`](../compositor/tests/fixtures/thread-cgroup/README.md) | What `/proc/<pid>/cgroup` can hold, and the thread each names | `crowbar-ipc` |
 
+The boot check runs only on `main`, so what the portal serves is held to it by
+one more file, [`portal_settings.json`](../base/checks/portal_settings.json),
+which a test in [`crowbar-portal`](../base/portal/README.md) and one of Base's
+Python tests both read on a pull request.
+
 ### The CI classifier
 
 Every run checks the [workflow tests](../.github/workflows/test_ci.py) in

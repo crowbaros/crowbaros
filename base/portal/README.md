@@ -69,6 +69,16 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+[`portal_settings.json`](../checks/portal_settings.json) holds every setting the
+backend serves for one saved appearance. A test here compares the backend's
+reply with it, and a test in [`test_void_base.py`](../test_void_base.py) gives
+it to the boot check that allows no other namespace and no other GTK key. The
+boot check runs only on `main`, so these two tests find a disagreement on the
+pull request. Adding or removing a setting changes the backend and the file,
+and `PORTAL_GTK_KEYS` or the namespaces in
+[`boot_checks.py`](../boot_checks.py). `1` is an unsigned integer there and
+`1.0` a double.
+
 The tests need no root. Some serve the backend on a private
 `dbus-daemon` of their own, with its own configuration and environment in the
 system's temporary directory, which starts nothing else. They run only with
