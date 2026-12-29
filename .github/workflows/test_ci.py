@@ -57,8 +57,8 @@ MEDIA_TOOLS = {
 
 def ci_sources(workflow):
     """The patterns a workflow gives the checkouts that build CrowbarOS."""
-    lines = re.search(r'\n  CI_SOURCES: \|\n((?: {4}\S.*\n)+)', workflow.read_text())[1]
-    return ''.join(line[4:] for line in lines.splitlines(keepends=True))
+    lines = re.search(r'\n  CI_SOURCES: \|\n((?:(?: {4}.*)?\n)+)', workflow.read_text())[1]
+    return ''.join(line[4:] or '\n' for line in lines.splitlines(keepends=True)).rstrip('\n') + '\n'
 
 
 def step_script(name, workflow=WORKFLOW):
@@ -445,6 +445,11 @@ class Changes(unittest.TestCase):
                 self.assertEqual(skipped & required, set())
                 self.assertEqual({path for path in skipped
                                   if not classify.is_doc(path) or path.startswith(directories)}, set())
+
+    def test_a_pattern_after_a_blank_line_is_read_too(self):
+        rules = self.repo / 'rules.yml'
+        rules.write_text('env:\n  CI_SOURCES: |\n    /*\n\n    !/lever/README.md\n\njobs:\n')
+        self.assertEqual(ci_sources(rules), '/*\n\n!/lever/README.md\n')
 
     def test_every_checkout_leaves_out_the_same_unused_files(self):
         sources = ['sparse-checkout-cone-mode: false', 'sparse-checkout: ${{ env.CI_SOURCES }}']
