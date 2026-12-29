@@ -806,3 +806,94 @@ fn a_search_ended_by_a_model_change_explains_the_loss_of_access() {
     assert!(reply["text"].as_str().unwrap().contains("changed"), "{reply}");
     h.end();
 }
+
+#[test]
+fn restoring_a_thread_or_its_project_never_restores_an_unopened_match() {
+    for whole_project in [false, true] {
+        let mut h = History::with_caller_in("Work");
+        let target = h.target.clone();
+        h.project(json!({"op":"open-project","path":h.dir.0.join("Work")}));
+        let project = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+        h.matched("project_id IS NOT NULL");
+        finish_turn(&mut h.svc, &h.handle, &mut h.log, &target, 1);
+        assert_eq!(
+            h.approve_search(json!({"search":"draft"}))["threads"][0]["thread_id"],
+            target
+        );
+        if whole_project {
+            let preview = h.person(json!({"op":"preview-project-archive","project":project}));
+            let archived = h.person(json!({"op":"archive-project","project":project,"revision":preview["revision"]}));
+            assert_eq!(archived["reply"], "project-archived", "{archived}");
+            let restored = h.person(json!({"op":"restore-project","project":project,"archive":archived["archive"]}));
+            assert_eq!(restored["reply"], "project-archived", "{restored}");
+        } else {
+            for archived in [true, false] {
+                let result = h.person(json!({"op":"archive","thread":target,"archived":archived}));
+                assert_eq!(result["reply"], "archived", "{result}");
+            }
+        }
+        assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+        assert_eq!(
+            h.search_again(json!({"search":"draft"}))["threads"][0]["thread_id"],
+            target
+        );
+        assert_eq!(h.read_found(&target)["ok"], true);
+        let read = h.shown(0)[1]["request"].clone();
+        assert_eq!(h.answer(&read, "take-back", None).0["reply"], "ok");
+        assert_eq!(h.search_again(json!({"search":"draft"}))["threads"], json!([]));
+        h.end();
+    }
+}
+
+#[test]
+fn a_failed_delete_does_not_restore_an_unopened_match() {
+    let mut h = History::start();
+    let target = h.target.clone();
+    finish_turn(&mut h.svc, &h.handle, &mut h.log, &target, 1);
+    assert_eq!(
+        h.approve_search(json!({"search":"draft"}))["threads"][0]["thread_id"],
+        target
+    );
+    let request = json!({"op":"delete","thread":target});
+    assert!(
+        h.svc
+            .handle_request(1, true, false, &request, &mut h.log)
+            .reply
+            .is_none()
+    );
+    h.handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: target.clone(),
+        result: Err("Could not remove this session.".into()),
+    });
+    let effects = h.svc.on_harness_readable(&mut h.log);
+    assert!(effects.replies.iter().any(|r| r.message["reply"] == "error"));
+    assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+    assert_eq!(
+        h.search_again(json!({"search":"draft"}))["threads"][0]["thread_id"],
+        target
+    );
+    assert_eq!(h.read_found(&target)["ok"], true);
+    h.end();
+}
+
+#[test]
+fn an_answer_cannot_approve_a_stale_search_before_the_next_wake() {
+    for answer in ["once", "no"] {
+        let mut h = History::start();
+        let request = h.search_ask(json!({"search":"draft"}));
+        h.handle.set_session_model("Caller", "changed");
+        let (reply, events) = h.answer(&request, answer, None);
+        assert_eq!(reply["code"], "no-request", "{reply}");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["request"], request);
+        assert_eq!(events[0]["state"], "withdrawn");
+        let denied = h.bridge_reply();
+        assert_eq!(denied["ok"], false);
+        says_nothing_private(&denied, &h.target);
+        assert_eq!(h.shown(0)[0]["state"], "withdrawn");
+        assert!(h.svc.on_wake(&mut h.log).replies.is_empty());
+        assert_eq!(h.answer(&request, "once", None).0["code"], "no-request");
+        assert!(h.svc.take_peer_replies().is_empty());
+        h.end();
+    }
+}

@@ -962,3 +962,33 @@ fn an_older_antigravity_can_ask_the_person_to_choose_explicitly() {
     assert_eq!(answer["ok"], false);
     assert!(answer["text"].as_str().unwrap().contains("reason"), "{answer}");
 }
+
+#[test]
+fn antigravity_explains_why_an_unnamed_caller_cannot_ask_for_private_history() {
+    for version in ["1.5.29", "1.6.3"] {
+        let mut caller = Caller::start(version, "full-access");
+        crate::common::search_target(&caller.lever);
+        if version == "1.6.3" {
+            assert_eq!(caller.call("delegate_targets", None, &json!({}))["ok"], false);
+        }
+        for (tool, args) in [
+            ("request_thread", json!({"reason":"Review the other discussion"})),
+            ("list_threads", json!({"search":"ochre"})),
+        ] {
+            let denied = caller.call(tool, None, &args);
+            assert_eq!(denied["ok"], false, "{denied}");
+            let text = denied["text"].as_str().unwrap();
+            assert!(
+                text.contains("does not say which agent") && text.contains("thread"),
+                "{denied}"
+            );
+            assert!(!text.contains("Atlas") && !text.contains("north bank"));
+        }
+        let read = caller.call("read_thread", None, &json!({"thread_id":"t-atlas"}));
+        assert_eq!(read["ok"], false, "{read}");
+        assert!(!read.to_string().contains("north bank"));
+        assert_eq!(caller.call("read_thread", None, &json!({}))["ok"], true);
+        let saved = resume(&mut caller.peer, &caller.thread);
+        assert_eq!(saved["turns"][0]["requests"], json!([]));
+    }
+}
