@@ -4175,12 +4175,8 @@ impl Service {
             )
         };
         match source {
-            OwnTurnSource::Scheduled => in_flight || awaiting_access || scoped(active.turn),
-            OwnTurnSource::Report { turn, reference } => {
-                !reference.is_empty()
-                    && *turn != active.turn
-                    && (in_flight || awaiting_access || scoped(*turn) || scoped(active.turn))
-            }
+            OwnTurnSource::Scheduled => true,
+            OwnTurnSource::Report { turn, reference } => !reference.is_empty() && *turn != active.turn,
             OwnTurnSource::Callback if awaiting_access => {
                 self.turns.had_subagent(thread) || self.harness_ends_its_own_turns(thread)
             }

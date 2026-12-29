@@ -314,12 +314,18 @@ fn a_report_during_a_second_auto_check_stays_off_the_unsent_message() {
             effort_changed: false,
         });
         book.svc.on_harness_readable(&mut book.log);
-        let checks =
-            |book: &Book| {
-                book.harness.calls().iter().filter(|call| {
-            matches!(call, RecordedCall::SetSessionMode { turn: Some(2), mode, .. } if mode == "auto")
-        }).count()
-            };
+        let checks = |book: &Book| {
+            book.harness
+                .calls()
+                .iter()
+                .filter(|call| {
+                    matches!(call,
+                        RecordedCall::SetSessionMode { turn: Some(2), mode, .. }
+                            if mode == "auto"
+                    )
+                })
+                .count()
+        };
         assert_eq!(checks(&book), if separate_batches { 1 } else { 2 });
         begin(&mut book, &thread, Start::Report(1));
         book.harness.push_event(HarnessEvent::TextChunk {
@@ -391,7 +397,7 @@ fn a_running_prompt_that_moves_into_auto_keeps_its_whole_answer() {
 
 #[test]
 fn a_report_from_a_later_scheduled_turn_keeps_its_reference_before_and_after_a_choice() {
-    for answered in [false, true] {
+    for (answered, preparing) in [(false, false), (true, true), (true, false)] {
         let mut book = Book::open();
         let thread = book.idle();
         let sent = book.call_as(
@@ -413,12 +419,17 @@ fn a_report_from_a_later_scheduled_turn_keeps_its_reference_before_and_after_a_c
         begin(&mut book, &thread, Start::Schedule);
         finish(&mut book, &thread, "done");
         if answered {
+            book.svc.hold_comparisons_for_test(preparing);
             let reply = book.call_as(
                 TERMINAL,
                 &json!({"op":"answer","thread":thread,"request":card.message["request"],"answer":"ask-first"}),
             );
             assert_eq!(reply["reply"], "ok", "{reply}");
-            wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+            if preparing {
+                book.assert_no_work();
+            } else {
+                wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+            }
         }
         begin(&mut book, &thread, Start::Report(3));
         book.harness.push_event(HarnessEvent::TextChunk {
@@ -439,6 +450,14 @@ fn a_report_from_a_later_scheduled_turn_keeps_its_reference_before_and_after_a_c
         let record = book.call(json!({"op":"resume","thread":thread}));
         assert_eq!(record["turns"][1]["answer"], "", "{record}");
         assert_eq!(record["turns"][3]["answer"], "Report from the schedule.", "{record}");
+        if preparing {
+            begin(&mut book, &thread, Start::Schedule);
+            finish(&mut book, &thread, "done");
+            origin(&book, &thread, 5, None);
+            book.assert_no_work();
+            book.svc.hold_comparisons_for_test(false);
+            wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+        }
         if answered {
             finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
             let record = book.call(json!({"op":"resume","thread":thread}));
