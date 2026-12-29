@@ -1892,7 +1892,8 @@ exercise the choices and verify which prompts reach the harness.
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
-  `retry:<turn>`, `confirm-retry:<turn>`, `continue-turn:<turn>`, `cancel-retry`, `sign-in`, `sign-in:<turn>:<instance>`,
+  `retry:<turn>`, `retry-at:<turn>`, `cancel-retry-at:<turn>`, `retry-in:<turn>`,
+  `confirm-retry-move:<turn>`, `confirm-retry:<turn>`, `continue-turn:<turn>`, `cancel-retry`, `sign-in`, `sign-in:<turn>:<instance>`,
   `filter`, the list's filter field, `copy:<block>` and
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
@@ -2512,6 +2513,20 @@ exercise the choices and verify which prompts reach the harness.
   says so in place of **Queued for a later turn**. The failed turn also says
   when the result of an assignment waits behind it. **Choose model** opens the picker when the choice is available and
   applies to the retry.
+- At a usage limit the drawer shows the account's reset in local time
+  when the harness reports it. **Continue at** that time sends once.
+  The pending retry has **Cancel retry**, survives a restart and stays
+  on hold after Stop. A new refusal leaves the choice with you again.
+  **Retry** still works without a reset. **Continue in** names the one
+  other signed-in harness that accepts this folder and access. With
+  several, **Continue in…** opens the Model picker with just those
+  choices. If none qualify, the button stays out. After any question
+  about repeating work, the drawer names the destination and Model
+  and explains that the harness gets a shortened history and uses its
+  own plan. **Move and retry** sends the unanswered message there once.
+  A delegate stays on its harness so the parent can follow its work.
+  Tab reaches these choices. Enter or Space selects one and Escape
+  backs out of a question.
   While Lever cannot be reached, work pauses on screen and a waiting
   request's answers cannot be picked.
 - **Add project** or `Ctrl+P` opens the list of saved projects even

@@ -1204,13 +1204,23 @@ ACP today:
   failure with a reason. A person’s Stop takes precedence.
 - **Why a turn was not answered.** A failed or interrupted turn carries a
   `failure` when Lever knows the cause. Its `cause` is `unreachable`,
-  `not-signed-in`, `usage-limit`, `model-unavailable`, `harness-missing` (the
+  `not-signed-in`, `usage-limit`, `rate-limited`, `model-unavailable`, `harness-missing` (the
   program is not there or cannot be executed) or `harness-stopped` (it exited
   with the message). `instance` and `harness` name what the turn ran on, even
   after the thread moves. `offers_sign_in` is there when Lever has a way to
   sign in to that instance. Each adapter reads the cause from the harness's own error codes, or
   from an exact message the harness is known to write. Anything else has no
   `failure`. The harness's words stay in `error` either way.
+- **When the account resets.** A `usage-limit` failure can carry `resets_at`
+  in Unix seconds. The drawer and terminal show it in local time. For
+  `usageLimitExceeded`, Codex supplies the account windows it has used up.
+  If several are exhausted, all must have reset times and the last one
+  applies. Claude Code reports a rejected account limit in
+  `rate_limit_event`. Lever keeps its `resetsAt` when present. OpenCode
+  reports a quota error without a reset time. The ACP errors Lever receives
+  from Antigravity and other ACP harnesses have no standard account reset
+  field. Lever takes no time from prose. A short rate limit, including a
+  429 alone, gives no [choice to wait for the account](#sending-a-message-again).
 - **A Model out of reach.** Harnesses try again by themselves, some without
   end and most without a word to the person. Lever ends the turn as
   `unreachable` at OpenCode's third try, Claude Code's fifth, or Codex's second
@@ -9223,6 +9233,35 @@ still compares the files of the turn.
 `"retry":{"leaves_out_shares":true}` says that the message had Shares, which
 the person must share again.
 
+At the current harness's usage limit the person has two more ways to
+send the message again. Either may need the same `repeat` confirmation.
+Only one can go in a request.
+
+- **Continue at the reset time.** Include the exact future `resets_at` in
+  `retry.at`. Lever replies `ok` and keeps a single clock wait with
+  `retry_turn` set to the unanswered turn. It survives a restart, appears
+  in `waits` and ends with `end-wait`. Stop holds it. A new turn takes its
+  place. At the reset Lever checks the original turn, folder, harness,
+  Model and access again. If they still match, it takes the wait and
+  starts the turn together. If the harness refuses again, only the
+  person can choose another time. There is no schedule without a reset
+  or while a child still depends on its parent.
+- **Continue in another harness.** Choose a signed-in instance and a
+  Model it offers for this working folder with the same access. Auto
+  needs Auto on both the harness and the Model. Ask about repeated work
+  first, then tell the person that the destination gets a shortened
+  history and uses its own plan. After confirmation, send `retry.move_to`
+  with the chosen `instance` and `model` and the source thread's `cwd` and
+  `mode`. Lever checks the choices again and uses the usual
+  [thread move](#moving-a-parent) to send the message once. A requested
+  delegate and a child that still depends on a parent stay on their
+  harness so the parent can track the work and its access.
+
+```json
+{"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"at":1893456000}}
+{"op":"send","thread":"t-01a2b3c4d5e6","retry":{"turn":1,"move_to":{"instance":"work","model":"reader","cwd":"/work/Book","mode":"auto"}}}
+```
+
 Lever checks the turn again as it begins the new one, so a second request, from
 the same surface or another, is `refused`. It gets `working` while a turn, a
 subagent or a moved command of the thread works. Also refused are a turn the person stopped, an
@@ -9231,7 +9270,7 @@ assignment's own turn, a turn the harness began, and one a fork copied.
 
 Messages that wait behind the turn keep their order. They wait for the person
 after an interruption. They also wait after a turn that can be sent again and
-failed as `unreachable`, `not-signed-in`, `usage-limit` or `harness-missing`,
+failed as `unreachable`, `not-signed-in`, `usage-limit`, `rate-limited` or `harness-missing`,
 since the next message would meet the same trouble. The message sent again goes
 before them, and they follow as its turn and theirs end. The person can instead
 send another message, which goes last and lets them all go, or take them back.

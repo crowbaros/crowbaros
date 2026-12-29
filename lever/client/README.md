@@ -120,6 +120,9 @@ crowbar-agent default-start [--harness ID] [--model M] [--effort E]
                                        # show or set how new threads start
 crowbar-agent login [--harness ID]       # sign in to a harness instance in the terminal
 crowbar-agent retry THREAD             # send an unanswered message again
+crowbar-agent retry THREAD --at-reset  # send once at the reported account reset
+crowbar-agent retry THREAD --harness ID [--model M]
+                                       # confirm a move and send there
 crowbar-agent status                   # Lever's status, what works, and what waits
 crowbar-agent capability-status [--json]
 crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
@@ -1002,6 +1005,18 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   are left out. A message that waits behind such a turn may
   [wait for you](../README.md#sending-a-message-again), and so may the result
   of an assignment. The client then says why, and what lets it go.
+- **At a usage limit.** The client shows the account's reset in local
+  time when the harness reports it. Choose `retry THREAD --at-reset`
+  to send once at that time. `crowbar-agent waits` shows the pending
+  retry and `crowbar-agent end-wait W` cancels it. Stop holds the retry,
+  even across a restart. Each refusal needs a fresh choice. Without a
+  reset, you can still retry now. To move the thread, use
+  `retry THREAD --harness ID` with a signed-in instance that offers the
+  same access in this folder. Add `--model M` to choose its Model.
+  The client asks about repeated work first, then asks you to confirm
+  the destination, its shortened history and its own plan. A delegate
+  stays on its harness so the parent can follow the work. In line-at-a-time
+  mode, use `/retry --at-reset` or `/retry --harness ID [--model M]`.
 - **A thread starts with its first message**, in the terminal's current working
   directory. `crowbar-agent` with no argument asks for a line, sends it, writes
   the answer, and asks again. Press Enter to send a line. Ctrl-D on an
