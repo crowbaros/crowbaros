@@ -302,8 +302,21 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     assert_eq!(ordinary_receipt["code"], "refused", "{ordinary_receipt}");
     let ordinary_resolved = book.call(json!({"op":"resolve-draft","key":ordinary_request["draft_key"]}));
     assert_eq!(ordinary_resolved["thread"], ordinary_thread, "{ordinary_resolved}");
-    assert_eq!(book.call_as(TERMINAL, &overlap)["reply"], "error");
-    assert_eq!(book.call_as(DRAWER, &fifth)["reply"], "error");
+    let overlap_receipt = book.call_as(TERMINAL, &overlap);
+    assert_eq!(overlap_receipt["code"], "invalid-request", "{overlap_receipt}");
+    let fifth_receipt = book.call_as(DRAWER, &fifth);
+    assert_eq!(fifth_receipt["code"], "invalid-request", "{fifth_receipt}");
+    for request in [&overlap, &fifth] {
+        let withdrawn = book
+            .db
+            .query_row(
+                "SELECT withdrawn FROM draft_sends WHERE key=?1",
+                [request["draft_key"].as_str().unwrap()],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(withdrawn, 1, "{} was not withdrawn", request["draft_key"]);
+    }
     let manuscript_receipt = book.call_as(DRAWER, &manuscript_request);
     assert_eq!(manuscript_receipt["reply"], "draft-resolved", "{manuscript_receipt}");
     assert_eq!(manuscript_receipt["key"], manuscript_request["draft_key"]);
