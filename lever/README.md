@@ -3559,8 +3559,8 @@ can answer: a harness's, private ones, and those of Lever's own tools that
 their title, detail and answers show in full. `desktop` lists the threads
 with a request from Lever's own tools that only the drawer can answer.
 `answer_place` in `src/service/mcp_tools/decisions.rs` says which are which,
-and a tool it does not name stays on the desktop. So does any request from a
-subagent that is not for a secret.
+and a tool it does not name stays on the desktop. So does a request that a
+subagent makes through one of those tools, unless it is for a secret.
 An Agent thread cannot use this operation. The service also
 [searches saved messages](#search-history-and-open-history) for the
 person's phone.
