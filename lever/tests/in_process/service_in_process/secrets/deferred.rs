@@ -138,7 +138,7 @@ impl Session {
         finish_turn(&mut self.service, &self.handle, &mut self.log, &self.thread, turn);
         self.wake();
         assert_eq!(self.resume()["turns"].as_array().unwrap().len() as u64, turn);
-        self.check_storage();
+        self.check_request_storage();
         path
     }
 
@@ -253,7 +253,7 @@ fn only_an_explicitly_refused_or_unsupported_steer_starts_a_follow_up_after_work
         } else {
             assert_eq!(s.resume()["turns"].as_array().unwrap().len(), 1);
         }
-        s.check_storage();
+        s.check_request_storage();
     }
 }
 
@@ -316,7 +316,7 @@ fn each_closure_is_reported_once_on_the_next_prompt_without_starting_work() {
         assert!(!context.contains("https://example.org/login"));
         finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
         assert!(!s.person_message(3).contains("private requests"));
-        s.check_storage();
+        s.check_request_storage();
     }
 }
 
@@ -345,7 +345,7 @@ fn independent_cards_keep_their_own_outcomes_until_the_next_prompt_even_across_a
     }
     finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
     assert!(!s.person_message(3).contains("private requests"));
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn a_thread_that_survives_a_delete_attempt_learns_why_its_card_closed() {
     s.service.on_harness_readable(&mut s.log);
     s.wake();
     assert!(s.person_message(2).contains(r#""outcome":"deleted""#));
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn losing_the_harness_during_a_steer_does_not_resend_the_paths() {
     assert_eq!(resumed["turns"].as_array().unwrap().len(), 1);
     assert!(resumed["turns"][0]["notes"].to_string().contains("couldn’t confirm"));
     assert_eq!(s.steers().len(), 1);
-    s.check_storage();
+    s.check_request_storage();
 }
 
 #[test]
@@ -508,5 +508,5 @@ fn stop_after_a_late_submission_erases_the_files_and_cancels_the_queued_follow_u
     s.wake();
     assert!(s.steers().is_empty());
     assert_eq!(s.resume()["turns"].as_array().unwrap().len(), 1);
-    s.check_storage();
+    s.check_request_storage();
 }
