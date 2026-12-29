@@ -121,7 +121,7 @@ impl Service {
             self.next_task_start(),
             self.next_steer_check(),
             self.next_catalog_search(),
-            self.catalog.next_command_wait(),
+            self.next_command_wait(),
             self.next_model_reads(),
             self.next_change_wait(),
             self.next_launch_check(),

@@ -144,7 +144,10 @@ impl AgentState {
     }
 
     pub(crate) fn set_thread_commands_for_test(&mut self, commands: Option<Vec<CommandInfo>>) {
-        self.thread_commands = commands;
+        self.thread_commands = commands.map(|commands| super::ThreadCommands {
+            commands,
+            fallback: false,
+        });
     }
 
     pub(crate) fn set_list_view_for_test(&mut self, list_view: bool) {

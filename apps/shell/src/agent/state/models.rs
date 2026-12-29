@@ -624,7 +624,9 @@ impl AgentState {
 
     /// The harness's commands for the drawer's thread.
     pub(crate) fn harness_commands(&self) -> &[CommandInfo] {
-        self.thread_commands.as_deref().unwrap_or(&self.commands)
+        self.thread_commands
+            .as_ref()
+            .map_or(&self.commands, |report| &report.commands)
     }
 
     pub(crate) fn commands_reported(&self) -> bool {

@@ -35,32 +35,32 @@ impl CatalogState {
         }
         self.instance_mut(instance).commands_ready_at.get_or_insert(ready);
     }
+}
 
-    pub(super) fn wait_for_commands(&mut self, instance: &str) {
-        let deadline = self
-            .instance(instance)
-            .and_then(|c| c.commands_ready_at)
-            .unwrap_or_else(|| Instant::now() + PROBE_LIMIT);
-        self.command_waits.probes.entry(instance.to_owned()).or_insert(deadline);
+impl CommandWaits {
+    pub(super) fn wait_for_probe(&mut self, instance: &str, ready: Option<Instant>) {
+        let deadline = ready.unwrap_or_else(|| Instant::now() + PROBE_LIMIT);
+        self.probes.entry(instance.to_owned()).or_insert(deadline);
     }
 
     pub(super) fn commands_received(&mut self, instance: &str) {
-        self.command_waits.probes.remove(instance);
-    }
-
-    pub(in crate::service) fn next_command_wait(&self) -> Option<Duration> {
-        let now = Instant::now();
-        self.command_waits
-            .probes
-            .values()
-            .copied()
-            .chain(self.command_waits.sessions.values().map(|open| open.deadline))
-            .min()
-            .map(|at| at.saturating_duration_since(now))
+        self.probes.remove(instance);
     }
 }
 
 impl Service {
+    pub(in crate::service) fn next_command_wait(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.catalog
+            .command_waits
+            .probes
+            .values()
+            .copied()
+            .chain(self.catalog.command_waits.sessions.values().map(|open| open.deadline))
+            .min()
+            .map(|at| at.saturating_duration_since(now))
+    }
+
     pub(super) fn probing_commands(&self, instance: &str) -> bool {
         self.catalog
             .instance(instance)
@@ -118,7 +118,7 @@ impl Service {
             .map(|(instance, _)| instance.clone())
             .collect();
         for instance in finished {
-            self.catalog.commands_received(&instance);
+            self.catalog.command_waits.commands_received(&instance);
             effects.broadcasts.push(Broadcast {
                 thread_id: ACTIVITY.to_owned(),
                 message: WireEvent::Commands {

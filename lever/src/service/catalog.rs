@@ -588,7 +588,7 @@ impl CatalogState {
         instance_id: &str,
         commands: Vec<HarnessCommand>,
     ) -> Option<&[HarnessCommand]> {
-        self.commands_received(instance_id);
+        self.command_waits.commands_received(instance_id);
         let cat = self.instance_mut(instance_id);
         if cat.commands.as_ref() == Some(&commands) {
             return None;
@@ -1150,7 +1150,8 @@ impl Service {
         .into();
         if known.is_none() {
             if !answered {
-                self.catalog.wait_for_commands(&instance_id);
+                let ready = self.catalog.instance(&instance_id).and_then(|c| c.commands_ready_at);
+                self.catalog.command_waits.wait_for_probe(&instance_id, ready);
             }
             if !self.probing_commands(&instance_id) && !self.any_free_models_stale_for(&instance_id) {
                 self.read_what_the_harness_offers(&instance_id, default_cwd(), log);

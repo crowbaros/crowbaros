@@ -3,7 +3,7 @@ use super::super::types::{
     Act, ActState, AgentEvent, DISCONNECTED, ErrorCode, ImageLaunch, LastPick, Mark, QueuedState, RequestState,
     SubagentMessage, SubagentState, SubagentVideo, Thought, Turn, TurnState, VideoCard, calm_turn_error, unix_now,
 };
-use super::{AgentState, FolderChoice};
+use super::{AgentState, FolderChoice, ThreadCommands};
 use crowbar_protocol::lever::{CompactionState, InstanceState, ThreadSummary, TurnOrigin};
 use std::sync::Arc;
 
@@ -24,28 +24,25 @@ impl AgentState {
         }
         if let Some(thread) = thread {
             if self.thread() != Some(&thread)
-                || fallback && self.thread_commands.is_some() && !self.thread_commands_are_fallback
+                || fallback && self.thread_commands.as_ref().is_some_and(|known| !known.fallback)
             {
                 return false;
             }
-            let changed =
-                self.thread_commands.as_ref() != Some(&commands) || self.thread_commands_are_fallback != fallback;
-            self.thread_commands = Some(commands);
-            self.thread_commands_are_fallback = fallback;
+            let report = ThreadCommands { commands, fallback };
+            let changed = self.thread_commands.as_ref() != Some(&report);
+            self.thread_commands = Some(report);
             return changed;
         }
         let mut changed = self.commands != commands;
-        if self.thread_commands_are_fallback
-            && let Some(current) = &mut self.thread_commands
-        {
+        if let Some(current) = self.thread_commands.as_mut().filter(|known| known.fallback) {
             let mut refreshed = commands.clone();
-            if let Some(compact) = current.iter().find(|cmd| cmd.kind == CommandKind::Compact)
+            if let Some(compact) = current.commands.iter().find(|cmd| cmd.kind == CommandKind::Compact)
                 && !refreshed.iter().any(|cmd| cmd.kind == CommandKind::Compact)
             {
                 refreshed.insert(0, compact.clone());
             }
-            changed |= current != &refreshed;
-            *current = refreshed;
+            changed |= current.commands != refreshed;
+            current.commands = refreshed;
         }
         self.commands = commands;
         changed
