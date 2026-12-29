@@ -240,7 +240,8 @@ the live list. Calls can wait up to ten seconds for startup. A missing
 tool gives an error. Lever refreshes the list on
 `notifications/tools/list_changed` and checks again after a tool error.
 It never resends a call. Stop, Stop all, archive and idle shutdown end
-the corresponding adapters and local servers, even between turns.
+the corresponding adapters and local servers, even between turns. See
+the [four-client startup measurements](../docs/development/lever-shared-mcp-start-2026-12-29.md).
 
 Select **Start with each session** (`start_with_session: true` in the
 setup) for a server that needs to run as soon as the harness starts
