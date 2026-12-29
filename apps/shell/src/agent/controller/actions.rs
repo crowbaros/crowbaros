@@ -1522,11 +1522,22 @@ impl AgentController {
                 if !asks {
                     return false;
                 }
-                self.unfolded.asking_retry = Some(turn);
+                let choice = self
+                    .unfolded
+                    .retry
+                    .take()
+                    .filter(|retry| retry.turn == turn && retry.stage == RetryStage::Sent)
+                    .map_or(RetryChoice::Now, |retry| retry.choice);
+                self.unfolded.retry = Some(PendingRetry {
+                    turn,
+                    choice,
+                    repeat: false,
+                    stage: RetryStage::Ask,
+                });
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelRetry => {
-                if self.unfolded.asking_retry.take().is_some() {
+                if self.unfolded.retry.take().is_some() {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 }
             }
@@ -1534,12 +1545,47 @@ impl AgentController {
                 if self.state.retry_offer(turn).is_none() || !self.composer.current_draft.trim().is_empty() {
                     return false;
                 }
-                self.unfolded.asking_retry = None;
+                self.unfolded.retry = None;
                 self.set_composer_text(CONTINUE_MESSAGE, effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::RetryTurn { turn, repeat } => {
-                if !self.retry(turn, repeat, effects) {
+                let choice = if repeat {
+                    let Some(pending) = self
+                        .unfolded
+                        .retry
+                        .as_ref()
+                        .filter(|pending| pending.turn == turn && pending.stage == RetryStage::Ask)
+                    else {
+                        return false;
+                    };
+                    pending.choice.clone()
+                } else {
+                    RetryChoice::Now
+                };
+                if !self.retry(turn, choice, repeat, false, effects) {
+                    return false;
+                }
+            }
+            ThreadAction::RetryChoice(turn, choice) => {
+                let repeat =
+                    self.unfolded.retry.as_ref().is_some_and(|pending| {
+                        pending.turn == turn && pending.stage == RetryStage::Pick && pending.repeat
+                    });
+                if !self.retry(turn, choice, repeat, false, effects) {
+                    return false;
+                }
+            }
+            ThreadAction::ConfirmRetryMove(turn) => {
+                let Some(pending) = self
+                    .unfolded
+                    .retry
+                    .as_ref()
+                    .filter(|pending| pending.turn == turn && pending.stage == RetryStage::Confirm)
+                else {
+                    return false;
+                };
+                if !self.retry(turn, pending.choice.clone(), pending.repeat, true, effects) {
                     return false;
                 }
             }
@@ -2396,15 +2442,71 @@ impl AgentController {
         self.state.thread() == Some(thread) && self.state.task_parent().is_some() && !self.state.list_view()
     }
 
-    fn retry(&mut self, turn: u64, repeat: bool, effects: &mut Vec<AgentEffect>) -> bool {
+    fn retry(
+        &mut self,
+        turn: u64,
+        choice: RetryChoice,
+        repeat: bool,
+        confirmed: bool,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
         if self.state.sending() {
             return false;
         }
         let Some(offered) = self.state.retry_turn().filter(|offered| offered.turn == turn) else {
             return false;
         };
-        if !repeat && offered.retry.as_ref().is_some_and(|offer| offer.ask.is_some()) {
-            return self.apply_action(ThreadAction::AskRetry(turn), effects);
+        let mut retry = SendRetry {
+            turn,
+            repeat,
+            ..Default::default()
+        };
+        let stage = match &choice {
+            RetryChoice::Now => RetryStage::Sent,
+            RetryChoice::At(at) => {
+                if self.state.retry_at(turn, crate::agent::types::unix_now()) != Some(*at) {
+                    return false;
+                }
+                retry.at = Some(*at);
+                RetryStage::Sent
+            }
+            RetryChoice::Choose => {
+                if self.state.retry_harnesses().is_empty() {
+                    return false;
+                }
+                RetryStage::Pick
+            }
+            RetryChoice::Move(target) => {
+                if self
+                    .state
+                    .retry_destination(&target.instance, Some(&target.model))
+                    .as_ref()
+                    != Some(target)
+                {
+                    return false;
+                }
+                retry.move_to = Some(target.clone());
+                if confirmed {
+                    RetryStage::Sent
+                } else {
+                    RetryStage::Confirm
+                }
+            }
+        };
+        let stage = if !repeat && offered.retry.as_ref().is_some_and(|offer| offer.ask.is_some()) {
+            RetryStage::Ask
+        } else {
+            stage
+        };
+        self.unfolded.retry = Some(PendingRetry {
+            turn,
+            choice,
+            repeat,
+            stage,
+        });
+        if stage != RetryStage::Sent {
+            effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            return true;
         }
         let Some(thread) = self.state.thread().map(str::to_owned) else {
             return false;
@@ -2414,7 +2516,6 @@ impl AgentController {
         } else {
             offered.message.clone()
         };
-        self.unfolded.asking_retry = None;
         let conversation = self.in_hand.conversation_for(&thread);
         let workspace = if conversation.is_some() {
             let Some(place) = self.conversation_workspace(effects) else {
@@ -2428,15 +2529,18 @@ impl AgentController {
             expected_mode: conversation.as_ref().and_then(|_| self.state.shown_mode()),
             conversation,
             workspace,
-            request: Some(self.state.begin_sending(&message, None)),
+            request: retry.at.is_none().then(|| self.state.begin_sending(&message, None)),
             thread,
-            retry: SendRetry {
-                turn,
-                repeat,
-                ..Default::default()
-            },
+            retry,
         };
-        effects.push(self.dispatch(command, Vec::new(), false));
+        if matches!(
+            self.unfolded.retry.as_ref().map(|pending| &pending.choice),
+            Some(RetryChoice::At(_))
+        ) {
+            effects.push(AgentEffect::SendLeverCommand(command));
+        } else {
+            effects.push(self.dispatch(command, Vec::new(), false));
+        }
         effects.push(AgentEffect::Focus(FocusTarget::Composer));
         true
     }

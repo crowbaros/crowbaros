@@ -1864,7 +1864,7 @@ impl AgentController {
                     self.apply_action(ThreadAction::CancelDelete, &mut effects);
                 } else if self.confirming_repeat() {
                     self.apply_action(ThreadAction::CancelRepeat, &mut effects);
-                } else if self.unfolded.asking_retry(&self.state).is_some() {
+                } else if self.confirming_retry() {
                     self.apply_action(ThreadAction::CancelRetry, &mut effects);
                 } else if self.confirm_promotion() {
                     self.apply_action(ThreadAction::CancelPromotion, &mut effects);
@@ -2011,8 +2011,12 @@ impl AgentController {
                     }
                 }
             }
-            AgentIntent::Action(ThreadAction::AskRetry(turn) | ThreadAction::RetryTurn { turn, .. })
-                if !self.render_snapshot().can_retry(turn) => {}
+            AgentIntent::Action(
+                ThreadAction::AskRetry(turn)
+                | ThreadAction::RetryTurn { turn, .. }
+                | ThreadAction::RetryChoice(turn, _)
+                | ThreadAction::ConfirmRetryMove(turn),
+            ) if !self.render_snapshot().can_retry(turn) => {}
             AgentIntent::Action(ThreadAction::StopWaitingTurn) => {
                 self.unfolded.header_menu = false;
                 if self.state.configured()
@@ -2356,6 +2360,9 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::PickerClosed => {
+                if self.picking_retry().is_some() {
+                    self.unfolded.retry = None;
+                }
                 self.fetches.picker_closed(&self.state);
                 effects.push(AgentEffect::NotifyDrawer);
             }

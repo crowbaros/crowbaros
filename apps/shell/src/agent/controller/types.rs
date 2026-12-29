@@ -253,6 +253,31 @@ pub(crate) enum BriefPlace {
     Prompt { subagent: String, message: usize },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RetryChoice {
+    #[default]
+    Now,
+    At(i64),
+    Choose,
+    Move(Box<crowbar_protocol::lever::RetryMove>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RetryStage {
+    Ask,
+    Pick,
+    Confirm,
+    Sent,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PendingRetry {
+    pub(super) turn: u64,
+    pub(super) choice: RetryChoice,
+    pub(super) repeat: bool,
+    pub(super) stage: RetryStage,
+}
+
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
@@ -412,6 +437,8 @@ pub(crate) enum ThreadAction {
     },
     SignIn(Option<String>),
     AskRetry(u64),
+    RetryChoice(u64, RetryChoice),
+    ConfirmRetryMove(u64),
     CancelRetry,
     RetryTurn {
         turn: u64,

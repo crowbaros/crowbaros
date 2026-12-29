@@ -2174,6 +2174,10 @@ impl AgentSurface {
         let loading_history = matches!(action, ThreadAction::LoadHistory(_));
         let opened = action.clone();
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
+        if !self.picker_open && self.model.read(cx).agent.picking_retry().is_some() {
+            self.picker_closed = None;
+            self.toggle_picker(window, cx);
+        }
         match opened {
             ThreadAction::InspectProject(_) => {
                 let _ = self.model.read(cx).tx.send(crate::events::Event::CheckProjectActions);

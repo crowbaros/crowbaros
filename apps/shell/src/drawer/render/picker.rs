@@ -594,6 +594,9 @@ fn picker_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<Ag
             this.close_picker(false, w, cx);
         }
         this.dispatch_intent(intent.clone(), w, cx);
+        if matches!(intent, AgentIntent::Action(ThreadAction::RetryChoice(..))) {
+            this.close_picker(false, w, cx);
+        }
     };
     activate_button(button, activate, cx)
 }
@@ -1019,22 +1022,46 @@ impl AgentSurface {
         let current = state.shown_model();
         let query = self.picker_search.read(cx).text().trim().to_lowercase();
         let searching = !query.is_empty();
-        let harnesses = state.picker_instances();
+        let retry = controller.picking_retry;
+        let harnesses = if retry.is_some() {
+            state.retry_harnesses()
+        } else {
+            state.picker_instances()
+        };
         let offering: Vec<_> = harnesses
             .iter()
             .copied()
             .filter(|inst| state.picker_offers(&inst.config.id))
             .collect();
-        let harness = state.picker_instance(self.picker_harness.id.as_deref());
+        let harness = if retry.is_some() {
+            offering
+                .iter()
+                .copied()
+                .find(|inst| Some(&inst.config.id) == self.picker_harness.id.as_ref())
+                .or_else(|| offering.first().copied())
+        } else {
+            state.picker_instance(self.picker_harness.id.as_deref())
+        };
         let harness_name = |inst: &HarnessInstanceStatus| rows::instance_name(inst, state.instances());
         let harness_id = harness.map(|inst| inst.config.id.as_str());
         let active = state.active_instance();
         // The thread's Model is ticked only among the Models of its harness.
         let on_active = harness_id.is_none() || harness_id == active;
         // Use the selected harness's offered models once known, or the drawer's model list if none.
-        let offered: Option<&[agent::types::ModelInfo]> = match harness_id {
-            Some(id) => state.offer_models(id),
-            None => Some(state.models()),
+        let retry_models = retry.map(|_| {
+            harness
+                .into_iter()
+                .flat_map(|inst| state.retry_models(inst))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let offered = if let Some(models) = retry_models.as_deref() {
+            Some(models)
+        } else {
+            match harness_id {
+                Some(id) => state.offer_models(id),
+                None => Some(state.models()),
+            }
         };
         let providers = agent::providers(offered.unwrap_or_default());
         let provider = self
@@ -1156,7 +1183,21 @@ impl AgentSurface {
                     let button = button.focus(style::button_focus(p)).when(focus.reveal, |b| {
                         b.child(reveal_picker_row(&[&models_scroll, &lists_scroll, &panel_scroll]))
                     });
-                    picker_action(button, AgentIntent::Pick(run), cx)
+                    let intent = if let Some(turn) = retry {
+                        let Run::PickInstanceModel { instance, model } = run else {
+                            return button;
+                        };
+                        let Some(destination) = state.retry_destination(&instance, Some(&model)) else {
+                            return button;
+                        };
+                        AgentIntent::Action(ThreadAction::RetryChoice(
+                            turn,
+                            agent::controller::RetryChoice::Move(destination),
+                        ))
+                    } else {
+                        AgentIntent::Pick(run)
+                    };
+                    picker_action(button, intent, cx)
                 })
         };
 
@@ -1380,7 +1421,7 @@ impl AgentSurface {
             .flex_col()
             .gap(px(2.));
         let shortcuts = || {
-            let hint = if searching {
+            let hint = if searching || retry.is_some() {
                 "Esc closes"
             } else {
                 "Esc closes · Type /model, /effort or /mode"
@@ -1424,33 +1465,40 @@ impl AgentSurface {
                     .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
             )
             .when(!stacked, |row| row.child(shortcuts().pr(px(4.))));
-        let browse_hint = if searching {
+        let browse_hint = if searching || retry.is_some() {
             None
         } else {
             picker_move_hint(state, harness_id, harness.map(harness_name).as_deref(), stacked)
         };
         if searching {
-            let groups: Vec<(Option<&HarnessInstanceStatus>, &[agent::types::ModelInfo])> = if offering.is_empty() {
-                vec![(None, state.models())]
-            } else {
-                offering
-                    .iter()
-                    .map(|inst| (Some(*inst), state.offer_models(&inst.config.id).unwrap_or_default()))
-                    .collect()
-            };
+            let groups: Vec<(Option<&HarnessInstanceStatus>, &[agent::types::ModelInfo])> =
+                if offering.is_empty() && retry.is_none() {
+                    vec![(None, state.models())]
+                } else {
+                    offering
+                        .iter()
+                        .map(|inst| (Some(*inst), state.offer_models(&inst.config.id).unwrap_or_default()))
+                        .collect()
+                };
             let mut found = false;
             for (inst, offer) in groups {
                 let of = inst.map(|inst| inst.config.id.as_str());
                 let source = inst.map(harness_name);
                 let hits: Vec<_> = offer
                     .iter()
+                    .filter(|m| {
+                        retry.is_none() || inst.is_some_and(|h| state.retry_models(h).any(|model| model.id == m.id))
+                    })
                     .filter(|m| model_matches(m, source.as_deref(), &query))
                     .collect();
                 if hits.is_empty() {
                     continue;
                 }
                 found = true;
-                let hint = picker_move_hint(state, of, source.as_deref(), stacked);
+                let hint = retry
+                    .is_none()
+                    .then(|| picker_move_hint(state, of, source.as_deref(), stacked))
+                    .flatten();
                 for model in hits {
                     let id = match of {
                         Some(of) => format!("picker-search-{}-{of}-{}", of.len(), model.id),
@@ -1502,17 +1550,17 @@ impl AgentSurface {
             }
             if of_provider.is_empty() {
                 let trouble = harness.and_then(|inst| instance_trouble(inst, offered.is_some()));
-                models = models.child(note(
-                    if let Some(error) = state.modes_error().map(str::to_string).filter(|_| on_active) {
-                        error
-                    } else if let Some(trouble) = trouble {
-                        trouble.to_string()
-                    } else if offered.is_none() || (on_active && (state.modes_loading() || !state.offer_known())) {
-                        "Asking the harness for its Models…".to_string()
-                    } else {
-                        state.no_models_message(harness_id)
-                    },
-                ));
+                models = models.child(note(if retry.is_some() {
+                    "No signed-in harness can continue in this folder with the current access.".to_owned()
+                } else if let Some(error) = state.modes_error().map(str::to_string).filter(|_| on_active) {
+                    error
+                } else if let Some(trouble) = trouble {
+                    trouble.to_string()
+                } else if offered.is_none() || (on_active && (state.modes_loading() || !state.offer_known())) {
+                    "Asking the harness for its Models…".to_string()
+                } else {
+                    state.no_models_message(harness_id)
+                }));
             }
         }
 
@@ -1749,7 +1797,13 @@ impl AgentSurface {
         let sources = model_sources(hosted, settings, p)
             .pb(px(if short { 0. } else { 4. }))
             .when(reveal_sources, |row| row.child(reveal_picker_row(&[&panel_scroll])));
-        let move_hint = if searching { focused_move } else { browse_hint };
+        let move_hint = if retry.is_some() {
+            Some("Choose a Model, then confirm the move before retrying.".to_owned())
+        } else if searching {
+            focused_move
+        } else {
+            browse_hint
+        };
         let summarize_settings = !locked && (searching || move_hint.is_some());
         let settings_collapsed = summarize_settings && !self.picker_harness.show_current_settings;
         let show_effort = !summarize_settings || !levels.is_empty() || effort.as_deref().is_none_or(str::is_empty);
@@ -1836,77 +1890,82 @@ impl AgentSurface {
                         .child(div().flex_1().min_w_0().child(hint)),
                 )
             })
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .px(px(8.))
-                    .py(px(match (short, settings_collapsed) {
-                        (true, true) => 0.,
-                        (false, false) => 8.,
-                        _ => 4.,
-                    }))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .when(locked, |d| d.opacity(0.55))
-                    .when(summarize_settings, |d| {
-                        d.child(reveal_on_focus(
-                            self.current_settings(state, short, p, cx),
-                            &[&panel_scroll],
-                            window,
-                            cx,
-                        ))
-                    })
-                    .when(!settings_collapsed, |d| {
-                        d.when(show_effort, |d| d.child(efforts))
-                            .children(switches)
-                            .child(modes)
-                            .children(remember)
-                            .when_some(mode.as_deref().and_then(mode_detail), |row, description| {
-                                let description = match state.access_source() {
-                                    Some(source) => format!("From {}. {description}", source.in_sentence()),
-                                    None => description,
-                                };
-                                row.child(
-                                    mode_explanation(description, p)
-                                        .debug_selector(|| "picker-mode-description".into()),
-                                )
+            .when(retry.is_none(), |panel| {
+                panel
+                    .child(
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .px(px(8.))
+                            .py(px(match (short, settings_collapsed) {
+                                (true, true) => 0.,
+                                (false, false) => 8.,
+                                _ => 4.,
+                            }))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .when(locked, |d| d.opacity(0.55))
+                            .when(summarize_settings, |d| {
+                                d.child(reveal_on_focus(
+                                    self.current_settings(state, short, p, cx),
+                                    &[&panel_scroll],
+                                    window,
+                                    cx,
+                                ))
                             })
-                    }),
-            )
-            .when(locked, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .px(px(16.))
-                        .pb(px(6.))
-                        .text_size(p.interface.px(style::SMALL))
-                        .text_color(rgb(p.muted))
-                        .child("The Agent is working on this thread. These can change once it stops."),
-                )
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .px(px(8.))
-                    .pt(px(if short { 0. } else { 4. }))
-                    .pb(px(4.))
-                    .when(switch.is_some(), |footer| {
-                        footer
-                            .rounded_b(px(style::RADIUS_L - 1.))
-                            .bg(rgb(style::mix(p.elevated(), p.surface, 0.65)))
+                            .when(!settings_collapsed, |d| {
+                                d.when(show_effort, |d| d.child(efforts))
+                                    .children(switches)
+                                    .child(modes)
+                                    .children(remember)
+                                    .when_some(mode.as_deref().and_then(mode_detail), |row, description| {
+                                        let description = match state.access_source() {
+                                            Some(source) => format!("From {}. {description}", source.in_sentence()),
+                                            None => description,
+                                        };
+                                        row.child(
+                                            mode_explanation(description, p)
+                                                .debug_selector(|| "picker-mode-description".into()),
+                                        )
+                                    })
+                            }),
+                    )
+                    .when(locked, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .w_full()
+                                .px(px(16.))
+                                .pb(px(6.))
+                                .text_size(p.interface.px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child("The Agent is working on this thread. These can change once it stops."),
+                        )
                     })
-                    .when_some(state.project_sources(), |footer, fields| {
-                        footer.child(project_sources(fields, p))
-                    })
-                    .child(sources)
-                    .when(stacked, |footer| {
-                        footer.child(shortcuts().px(px(6.)).pt(px(if short { 0. } else { 4. })))
-                    }),
-            );
+                    .child(
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .px(px(8.))
+                            .pt(px(if short { 0. } else { 4. }))
+                            .pb(px(4.))
+                            .when(switch.is_some(), |footer| {
+                                footer.rounded_b(px(style::RADIUS_L - 1.)).bg(rgb(style::mix(
+                                    p.elevated(),
+                                    p.surface,
+                                    0.65,
+                                )))
+                            })
+                            .when_some(state.project_sources(), |footer, fields| {
+                                footer.child(project_sources(fields, p))
+                            })
+                            .child(sources)
+                            .when(stacked, |footer| {
+                                footer.child(shortcuts().px(px(6.)).pt(px(if short { 0. } else { 4. })))
+                            }),
+                    )
+            });
         div()
             .relative()
             .min_h_0()

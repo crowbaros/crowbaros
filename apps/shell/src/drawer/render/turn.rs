@@ -5,7 +5,7 @@ use super::question_record::{RecordPlace, Settled};
 use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
-use crate::agent::controller::BriefPlace;
+use crate::agent::controller::{BriefPlace, RetryChoice};
 use crate::drawer::focus::reveal_on_focus;
 use crowbar_actions::time_format::TimeFormat;
 use crowbar_protocol::lever::{
@@ -587,7 +587,7 @@ impl AgentSurface {
     fn failure_action(
         &self,
         action: ThreadAction,
-        label: &'static str,
+        label: impl Into<SharedString>,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -598,18 +598,20 @@ impl AgentSurface {
     fn failure_button(
         &self,
         id: String,
-        label: &'static str,
+        label: impl Into<SharedString>,
         activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let label = label.into();
         div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
             .relative()
             .tab_index(0)
             .flex_none()
+            .max_w_full()
             .min_h(p.grow(style::CONTROL))
             .px(px(10.))
             .flex()
@@ -624,7 +626,7 @@ impl AgentSurface {
             .cursor_pointer()
             .focus(style::button_focus(p))
             .hover(move |s| s.bg(rgb(style::mix(p.elevated(), p.focus, 0.12))))
-            .child(label)
+            .child(div().min_w_0().truncate().child(label))
             .child(self.thread_control(id))
             .map(|button| activate_button(button, activate, cx))
     }
@@ -649,7 +651,7 @@ impl AgentSurface {
             .as_ref()
             .and_then(|failure| failure.resets_at)
             .and_then(|at| format_message_time(at, view.now, crowbar_ui::time_format::current(cx)));
-        let summary = unanswered_summary(turn, reset);
+        let summary = unanswered_summary(turn, reset.clone());
         let details = !error.is_empty() && summary != error;
         let again = controller.can_retry(number);
         let question = turn
@@ -659,7 +661,8 @@ impl AgentSurface {
             .filter(|_| again && controller.asking_retry == Some(number));
         let thread = controller.state.thread().unwrap_or_default();
         let disclosure = window.use_keyed_state(format!("failure:{thread}:{number}"), cx, |_, _| false);
-        let expanded = details && question.is_none() && *disclosure.read(cx);
+        let moving = controller.retry_move.as_ref().filter(|_| again);
+        let expanded = details && question.is_none() && moving.is_none() && *disclosure.read(cx);
         let mut content = div().w_full().flex().flex_col().gap(px(8.)).child(
             div()
                 .id(SharedString::from(scope.clone()))
@@ -737,12 +740,59 @@ impl AgentSurface {
                 .child(self.failure_action(ThreadAction::CancelRetry, "Cancel", p, cx));
             return failure_card_body(content.into_any_element(), Some(actions), p);
         }
+        let state = &controller.state;
+        if let Some(target) = moving {
+            let available = state
+                .retry_destination(&target.instance, Some(&target.model))
+                .as_deref()
+                == Some(target);
+            let question = if available {
+                let name = state
+                    .instances()
+                    .iter()
+                    .find(|i| i.config.id == target.instance)
+                    .map_or_else(
+                        || target.instance.clone(),
+                        |instance| rows::instance_name(instance, state.instances()),
+                    );
+                let model = state.model_label_for(Some(&target.instance), &target.model);
+                format!(
+                    "Move this thread to {name} and retry with {model}? {name} gets a shortened history and uses its own plan."
+                )
+            } else {
+                "The destination changed. Cancel and choose a harness again.".into()
+            };
+            content = content.child(
+                div()
+                    .id("retry-move-question")
+                    .role(Role::Status)
+                    .aria_label(question.clone())
+                    .child(question.clone()),
+            );
+            if available {
+                actions = actions.child(
+                    self.failure_action(ThreadAction::ConfirmRetryMove(number), "Move and retry", p, cx)
+                        .aria_description(question),
+                );
+            }
+            actions = actions.child(self.failure_action(ThreadAction::CancelRetry, "Cancel", p, cx));
+            return failure_card_body(content.into_any_element(), Some(actions), p);
+        }
         let sign_in = turn
             .failure
             .as_ref()
             .and_then(TurnFailure::sign_in)
             .filter(|id| controller.state.connected() && controller.state.can_sign_in_to(id))
             .map(str::to_owned);
+        if turn
+            .failure
+            .as_ref()
+            .is_some_and(|f| f.cause == crowbar_protocol::lever::FailureCause::UsageLimit)
+            && (state.promotion_source().is_some() || turn.delegate.is_some())
+        {
+            let text = "This assignment stays on its harness so the parent can track its work and access.";
+            content = content.child(div().id("retry-parent").role(Role::Label).aria_label(text).child(text));
+        }
         let any = sign_in.is_some() || again || details;
         if let Some(id) = sign_in {
             let control = format!("sign-in:{number}:{id}");
@@ -761,7 +811,56 @@ impl AgentSurface {
                 repeat: false,
             };
             actions = actions.child(self.failure_action(retry, "Retry", p, cx));
-            if turn.delegate.is_none() && !controller.state.mode_locked() {
+            if let Some(wait) = state.retry_wait(number) {
+                let pending = match wait.held.as_deref() {
+                    Some("stop") => "Stop is holding this retry.".to_owned(),
+                    Some(_) => "This retry is on hold.".to_owned(),
+                    None if wait.came => "The reset time passed. Waiting to retry.".to_owned(),
+                    None => reset.as_ref().map_or_else(
+                        || "Retry scheduled.".to_owned(),
+                        |time| format!("Retry scheduled for {time}."),
+                    ),
+                };
+                content = content.child(
+                    div()
+                        .id("scheduled-retry")
+                        .role(Role::Status)
+                        .aria_label(pending.clone())
+                        .child(pending),
+                );
+                let wait = wait.wait.clone();
+                actions = actions.child(self.failure_button(
+                    format!("cancel-retry-at:{number}"),
+                    "Cancel retry",
+                    move |this, w, cx| this.action(ThreadAction::EndWait(wait.clone()), w, cx),
+                    p,
+                    cx,
+                ));
+            } else if let Some(at) = state.retry_at(number, view.now)
+                && let Some(time) = reset
+            {
+                actions = actions.child(self.failure_action(
+                    ThreadAction::RetryChoice(number, RetryChoice::At(at)),
+                    format!("Continue at {time}"),
+                    p,
+                    cx,
+                ));
+            }
+            if state.limited_turn().is_some() {
+                let options = state.retry_harnesses();
+                let choice = match options.as_slice() {
+                    [] => None,
+                    [one] => state.retry_destination(&one.config.id, None).map(|target| {
+                        let name = rows::instance_name(one, state.instances());
+                        (RetryChoice::Move(target), format!("Continue in {name}"))
+                    }),
+                    _ => Some((RetryChoice::Choose, "Continue in…".to_owned())),
+                };
+                if let Some((choice, label)) = choice {
+                    actions =
+                        actions.child(self.failure_action(ThreadAction::RetryChoice(number, choice), label, p, cx));
+                }
+            } else if turn.delegate.is_none() && !state.mode_locked() {
                 actions = actions.child(self.failure_button(
                     format!("choose-model:{number}"),
                     "Choose model",

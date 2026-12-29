@@ -28,6 +28,8 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) task_details: bool,
     pub(crate) repeat_assignment: Option<crowbar_protocol::lever::RecoverTasks>,
     pub(crate) asking_retry: Option<u64>,
+    pub(crate) retry_move: Option<crowbar_protocol::lever::RetryMove>,
+    pub(crate) picking_retry: Option<u64>,
     pub(crate) recovering_group: Option<String>,
     pub(crate) confirm_promotion: bool,
     pub(crate) checking_evidence: bool,
@@ -234,7 +236,15 @@ impl AgentController {
     }
 
     pub(crate) fn confirming_retry(&self) -> bool {
-        self.unfolded.asking_retry(&self.state).is_some()
+        self.unfolded.asking_retry(&self.state).is_some() || self.unfolded.confirming_move(&self.state).is_some()
+    }
+
+    pub(crate) fn picking_retry(&self) -> Option<u64> {
+        self.unfolded
+            .retry
+            .as_ref()
+            .filter(|retry| retry.stage == RetryStage::Pick)
+            .map(|retry| retry.turn)
     }
 
     pub(crate) fn header_menu_open(&self) -> bool {
@@ -310,6 +320,8 @@ impl AgentController {
             task_details: self.in_hand.child.details,
             repeat_assignment: self.in_hand.child.repeat.clone(),
             asking_retry: self.unfolded.asking_retry(&self.state),
+            retry_move: self.unfolded.confirming_move(&self.state).cloned(),
+            picking_retry: self.picking_retry(),
             recovering_group: self
                 .in_hand
                 .child
