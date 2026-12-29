@@ -98,6 +98,10 @@ pub(super) fn answer_models_without(pair: &mut Pair, model: &str, forbidden: &[&
 }
 
 fn models_answered(pair: &mut Pair, model: &str, forbidden: &[&str]) -> Effects {
+    answer_catalog(pair, model, forbidden, false)
+}
+
+fn answer_catalog(pair: &mut Pair, model: &str, forbidden: &[&str], auto_unavailable: bool) -> Effects {
     let first = pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. } | RecordedCall::ProbeModels { .. }));
     let probe = match first {
         RecordedCall::Spawn { .. } => {
@@ -110,9 +114,19 @@ fn models_answered(pair: &mut Pair, model: &str, forbidden: &[&str]) -> Effects 
         unreachable!()
     };
     let mut catalog = one_model_catalog(model);
-    catalog.modes = ["ask-first", FULL, "plan", WORKSPACE, "workspace-write+network"]
-        .map(str::to_owned)
-        .into();
+    catalog.models[0].auto_unavailable = auto_unavailable;
+    catalog.modes = [
+        "ask-first",
+        FULL,
+        "plan",
+        "read-only",
+        WORKSPACE,
+        "workspace-write+network",
+        "auto",
+        "workspace-write+automatic",
+    ]
+    .map(str::to_owned)
+    .into();
     catalog.forbidden = forbidden.iter().map(|&mode| mode.to_owned()).collect();
     let high = EffortOption {
         id: "high".into(),
@@ -859,4 +873,771 @@ fn a_full_access_antigravity_parent_gives_its_access_to_other_harnesses_and_take
             "{session}"
         );
     }
+}
+
+impl Working {
+    pub(super) fn give_auto(&mut self, giver: &str, key: &str, assignments: &[Value]) -> Value {
+        let session = self.turn_to(giver);
+        let call = tool(&self.pair, &session, "delegate", request(key, assignments));
+        let immediate = self.pair.begin(&call);
+        assert!(immediate.is_none(), "{immediate:?}");
+        self.auto_receipt(key)
+    }
+
+    fn auto_receipt(&mut self, key: &str) -> Value {
+        let pair = &mut self.pair;
+        let children = |pair: &Pair| {
+            pair.db
+                .prepare(
+                    "SELECT t.child_thread,t.access,t.model FROM tasks t JOIN task_groups g ON t.group_id=g.id
+               WHERE g.caller_key=?1 AND t.child_thread IS NOT NULL
+               AND t.access IN ('auto','workspace-write+automatic') ORDER BY t.position",
+                )
+                .unwrap()
+                .query_map([key], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let deadline = Instant::now() + LIMIT;
+        let mut result = None;
+        let mut collect = |effects: Effects| {
+            for reply in effects.replies.into_iter().filter(|r| r.peer_id == TOOL) {
+                assert!(result.replace(reply.message).is_none());
+            }
+            assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "request"));
+        };
+        while children(pair).is_empty() {
+            collect(pair.service.on_wake(&mut pair.log));
+            assert!(Instant::now() < deadline, "missing assignment for {key}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for (id, mode, model) in children(pair) {
+            offer_high(pair, &id);
+            drive_harness_start(&mut pair.service, &mut pair.log, &id);
+            pair.harness.set_session_mode(&id, &mode);
+            pair.harness.buffer_events(&id, [HarnessEvent::Initialized]);
+            collect(pair.service.on_harness_readable(&mut pair.log));
+            pair.harness.buffer_events(
+                &id,
+                [HarnessEvent::SessionReady {
+                    thread_id: id.clone(),
+                    session_id: id.clone(),
+                    afresh: false,
+                    catalog: Some(one_model_catalog(&model)),
+                    current_model: Some(model),
+                }],
+            );
+            collect(pair.service.on_harness_readable(&mut pair.log));
+            let event = if mode == "auto" {
+                HarnessEvent::ModeSet {
+                    thread_id: id.clone(),
+                    turn: Some(1),
+                }
+            } else {
+                HarnessEvent::AccessChanged {
+                    source: None,
+                    thread_id: id.clone(),
+                    session_id: Some(id.clone()),
+                    mode: mode.clone(),
+                    configured: mode,
+                }
+            };
+            pair.harness.buffer_events(&id, [event]);
+            collect(pair.service.on_harness_readable(&mut pair.log));
+        }
+        receipt(&result.unwrap_or_else(|| pair.next()))
+    }
+}
+
+#[test]
+fn auto_delegates_on_every_reviewed_harness_without_a_card_and_stops_them_when_access_drops() {
+    for (parent, mode) in [
+        (HarnessKind::ClaudeCode, "auto"),
+        (HarnessKind::Codex, "workspace-write+automatic"),
+        (HarnessKind::Antigravity, "auto"),
+    ] {
+        let mut work = parent_on(parent, mode);
+        let other = [assign("claude"), assign("codex"), assign("antigravity")];
+        let giver = work.parent.clone();
+        let given = work.give_auto(&giver, "all", &other);
+        for (index, expected) in ["auto", "workspace-write+automatic", "auto"].into_iter().enumerate() {
+            let member = &given["tasks"][index];
+            assert_eq!(member["mode"], expected, "{parent:?} {given}");
+            assert!(member.get("why").is_none(), "{given}");
+            let child = member["child"].as_str().unwrap();
+            let brief = work.prompt_in(child, 1).unwrap();
+            assert!(brief.contains("parent’s access, Auto"), "{brief}");
+        }
+        work.pair.harness.take_calls();
+        parent_reports(
+            &mut work,
+            parent,
+            if parent == HarnessKind::Codex {
+                "read-only"
+            } else {
+                "ask-first"
+            },
+        );
+        for member in given["tasks"].as_array().unwrap() {
+            assert!(
+                work.told_to_stop(member["child"].as_str().unwrap()),
+                "{parent:?} {member}"
+            );
+        }
+    }
+}
+
+#[test]
+fn auto_asks_only_for_the_first_unreviewed_delegate_and_keeps_the_persons_delegation_rule() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let full = |key| request(key, &[assign("opencode")]);
+    let denied = card(&mut work.pair, full("decline"));
+    assert!(
+        denied["detail"].as_str().unwrap().contains("Nothing will review"),
+        "{denied}"
+    );
+    assert!(denied.to_string().contains("Allow for this thread"), "{denied}");
+    assert_eq!(work.pair.answer(&denied, "no")["reply"], "ok");
+    assert_eq!(work.pair.next()["ok"], false);
+    let approved = card(&mut work.pair, full("first"));
+    assert_eq!(tasks(&work.pair), 0);
+    assert_eq!(work.pair.answer(&approved, "once")["reply"], "ok");
+    let first = receipt(&work.pair.next());
+    assert_eq!(first["tasks"][0]["mode"], FULL, "{first}");
+    let child = first["tasks"][0]["child"].as_str().unwrap();
+    let brief = work.opens(child, 1, "opencode/sample-free");
+    assert!(brief.contains("Full access without review"), "{brief}");
+    let next = receipt(&reply(&mut work.pair, full("second")));
+    assert_eq!(next["tasks"][0]["mode"], FULL, "{next}");
+    ask_before(&mut work.pair);
+    let asked = card(&mut work.pair, full("third"));
+    assert!(asked.to_string().contains("Allow once"), "{asked}");
+    assert_eq!(work.pair.answer(&asked, "no")["reply"], "ok");
+    assert_eq!(work.pair.next()["ok"], false);
+    parent_reports(&mut work, HarnessKind::ClaudeCode, "ask-first");
+    assert!(work.told_to_stop(child));
+}
+
+#[test]
+fn auto_allows_a_delegate_on_another_harness_to_plan_or_take_less_access() {
+    for (parent, mode, instance, lower) in [
+        (HarnessKind::ClaudeCode, "auto", "antigravity", "ask-first"),
+        (HarnessKind::ClaudeCode, "auto", "codex", "read-only"),
+        (HarnessKind::Codex, "workspace-write+automatic", "claude", "plan"),
+        (HarnessKind::Antigravity, "auto", "claude", "plan"),
+    ] {
+        let mut work = parent_on(parent, mode);
+        let giver = work.parent.clone();
+        let given = work.give_auto(&giver, "first", &[assign(instance)]);
+        let child = given["tasks"][0]["child"].as_str().unwrap();
+        if instance == "claude" {
+            work.reports(child, child, "plan");
+            assert!(!work.told_to_stop(child));
+        }
+        work.finishes(child, 1);
+        let reply = work.choose_mode(child, lower);
+        assert_eq!(reply["reply"], "mode-set", "{parent:?} {instance} {reply}");
+    }
+}
+
+#[test]
+fn auto_asks_again_to_continue_an_unreviewed_child_and_allows_lowering_its_access() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let approved = card(&mut work.pair, request("first", &[assign("opencode")]));
+    assert_eq!(work.pair.answer(&approved, "once")["reply"], "ok");
+    let given = receipt(&work.pair.next());
+    let child = given["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, "opencode/sample-free");
+    work.finishes(child, 1);
+    parent_reports(&mut work, HarnessKind::ClaudeCode, "ask-first");
+    parent_reports(&mut work, HarnessKind::ClaudeCode, "auto");
+    let again = with("opencode", &json!({"continue_child":child}));
+    let shown = card(&mut work.pair, request("second", &[again]));
+    assert!(shown["detail"].as_str().unwrap().contains("Nothing will review"));
+    assert_eq!(work.pair.answer(&shown, "no")["reply"], "ok");
+    assert_eq!(work.pair.next()["ok"], false);
+    assert_eq!(work.choose_mode(child, "ask-first")["reply"], "mode-set");
+}
+
+#[test]
+fn auto_does_not_keep_consent_when_the_accepted_assignment_cannot_start() {
+    let mut pair = fleet(HarnessKind::ClaudeCode, "auto");
+    let mut invalid = assign("opencode");
+    invalid["effort"] = json!("unavailable");
+    let approved = card(&mut pair, request("invalid", &[invalid]));
+    assert_eq!(pair.answer(&approved, "once")["reply"], "ok");
+    let denied = pair.next();
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(tasks(&pair), 0);
+    let retry = card(&mut pair, request("valid", &[assign("opencode")]));
+    assert!(
+        retry["detail"].as_str().unwrap().contains("Nothing will review"),
+        "{retry}"
+    );
+}
+
+#[test]
+fn auto_consent_cannot_be_reused_by_a_child_or_passed_on_as_full_access() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let approved = card(
+        &mut work.pair,
+        request("pair", &[assign("opencode"), assign("antigravity")]),
+    );
+    assert_eq!(work.pair.answer(&approved, "once")["reply"], "ok");
+    let started = work.auto_receipt("pair");
+    let full = started["tasks"][0]["child"].as_str().unwrap();
+    let auto = started["tasks"][1]["child"].as_str().unwrap();
+    work.opens(full, 1, "opencode/sample-free");
+    work.prompt_in(auto, 1).unwrap();
+    work.pair.harness.set_planning(full, true);
+    let listed = by_person(&mut work.pair, &json!({"op":"delegate-targets","thread":full}));
+    assert_eq!(listed["parent_mode"], "plan", "{listed}");
+    for target in listed["targets"].as_array().unwrap() {
+        assert!(
+            !matches!(
+                target["mode"].as_str(),
+                Some("auto" | "workspace-write+automatic" | "full-access" | "unrestricted")
+            ),
+            "{target}"
+        );
+    }
+    work.pair.harness.set_planning(full, false);
+    let next = work.give_auto(full, "nested", &[assign("claude")]);
+    assert_eq!(next["tasks"][0]["mode"], "auto", "{next}");
+    let session = work.turn_to(auto);
+    let call = tool(&work.pair, &session, "delegate", request("new", &[assign("opencode")]));
+    let own = asked(&mut work.pair, &call);
+    assert_eq!(own["thread"], auto);
+    assert!(own["detail"].as_str().unwrap().contains("Nothing will review"));
+}
+
+#[test]
+fn auto_full_access_cannot_be_passed_on_after_promotion_until_the_person_chooses_it() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let approved = card(&mut work.pair, request("first", &[assign("opencode")]));
+    assert_eq!(work.pair.answer(&approved, "once")["reply"], "ok");
+    let given = receipt(&work.pair.next());
+    let child = given["tasks"][0]["child"].as_str().unwrap();
+    work.opens(child, 1, "opencode/sample-free");
+    work.child = child.to_owned();
+    assert_eq!(work.promote()["reply"], "ok");
+    assert_eq!(work.mode(), FULL);
+    let offered = |work: &mut Working| {
+        let targets = by_person(&mut work.pair, &json!({"op":"delegate-targets", "thread":child}));
+        targets["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|target| target["instance"] == "claude")
+            .unwrap()["mode"]
+            .clone()
+    };
+    assert_eq!(offered(&mut work), "auto");
+    work.finishes(child, 1);
+    work = work.restart_with_every_harness(HarnessKind::ClaudeCode);
+    work.pair.harness.send_models_to_the_asker();
+    let read = json!({"op":"models","instance":"claude","cwd":work.pair.project,"refresh":true});
+    work.pair
+        .service
+        .handle_request(3, true, false, &read, &mut work.pair.log);
+    answer_models(&mut work.pair, "sonnet");
+    assert_eq!(offered(&mut work), "auto");
+    assert_eq!(work.choose_mode(child, FULL)["reply"], "mode-set");
+    assert_eq!(offered(&mut work), FULL);
+}
+
+#[test]
+fn auto_asks_before_creating_an_independent_copy_for_more_access_or_setup() {
+    for setup in [false, true] {
+        let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+        let project = work.text("SELECT project_id FROM threads WHERE id=?1", &work.parent);
+        let pair = &mut work.pair;
+        if setup {
+            let saved = by_person(
+                pair,
+                &json!({"op":"update-project","project":project,"scripts":[{"id":"check","name":"Check","command":"true","run_on_copy_create":true}]}),
+            );
+            assert_eq!(saved["reply"], "project-updated", "{saved}");
+        }
+        let mode = if setup { "ask-first" } else { FULL };
+        let call = tool(
+            pair,
+            "main",
+            "launch_thread",
+            json!({"project":project,"workspace":{"type":"copy"},"instance":"fake","model":MODEL,"mode":mode}),
+        );
+        let card = pair.request(&call);
+        assert_eq!(card["title"], "Prepare a separate project copy?", "{card}");
+        assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+        assert_eq!(pair.next()["ok"], false);
+        assert_eq!(pair.count("project_copies"), 0);
+        assert!(pair.copies().is_empty());
+    }
+}
+
+#[test]
+fn auto_checks_the_destination_before_launch_send_and_stop() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let pair = &mut work.pair;
+    let launch = |pair: &Pair, mode: &str| {
+        tool(
+            pair,
+            "main",
+            "launch_thread",
+            json!({
+                "cwd":pair.project,"workspace":{"type":"root"},"instance":"fake","model":MODEL,"mode":mode
+            }),
+        )
+    };
+    let launched = result(&pair.response(&launch(pair, "ask-first")));
+    assert_eq!(launched["mode"], "ask-first", "{launched}");
+    let card = pair.request(&launch(pair, FULL));
+    assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+    assert_eq!(pair.next()["ok"], false);
+    assert_eq!(result(&pair.response(&pair.send("queue")))["delivered"], "queued");
+    assert_eq!(result(&pair.response(&pair.stop()))["stopped"], true);
+    let mut work = parent_on(HarnessKind::Antigravity, "auto");
+    let target = work.pair.target.clone();
+    work.reports(&target, "chapter", FULL);
+    let mut restart = work.pair.send("restart");
+    restart["arguments"]["mode"] = json!("ask-first");
+    let mut change = restart.clone();
+    change["arguments"]["mode"] = json!("auto");
+    for call in [work.pair.send("queue"), work.pair.stop(), restart, change] {
+        let card = work.pair.request(&call);
+        assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+        assert_eq!(work.pair.next()["ok"], false);
+        assert_eq!(work.turn_state(&target, 1), "working");
+        assert_eq!(work.text("SELECT mode FROM threads WHERE id=?1", &target), FULL);
+        work.pair.assert_no_delivery();
+    }
+    work.pair.finish();
+    for mode in ["auto", "ask-first"] {
+        let mut call = work.pair.send("queue");
+        call["arguments"]["mode"] = json!(mode);
+        let card = work.pair.request(&call);
+        assert_eq!(work.pair.answer(&card, "no")["reply"], "ok");
+        assert_eq!(work.pair.next()["ok"], false);
+        assert_eq!(work.text("SELECT mode FROM threads WHERE id=?1", &target), FULL);
+        work.pair.assert_no_delivery();
+    }
+}
+
+#[test]
+fn auto_sends_move_an_idle_destination_between_equivalent_modes_only() {
+    let codex = "workspace-write+automatic";
+    for (from, before, instance, model, after) in [
+        (HarnessKind::ClaudeCode, "auto", "codex", "gpt", codex),
+        (HarnessKind::Codex, codex, "claude", "sonnet", "auto"),
+        (HarnessKind::Codex, codex, "antigravity", "gemini-4-neon", "auto"),
+    ] {
+        for explicit in [false, true] {
+            let mut work = parent_on(from, before);
+            let target = work.pair.target.clone();
+            if from == HarnessKind::Codex {
+                work.pair.harness.require_bridge_confirmation();
+                work.pair.selected(HarnessEvent::AccessChanged {
+                    source: None,
+                    thread_id: target.clone(),
+                    session_id: Some("chapter".into()),
+                    mode: before.into(),
+                    configured: before.into(),
+                });
+            } else {
+                work.reports(&target, "chapter", before);
+            }
+            let pair = &mut work.pair;
+            pair.finish();
+            let mut call =
+                pair.call(json!({"thread_id":target,"message":"Continue here.","instance":instance,"model":model}));
+            if explicit {
+                call["arguments"]["mode"] = json!(after);
+            }
+            assert!(pair.begin(&call).is_none());
+            pair.wait_for(|call| matches!(call, RecordedCall::Spawn { .. }));
+            pair.selected(HarnessEvent::Initialized);
+            pair.wait_for(|call| matches!(call, RecordedCall::EnsureSession { turn: 2, .. }));
+            pair.harness.set_session_mode("moved", after);
+            if after == codex {
+                pair.harness.push_event(HarnessEvent::AccessChanged {
+                    source: None,
+                    thread_id: target.clone(),
+                    session_id: Some("moved".to_owned()),
+                    mode: after.into(),
+                    configured: "read-only".into(),
+                });
+            }
+            pair.selected(HarnessEvent::SessionReady {
+                thread_id: target.clone(),
+                session_id: "moved".into(),
+                afresh: false,
+                catalog: None,
+                current_model: Some(model.into()),
+            });
+            if after == "auto" {
+                pair.selected(HarnessEvent::ModeSet {
+                    thread_id: target.clone(),
+                    turn: Some(2),
+                });
+            }
+            assert_eq!(result(&pair.next())["turn"], 2);
+            assert_eq!(pair.resume_target()["mode"], after);
+        }
+    }
+}
+
+fn open_move(pair: &mut Pair, thread: &str, model: &str, modes: &[&str]) -> Effects {
+    pair.wait_for(|call| matches!(call, RecordedCall::Spawn { .. }));
+    pair.selected(HarnessEvent::Initialized);
+    pair.wait_for(|call| matches!(call, RecordedCall::EnsureSession { turn: 2, .. }));
+    let mut catalog = one_model_catalog(model);
+    catalog.modes = modes.iter().copied().map(String::from).collect();
+    pair.harness.set_session_mode("moved", "ask-first");
+    pair.harness.set_session_model("moved", model);
+    pair.harness.push_event(HarnessEvent::SessionReady {
+        thread_id: thread.into(),
+        session_id: "moved".into(),
+        afresh: false,
+        catalog: Some(catalog),
+        current_model: Some(model.into()),
+    });
+    pair.service.on_harness_readable(&mut pair.log)
+}
+
+fn assert_move_pending(pair: &Pair, thread: &str, session: &str) {
+    let pending = "SELECT session_instance='fake' AND harness_session_id=?2
+        AND NOT EXISTS(SELECT 1 FROM ignored_sessions WHERE thread_id=?1 AND harness_session_id=?2)
+        AND NOT EXISTS(SELECT 1 FROM thread_moves WHERE thread_id=?1 AND failed=0)
+        FROM threads WHERE id=?1";
+    assert!(
+        pair.db
+            .query_row(pending, [thread, session], |row| row.get::<_, bool>(0))
+            .unwrap()
+    );
+    assert!(
+        !pair
+            .harness
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+}
+
+#[test]
+fn auto_moves_wait_for_a_choice_only_when_the_live_catalog_explicitly_omits_auto() {
+    for action in ["stop", "choose", "verify"] {
+        let mut pair = Pair::build("auto", None, |store, harness, fulcrum, dir, log| {
+            serve_fleet(
+                HarnessKind::ClaudeCode,
+                store,
+                harness,
+                fulcrum.sock.clone(),
+                &dir.0,
+                log,
+            )
+        });
+        let thread = pair.caller.clone();
+        finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &thread, 1);
+        pair.harness.take_calls();
+        let model = "gemini-4-neon";
+        let send =
+            json!({"op":"send", "thread":thread,"text":"Keep this message.","instance":"antigravity","model":model});
+        let sent = by_person(&mut pair, &send);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let missing = action != "verify";
+        let modes: &[&str] = if missing { &["ask-first", "plan"] } else { &[] };
+        let effects = open_move(&mut pair, &thread, model, modes);
+        assert_move_pending(&pair, &thread, "main");
+        let choice = effects.broadcasts.iter().find(|b| b.message["kind"] == "choose-access");
+        assert_eq!(choice.is_some(), missing);
+        let calls = pair.harness.take_calls();
+        let modes = calls
+            .iter()
+            .filter_map(|call| match call {
+                RecordedCall::SetSessionMode { mode, .. } => Some(mode.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(modes, if missing { vec![] } else { vec!["auto"] });
+        if action == "stop" {
+            let stopped = by_person(&mut pair, &json!({"op":"stop", "thread":thread}));
+            assert_eq!(stopped["reply"], "ok", "{stopped}");
+            assert_move_pending(&pair, &thread, "main");
+            continue;
+        }
+        if let Some(card) = choice {
+            let answer = pair.answer(&card.message, "ask-first");
+            assert_eq!(answer["reply"], "ok", "{answer}");
+        } else {
+            pair.harness.set_session_mode("moved", "auto");
+            pair.selected(HarnessEvent::ModeSet {
+                thread_id: thread.clone(),
+                turn: Some(2),
+            });
+        }
+        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &thread, 2);
+        let moved = "SELECT mode_changed_to FROM thread_moves WHERE thread_id=?1 AND failed=0
+            AND EXISTS(SELECT 1 FROM ignored_sessions WHERE thread_id=?1 AND harness_session_id='main')
+            AND EXISTS(SELECT 1 FROM threads WHERE id=?1 AND session_instance='antigravity' AND harness_session_id='moved')";
+        let mode: Option<String> = pair.db.query_row(moved, [&thread], |row| row.get(0)).unwrap();
+        assert_eq!(mode.as_deref(), missing.then_some("ask-first"));
+    }
+}
+
+#[test]
+fn auto_refuses_an_agent_move_without_retiring_the_source_if_the_destination_loses_auto() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let target = work.pair.target.clone();
+    work.reports(&target, "chapter", "auto");
+    let pair = &mut work.pair;
+    pair.finish();
+    let model = "gemini-4-neon";
+    let call = pair.call(json!({"thread_id":target,"message":"Continue here.","instance":"antigravity","model":model}));
+    assert!(pair.begin(&call).is_none());
+    let effects = open_move(pair, &target, model, &["ask-first", "plan"]);
+    assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "request"));
+    let reply = effects
+        .replies
+        .into_iter()
+        .find(|r| r.peer_id == TOOL)
+        .map_or_else(|| pair.next(), |r| r.message);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_move_pending(pair, &target, "chapter");
+    let failed = "SELECT failed FROM thread_moves WHERE thread_id=?1 AND turn_number=2";
+    assert!(
+        pair.db
+            .query_row(failed, [&target], |row| row.get::<_, bool>(0))
+            .unwrap()
+    );
+}
+
+#[test]
+fn auto_moves_to_codex_wait_for_the_last_policy_check_before_retiring_the_source() {
+    for refused in [false, true] {
+        let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+        let thread = work.parent.clone();
+        work.finishes(&thread, 1);
+        let pair = &mut work.pair;
+        pair.harness.take_calls();
+        pair.harness.hold_next_prompt_check();
+        let send = json!({"op":"send","thread":thread,"text":"Pending message.","instance":"codex","model":"gpt"});
+        let sent = by_person(pair, &send);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        pair.wait_for(|call| matches!(call, RecordedCall::Spawn { .. }));
+        pair.selected(HarnessEvent::Initialized);
+        pair.wait_for(|call| matches!(call, RecordedCall::EnsureSession { turn: 2, .. }));
+        let mode = "workspace-write+automatic";
+        pair.harness.set_session_mode("moved", mode);
+        pair.harness.push_event(HarnessEvent::AccessChanged {
+            source: None,
+            thread_id: thread.clone(),
+            session_id: Some("moved".into()),
+            mode: mode.into(),
+            configured: "read-only".into(),
+        });
+        pair.selected(HarnessEvent::SessionReady {
+            thread_id: thread.clone(),
+            session_id: "moved".into(),
+            afresh: false,
+            catalog: None,
+            current_model: Some("gpt".into()),
+        });
+        assert_move_pending(pair, &thread, "main");
+        pair.wait_for(|call| matches!(call, RecordedCall::PromptCheck { turn: 2 }));
+        if refused {
+            let mut catalog = one_model_catalog("gpt");
+            catalog.modes = vec!["read-only".into()];
+            pair.harness.push_event(HarnessEvent::AutoUnavailableBeforePrompt {
+                thread_id: thread.clone(),
+                turn: 2,
+                catalog,
+            });
+            let effects = pair.service.on_harness_readable(&mut pair.log);
+            assert!(effects.broadcasts.iter().any(|b| b.message["kind"] == "choose-access"));
+            assert_move_pending(pair, &thread, "main");
+        } else {
+            pair.selected(HarnessEvent::PromptAccessReady {
+                thread_id: thread.clone(),
+                turn: 2,
+                session_id: "moved".into(),
+            });
+            wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &thread, 2);
+            assert_eq!(
+                work.text("SELECT session_instance FROM threads WHERE id=?1", &thread),
+                "codex"
+            );
+        }
+    }
+}
+
+#[test]
+fn auto_moves_an_existing_copy_only_after_its_destination_and_folder_are_checked() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let project = work.text("SELECT project_id FROM threads WHERE id=?1", &work.parent);
+    let pair = &mut work.pair;
+    let created = by_person(
+        pair,
+        &json!({"op":"create-project-copy","project":project,"key":"draft"}),
+    );
+    assert_eq!(created["reply"], "project-copy", "{created}");
+    let copy = &created["copy"];
+    let path = &copy["working"]["path"];
+    for (instance, model) in [("fake", MODEL), ("antigravity", "gemini-4-neon")] {
+        let read = json!({"op":"models","instance":instance,"cwd":path,"refresh":true});
+        pair.service.handle_request(3, true, false, &read, &mut pair.log);
+        let answered = models_answered(pair, model, &[]);
+        if answered.replies.iter().all(|reply| reply.peer_id != 3) {
+            let offered = project_reply(&mut pair.service, &mut pair.log, 3);
+            assert_eq!(offered["reply"], "models", "{offered}");
+        }
+    }
+    let launch = json!({"op":"launch-thread","project":project,"workspace":{"type":"existing_copy","id":copy["id"]},
+        "instance":"fake","model":MODEL,"mode":"auto","effort":"high","request_id":"start"});
+    let started = by_person(pair, &launch);
+    assert_eq!(started["reply"], "thread-launched", "{started}");
+    let thread = started["thread_id"].as_str().unwrap();
+    let first = by_person(pair, &json!({"op":"send","thread":thread,"text":"Start here."}));
+    assert_eq!(first["reply"], "sent", "{first}");
+    open_on(&mut work, thread, "copy", "auto", MODEL);
+    assert!(work.prompt_in(thread, 1).is_some());
+    work.end(thread, 1);
+    let pair = &mut work.pair;
+    pair.harness.take_calls();
+    let send =
+        json!({"op":"send","thread":thread,"instance":"antigravity","model":"gemini-4-neon","text":"Continue here."});
+    let sent = by_person(pair, &send);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    offer_high(pair, "moved");
+    open_move(pair, thread, "gemini-4-neon", &["auto", "ask-first"]);
+    assert_move_pending(pair, thread, "copy");
+    assert!(work.prompt_in(thread, 2).is_some());
+    let saved = "SELECT session_instance FROM threads WHERE id=?1 AND harness_session_id='moved' AND mode='auto'";
+    assert_eq!(work.text(saved, thread), "antigravity");
+    assert_eq!(
+        work.text("SELECT cwd FROM threads WHERE id=?1", thread),
+        path.as_str().unwrap()
+    );
+}
+
+#[test]
+fn auto_retargets_a_pending_move_from_choose_access_to_codex_on_send() {
+    let mut work = parent_on(HarnessKind::ClaudeCode, "auto");
+    let parent = work.parent.clone();
+    work.finishes(&parent, 1);
+    let stage = json!({"op":"set-model","thread":parent,"instance":"opencode","model":"opencode/sample-free"});
+    let staged = by_person(&mut work.pair, &stage);
+    assert_eq!(staged["reply"], "model-set", "{staged}");
+    assert_eq!(
+        work.text("SELECT mode FROM threads WHERE id=?1", &parent),
+        "choose-access"
+    );
+    let send = json!({"op":"send","thread":parent,"text":"Continue here.","instance":"codex","model":"gpt"});
+    let sent = by_person(&mut work.pair, &send);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let mode = "SELECT mode FROM threads WHERE id=?1 AND mode_named=1 AND harness_instance='codex' AND session_instance='fake'";
+    assert_eq!(work.text(mode, &parent), "workspace-write+automatic");
+}
+
+#[test]
+fn auto_moves_keep_only_the_matching_access_and_other_codex_modes_still_need_a_choice() {
+    use crowbar_protocol::lever::CHOOSE_ACCESS;
+    for (from, mode, destination, expected) in [
+        (HarnessKind::ClaudeCode, "auto", "codex", "workspace-write+automatic"),
+        (HarnessKind::Codex, "workspace-write+automatic", "claude", "auto"),
+        (HarnessKind::Codex, "workspace-write+automatic", "antigravity", "auto"),
+        (HarnessKind::Antigravity, "auto", "claude", "auto"),
+        (HarnessKind::Antigravity, "auto", "opencode", CHOOSE_ACCESS),
+        (
+            HarnessKind::Codex,
+            "workspace-write+automatic",
+            "opencode",
+            CHOOSE_ACCESS,
+        ),
+        (
+            HarnessKind::Codex,
+            "workspace-write+automatic+network",
+            "claude",
+            CHOOSE_ACCESS,
+        ),
+        (HarnessKind::Codex, WORKSPACE, "antigravity", CHOOSE_ACCESS),
+    ] {
+        let mut work = parent_on(from, mode);
+        let parent = work.parent.clone();
+        work.finishes(&parent, 1);
+        let choose =
+            json!({"op":"set-model","thread":parent,"instance":destination,"model":assign(destination)["model"]});
+        let moved = by_person(&mut work.pair, &choose);
+        assert_eq!(moved["reply"], "model-set", "{from:?} {mode} {moved}");
+        if expected == "workspace-write+automatic" {
+            assert_eq!(
+                work.text("SELECT CAST(mode_named AS TEXT) FROM threads WHERE id=?1", &parent),
+                "1"
+            );
+        }
+        assert_eq!(
+            work.text("SELECT mode FROM threads WHERE id=?1", &parent),
+            expected,
+            "{from:?} {mode} {destination} {moved}"
+        );
+    }
+}
+
+#[test]
+fn auto_checks_the_selected_model_even_when_its_harness_offers_auto() {
+    use crowbar_protocol::lever::MODEL_WITHOUT_AUTO;
+    for (instance, model, access) in [
+        ("codex", "gpt", "commands"),
+        ("antigravity", "gemini-4-neon", "files-only"),
+    ] {
+        let mut pair = fleet(HarnessKind::ClaudeCode, "auto");
+        let read = json!({"op":"models","instance":instance,"cwd":pair.project,"refresh":true});
+        pair.service.handle_request(3, true, false, &read, &mut pair.log);
+        answer_catalog(&mut pair, model, &[], true);
+        let target = targets(&mut pair)
+            .into_iter()
+            .find(|item| item["instance"] == instance)
+            .unwrap();
+        assert_eq!(target["detail"], MODEL_WITHOUT_AUTO, "{target}");
+        let refused = reply(&mut pair, request("auto", &[assign(instance)]));
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(
+            refused["text"].as_str().unwrap().contains(MODEL_WITHOUT_AUTO),
+            "{refused}"
+        );
+        assert_eq!(tasks(&pair), 0);
+        let given = receipt(&reply(&mut pair, request("read", &[asks(instance, access)])));
+        assert_eq!(given["tasks"][0]["access"], access, "{given}");
+    }
+}
+
+#[test]
+fn auto_respects_forbidden_modes_and_an_explicit_read_only_request() {
+    let mut pair = fleet(HarnessKind::ClaudeCode, "auto");
+    for (instance, model, mode, expected) in [
+        ("codex", "gpt", "workspace-write+automatic", "commands"),
+        ("opencode", "opencode/sample-free", FULL, "files-only"),
+        ("acp", "sample", FULL, ""),
+    ] {
+        let read = json!({"op":"models","instance":instance,"cwd":pair.project,"refresh":true});
+        pair.service.handle_request(3, true, false, &read, &mut pair.log);
+        answer_models_without(&mut pair, model, &[mode]);
+        let target = targets(&mut pair)
+            .into_iter()
+            .find(|item| item["instance"] == instance)
+            .unwrap();
+        assert_eq!(target["access"].as_str().unwrap_or_default(), expected, "{target}");
+        assert_ne!(target["mode"], FULL, "{target}");
+        if expected.is_empty() {
+            assert_ne!(target["status"], "available", "{target}");
+        }
+    }
+    let given = receipt(&reply(&mut pair, request("read", &[asks("antigravity", "files-only")])));
+    assert_eq!(given["tasks"][0]["access"], "files-only", "{given}");
 }

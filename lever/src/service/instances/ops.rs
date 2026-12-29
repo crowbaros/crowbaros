@@ -630,7 +630,7 @@ impl Service {
             let Some(instance) = next.instance(id) else {
                 return error_outcome(ErrorCode::NoInstance, "Choose a harness in Lever Settings.");
             };
-            if mode == "auto"
+            if crowbar_protocol::lever::is_auto_mode(mode)
                 || !crowbar_protocol::lever::is_known_mode(mode)
                 || !instance.kind.permits_mode(mode)
                 || instance.kind.configured_access() != crowbar_protocol::lever::AccessMode::parse(mode).is_some()

@@ -135,6 +135,25 @@ pub(super) fn has_full_access(kind: HarnessKind, mode: &str) -> bool {
     acts_freely(mode) && kind.configured_access() == AccessMode::parse(mode).is_some()
 }
 
+pub(super) fn has_auto(kind: HarnessKind, mode: &str) -> bool {
+    crate::factory::auto_mode(kind) == Some(mode)
+}
+
+pub(super) fn auto_covers(kind: HarnessKind, mode: &str) -> bool {
+    match crate::factory::auto_mode(kind) {
+        Some(auto) => within(mode, auto),
+        None => matches!(mode, "plan" | "ask-first"),
+    }
+}
+
+impl Service {
+    pub(super) fn in_auto(&self, thread: &str, mode: &str) -> bool {
+        self.ordinary_slot(thread)
+            .and_then(|slot| self.instance_config(slot))
+            .is_some_and(|source| has_auto(source.kind, mode))
+    }
+}
+
 pub(super) fn within(mode: &str, current: &str) -> bool {
     match (AccessMode::parse(mode), AccessMode::parse(current)) {
         (Some(next), Some(prior)) => next.within(prior),

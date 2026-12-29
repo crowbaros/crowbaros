@@ -970,12 +970,14 @@ impl Service {
                 let source = parent.pending_move.as_ref().and_then(|prior| prior.mode.as_deref());
                 source.zip(pending.from_kind).is_some_and(|(mode, old)| {
                     old == kind && factory::instances_share_modes(kind) && mode == active.mode
+                        || super::thread_access::has_auto(old, mode)
+                            && super::thread_access::has_auto(kind, &active.mode)
                         || super::thread_access::has_full_access(old, mode)
                             && super::thread_access::has_full_access(kind, &active.mode)
                 })
             });
             if !same_access && pending.and_then(|p| p.from_kind).is_some_and(|old| old != kind) {
-                return Err("Lever can match only Full access across these harnesses. Select the original harness to keep your access.".into());
+                return Err("Lever can match only Auto or Full access across these harnesses. Select the original harness to keep your access.".into());
             }
             if !active.from_person
                 || !same_access
@@ -1003,14 +1005,7 @@ impl Service {
             }
         }
         let compatible = if let Some(pending) = pending {
-            parent.has_pending_move()
-                && parent.session_instance.as_deref() == Some(&pending.from_instance)
-                && pending.old_session_id.as_deref()
-                    == parent.harness_session_id.as_deref().filter(|sid| !sid.is_empty())
-                && pending.to_instance == instance
-                && pending.ready_session.as_deref() == Some(session)
-                && (!kind.configured_access()
-                    || pending.confirmed_access.as_ref().is_some_and(|(sid, _)| sid == session))
+            pending.matches_session(&parent, instance, session, kind.configured_access())
         } else {
             parent.session_instance.as_deref() == Some(instance)
                 && parent.harness_session_id.as_deref() == Some(session)

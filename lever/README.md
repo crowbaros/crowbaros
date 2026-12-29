@@ -4925,16 +4925,26 @@ have run one too.
 
 <a id="review-tools"></a>
 
-A delegate has the parent's access, in an ordinary session with the person's own
-tools for that harness. It never has more access than its parent. That is the
-same in the parent's folder and in [a copy](#where-a-delegate-works), and for a
-parent that works in a copy itself.
+An ordinary delegate uses the person's tools for that harness. The same
+access rules apply in the parent's folder and in [a copy](#where-a-delegate-works),
+including when the parent works in a copy itself.
 
 | The parent now | A delegate on the same harness | On another harness |
 | --- | --- | --- |
 | Has Full access | Full access | Full access |
+| Has Auto | Auto | Auto where supported. On a harness without Auto, Full access with permission, otherwise read-only or refused |
 | Has any other mode Lever knows, or plans | Exactly that mode | Read-only |
 | Has access Lever can't confirm | Refused | Refused |
+
+Auto carries between Claude Code, Codex and Antigravity. On Codex it means
+exactly `workspace-write+automatic`. On a harness without Auto, such as
+OpenCode, Lever first asks to give delegates Full access. Nothing will
+review that work. Until you answer, the work waits. Declining starts
+nothing. Permission lasts across restarts while this thread stays in
+Auto. A fork, Side or child gets no permission from the parent. A child
+given Full access this way can give others Auto or read-only access. Your
+delegation settings still apply. A policy that forbids Auto never gives
+a delegate Full access.
 
 Full access includes the network, commits and files elsewhere. In Ask first the
 child asks the person, in its own thread. From other modes the harness must be
@@ -5547,8 +5557,9 @@ An unsuccessful check sends no assignment text to the new session.
 For a project conversation with open goals, the receiving harness must
 identify its main session and confirm the chosen Model and access.
 Between instances of the same kind that share access modes, choose the
-same mode. Across kinds, Lever can match only Full access on both
-sides. Finish planning first if it limits access. An ACP harness
+same mode. Across kinds, Lever can match Auto on both sides or Full
+access on both sides. Moving from Auto to a harness without it requires
+you to choose access. Finish planning first if it limits access. An ACP harness
 cannot identify the main session for this move. Check a refusal before
 sending again or select the original instance. Lever never chooses
 another provider or increases access for you.
@@ -5683,7 +5694,7 @@ left](#passing-work-on). Native subagents cannot use the task tools. At the
 last level a thread keeps `task_result` and `cancel_task` for work it has
 given. An ordinary parent also keeps `task_workspace` for that work. A main session responding to the person can also propose
 [removing that work’s copies](#review-copies-remove-copies) with
-`remove_task_copies`. A parent with Full access can [bring back eligible edits](#integrate-copies) with `integrate_task`. The authenticated
+`remove_task_copies`. A parent in Auto or Full access can [bring back eligible edits](#integrate-copies) with `integrate_task`. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
 caller cannot name a different parent or choose a turn.
@@ -6200,9 +6211,10 @@ parent keeps its harness, Model, effort, mode and running turn, and Side
 can neither restart nor stop it. The message starts with a link to the
 Side, so the parent can tell it from the person's own.
 
-- It takes the same approval as any other action. A Side with Full access
-  sends without one, unless Side is planning or the parent holds a share or
-  root allowance that Side doesn't. Then the person approves the message
+- A Side with Full access can send without approval. So can a Side
+  in Auto when the parent has the same or less access. Both ask when
+  Side is planning or the parent holds a share or root allowance that
+  Side doesn't. Then the person approves the message
   instead of Lever refusing it. The Request says when the parent may have
   such an allowance.
 - A queued message stays when the Side turn ends, and when Side is made
@@ -6221,12 +6233,13 @@ Side, so the parent can tell it from the person's own.
 - After a Stop on the parent, it takes nothing until the person writes
   there.
 
-In Ask first, Accept edits and Auto, the person must approve each action
-once. The Request names the thread, project, folder, harness, Model,
-Effort and mode. It shows the delivery and complete message or what Stop
-will affect. The whole detail must fit in 16 KiB. Full access and verified
-unrestricted Codex access skip this Request. Other writable Codex access
-requires it. A harness can also apply its own permission rules.
+In Auto, sending or stopping needs approval if the destination has more
+access or Lever can't compare the two modes. Full access and verified
+unrestricted Codex access skip this Request. Ask first, Accept edits and
+other writable Codex modes require it for each action. The Request names
+the thread, project, folder, harness, Model, effort and mode. It shows
+the delivery and complete message or what Stop will affect. The whole
+detail must fit in 16 KiB. A harness can also apply its own permission rules.
 
 For both actions, Lever checks the caller, both folders and the harness
 restrictions in Lever Settings and enclosing folders. It rechecks them
@@ -8350,7 +8363,7 @@ Resolve conflicts in a copy and compare again.
 The copies, Git index and commits stay in place.
 
 **Who chooses.** Alternatives are the person’s choice. Only a verified
-parent with Full access and authority to act without a prompt can use
+parent in Auto or Full access with authority to act without a prompt can use
 `integrate_task` on one finished ordinary assignment it gave in this
 folder, while handling that request or its returned result. Give `task`
 to compare, add `selected` to preview, then add the
@@ -8657,12 +8670,14 @@ Lever checks the caller's project even for **No project** launches.
 If that project was registered during the turn and Lever cannot verify
 the running session's folder, try the launch again on the next turn.
 Native helpers, read-only children, Plan and read-only sessions cannot
-launch. Ask first, Accept edits, Auto and workspace access require the
-person to approve the destination, harness, Model, effort, mode and
-complete message. Full access can launch directly when any setup already
-has the person's trust. A harness may also ask permission to call the tool.
+launch. In Auto, Lever can prepare a copy and launch a thread with the
+same or less access. Setup or a destination whose access is greater or
+can't be compared needs approval. Ask first, Accept edits and other
+writable workspace modes require the person to approve the destination,
+harness, Model, effort, mode and complete message. Full access can launch
+directly when any setup already has the person's trust. A harness may also ask permission to call the tool.
 
-When approval is required, Lever asks before preparing a copy. Declining
+Outside Auto, when approval is required, Lever asks before preparing a copy. Declining
 leaves the project untouched and creates no copy. The launch request
 then shows the source, actual working folder, Git branch when applicable,
 exclusion counts and resolved starting choices. Declining at this point

@@ -171,6 +171,7 @@ impl Service {
                     instance,
                     mode: mode.clone(),
                     limited: None,
+                    unreviewed: super::super::delegate_access::Unreviewed::Ask,
                 });
             return Ok((giving, mode));
         };
@@ -198,15 +199,19 @@ impl Service {
                 })
         };
         let giving = match instance.filter(|_| confirmed) {
-            Some(instance) => Some(Giving {
-                limited: self.own_limit(tid, &instance.id)?,
-                instance,
-                mode: if mode == parent.mode {
+            Some(instance) => {
+                let effective = if mode == parent.mode {
                     self.access_now(tid, mode)
                 } else {
                     mode.to_owned()
-                },
-            }),
+                };
+                Some(Giving {
+                    limited: self.own_limit(tid, &instance.id)?,
+                    unreviewed: self.unreviewed(tid, &effective).map_err(storage)?,
+                    instance,
+                    mode: effective,
+                })
+            }
             None => None,
         };
         Ok((giving, mode.to_owned()))
@@ -339,11 +344,25 @@ impl Service {
             inst.kind,
             None,
             self.read_only_offer(inst, cwd),
-            self.forbidden_modes(&inst.id, cwd),
+            &self.delegate_policy(giving, inst, cwd),
         );
         match given {
             Ok(Given::Parent(mode)) => {
                 if status == DelegateStatus::Available {
+                    if factory::is_auto(&mode) {
+                        target
+                            .models
+                            .retain(|model| self.auto_unavailable(&inst.id, cwd, Some(&model.id)).is_none());
+                        if target.models.is_empty() {
+                            target.status = DelegateStatus::IncompatibleAccess;
+                            target.detail = Some(crowbar_protocol::lever::MODEL_WITHOUT_AUTO.into());
+                            target.read_only = Some(read_only);
+                            return target;
+                        }
+                    }
+                    if factory::is_auto(&giving.mode) && super::super::thread_access::acts_freely(&mode) {
+                        target.why = Some(super::plan::UNREVIEWED.to_owned());
+                    }
                     target.access = Some(DelegateAccess::Parent);
                     target.allows = Some(factory::ordinary_access(&mode));
                     target.mode = Some(mode);

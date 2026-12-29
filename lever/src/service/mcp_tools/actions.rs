@@ -1,12 +1,12 @@
 use super::super::catalog::CatalogChoice;
 use super::super::decode::SendRequest;
 use super::super::instances::{ScopeCheck, ScopeStart};
-use super::super::thread_access::acts_freely;
 use super::super::thread_access::{
     InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances,
     checking_instances_timed_out, live_mode, live_session, parent_stopped, parent_unavailable, stale, unavailable,
     waits_for_person, within,
 };
+use super::super::thread_access::{acts_freely, auto_covers, has_auto};
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure};
 use super::super::{SendCaller, SendClient};
@@ -278,7 +278,13 @@ impl Action {
             .instance_config(id)
             .cloned()
             .ok_or_else(|| invalid("Choose an enabled instance from list_harnesses."))?;
-        let target_mode = args.mode.as_deref().unwrap_or(&prior.mode);
+        let carried = (id != current
+            && service
+                .instance_config(current)
+                .is_some_and(|source| has_auto(source.kind, &prior.mode)))
+        .then(|| crate::factory::auto_mode(instance.kind))
+        .flatten();
+        let target_mode = args.mode.as_deref().or(carried).unwrap_or(&prior.mode);
         let switched = args.instance.is_some() || args.model.is_some() || args.effort.is_some() || args.mode.is_some();
         let model_changed = current != id || args.model.as_ref().is_some_and(|m| Some(m) != prior.model.as_ref());
         let model = if !switched
@@ -369,12 +375,24 @@ impl Action {
         let id = instance.id.as_str();
         let thread = self.permit.target.as_str();
         let current = prior.harness_instance.as_str();
-        if !within(target_mode, &prior.mode)
+        let carries_auto = id != current
+            && has_auto(instance.kind, target_mode)
+            && service
+                .instance_config(current)
+                .is_some_and(|source| has_auto(source.kind, &prior.mode));
+        let verified = || service.recorded().source_access(thread, &prior.cwd).unwrap_or(false);
+        if !carries_auto && !within(target_mode, &prior.mode)
+            || (id != current || target_mode != &prior.mode)
+                && crate::factory::is_auto(target_mode)
+                && !has_auto(instance.kind, target_mode)
             || instance.kind.configured_access() != AccessMode::parse(target_mode).is_some()
+            || carries_auto && service.configured_access(current) && !verified()
             || instance.kind.configured_access()
-                && (id != current
-                    || !service.recorded().source_access(thread, &prior.cwd).unwrap_or(false)
-                        && !self.permit.to_idle_launch(service))
+                && if id == current {
+                    !verified() && !self.permit.to_idle_launch(service)
+                } else {
+                    !carries_auto || prior.session_instance.is_none()
+                }
         {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
@@ -822,7 +840,13 @@ impl Action {
         if self.permit.send && service.offers_no_model(&self.permit.instance.id, &self.target.meta.cwd) {
             return Poll::Ready(Err(invalid("This harness offers no Model here. Check list_harnesses.")));
         }
-        if !self.approved && (self.permit.asks || !acts_freely(&self.permit.mode)) {
+        let covered = acts_freely(&self.permit.mode)
+            || service.in_auto(&self.permit.owner, &self.permit.mode)
+                && service
+                    .instance_config(&self.target.meta.harness_instance)
+                    .is_some_and(|instance| auto_covers(instance.kind, &self.target.meta.mode))
+                && auto_covers(self.permit.instance.kind, &self.permit.target_mode);
+        if !self.approved && (self.permit.asks || !covered) {
             effects.broadcasts.push(self.confirm(service, peer, log)?);
             self.stage = Stage::Confirming;
             return Poll::Pending;

@@ -3123,13 +3123,20 @@ fn claude_launches_require_the_live_caller_to_still_be_in_its_recorded_folder() 
 }
 
 #[test]
-fn claude_launches_require_a_persons_choice_in_every_limited_mode_and_refuse_plan() {
-    for mode in ["ask-first", "accept-edits", "auto", "plan"] {
+fn claude_launches_in_auto_ask_only_for_more_access_and_plan_cannot_launch() {
+    for (mode, target) in [
+        ("ask-first", "ask-first"),
+        ("accept-edits", "ask-first"),
+        ("auto", "ask-first"),
+        ("auto", "full-access"),
+        ("plan", "ask-first"),
+    ] {
+        let automatic = mode == "auto" && target == "ask-first";
         let dir = TempDir::new();
         let rules = json!([{"contains":"Start another thread","steps":[
             {"step":"call_mcp","id":"launch","server":"crowbar","tool":"launch_thread",
              "arguments":{"plain_talk":true,"message":"Check the ending","instance":"claude-code",
-                 "model":"sonnet","effort":"high","mode":"ask-first"}},
+                 "model":"sonnet","effort":"high","mode":target}},
             {"step":"text","text":"Parent reply"}
         ]}]);
         std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
@@ -3147,7 +3154,7 @@ fn claude_launches_require_a_persons_choice_in_every_limited_mode_and_refuse_pla
         let event = read_until(&mut peer, |v| {
             matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
         });
-        if mode == "plan" {
+        if mode == "plan" || automatic {
             assert_eq!(event["event"], "done", "{event}");
         } else {
             assert_eq!(event["title"], "Start an independent thread?", "{mode}: {event}");
@@ -3157,7 +3164,7 @@ fn claude_launches_require_a_persons_choice_in_every_limited_mode_and_refuse_pla
                 "Claude Code",
                 "sonnet",
                 "high",
-                "ask-first",
+                target,
                 "Check the ending",
             ] {
                 assert!(detail.contains(text), "{mode}: {detail}");
@@ -3174,13 +3181,13 @@ fn claude_launches_require_a_persons_choice_in_every_limited_mode_and_refuse_pla
             .iter()
             .find(|v| v["event"] == "mcp" && v["id"] == "launch")
             .unwrap();
-        assert_eq!(result["ok"], false, "{mode}: {result}");
+        assert_eq!(result["ok"], automatic, "{mode}: {result}");
         assert_eq!(
             call(&mut person, json!({"op":"list"}))["threads"]
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            1 + usize::from(automatic)
         );
     }
 }

@@ -19,8 +19,12 @@ impl Service {
         model: Option<&str>,
     ) -> Option<&'static str> {
         let catalog = self.catalog.catalog(instance, &self.models_dir(instance, Some(cwd)))?;
-        if catalog.forbidden.iter().any(|m| m == "auto")
-            || !catalog.modes.is_empty() && !catalog.modes.iter().any(|m| m == "auto")
+        let auto = self
+            .instance_config(instance)
+            .and_then(|i| crate::factory::auto_mode(i.kind))
+            .unwrap_or("auto");
+        if catalog.forbidden.iter().any(|m| m == auto)
+            || !catalog.modes.is_empty() && !catalog.modes.iter().any(|m| m == auto)
         {
             return Some(crowbar_protocol::lever::HARNESS_WITHOUT_AUTO);
         }
@@ -82,7 +86,7 @@ impl Service {
         let offered: Vec<_> = modes
             .into_iter()
             .filter(|mode| {
-                *mode != "auto"
+                !crate::factory::is_auto(mode)
                     && self
                         .instance_config(instance)
                         .is_some_and(|i| crate::service::instance_resolve::permits_mode(i.kind, mode))

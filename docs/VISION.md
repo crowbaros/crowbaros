@@ -514,8 +514,10 @@ search of the project.
 instead. Both leave the original thread and its draft in place.
 Starting an independent thread, even at another thread's request, gives
 the originating thread no power to stop it. Within a project, a main
-thread can send to or stop an independent thread through the same checks,
-with the person's approval outside Full access. Within a project the Agent
+thread can send to or stop an independent thread through the same checks.
+In Auto it can start, message or stop a thread with the same or less
+access. More access needs the person's approval. Full access allows all
+three and other writable modes ask first. Within a project the Agent
 can wait for an independent thread to finish its turn or need the person,
 then point back to that thread.
 
@@ -550,23 +552,32 @@ who is doing the work never grants more access to a child.
 In Lever Settings the person decides which harnesses may take tasks, when
 the Agent may delegate, how many levels deep delegates can go and how many
 can work at once. By default the Agent may delegate whenever useful. They can
-require a question first or limit delegation to work they ask for. A child
-gets no more access than its parent. A thread's shares and root allowance
-stay with that thread.
+require a question first or limit delegation to work they ask for. A
+thread's shares and root allowance stay with that thread.
+
+Auto carries between Claude Code, Codex and Antigravity when a thread
+moves or gives work to another thread. Moving to a harness without Auto
+leaves the choice to the person. Giving a delegate there Full access
+requires the person's permission first. Lever explains that nothing will
+review the work and waits for an answer. Permission lasts while this
+thread stays in Auto. It belongs to this thread alone. A fork, Side or
+delegate gets no such permission.
 
 A parent can hand any part of its work to a child. The brief says what the
 work is. The child gets the parent's own access, in the same folder or in its
 own copy of the project, so it can read, edit, build, test and open windows of
 its own without the parent doing it for the child. Nothing the child reads can
 change that access. If the parent gets less access, the child loses it too. Some
-harnesses can't be held to another's access. A child there can only read. The parent can also
-ask for a child that only reads. The person and the parent can see what each
-child can do before the work is given, and why when it is less.
+harnesses can't be held to another's access. Without permission for Full
+access, a child there can only read or the work is refused. The parent can
+also ask for a child that only reads. The person and the parent can see
+what each child can do before the work is given and why it differs.
 
 A child can give part of its work to other threads, within the limits the
 person sets in Lever Settings: how many levels deep and how many at once.
-Each gets no more access than the thread that gave it the work, and its
-result returns there. A child can't start an independent thread.
+The result goes back to the thread that gave the work. A child with
+Full access from an Auto parent can't pass that extra access on.
+A child can't start an independent thread.
 
 When a brief says to leave the project alone, that is an instruction. Lever
 tells the person and the parent which files changed and which child changed
@@ -584,7 +595,11 @@ edits are likely to overlap or the person wants to try alternatives,
 each child starts with its own copy of the current work. The person can
 see and change that choice. What a child did in a copy stays there until the
 parent or the person brings it over. They can try each version before choosing
-what to keep or combine.
+what to keep or combine. In Auto or Full access the parent can bring
+back a delegate's verified, reversible edits without asking again.
+Lever checks for conflicts and saves a recovery point first. Changing
+or running a saved project action and generating an image still need
+the person's approval in Auto.
 
 Before undoing a change, a turn, a task, a group or a thread, the person
 can see what will go, what will stay and what cannot be taken back.

@@ -1080,6 +1080,7 @@ fn group(key: &str) -> DelegateGroup {
     DelegateGroup {
         goal: None,
         inherited_goal: false,
+        allow_unreviewed: None,
         fleet: None,
         thread: PARENT.into(),
         turn: 1,

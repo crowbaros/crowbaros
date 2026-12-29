@@ -1071,14 +1071,22 @@ impl AgentState {
             return self.mode.as_deref();
         }
         let configured = self.configured_access(Some(target));
-        if current.is_some_and(|id| id != target) && (configured || self.configured_access(current)) {
-            return Some(CHOOSE_ACCESS);
-        }
         let mode = if pending.is_some_and(|pm| pm.mode_changed_to.is_some()) {
             original.or(self.mode.as_deref())?
         } else {
             self.mode.as_deref()?
         };
+        if crowbar_protocol::lever::is_auto_mode(mode) {
+            return Some(
+                self.offer_modes(target)?
+                    .iter()
+                    .find(|item| crowbar_protocol::lever::is_auto_mode(&item.id))
+                    .map_or(CHOOSE_ACCESS, |item| item.id.as_str()),
+            );
+        }
+        if current.is_some_and(|id| id != target) && (configured || self.configured_access(current)) {
+            return Some(CHOOSE_ACCESS);
+        }
         let access = AccessMode::parse(mode).is_some();
         if configured {
             return Some(if access { mode } else { CHOOSE_ACCESS });
@@ -1092,8 +1100,6 @@ impl AgentState {
         let modes = self.offer_modes(target)?;
         Some(if modes.iter().any(|m| m.id == mode) {
             mode
-        } else if mode == "auto" {
-            CHOOSE_ACCESS
         } else {
             "ask-first"
         })

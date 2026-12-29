@@ -96,7 +96,9 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT c.id,g.parent_thread,t.instance,c.mode,t.chosen,p.mode,
                         coalesce(p.archived,0),{IN_PLACE},c.archived,{BEFORE_MOVE},
-                        p.session_instance,coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
+                        p.session_instance,coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0),
+                        EXISTS(SELECT 1 FROM meta WHERE key='unreviewed_delegates:'||p.id AND value='yes'),
+                        EXISTS(SELECT 1 FROM meta WHERE key='received_unreviewed:'||p.id AND value='yes')
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads c ON c.id=t.child_thread
                  LEFT JOIN threads p ON p.id=g.parent_thread
                  WHERE t.limited_to='parent' AND {which}
@@ -120,6 +122,8 @@ impl Store {
                         archived: r.get(8)?,
                         parent_session: r.get(10)?,
                         parent_plans: r.get(11)?,
+                        parent_allows_unreviewed: r.get(12)?,
+                        parent_received_unreviewed: r.get(13)?,
                         delegate: true,
                     })
                 })?
@@ -185,6 +189,8 @@ impl Store {
                         before_move: r.get(10)?,
                         parent_session: r.get(11)?,
                         parent_plans: r.get(12)?,
+                        parent_allows_unreviewed: false,
+                        parent_received_unreviewed: false,
                         delegate: false,
                     })
                 })?
@@ -362,10 +368,10 @@ impl Store {
             .execute(
                 "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND
                  (sent_by IS NOT NULL OR origin='assignment' OR EXISTS(SELECT 1 FROM goal_turns WHERE thread=?1 AND turn=?2)
-                  OR mode='auto' AND turn_number=1 AND EXISTS(SELECT 1 FROM thread_launches WHERE thread=?1)
+                  OR mode IN ('auto',?3) AND turn_number=1 AND EXISTS(SELECT 1 FROM thread_launches WHERE thread=?1)
                   OR from_person AND EXISTS(SELECT 1 FROM goal_handoffs d WHERE d.thread=?1
                             AND (d.delivery_turn=?2 OR d.delivery_turn IS NULL)))",
-                params![thread, turn as i64],
+                params![thread, turn as i64, crowbar_protocol::lever::AccessMode::AUTO.id()],
             )
             .map_err(|e| format!("could not record that the message was sent: {e}"))?;
         refresh

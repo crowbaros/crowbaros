@@ -21,6 +21,9 @@ pub(crate) enum RecordedCall {
     Spawn {
         free_hosted_models: bool,
     },
+    PromptCheck {
+        turn: u64,
+    },
     ResolveForkDiscard {
         session_id: String,
         allowed: bool,
@@ -115,6 +118,7 @@ struct Inner {
     hurried: usize,
     stopped_commands: Vec<String>,
     confirm_bridge: bool,
+    hold_prompt_check: bool,
     planning: HashMap<String, bool>,
     covered_mode: Option<String>,
     initialized: bool,
@@ -292,6 +296,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn cover_requests_in(&self, mode: &str) {
         self.inner.lock().unwrap().covered_mode = Some(mode.into());
+    }
+
+    pub(crate) fn hold_next_prompt_check(&self) {
+        self.inner.lock().unwrap().hold_prompt_check = true;
     }
 
     pub(crate) fn require_bridge_confirmation(&self) {
@@ -574,6 +582,7 @@ impl FakeHarness {
             HarnessEvent::SessionReady { thread_id, .. }
             | HarnessEvent::AccessChanged { thread_id, .. }
             | HarnessEvent::PlanningChanged { thread_id, .. }
+            | HarnessEvent::AutoUnavailableBeforePrompt { thread_id, .. }
             | HarnessEvent::PromptAccessReady { thread_id, .. }
             | HarnessEvent::CheckForkDiscard { thread_id, .. }
             | HarnessEvent::TurnBound { thread_id, .. }
@@ -624,6 +633,15 @@ impl Harness for FakeHarness {
 
     fn mode_covers_request(&self, _handle: u64, mode: &str) -> bool {
         self.handle.inner.lock().unwrap().covered_mode.as_deref() == Some(mode)
+    }
+
+    fn prepare_prompt_access(&mut self, check: crowbar_lever::harness::PromptCheck) -> std::task::Poll<()> {
+        let mut state = self.handle.inner.lock().unwrap();
+        if std::mem::take(&mut state.hold_prompt_check) {
+            state.calls.push(RecordedCall::PromptCheck { turn: check.turn });
+            return std::task::Poll::Pending;
+        }
+        std::task::Poll::Ready(())
     }
 
     fn bridge_requires_confirmation(&self) -> Option<bool> {

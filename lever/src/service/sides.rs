@@ -1,4 +1,4 @@
-use super::delegate_access::{fits, same_harness};
+use super::delegate_access::{Giver, Unreviewed, same_harness};
 use super::thread_access::within;
 use super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, thread_updated};
 use super::{HarnessKey, Service};
@@ -193,9 +193,17 @@ impl Service {
         }
     }
 
-    /// Whether `mode` stays within `ceiling`. A child doing work can use
-    /// another harness than its parent, whose modes mean something else. Only
-    /// Full access covers those.
+    pub(super) fn unreviewed(&self, thread: &str, mode: &str) -> Result<Unreviewed, String> {
+        let record = self.recorded();
+        if crate::factory::is_auto(mode) && record.allows_unreviewed(thread)? {
+            return Ok(Unreviewed::Allowed);
+        }
+        if super::thread_access::acts_freely(mode) && record.received_unreviewed(thread)? {
+            return Ok(Unreviewed::CannotPassOn);
+        }
+        Ok(Unreviewed::Ask)
+    }
+
     fn within_parent(&self, link: &SideLink, mode: &str, ceiling: &str) -> bool {
         if !link.delegate {
             return within(mode, ceiling);
@@ -203,13 +211,23 @@ impl Service {
         let Some(parent) = self.parent_instance(link) else {
             return false;
         };
-        fits(
-            parent.kind,
-            ceiling,
-            self.matches_parent(link, parent),
-            DelegateAccess::Parent,
-            mode,
-        )
+        let Some(child) = self.instance_config(&link.instance) else {
+            return false;
+        };
+        let unreviewed = if crate::factory::is_auto(ceiling) && link.parent_allows_unreviewed {
+            Unreviewed::Allowed
+        } else if super::thread_access::acts_freely(ceiling) && link.parent_received_unreviewed {
+            Unreviewed::CannotPassOn
+        } else {
+            Unreviewed::Ask
+        };
+        Giver {
+            kind: parent.kind,
+            mode: ceiling,
+            limited: None,
+            unreviewed,
+        }
+        .covers(same_harness(parent, child), child.kind, DelegateAccess::Parent, mode)
     }
 
     fn parent_instance(&self, link: &SideLink) -> Option<&HarnessInstanceConfig> {

@@ -1,5 +1,5 @@
 use super::super::proposed::{Given, Place, Proposed};
-use super::super::thread_access::acts_freely;
+use super::super::thread_access::{acts_freely, has_auto};
 use super::choice::Elsewhere;
 use super::{Service, ThreadMeta};
 use crate::store::DelegateGroup;
@@ -12,6 +12,7 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) work: String,
     pub(in crate::service) parent: ThreadMeta,
     pub(in crate::service) allowed: bool,
+    pub(in crate::service) unreviewed: bool,
     freely: bool,
 }
 
@@ -67,8 +68,14 @@ impl Service {
         shown: Option<&[Proposed]>,
     ) -> Result<Proposal, super::RequestOutcome> {
         let members = self.propose(&self.agent_of(&request.thread), &parent, &request, shown)?;
+        let unreviewed = self.needs_unreviewed_consent(&request.thread, &parent, &members)?;
+        let mut work = self.describe_work(&parent, &request, &members);
+        if unreviewed {
+            work.insert_str(0, "Nothing will review the work of delegates with Full access. Allow this for harnesses without Auto while this thread stays in Auto?\n\n");
+        }
         Ok(Proposal {
-            work: self.describe_work(&parent, &request, &members),
+            work,
+            unreviewed,
             freely: self.parent_acts_freely(&request.thread, &parent),
             allowed: false,
             parent,
@@ -82,8 +89,28 @@ impl Service {
             .is_none_or(|settings| settings.when != DelegationWhen::WheneverUseful)
     }
 
+    fn auto_parent(&self, thread: &str, parent: &ThreadMeta) -> bool {
+        self.instance_config(parent.session_owner())
+            .is_some_and(|instance| has_auto(instance.kind, &self.access_now(thread, &parent.mode)))
+    }
+
+    pub(super) fn needs_unreviewed_consent(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        members: &[Proposed],
+    ) -> Result<bool, super::RequestOutcome> {
+        Ok(self.auto_parent(thread, parent)
+            && members.iter().any(|member| {
+                matches!(member,
+                Proposed::Start { given: Given::Parent(mode), .. } if acts_freely(mode))
+            })
+            && !self.recorded().allows_unreviewed(thread).map_err(super::storage)?)
+    }
+
     pub(super) fn parent_acts_freely(&self, thread: &str, parent: &ThreadMeta) -> bool {
         acts_freely(&self.access_now(thread, &parent.mode))
+            || self.auto_parent(thread, parent)
             || matches!(self.recorded().read_only_thread(thread), Ok(Some(_)))
     }
 
@@ -180,7 +207,7 @@ impl Service {
             .any(|member| member.needs_the_person(proposal.freely));
         let unread = replaced.is_err();
         let replaced = replaced.unwrap_or_default();
-        if !(asks_first || unread || access_asks || replaced.is_some()) {
+        if !(asks_first || unread || proposal.unreviewed || access_asks || replaced.is_some()) {
             return None;
         }
         let starting = proposal

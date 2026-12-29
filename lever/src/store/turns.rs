@@ -186,6 +186,9 @@ impl Store {
                 params![mode, thread, from_person],
             )
             .map_err(|e| format!("could not set thread mode: {e}"))?;
+        if from_person {
+            self.independent_access_choice(thread, mode)?;
+        }
         self.forget_side_choice(thread)
     }
 

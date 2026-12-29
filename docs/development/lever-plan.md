@@ -78,7 +78,10 @@ turn that asked and the turn that answered. A later message in the
 child cannot replace that result. Related assignments form a task group.
 
 Any harness that is ready can take work from a parent with Full access. From
-another mode the parent's own harness gets that exact mode.
+Auto, Claude Code, Codex and Antigravity take work in Auto. A harness
+without Auto needs the person's permission in this thread to take work
+with Full access. From another mode the parent's own harness gets that
+exact mode.
 
 | Harness | Can its main session give work? | What can a delegate limited to reading use? |
 | --- | --- | --- |
@@ -404,7 +407,7 @@ Keep these numbers stable when updating status.
 | **Q54** | Start a copy from current work, including intended uncommitted edits. Allow a clean revision, branch or earlier point. Respect exclusions for sensitive and generated content. | **Partial** · Lever [preserves staged and unstaged changes and reports exclusions](lever-project-copies-recheck-2026-12-16.md). The person sees them before the first message. A delegate’s copy starts the same ways. Its receipt names what was left out, and the child is told. A copy can't start from an earlier [recovery point](../../lever/README.md#preview-recovery-point-and-restore-recovery-point) yet. [L32] |
 | **Q55** | Share the folder for reading and unrelated edits. Separate likely overlaps and competing implementations. Try system changes in a system copy. | **Partial** · The drawer and terminal show the choice for a thread the person starts and for each assignment. The parent chooses, the person can change it, and [Lever chooses a copy](../../lever/README.md#where-a-delegate-works) for a likely overlap. A copy that cannot be made sends nothing and never falls back to the original. System copies remain. [L31] [L32] [L33] [L39] |
 | **Q56** | Try alternatives in separate workspaces. Keep one, combine selected changes, ask for another iteration or discard all. | **Partial** · The person can compare, revise, choose one or several versions and discard copies explicitly. The choice names the reviewed turns and working files. The drawer and terminal [combine selected changes](../../lever/README.md#integrate-copies) from up to three copies as a separate step. [L34] [L35] |
-| **Q57** | Let the parent resolve routine conflicts within its authority. Integrate only reversible, verified work with a recovery point and no unresolved conflicts. | **In use** · A parent with Full access can bring back assigned, reported edits with matching file evidence. Lever holds ambiguous work and alternatives for the person. A [saved result](../../lever/README.md#integrate-copies) separates application from the project check. [L35] |
+| **Q57** | Let the parent resolve routine conflicts within its authority. Integrate only reversible, verified work with a recovery point and no unresolved conflicts. | **In use** · A parent in Auto or Full access can bring back assigned, reported edits with matching file evidence. Lever holds ambiguous work and alternatives for the person. A [saved result](../../lever/README.md#integrate-copies) separates application from the project check. [L35] |
 | **Q58** | Reverse only the work attributable to the selection. Preserve intervening edits by the person and other threads. | **Planned** · When contributions cannot be separated, show the conflict before making changes. [L36] |
 | **Q59** | Preview undo for an individual change, turn, task, group or thread. Show what goes, what stays and what cannot be reversed. | **Planned** · Recheck a preview against later edits. Let the person recover the undo itself where practical. [L36] [L37] |
 | **Q60** | Identify known irreversible effects before acting. Wait for the person’s yes where required. Keep those limits visible in history and recovery. | **Partial** · Confirmations, briefs and follow-ups explain that messages sent to a Model cannot be recalled. Copy review and recovery explain which files change and which command effects remain. Wider undo remains. [L12] [L35] [L36] [L39] |

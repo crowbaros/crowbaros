@@ -637,7 +637,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     }
     validate_new_thread(&settings.new_thread)?;
     for (id, mode) in &settings.new_thread.remembered_modes {
-        if mode == "auto"
+        if crowbar_protocol::lever::is_auto_mode(mode)
             || !crowbar_protocol::lever::is_known_mode(mode)
             || !settings.instance(id).is_some_and(|i| {
                 i.kind.permits_mode(mode)

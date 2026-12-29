@@ -60,7 +60,10 @@ impl MainCaller {
 
     pub(in super::super) fn asks_before_parent(&self, service: &Service, side: &str) -> bool {
         !self.queued()
-            && !matches!(service.recorded().meta(side), Ok(Some(meta)) if acts_freely(&service.access_now(side, &meta.mode)))
+            && !matches!(service.recorded().meta(side), Ok(Some(meta)) if {
+                let mode = service.access_now(side, &meta.mode);
+                acts_freely(&mode) || service.in_auto(side, &mode)
+            })
     }
 
     pub(in super::super) fn reaches_parent(&self, service: &Service, side: &str, parent: &str) -> bool {
@@ -290,6 +293,19 @@ pub(in super::super) struct Source {
 }
 
 impl Source {
+    pub(super) fn in_auto(&self, service: &Service) -> bool {
+        service.in_auto(&self.thread, &self.mode)
+            && self.caller.action_mode(service, &self.thread).as_ref() == Some(&self.mode)
+    }
+
+    pub(super) fn can_integrate(&self, service: &Service) -> bool {
+        match self.needs_approval(service) {
+            Ok(false) => acts_freely(&self.mode),
+            Ok(true) => self.in_auto(service),
+            Err(_) => false,
+        }
+    }
+
     pub(super) fn needs_approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
         let stale = || error_outcome(ErrorCode::Unauthorized, STALE);
         let thread = &self.thread;

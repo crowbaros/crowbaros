@@ -1141,7 +1141,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
         .modes()
         .iter()
         .filter(|mode| state.permits_mode(&mode.id))
-        .filter(|mode| mode.id != "auto" || state.auto_unavailable().is_none())
+        .filter(|mode| !crowbar_protocol::lever::is_auto_mode(&mode.id) || state.auto_unavailable().is_none())
         .filter(|mode| !starting || crowbar_protocol::lever::starting_mode(&mode.id))
         .map(|mode| {
             let name = agent::mode_name(&mode.id, state.modes());

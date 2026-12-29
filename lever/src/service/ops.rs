@@ -3172,9 +3172,19 @@ impl Service {
         let new_ck = self.continuation_key_for_instance(&instance_id);
         let shared_continuation_key = old_ck.is_some() && old_ck == new_ck;
         let had_needs_history = meta.needs_history;
+        let base_mode = meta.mode_for_move();
         let moving_access = requested_different_target
             && is_cross_instance_move
-            && (inst.kind.configured_access() || self.configured_access(&meta.harness_instance));
+            && if crate::factory::is_auto(base_mode) {
+                let modes = self.model_catalog(&instance_id, &self.models_dir(&instance_id, Some(&meta.cwd)));
+                self.auto_unavailable(&instance_id, &meta.cwd, parsed.requested_model)
+                    .is_some()
+                    || self
+                        .reconcile_mode_for_target(base_mode, &instance_id, modes.map(|c| c.modes.as_slice()))
+                        .1
+            } else {
+                inst.kind.configured_access() || self.configured_access(&meta.harness_instance)
+            };
         if parsed.requested_mode.is_none()
             && (moving_access
                 || !requested_different_target
@@ -3190,7 +3200,7 @@ impl Service {
                 .needs_parent_handoff(tid)
                 .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?;
         if moves_tasks
-            && (!origin.can_choose_access() || !super::sides::known(parsed.requested_mode.unwrap_or(&meta.mode)))
+            && (!origin.can_choose_access() || !super::sides::known(parsed.requested_mode.unwrap_or(base_mode)))
         {
             return Err(error_outcome(
                 ErrorCode::Refused,
@@ -3915,7 +3925,7 @@ impl Service {
             None
         };
 
-        if target.mode == "auto"
+        if crate::factory::is_auto(&target.mode)
             && !matches!(origin, SendOrigin::Wait(_) | SendOrigin::Queued { .. })
             && let Some(reason) =
                 self.auto_unavailable(&target.instance_id, &target.cwd, target.desired_model.as_deref())
@@ -3984,8 +3994,10 @@ impl Service {
             {
                 return Ok(mode.to_owned());
             }
-            let idle = matches!(origin, SendOrigin::Action { permit, .. } if permit.to_idle_launch(self));
-            if !idle && !origin.can_choose_access() {
+            let automatic = matches!(origin, SendOrigin::Action { permit, .. }
+                if permit.to_idle_launch(self)
+                    || target.move_commit.is_some() && super::thread_access::has_auto(permit.instance.kind, mode));
+            if !automatic && !origin.can_choose_access() {
                 return Err(asks());
             }
         }

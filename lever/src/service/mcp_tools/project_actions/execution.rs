@@ -36,7 +36,7 @@ pub(super) struct RunPlan {
 }
 
 pub(in crate::service::mcp_tools) fn supported(mode: &str) -> bool {
-    matches!(mode, "ask-first" | "accept-edits" | "auto") || acts_freely(mode)
+    matches!(mode, "ask-first" | "accept-edits") || crate::factory::is_auto(mode) || acts_freely(mode)
 }
 
 pub(super) fn prepare_run(

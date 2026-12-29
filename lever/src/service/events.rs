@@ -135,17 +135,48 @@ impl Service {
                 }
                 effects
             }
+            HarnessEvent::AutoUnavailableBeforePrompt {
+                thread_id,
+                turn,
+                catalog,
+            } => {
+                if key.thread_id() != Some(thread_id.as_str())
+                    || !self.turns.working_prompt(&thread_id, turn).is_some_and(|active| {
+                        active.stop_asked.is_none()
+                            && matches!(
+                                active.dispatch,
+                                TurnDispatch::WaitingForSession
+                                    | TurnDispatch::WaitingForPromptAccess { .. }
+                                    | TurnDispatch::PromptInFlight { .. }
+                            )
+                    })
+                {
+                    return Effects::default();
+                }
+                self.forget_given_instructions(&thread_id, turn);
+                let mut effects = self.on_catalog_updated(&thread_id, Some(catalog), None, None, false, log);
+                effects.broadcasts.extend(self.choose_access(
+                    &thread_id,
+                    turn,
+                    "Codex can’t use Auto with the current folder settings and policy.",
+                    log,
+                ));
+                effects
+            }
             HarnessEvent::PromptAccessReady {
                 thread_id,
                 session_id,
                 turn,
             } => {
                 if key.thread_id() == Some(thread_id.as_str())
-                    && let Some(active) = self.turns.working_turn_mut(&thread_id)
+                    && let Some(active) = self.turns.working_turn(&thread_id)
                     && active.turn == turn
                     && matches!(&active.dispatch, TurnDispatch::WaitingForPromptAccess { session_id: expected } if expected == &session_id)
                 {
-                    active.dispatch = TurnDispatch::ReadyForFolderCheck;
+                    return Effects {
+                        broadcasts: self.prompt_access_ready(&thread_id, session_id, log),
+                        ..Effects::default()
+                    };
                 }
                 Effects::default()
             }
@@ -894,10 +925,13 @@ impl Service {
                 ),
                 None => return effects,
             };
+            let mut needs_access = false;
             if let Some(ref modes) = live_catalog_modes {
                 let (reconciled_mode, tightened) =
                     self.reconcile_mode_for_target(&active_mode, &mc.to_instance, Some(modes));
-                if tightened && reconciled_mode != active_mode {
+                if reconciled_mode == crowbar_protocol::lever::CHOOSE_ACCESS {
+                    needs_access = true;
+                } else if tightened && reconciled_mode != active_mode {
                     self.record().session_mode(thread_id, &reconciled_mode, log);
                     mc.mode_changed_to = Some(reconciled_mode.clone());
                     effects.broadcasts.push(thread_updated(
@@ -957,7 +991,7 @@ impl Service {
                 return effects;
             };
             active.move_commit = Some(mc);
-            if active.task_context.is_none() {
+            if active.task_context.is_none() && !needs_access && !crate::factory::is_auto(&active_mode) {
                 match self.commit_ready_move(thread_id, session_id, log) {
                     Ok(events) => effects.broadcasts.extend(events),
                     Err(events) => {
@@ -965,6 +999,15 @@ impl Service {
                         return effects;
                     }
                 }
+            }
+            if needs_access {
+                effects.broadcasts.extend(self.choose_access(
+                    thread_id,
+                    turn_number,
+                    crowbar_protocol::lever::HARNESS_WITHOUT_AUTO,
+                    log,
+                ));
+                return effects;
             }
         } else {
             let (peers, ck) = self.continuation_peers(scope_instance);
@@ -1496,14 +1539,14 @@ impl Service {
             });
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
-            if mode != "auto"
+            if !crate::factory::is_auto(&mode)
                 && self.turns.working_turn(thread_id).is_none()
                 && self
                     .recorded()
                     .meta(thread_id)
                     .ok()
                     .flatten()
-                    .is_some_and(|meta| meta.mode == "auto")
+                    .is_some_and(|meta| crate::factory::is_auto(&meta.mode))
             {
                 return effects;
             }
@@ -1580,7 +1623,7 @@ impl Service {
         match turn {
             Some(turn) => Effects {
                 broadcasts: if self.turns.working_prompt(thread_id, turn).is_some_and(|active| {
-                    active.mode == "auto"
+                    crate::factory::is_auto(&active.mode)
                         && matches!(
                             active.dispatch,
                             TurnDispatch::WaitingForMode | TurnDispatch::ChoosingAccess

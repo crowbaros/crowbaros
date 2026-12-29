@@ -31,6 +31,20 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(failed)?;
     create_if_empty(conn).map_err(failed)?;
 
+    conn.execute_batch(&format!(
+        "CREATE TEMP TRIGGER leave_auto AFTER UPDATE OF mode,planning_session,pre_move_mode ON main.threads
+         WHEN NEW.mode NOT IN ('auto','{0}') OR NEW.planning_session IS NOT NULL
+           OR NEW.pre_move_mode NOT IN ('auto','{0}')
+         BEGIN
+             DELETE FROM meta WHERE key='unreviewed_delegates:'||NEW.id;
+         END;
+         CREATE TEMP TRIGGER forget_unreviewed_delegates AFTER DELETE ON main.threads
+         BEGIN
+             DELETE FROM meta WHERE key IN ('unreviewed_delegates:'||OLD.id, 'received_unreviewed:'||OLD.id);
+         END;",
+        crowbar_protocol::lever::AccessMode::AUTO.id()
+    ))
+    .map_err(failed)?;
     recover_tasks(conn, now)?;
     conn.execute_batch(&format!(
         "CREATE TEMP VIEW tasks_waiting_for_delegates AS {}",

@@ -1019,7 +1019,18 @@ fn changing_access_preserves_threads_that_started_in_trusted_folders() {
         message(&mut peer, Some(&existing), before);
         if project {
             fs::write(dir.0.join("access-project"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
-            message(&mut peer, Some(&existing), "read-only");
+            fs::write(dir.0.join("record-prompts"), "").unwrap();
+            let (thread, turn) = send(&mut peer, Some(&existing), "after the folder change");
+            let choice = read_until(&mut peer, |v| {
+                matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+            });
+            assert_eq!(choice["kind"], "choose-access", "{choice}");
+            assert!(!dir.0.join("prompts").exists());
+            let answer = json!({"op":"answer","thread":thread,"request":choice["request"],"answer":"read-only"});
+            assert_eq!(call(&mut peer, answer)["reply"], "ok");
+            assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+            assert_eq!(resume(&mut peer, &thread)["mode"], "read-only");
+            assert_eq!(fs::read_to_string(dir.0.join("prompts")).unwrap().lines().count(), 1);
         }
     }
 }

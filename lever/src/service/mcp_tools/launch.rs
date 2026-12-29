@@ -502,7 +502,7 @@ impl Service {
             .unwrap_or_else(|err| err);
         let mut prompts = Vec::new();
         if let Some(WireReply::ThreadLaunched(receipt)) = outcome.reply.as_ref().and_then(|reply| reply.as_reply())
-            && receipt.mode == "auto"
+            && crate::factory::is_auto(&receipt.mode)
             && let Some(turn) = receipt.turn
         {
             prompts.push((receipt.thread_id.clone(), turn));
@@ -600,7 +600,14 @@ impl Service {
             return Err(refused("This folder no longer allows the selected harness."));
         }
         launch.check_setup(self, &choice)?;
-        if (approval || launch.setup.as_ref().is_some_and(|s| !s.trusted)) && !matches!(launch.stage, Stage::Approved) {
+        let covered = launch.setup.is_none()
+            && launch.source.as_ref().is_some_and(|source| source.in_auto(self))
+            && self
+                .instance_config(&choice.instance)
+                .is_some_and(|instance| super::super::thread_access::auto_covers(instance.kind, &choice.mode));
+        if (approval && !covered || launch.setup.as_ref().is_some_and(|s| !s.trusted))
+            && !matches!(launch.stage, Stage::Approved)
+        {
             let mut detail = launch
                 .destination
                 .detail(&launch.args, &choice, launch.workspace.copy())?;
@@ -658,12 +665,23 @@ impl Service {
         let Workspace::Create(request) = &launch.workspace else {
             return Err(refused(CHANGED));
         };
-        launch
+        let covered = launch
             .selection
             .as_ref()
             .ok_or_else(|| refused(CHANGED))?
-            .check_copy_source(self, args, &destination.defaults())?;
-        if approval && !matches!(launch.stage, Stage::PrepareApproved) {
+            .check_copy_source(self, args, &destination.defaults())?
+            && launch.source.as_ref().is_some_and(|source| source.in_auto(self))
+            && {
+                let project = self
+                    .recorded()
+                    .action_project(&request.project)
+                    .map_err(request::project_error)?;
+                project.scripts.iter().all(|script| {
+                    !script.run_on_copy_create
+                        || project.root(script).is_ok_and(|folder| folder.path != destination.cwd)
+                })
+            };
+        if approval && !covered && !matches!(launch.stage, Stage::PrepareApproved) {
             let detail = destination.prepare_detail(args, request)?;
             return self.ask_launch(peer, launch, detail, log);
         }

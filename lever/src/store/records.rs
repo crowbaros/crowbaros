@@ -118,6 +118,8 @@ pub(crate) struct SideLink {
     pub parent_archived: bool,
     pub parent_session: Option<String>,
     pub parent_plans: bool,
+    pub parent_allows_unreviewed: bool,
+    pub parent_received_unreviewed: bool,
     pub same_folder: bool,
     pub archived: bool,
     pub delegate: bool,
@@ -240,6 +242,8 @@ pub(crate) struct DelegateGroup {
     pub goal: Option<crowbar_protocol::lever::GoalWork>,
     #[serde(skip)]
     pub inherited_goal: bool,
+    #[serde(skip)]
+    pub allow_unreviewed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet: Option<FleetGroup>,
     #[serde(skip)]
@@ -266,6 +270,7 @@ impl From<DelegateRequest> for DelegateGroup {
         Self {
             goal: None,
             inherited_goal: false,
+            allow_unreviewed: None,
             fleet: None,
             thread: request.thread,
             turn: request.turn,
@@ -321,6 +326,7 @@ impl DelegateGroup {
             assignments,
             goal: None,
             inherited_goal: false,
+            allow_unreviewed: None,
             fleet: Some(fleet),
             report: TaskReport::Group,
             messages: false,
@@ -1159,6 +1165,14 @@ impl ThreadMeta {
 
     pub fn has_pending_move(&self) -> bool {
         self.pending_move.is_some()
+    }
+
+    pub(crate) fn mode_for_move(&self) -> &str {
+        self.pending_move
+            .as_ref()
+            .filter(|p| p.mode_tightened)
+            .and_then(|p| p.mode.as_deref())
+            .unwrap_or(&self.mode)
     }
 
     pub fn effective_handoff_kind(&self) -> Option<HandoffKind> {

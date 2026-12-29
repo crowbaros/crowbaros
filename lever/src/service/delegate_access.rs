@@ -1,6 +1,6 @@
 use super::proposed::Given;
-use super::thread_access::{acts_freely, has_full_access, within};
-use crate::factory::{can_leave_out_commands, instances_share_modes};
+use super::thread_access::{acts_freely, auto_covers, has_auto, has_full_access, within};
+use crate::factory::{auto_mode, can_leave_out_commands, instances_share_modes};
 use crate::harness::FULL_ACCESS;
 use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig, HarnessKind, is_known_mode};
 
@@ -25,10 +25,38 @@ const HAS_PARENTS: &str = "This child has its parent’s access. Start a fresh o
 
 const MORE_THAN_READS: &str = "This thread can only read, so a delegate can’t have more access than that. Choose another harness or ask for less.";
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Unreviewed {
+    Ask,
+    Allowed,
+    CannotPassOn,
+}
+
 pub(super) struct Giver<'a> {
     pub(super) kind: HarnessKind,
     pub(super) mode: &'a str,
     pub(super) limited: Option<DelegateAccess>,
+    pub(super) unreviewed: Unreviewed,
+}
+
+impl Giver<'_> {
+    pub(super) fn covers(&self, same: bool, child: HarnessKind, access: DelegateAccess, mode: &str) -> bool {
+        if !is_known_mode(self.mode) || exceeds_giver(self, access) {
+            return false;
+        }
+        if access.limited() {
+            return true;
+        }
+        if self.unreviewed == Unreviewed::CannotPassOn {
+            return has_full_access(self.kind, self.mode) && auto_covers(child, mode);
+        }
+        fits(self.kind, self.mode, same, access, mode)
+            || has_auto(self.kind, self.mode)
+                && (auto_covers(child, mode)
+                    || self.unreviewed == Unreviewed::Allowed
+                        && auto_mode(child).is_none()
+                        && matches!(mode, "accept-edits" | FULL_ACCESS))
+    }
 }
 
 pub(super) fn give(
@@ -58,9 +86,17 @@ pub(super) fn give(
     } else {
         FULL_ACCESS
     };
+    let auto = has_auto(giver.kind, giver.mode);
+    let inherited = giver.unreviewed == Unreviewed::CannotPassOn;
+    let full_parent = has_full_access(giver.kind, giver.mode);
+    let target_auto = auto_mode(child);
     let matching = [
-        (same_harness, giver.mode),
-        (has_full_access(giver.kind, giver.mode), full),
+        (same_harness && !inherited, giver.mode),
+        (full_parent && !inherited, full),
+        (
+            auto || inherited && full_parent && target_auto.is_some(),
+            target_auto.unwrap_or(full),
+        ),
     ];
     let mut matching = matching
         .into_iter()
@@ -126,7 +162,7 @@ pub(super) fn still_given(
     }
     let given = if saved.limited() {
         Given::Limited(opened(child, offer?, saved)?, None)
-    } else if fits(giver.kind, giver.mode, same_harness, saved, mode) {
+    } else if giver.covers(same_harness, child, saved, mode) {
         if forbidden.iter().any(|id| id == mode) {
             return Err(NOW_FORBIDDEN.into());
         }
@@ -134,7 +170,12 @@ pub(super) fn still_given(
     } else {
         return Err(NO_LONGER_FITS.into());
     };
-    if allowed || saved.limited() && !saved.runs_commands() || giver.limited.is_some() || acts_freely(giver.mode) {
+    if allowed
+        || saved.limited() && !saved.runs_commands()
+        || giver.limited.is_some()
+        || acts_freely(giver.mode)
+        || has_auto(giver.kind, giver.mode)
+    {
         Ok(given)
     } else {
         Err(MUST_ASK.into())
@@ -169,7 +210,7 @@ pub(super) fn opened(
     }
 }
 
-pub(super) fn fits(parent: HarnessKind, ceiling: &str, same_harness: bool, access: DelegateAccess, mode: &str) -> bool {
+fn fits(parent: HarnessKind, ceiling: &str, same_harness: bool, access: DelegateAccess, mode: &str) -> bool {
     is_known_mode(ceiling)
         && (access.limited()
             || has_full_access(parent, ceiling) && is_known_mode(mode)
@@ -196,12 +237,12 @@ pub(super) fn continued_mode(own: &str, held: String, needed: Option<&str>) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        FORBIDDEN, Giver, MORE_THAN_READS, NEEDS_PARENT, NO_LIMITED_SESSION, NOW_FORBIDDEN, continued, continued_mode,
-        fits, give, opened, same_harness, still_given,
+        FORBIDDEN, Giver, MORE_THAN_READS, NEEDS_PARENT, NO_LIMITED_SESSION, NOW_FORBIDDEN, Unreviewed, continued,
+        continued_mode, fits, give, opened, same_harness, still_given,
     };
     use crate::service::proposed::{Given, Place, Proposed};
     use crate::service::sides::limited;
-    use crate::service::thread_access::{acts_freely, has_full_access, within};
+    use crate::service::thread_access::{acts_freely, auto_covers, has_auto, has_full_access, within};
     use crowbar_protocol::lever::{
         AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DelegateAccess, HarnessInstanceConfig, HarnessKind, Review,
         WriteScope, is_known_mode,
@@ -269,6 +310,15 @@ mod tests {
     }
 
     impl Case {
+        fn giver(&self, unreviewed: Unreviewed) -> Giver<'_> {
+            Giver {
+                kind: self.parent,
+                mode: &self.mode,
+                limited: None,
+                unreviewed,
+            }
+        }
+
         fn matching(&self) -> Vec<String> {
             let mut matching = Vec::new();
             if self.same {
@@ -277,7 +327,18 @@ mod tests {
             if has_full_access(self.parent, &self.mode) {
                 matching.push(full_mode(self.child).to_owned());
             }
+            if auto(self.parent) == Some(&self.mode) {
+                matching.push(auto(self.child).unwrap_or("full-access").to_owned());
+            }
             matching
+        }
+    }
+
+    fn auto(kind: HarnessKind) -> Option<&'static str> {
+        match kind {
+            HarnessKind::ClaudeCode | HarnessKind::Antigravity => Some("auto"),
+            HarnessKind::Codex => Some("workspace-write+automatic"),
+            HarnessKind::OpenCode | HarnessKind::Acp => None,
         }
     }
 
@@ -314,9 +375,11 @@ mod tests {
                                     kind: parent,
                                     mode,
                                     limited: None,
+                                    unreviewed: Unreviewed::Ask,
                                 };
                                 let (own, full) = (mode.as_str(), full_mode(child));
-                                for forbidden in [&[][..], &[own], &[full], &[own, full]] {
+                                let reviewed = auto(child).unwrap_or(full);
+                                for forbidden in [&[][..], &[own], &[full], &[own, full], &[reviewed]] {
                                     let forbidden: Vec<String> =
                                         forbidden.iter().map(|&mode| mode.to_owned()).collect();
                                     check(&Case {
@@ -339,6 +402,33 @@ mod tests {
     }
 
     #[test]
+    fn only_the_three_auto_modes_cover_an_independent_destination_at_or_below_its_own_auto() {
+        let modes: Vec<_> = known_modes().into_iter().chain(UNKNOWN.map(str::to_owned)).collect();
+        for source in KINDS {
+            for target in KINDS {
+                for from in &modes {
+                    for to in &modes {
+                        let covered = match target {
+                            HarnessKind::Codex => AccessMode::parse(to).is_some_and(|mode| {
+                                mode.writes != WriteScope::Unrestricted && !mode.network && mode.review != Review::Never
+                            }),
+                            HarnessKind::ClaudeCode | HarnessKind::Antigravity => {
+                                matches!(to.as_str(), "auto" | "plan" | "ask-first")
+                            }
+                            _ => matches!(to.as_str(), "plan" | "ask-first"),
+                        };
+                        assert_eq!(
+                            has_auto(source, from) && auto_covers(target, to),
+                            auto(source) == Some(from) && covered,
+                            "{source:?} {from} {target:?} {to}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_delegate_never_starts_with_access_it_could_not_keep() {
         every_case(|case| {
             let (access, mode) = match &case.given {
@@ -346,7 +436,14 @@ mod tests {
                 Ok(Given::Limited(access, _)) => (*access, ""),
                 Err(_) => return,
             };
-            assert!(fits(case.parent, &case.mode, case.same, access, mode), "{case}");
+            let raised = auto(case.parent) == Some(&case.mode) && mode == full_mode(case.child) && !access.limited();
+            for unreviewed in [Unreviewed::Ask, Unreviewed::Allowed] {
+                assert_eq!(
+                    case.giver(unreviewed).covers(case.same, case.child, access, mode),
+                    !raised || unreviewed == Unreviewed::Allowed,
+                    "{case} {unreviewed:?}"
+                );
+            }
         });
     }
 
@@ -435,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn another_harness_gets_the_parents_access_only_from_full_access() {
+    fn another_harness_matches_full_access_or_auto_and_never_substitutes_full_for_forbidden_auto() {
         every_case(|case| {
             if case.same {
                 return;
@@ -444,9 +541,15 @@ mod tests {
                 HarnessKind::Codex => matches!(case.mode.as_str(), "unrestricted" | "unrestricted+automatic"),
                 _ => case.mode == "full-access",
             };
-            let expected = full_mode(case.child).to_owned();
+            let reviewed = auto(case.parent) == Some(&case.mode);
+            let expected = if reviewed {
+                auto(case.child).unwrap_or("full-access")
+            } else {
+                full_mode(case.child)
+            }
+            .to_owned();
             let nothing_less = case.asked.is_none_or(|asked| !asked.limited());
-            if full && nothing_less && !case.forbidden.contains(&expected) {
+            if (full || reviewed) && nothing_less && !case.forbidden.contains(&expected) {
                 assert_eq!(case.given, Ok(Given::Parent(expected)), "{case}");
             } else {
                 assert!(!matches!(case.given, Ok(Given::Parent(_))), "{case}");
@@ -542,6 +645,7 @@ mod tests {
             kind,
             mode: "read-only+never",
             limited: Some(own),
+            unreviewed: Unreviewed::Ask,
         }
     }
 
@@ -649,8 +753,17 @@ mod tests {
                     kind: HARNESSES[parent.harness].0,
                     mode: &parent.mode,
                     limited: parent.limited.and_then(DelegateAccess::parse),
+                    unreviewed: Unreviewed::Ask,
                 };
                 let given = give(Some(&giver), harness == parent.harness, child, asked, Ok(best), &[]);
+                if let Ok(Given::Parent(mode)) = &given
+                    && !giver.covers(harness == parent.harness, child, DelegateAccess::Parent, mode)
+                {
+                    assert_eq!(auto(giver.kind), Some(giver.mode));
+                    assert_eq!(auto(child), None);
+                    assert_eq!(mode, full_mode(child));
+                    continue;
+                }
                 members.extend(given.ok().map(|given| match given {
                     Given::Parent(mode) => Member {
                         harness,
@@ -685,7 +798,16 @@ mod tests {
                     for member in &below {
                         let same = member.harness == harness;
                         let access = member.access();
-                        assert!(fits(kind, &mode, same, access, &member.mode), "{top:?} {member:?}");
+                        let giver = Giver {
+                            kind,
+                            mode: &mode,
+                            limited: limited.and_then(DelegateAccess::parse),
+                            unreviewed: Unreviewed::Ask,
+                        };
+                        assert!(
+                            giver.covers(same, HARNESSES[member.harness].0, access, &member.mode),
+                            "{top:?} {member:?}"
+                        );
                         assert!(!access.exceeds(top.access()), "{top:?} {member:?}");
                     }
                 }
@@ -704,11 +826,7 @@ mod tests {
             if case.asked.is_some() {
                 return;
             }
-            let giver = Giver {
-                kind: case.parent,
-                mode: &case.mode,
-                limited: None,
-            };
+            let giver = case.giver(Unreviewed::Allowed);
             let start_under = |forbidden, access, mode: &str, allowed| {
                 let saved = (access, mode);
                 still_given(&giver, case.same, case.child, saved, case.offer, forbidden, allowed)
@@ -726,12 +844,12 @@ mod tests {
                     less: None,
                     place: Place::Folder,
                 }
-                .needs_the_person(acts_freely(&case.mode));
+                .needs_the_person(acts_freely(&case.mode) || auto(case.parent) == Some(&case.mode));
                 for allowed in [false, true] {
                     let starts = start(*access, mode, allowed);
                     if let Ok(given) = &starts {
                         assert_eq!(*given, approved, "{case}");
-                        assert!(fits(case.parent, &case.mode, case.same, *access, mode), "{case} {mode}");
+                        assert!(giver.covers(case.same, case.child, *access, mode), "{case} {mode}");
                     }
                     assert!(starts.is_err() || allowed || !needs_yes, "{case} {mode}");
                     assert_eq!(
@@ -755,6 +873,94 @@ mod tests {
                 assert_eq!(unchanged, Ok(given.access()), "{case}");
             }
         });
+    }
+
+    #[test]
+    fn consent_allows_only_a_direct_unreviewed_delegate_and_never_survives_in_a_queue_by_itself() {
+        for parent in KINDS {
+            let Some(mode) = auto(parent) else { continue };
+            for child in KINDS {
+                for approved in [false, true] {
+                    let giver = Giver {
+                        kind: parent,
+                        mode,
+                        limited: None,
+                        unreviewed: if approved { Unreviewed::Allowed } else { Unreviewed::Ask },
+                    };
+                    for target in known_modes() {
+                        let expected = auto_covers(child, &target)
+                            || approved
+                                && auto(child).is_none()
+                                && matches!(target.as_str(), "accept-edits" | "full-access");
+                        for allowed in [false, true] {
+                            let queued = still_given(
+                                &giver,
+                                parent == child,
+                                child,
+                                (DelegateAccess::Parent, &target),
+                                Err(NO_OFFER),
+                                &[],
+                                allowed,
+                            );
+                            assert_eq!(
+                                queued.is_ok(),
+                                expected,
+                                "{parent:?} {child:?} {target} {approved} {allowed}"
+                            );
+                        }
+                    }
+                }
+                if auto(child).is_some() {
+                    continue;
+                }
+                for effective in known_modes() {
+                    let delegate = Giver {
+                        kind: child,
+                        mode: &effective,
+                        limited: None,
+                        unreviewed: Unreviewed::CannotPassOn,
+                    };
+                    for next in KINDS {
+                        for asked in asks() {
+                            let result = give(
+                                Some(&delegate),
+                                child == next,
+                                next,
+                                asked,
+                                Ok(DelegateAccess::FilesOnly),
+                                &[],
+                            );
+                            if let Ok(Given::Parent(mode)) = result {
+                                assert_eq!(effective, full_mode(child));
+                                assert_eq!(auto(next), Some(mode.as_str()));
+                            }
+                        }
+                        for mode in known_modes() {
+                            let expected = effective == full_mode(child) && auto_covers(next, &mode);
+                            assert_eq!(
+                                delegate.covers(child == next, next, DelegateAccess::Parent, &mode),
+                                expected
+                            );
+                            for allowed in [false, true] {
+                                assert_eq!(
+                                    still_given(
+                                        &delegate,
+                                        child == next,
+                                        next,
+                                        (DelegateAccess::Parent, &mode),
+                                        Err(NO_OFFER),
+                                        &[],
+                                        allowed
+                                    )
+                                    .is_ok(),
+                                    expected
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -344,6 +344,18 @@ impl Access {
             .collect()
     }
 
+    pub(super) fn requests_auto(&self, requested: &str) -> bool {
+        if requested == CONFIGURED_ACCESS {
+            return self.configured == AccessMode::AUTO;
+        }
+        let mode = requested
+            .strip_prefix("choose:")
+            .or_else(|| requested.strip_prefix(GIVEN))
+            .or_else(|| requested.split_once('/').map(|(_, mode)| mode))
+            .unwrap_or(requested);
+        AccessMode::parse(mode) == Some(AccessMode::AUTO)
+    }
+
     pub(super) fn select(&self, requested: &str, cwd: &str) -> Result<Self, Failure> {
         if !Path::new(cwd).is_absolute() {
             return Err("Choose an absolute working folder for Codex.".into());
