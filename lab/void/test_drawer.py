@@ -1,6 +1,6 @@
 from contextlib import redirect_stdout
 import io
-from itertools import combinations
+from itertools import combinations, pairwise
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,24 @@ from scenarios import agent_threads, drawer
 
 
 class ProjectGallery(unittest.TestCase):
+    def test_project_gallery_opens_change_icon_from_the_project_menu(self):
+        keys = []
+        steps = {}
+
+        def run(tool, *args):
+            if tool == 'wtype':
+                keys.extend(key for flag, key in pairwise(args) if flag == '-k')
+
+        def capture(number, name, **options):
+            steps[name] = list(keys)
+            keys.clear()
+
+        with patch.object(project_gallery, 'gallery_scene') as scene:
+            scene.return_value.__enter__.return_value = run, capture, 0, 0
+            project_gallery.exercise()
+        self.assertEqual(steps['project-menu'][-1], 'F10')
+        self.assertEqual(steps['icons'], ['Down'] * 5 + ['Right'])
+
     def test_missing_tools_stop_the_gallery_before_build_and_give_the_setup_commands(self):
         tools = ('sway', 'swaymsg', 'wtype', 'grim')
         with patch.object(project_gallery, 'build') as build:

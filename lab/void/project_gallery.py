@@ -186,7 +186,7 @@ def exercise(*args):
         run('wtype', '-s', '200', '-M', 'ctrl', '-k', 'l', '-m', 'ctrl', '-s', '250',
             '-M', 'shift', '-k', 'F10', '-m', 'shift')
         capture(5, 'project-menu')
-        run('wtype', '-s', '200', *(['-k', 'Down', '-s', '80'] * 3), '-k', 'Right')
+        run('wtype', '-s', '200', *(['-k', 'Down', '-s', '80'] * 5), '-k', 'Right')
         capture(6, 'icons')
         run('wtype', '-s', '200', '-k', 'Escape', '-s', '120', '-k', 'Escape', '-s', '120',
             '-k', 'Menu', '-s', '100', '-k', 'Return')
