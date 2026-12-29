@@ -190,6 +190,8 @@ fn restarting_before_queue_drain_explains_the_missing_value_and_never_dispatches
         &mut log,
     );
     service.on_wake(&mut log);
+    drive_init_and_session(&mut service, &handle, &mut log, &s.thread, "main", "ask-first");
+    assert_eq!(dispatched(&handle, &s.thread, 2), "Continue");
     let record = service
         .handle_request(1, true, false, &json!({"op":"resume","thread":s.thread}), &mut log)
         .reply
@@ -277,8 +279,7 @@ fn a_failed_move_cannot_publish_its_private_value_or_keep_an_undelivered_file() 
     s.check_storage();
 }
 
-#[test]
-fn an_uncertain_steer_clears_its_file_but_still_redacts_the_turns_final_error() {
+fn steering() -> (Session, u64, PathBuf, File) {
     let mut s = Session::new("ask-first");
     let receipt = s.send(json!({"op":"send","thread":s.thread,"text":"Check","secrets":attachment()}));
     assert_eq!(receipt["state"], "steering");
@@ -292,6 +293,66 @@ fn an_uncertain_steer_clears_its_file_but_still_redacts_the_turns_final_error() 
         })
         .unwrap();
     let reader = File::open(&path).unwrap();
+    (s, steer, path, reader)
+}
+
+#[test]
+fn a_declined_steer_belongs_to_its_queued_message_even_when_the_model_changes() {
+    let (mut s, steer, path, reader) = steering();
+    s.handle.push_events([
+        HarnessEvent::SteerAnswered {
+            steer,
+            taken: Err("busy".into()),
+        },
+        HarnessEvent::ModelSet {
+            thread_id: s.thread.clone(),
+            turn: None,
+            model: "m/two".into(),
+            catalog: None,
+        },
+    ]);
+    s.service.on_harness_readable(&mut s.log);
+    check_path(&s.runtime.0, &s.thread, &path, SAMPLE);
+    s.finish();
+    assert_eq!(private_path(&dispatched(&s.handle, &s.thread, 2)), path);
+    s.send(json!({"op":"stop","thread":s.thread}));
+    assert_erased(&path, reader);
+}
+
+#[test]
+fn stopping_or_archiving_an_unconfirmed_steer_prevents_a_late_decline_from_reusing_the_file() {
+    for operation in ["stop", "archive"] {
+        let (mut s, steer, path, reader) = steering();
+        s.send(json!({"op": operation, "thread": s.thread}));
+        assert_erased(&path, reader);
+        s.handle.push_events([
+            HarnessEvent::SteerAnswered {
+                steer,
+                taken: Err("busy".into()),
+            },
+            HarnessEvent::PromptFinished {
+                thread_id: s.thread.clone(),
+                turn: 1,
+                outcome: TurnOutcome::Stopped,
+            },
+        ]);
+        for event in s.service.on_harness_readable(&mut s.log).broadcasts {
+            assert_private(&event.message);
+            assert_ne!(event.message["state"], "queued");
+        }
+        assert!(!path.exists());
+        assert!(
+            !s.handle
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { text, .. } if text.contains(KEY)))
+        );
+    }
+}
+
+#[test]
+fn an_uncertain_steer_clears_its_file_but_still_redacts_the_turns_final_error() {
+    let (mut s, steer, path, reader) = steering();
     s.handle.push_event(HarnessEvent::SteerUncertain { steer });
     s.service.on_harness_readable(&mut s.log);
     assert_erased(&path, reader);
