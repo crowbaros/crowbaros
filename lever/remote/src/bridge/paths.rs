@@ -2,12 +2,15 @@
 
 use std::{cmp::Reverse, path::Path};
 
-const COMMANDS: [&str; 5] = ["compact", "context", "fast", "limits", "plan"];
+const COMMAND_HELP: [&str; 2] = ["Use /fast on or /fast off.", "Use /plan on or /plan off."];
 
 /// The message with folders in the home named from the home, or `plain` when it
 /// may name another path from the root. A path can hold spaces and quotes, so
 /// nothing tells where one ends, and the whole message goes.
 pub(super) fn from_home(message: &str, home: &Path, plain: &str) -> String {
+    if COMMAND_HELP.contains(&message) {
+        return message.to_owned();
+    }
     let real = home.canonicalize().unwrap_or_default();
     let mut homes: Vec<_> = [real.to_str(), home.to_str()]
         .into_iter()
@@ -18,17 +21,11 @@ pub(super) fn from_home(message: &str, home: &Path, plain: &str) -> String {
     homes.sort_by_key(|home| Reverse(home.len()));
     let mut shown = String::with_capacity(message.len());
     let mut rest = message;
-    let mut commands = false;
     while let Some(at) = rest.find('/') {
         shown.push_str(&rest[..at]);
         let path = &rest[at..];
         let below = homes.iter().find_map(|home| path.strip_prefix(home)?.strip_prefix('/'));
-        let kept = if command(&shown, path) {
-            commands = true;
-            1
-        } else if commands {
-            return plain.to_owned();
-        } else if let Some(below) = below {
+        let kept = if let Some(below) = below {
             shown.push_str("~/");
             rest = below;
             continue;
@@ -44,17 +41,6 @@ pub(super) fn from_home(message: &str, home: &Path, plain: &str) -> String {
     }
     shown.push_str(rest);
     shown
-}
-
-fn command(before: &str, path: &str) -> bool {
-    let starts = |c: char| c.is_whitespace() || "'\"`“‘(".contains(c);
-    let word = path[1..].split(|c: char| !c.is_ascii_alphanumeric()).next();
-    word.is_some_and(|word| {
-        let after = path[1 + word.len()..].trim_start_matches(|c| "'\"`”’).,;:!?".contains(c));
-        COMMANDS.contains(&word)
-            && (before.is_empty() || before.ends_with(starts))
-            && (after.is_empty() || after.starts_with(char::is_whitespace))
-    })
 }
 
 fn web(before: &str, path: &str) -> bool {
@@ -111,7 +97,6 @@ mod tests {
             "50%",
             "it’s",
             "-",
-            "/fast",
             "src//d",
             "a-b/c_d/",
         ]);
@@ -154,11 +139,6 @@ mod tests {
         })
     }
 
-    fn ambiguous(said: &str) -> bool {
-        said.split_once("/fast")
-            .is_some_and(|(_, after)| after.replace("/fast", "").contains('/'))
-    }
-
     proptest! {
         #[test]
         fn a_message_with_a_path_outside_the_home_is_replaced_whole(
@@ -175,15 +155,12 @@ mod tests {
                     .prop_map(|path| (format!("{HOME}/{path}"), format!("~/{path}")))
             )
         ) {
-            let wanted = if ambiguous(&said) { PLAIN } else { &shown };
-            prop_assert_eq!(from_home(&said, Path::new(HOME), PLAIN), wanted, "{}", said);
+            prop_assert_eq!(from_home(&said, Path::new(HOME), PLAIN), shown, "{}", said);
         }
 
         #[test]
         fn words_with_no_path_from_the_root_stay(text in words()) {
-            let shown = from_home(&text, Path::new(HOME), PLAIN);
-            let wanted = if ambiguous(&text) { PLAIN } else { &text };
-            prop_assert_eq!(shown, wanted);
+            prop_assert_eq!(from_home(&text, Path::new(HOME), PLAIN), text);
         }
     }
 
@@ -208,10 +185,9 @@ mod tests {
                 "Folder must be an absolute path or start with ~/.",
             ),
             ("Use /fast on or /fast off.", "Use /fast on or /fast off."),
-            ("Run “/compact”.", "Run “/compact”."),
-            ("/fast disk/a is not a folder.", PLAIN),
-            ("/plan/a is not a folder.", PLAIN),
-            ("/planning is not a folder.", PLAIN),
+            ("Use /plan on or /plan off.", "Use /plan on or /plan off."),
+            ("The folder is missing or was replaced. Check /fast disk.", PLAIN),
+            ("Could not find /plan. Check its location.", PLAIN),
             ("Choose a folder other than /.", PLAIN),
             ("Choose a folder other than /", PLAIN),
             ("Stopped./etc/a", PLAIN),

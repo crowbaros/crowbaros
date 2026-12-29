@@ -173,9 +173,9 @@ send the request again.
 Every `error` reply that can hold Lever's words passes `Bridge::call`, which
 names folders in the home from the home. When a message may name any other
 path from the root, a plain message replaces all of it, since nothing marks
-where a path with spaces or quotes ends. Relative paths, web addresses and
-commands such as `/fast` stay. A message with a command and any other slash
-after it is replaced too.
+where a path with spaces or quotes ends. Relative paths and web addresses
+stay. So do Lever's two sentences about how to use `/fast` and `/plan`. Any
+other word that starts with a slash counts as a path.
 
 ## Commands and stops
 
