@@ -200,7 +200,11 @@ fn a_confirmed_independent_child_refuses_stop_but_remains_readable() {
     let address = "127.0.0.1:1234";
     let id = json!({"origin":origin,"destination":owner,"pairing":"group","parent":"t-parent",
         "turn":1,"group":"g-one","task":"task-one","position":0,"thread":"t-owner"});
-    for command in ["sync", "stop"] {
+    for (command, status, label) in [
+        ("sync", "available", "available"),
+        ("sync", "checking-sign-in", "checking sign-in"),
+        ("stop", "available", "available"),
+    ] {
         let client = lab
             .agent(&["fleet", command, "t-parent", "task-one", address])
             .spawn()
@@ -218,11 +222,17 @@ fn a_confirmed_independent_child_refuses_stop_but_remains_readable() {
             &mut person,
             &json!({"reply":"fleet","result":"received","destination":{"pair":pair,"address":address},
                 "response":{"report":"task","outcome":"receipt","id":id,"state":"working","independent":true,
-                "child":{"thread":"t-child","turn":1},"limits":{"status":"available"}}}),
+                "child":{"thread":"t-child","turn":1},"limits":{"status":status}}}),
         );
         let ran = Ran::of(client.wait_with_output().unwrap());
         assert!(ran.out.contains("child t-child turn 1 · Working"), "{ran:?}");
         assert!(ran.err.contains("independent"), "{ran:?}");
+        assert!(
+            ran.err
+                .lines()
+                .any(|line| line == format!("Destination target is {label}.")),
+            "{ran:?}"
+        );
         assert!(!ran.err.contains("unconfirmed"), "{ran:?}");
         assert_eq!(ran.status, i32::from(command == "stop"), "{ran:?}");
     }

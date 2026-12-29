@@ -1170,7 +1170,7 @@ impl DelegateStatus {
             Self::NotInstalled => "not installed",
             Self::UnsupportedVersion => "unsupported version",
             Self::Locked => "keyring locked",
-            Self::CheckingSignIn => "Lever is checking sign-in. Try again shortly.",
+            Self::CheckingSignIn => "checking sign-in",
             Self::NotSignedIn => "sign-in required",
             Self::CatalogUnknown => "Models for this folder have not been checked",
             Self::NoModelSelection => "the harness cannot list Models",

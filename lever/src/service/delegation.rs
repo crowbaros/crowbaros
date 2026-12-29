@@ -51,6 +51,8 @@ pub(super) struct DelegateCheck<'a> {
     pub(super) result: Option<&'a ProjectResult>,
 }
 
+pub(super) const CHECKING_SIGN_IN: &str = "Lever is checking sign-in. Try again shortly.";
+
 pub(super) const NO_ELIGIBLE_HARNESS: &str =
     "No harness can take this task right now. Check Lever Settings, choose another harness or try again later.";
 
@@ -62,7 +64,7 @@ const MODELS_UNREAD_BY_A_READER: &str = "Lever hasn’t read the Models for this
 /// What the Agent is told instead of why no harness can take its work.
 fn told_to_agent(reasons: &str, models_unread: &'static str) -> &'static str {
     if reasons.contains(DelegateStatus::CheckingSignIn.label()) {
-        DelegateStatus::CheckingSignIn.label()
+        CHECKING_SIGN_IN
     } else if reasons.contains(DelegateStatus::CatalogUnknown.label()) {
         models_unread
     } else {

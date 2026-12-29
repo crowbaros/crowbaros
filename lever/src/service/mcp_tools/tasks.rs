@@ -1,12 +1,12 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
+use super::super::delegation::{CHECKING_SIGN_IN, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
 use crowbar_protocol::lever::{
-    DelegateOutcome, DelegateStatus, ErrorCode, FleetTaskState, FleetTaskView, TaskState, TaskSummary,
+    DelegateOutcome, DelegateStatus, DelegateTarget, ErrorCode, FleetTaskState, FleetTaskView, TaskState, TaskSummary,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -85,6 +85,29 @@ const NOT_THIS_TURN: &str = " Your answer to the parent still waits for the pers
 
 const ACCESS_UNCONFIRMED: &str = "Lever can’t confirm this thread’s access, so no harness can take a task. Check its mode with the person or do the work here.";
 
+fn unavailable_message<'a>(targets: &'a [DelegateTarget], models_unread: &'static str) -> &'a str {
+    let incompatible = targets
+        .iter()
+        .find(|target| target.status == DelegateStatus::IncompatibleAccess);
+    if incompatible.is_some_and(|target| target.detail.is_none()) {
+        ACCESS_UNCONFIRMED
+    } else if targets
+        .iter()
+        .any(|target| target.status == DelegateStatus::CheckingSignIn)
+    {
+        CHECKING_SIGN_IN
+    } else if let Some(reason) = incompatible.and_then(|target| target.detail.as_deref()) {
+        reason
+    } else if targets
+        .iter()
+        .any(|target| target.status == DelegateStatus::CatalogUnknown)
+    {
+        models_unread
+    } else {
+        NO_ELIGIBLE_HARNESS
+    }
+}
+
 fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
 }
@@ -152,10 +175,12 @@ impl Service {
                     };
                     prompts.push((child.clone(), turn));
                 }
-                if let DelegateOutcome::Refused { refusal } = &mut member.outcome
-                    && refusal == DelegateStatus::CatalogUnknown.label()
-                {
-                    self.models_unread(&receipt.thread).clone_into(refusal);
+                if let DelegateOutcome::Refused { refusal } = &mut member.outcome {
+                    if refusal == DelegateStatus::CatalogUnknown.label() {
+                        self.models_unread(&receipt.thread).clone_into(refusal);
+                    } else if refusal == DelegateStatus::CheckingSignIn.label() {
+                        CHECKING_SIGN_IN.clone_into(refusal);
+                    }
                 }
             }
             outcome.reply = Some(WireReply::Delegated(receipt).into());
@@ -178,14 +203,13 @@ impl Service {
         let WireReply::DelegateTargets { capacity, targets, .. } = &mut choices else {
             return task_reply(outcome);
         };
-        let unread = DelegateStatus::CatalogUnknown;
         for target in &mut *targets {
             let limited = target.read_only.as_mut();
             for (status, detail) in std::iter::once((target.status, &mut target.detail))
                 .chain(limited.map(|limited| (limited.status, &mut limited.detail)))
             {
                 match status {
-                    DelegateStatus::CheckingSignIn => *detail = Some(status.label().to_owned()),
+                    DelegateStatus::CheckingSignIn => *detail = Some(CHECKING_SIGN_IN.to_owned()),
                     DelegateStatus::CatalogUnknown => *detail = Some(models_unread.to_owned()),
                     _ => {}
                 }
@@ -193,22 +217,7 @@ impl Service {
         }
         outcome.subscribe = None;
         outcome.reply = Some(if !targets.iter().any(takes_work) {
-            let unavailable = if targets
-                .iter()
-                .any(|target| target.status == DelegateStatus::CheckingSignIn)
-            {
-                DelegateStatus::CheckingSignIn.label()
-            } else if targets.iter().any(|target| target.status == unread) {
-                models_unread
-            } else {
-                NO_ELIGIBLE_HARNESS
-            };
-            let message = targets
-                .iter()
-                .find(|target| target.status == DelegateStatus::IncompatibleAccess)
-                .map_or(unavailable, |target| {
-                    target.detail.as_deref().unwrap_or(ACCESS_UNCONFIRMED)
-                });
+            let message = unavailable_message(targets, models_unread);
             tool_json(&serde_json::json!({"targets": [], "message": message}))
         } else if capacity.is_some() {
             tool_json(&choices)
@@ -579,5 +588,42 @@ impl Service {
             ),
         };
         self.receipt_reply(peer, outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_protocol::lever::MODEL_WITHOUT_AUTO;
+    use serde_json::json;
+
+    #[test]
+    fn a_model_without_auto_does_not_hide_another_harness_still_checking_sign_in() {
+        let mut incompatible: DelegateTarget = serde_json::from_value(json!({
+            "instance":"one", "name":"One", "status":"incompatible-access",
+            "detail":MODEL_WITHOUT_AUTO, "models":[]
+        }))
+        .unwrap();
+        let pending: DelegateTarget = serde_json::from_value(json!({
+            "instance":"two", "name":"Two", "status":"checking-sign-in", "models":[]
+        }))
+        .unwrap();
+        assert_eq!(
+            unavailable_message(std::slice::from_ref(&incompatible), "unread"),
+            MODEL_WITHOUT_AUTO
+        );
+        for detail in [Some(MODEL_WITHOUT_AUTO), None] {
+            incompatible.detail = detail.map(str::to_owned);
+            let expected = if detail.is_some() {
+                "Lever is checking sign-in. Try again shortly."
+            } else {
+                ACCESS_UNCONFIRMED
+            };
+            let mut targets = [incompatible.clone(), pending.clone()];
+            for _ in 0..2 {
+                assert_eq!(unavailable_message(&targets, "unread"), expected);
+                targets.reverse();
+            }
+        }
     }
 }
