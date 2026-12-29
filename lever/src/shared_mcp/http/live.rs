@@ -253,3 +253,47 @@ impl Client {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_mcp_review_two_releases_every_question_when_the_call_ends_or_the_server_cancels() {
+        let (tx, _rx) = sync_channel(8);
+        let client = Client::new("http://127.0.0.1:1", &Default::default());
+        let mut calls = Calls {
+            tx,
+            pending: HashMap::from([(
+                1,
+                Pending {
+                    id: Some(json!(1)),
+                    cancelled: false,
+                    generation: 1,
+                },
+            )]),
+            questions: HashMap::new(),
+            next: 1,
+            generation: 1,
+            expired: false,
+            hello: None,
+        };
+        let mut output = Vec::new();
+        for id in 1..=32 {
+            let question = json!({"jsonrpc":"2.0","id":id,"method":"roots/list"});
+            calls.forward(&client, 1, question, &mut output).unwrap();
+        }
+        assert_eq!(calls.questions.len(), 32);
+        let current = calls.questions.iter().find(|(_, (_, id))| *id == 1).unwrap().0.clone();
+        output.clear();
+        let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}});
+        calls.forward(&client, 1, cancel, &mut output).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output).unwrap()["params"]["requestId"],
+            current
+        );
+        assert_eq!(calls.questions.len(), 31);
+        calls.finish(1, Err(EXPIRED), &mut output).unwrap();
+        assert!(calls.questions.is_empty() && calls.pending.is_empty());
+    }
+}
