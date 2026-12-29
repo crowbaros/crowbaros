@@ -123,11 +123,14 @@ fn two_devices_share_desktop_activity_and_replay_exactly_the_missing_events() {
 fn a_session_receives_only_the_features_it_negotiated() {
     let host = start();
     let threads = json!({"type":"threads","archived":false});
+    let (before, view) = host.phone.subscribe(None).snapshot();
+    assert!(view["threads"][0].get("details").is_none());
     let offer = json!({"versions":["v1"],"scopes":["lever:read"],"features":["details","later"]});
     assert_eq!(host.phone.negotiate(offer)["features"], json!(["details"]));
     let mut old = host.reader.subscribe(None);
     let mut new = host.phone.subscribe(None);
     let (start, view) = new.snapshot();
+    assert_eq!(start, before);
     let details = json!({"finished":false,"titling":false});
     assert_eq!(view["threads"][0]["details"], details);
     assert_eq!(host.phone.lever(threads.clone())["threads"][0]["details"], details);

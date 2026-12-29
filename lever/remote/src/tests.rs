@@ -319,13 +319,16 @@ pub(crate) mod host;
 mod real;
 
 #[test]
-fn negotiated_features_survive_a_restart_with_their_session() {
+fn agreed_features_survive_a_refused_offer_and_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut auth = open(&dir);
     let client = Client::pair(&mut auth, Scopes::READ_ONLY);
     assert_eq!(client.connect(&mut auth, START).features, Features::default());
     let offer = br#"{"versions":["v1"],"scopes":["lever:read"],"features":["details"]}"#;
     client.call(&mut auth, routes::NEGOTIATE, offer, START).unwrap();
+    let refused = br#"{"versions":["v2"],"scopes":["lever:read"],"features":[]}"#;
+    let result = client.call(&mut auth, routes::NEGOTIATE, refused, START).unwrap();
+    assert!(matches!(result, Outcome::Capabilities(Capabilities::Unsupported {})));
     drop(auth);
     let mut auth = open(&dir);
     assert_eq!(

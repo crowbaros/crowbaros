@@ -197,8 +197,11 @@ impl Auth {
         let outcome = match op {
             Operation::Renew => Outcome::Session(binding.session(token.into())),
             Operation::Negotiate(request) => {
-                binding.features = request.features.unwrap_or_default();
-                Outcome::Capabilities(request.select(self.machine(), scopes))
+                let capabilities = request.select(self.machine(), scopes);
+                if let Capabilities::V1 { features, .. } = &capabilities {
+                    binding.features = features.unwrap_or_default();
+                }
+                Outcome::Capabilities(capabilities)
             }
             Operation::Devices => Outcome::Devices(next.devices()),
             Operation::Revoke(request) => {
