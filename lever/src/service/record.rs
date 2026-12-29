@@ -123,6 +123,12 @@ fn placed(act: ActRecord, turn: u64, subagent: Option<&str>) -> ActPlace {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn has_private_outcomes(&self, thread: &str) -> bool {
+        self.store
+            .private_outcomes(thread)
+            .is_ok_and(|outcomes| outcomes.is_some())
+    }
+
     pub(super) fn integration_later_work(
         &self,
         project: &str,
