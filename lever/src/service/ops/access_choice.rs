@@ -19,6 +19,7 @@ struct HeldAccess {
     from_person: bool,
     model: Option<String>,
     effort: Option<String>,
+    effort_required: Option<bool>,
     switches: crowbar_protocol::lever::Switches,
 }
 
@@ -50,6 +51,7 @@ impl WorkingTurn {
             from_person: self.from_person,
             model: self.desired_model.clone(),
             effort: self.desired_effort.clone(),
+            effort_required: Some(self.effort_required),
             switches: self.desired_switches.clone(),
         };
         serde_json::to_string(&held).map_err(|e| e.to_string())
@@ -132,6 +134,7 @@ impl Service {
             active.wait_spec = held.wait_spec;
             active.desired_model = held.model.or_else(|| meta.model.clone());
             active.desired_effort = held.effort;
+            active.effort_required = held.effort_required.unwrap_or(active.desired_effort.is_some());
             active.desired_switches = held.switches;
             if held.handoff {
                 active.task_context = Some(crate::service::turns::TaskContext::Handoff);

@@ -10,21 +10,40 @@ fn offer() -> ModelCatalog {
     catalog
 }
 
-fn waiting(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) -> (String, String) {
-    let sent = request(svc, log, json!({"op":"send","text":"keep this message","mode":"auto"}));
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    let thread = sent["thread"].as_str().unwrap().to_owned();
+fn start_session(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str) {
+    drive_harness_start(svc, log, thread);
     handle.set_session_mode("s1", "ask-first");
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(log);
     handle.push_event(HarnessEvent::SessionReady {
-        thread_id: thread.clone(),
+        thread_id: thread.into(),
         session_id: "s1".into(),
         afresh: false,
         catalog: Some(offer()),
         current_model: Some("acme/a".into()),
     });
     svc.on_harness_readable(log);
+}
+
+fn waiting(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) -> (String, String) {
+    wait_for_access(
+        svc,
+        handle,
+        log,
+        json!({"op":"send","text":"keep this message","mode":"auto"}),
+    )
+}
+
+fn wait_for_access(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    send: serde_json::Value,
+) -> (String, String) {
+    let sent = request(svc, log, send);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    start_session(svc, handle, log, &thread);
     handle.push_event(HarnessEvent::ModeSetFailed {
         thread_id: thread.clone(),
         turn: Some(1),
@@ -50,6 +69,44 @@ fn waiting(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) -> (Str
             .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
     );
     (thread, choice.message["request"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn choosing_after_restart_withholds_the_message_when_required_effort_is_gone() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    handle.set_session_effort(
+        "s1",
+        EffortSelector {
+            current: "high".into(),
+            options: vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        },
+    );
+    let send = json!({"op":"send","text":"Check the proof","mode":"auto","model":"acme/a","effort":"high"});
+    let (thread, id) = wait_for_access(&mut svc, &handle, &mut log, send);
+    svc.shutdown(&mut log).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let answer = json!({"op":"answer","thread":thread,"request":id,"answer":"ask-first"});
+    let reply = request(&mut svc, &mut log, answer);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    start_session(&mut svc, &handle, &mut log, &thread);
+    let record = request(&mut svc, &mut log, json!({"op":"resume","thread":thread}));
+    assert_eq!(record["turns"][0]["state"], "failed", "{record}");
+    assert!(
+        record["turns"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("no longer offers high effort")
+    );
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
 }
 
 #[test]
