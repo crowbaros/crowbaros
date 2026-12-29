@@ -47,6 +47,12 @@ impl TurnFailure {
         })
     }
 
+    /// A local reset time can only belong to an account limit.
+    pub fn reset_after(&self, now: i64) -> Option<i64> {
+        self.resets_at
+            .filter(|at| self.cause == FailureCause::UsageLimit && *at > now)
+    }
+
     pub fn reason_with_reset(&self, local: Option<String>) -> Option<String> {
         let mut reason = self.reason()?;
         if self.cause == FailureCause::UsageLimit
@@ -98,9 +104,60 @@ impl RetryOffer {
     }
 }
 
+/// The destination and the source settings the person saw when confirming a move.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryMove {
+    pub instance: String,
+    pub model: String,
+    pub cwd: String,
+    pub mode: String,
+}
+
+impl super::HarnessInstanceStatus {
+    /// The same access on a signed-in destination, subject to its offer in this folder.
+    pub fn retry_mode<'a>(&self, source: &'a str) -> Option<&'a str> {
+        let kind = self.config.kind;
+        if !self.config.enabled
+            || !self.installed
+            || self.keyring_locked
+            || self.state != super::InstanceState::SignedIn
+        {
+            return None;
+        }
+        let mode = match source {
+            mode if super::is_auto_mode(mode) => kind.starting_mode("auto"),
+            "full-access" | "unrestricted" => kind.starting_mode("full-access"),
+            _ => source,
+        };
+        (super::is_known_mode(mode)
+            && kind.permits_mode(mode)
+            && kind.configured_access() == super::AccessMode::parse(mode).is_some()
+            && (super::same_access(source, mode) || super::is_auto_mode(source) && super::is_auto_mode(mode)))
+        .then_some(mode)
+    }
+
+    /// Models the person may pick to continue with the same access in the offered folder.
+    pub fn retry_models<'a>(
+        &'a self,
+        source: &str,
+        offer: &'a super::Offer,
+    ) -> impl Iterator<Item = &'a super::ModelInfo> {
+        let mode = self.retry_mode(source);
+        let supported = offer.supported && offer.modes.iter().any(|m| Some(m.id.as_str()) == mode);
+        let auto = mode.is_some_and(super::is_auto_mode);
+        offer.models.iter().filter(move |model| {
+            supported
+                && !model.added
+                && !self.config.models.hidden.contains(&model.id)
+                && !(auto && model.auto_unavailable)
+        })
+    }
+}
+
 /// Asks for a turn's message to be sent again, in place of a `send`
 /// request's own text and attachments.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SendRetry {
     /// The turn the person saw fail. Lever refuses one that is no longer the
@@ -112,4 +169,7 @@ pub struct SendRetry {
     /// Send once at the reset reported on this turn, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    /// Move and send now, after confirmation. Incompatible with a clock wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_to: Option<Box<RetryMove>>,
 }

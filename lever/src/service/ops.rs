@@ -209,7 +209,11 @@ impl<'a> ParsedSend<'a> {
             requested_instance: request.instance.as_deref(),
             requested_model: request.model.as_deref(),
             requested_mode: request.mode.as_deref(),
-            expected_mode: request.expected_mode.as_deref(),
+            expected_mode: if request.retry.as_ref().is_some_and(|retry| retry.move_to.is_some()) {
+                request.mode.as_deref()
+            } else {
+                request.expected_mode.as_deref()
+            },
             requested_effort: request.effort.as_deref(),
             requested_switches: request.switches.as_ref().unwrap_or(&NO_SWITCHES),
             shares: request.shares.clone(),
@@ -1721,7 +1725,7 @@ impl Service {
         } = &mut request
             && client.caller == SendCaller::Person
         {
-            match self.recorded().retried_turn(thread.as_deref(), *retry) {
+            match self.recorded().retried_turn(thread.as_deref(), retry) {
                 Ok(turn) => *delegate = turn.delegate.as_ref().map(exact_delegate).map(Box::new),
                 Err(outcome) => return outcome,
             }
@@ -2240,7 +2244,7 @@ impl Service {
         }
         let mut client = client;
         let again;
-        let request = match request.retry {
+        let request = match &request.retry {
             Some(retry) => {
                 if client.caller != SendCaller::Person {
                     return error_outcome(ErrorCode::Unauthorized, "Only the person can send a message again.");
@@ -2253,6 +2257,17 @@ impl Service {
                     && retry.at.is_some()
                 {
                     return self.schedule_retry(thread, &turn, retry, request.expected_mode.as_deref(), log);
+                }
+                let mut next = request.clone();
+                if let Some(destination) = retry.move_to.as_deref() {
+                    let thread = request.thread.as_deref().unwrap_or_default();
+                    let mode = match self.retry_destination(thread, &turn, destination) {
+                        Ok(mode) => mode,
+                        Err(outcome) => return outcome,
+                    };
+                    next.instance = Some(destination.instance.clone());
+                    next.model = Some(destination.model.clone());
+                    next.mode = Some(mode);
                 }
                 let sent_by = match self
                     .recorded()
@@ -2267,7 +2282,7 @@ impl Service {
                     pre_saved_images: turn.images,
                     pre_saved_documents: turn.documents,
                     origin: turn.origin,
-                    ..request.clone()
+                    ..next
                 };
                 &again
             }
@@ -3095,7 +3110,15 @@ impl Service {
         {
             meta.mode = mode;
         }
-        conversation::check_access(request, parsed.requested_mode.unwrap_or(&meta.mode))?;
+        let retry_move = request.retry.as_ref().is_some_and(|retry| retry.move_to.is_some());
+        conversation::check_access(
+            request,
+            if retry_move {
+                &meta.mode
+            } else {
+                parsed.requested_mode.unwrap_or(&meta.mode)
+            },
+        )?;
         let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let requested_different_target = meta.harness_instance != instance_id;
         let running = self.turns.harness_turn_to_take_over(tid);
@@ -4104,7 +4127,7 @@ impl Service {
                         SendOrigin::Wait(wait) => Some(wait),
                         _ => None,
                     },
-                    retried_turn: request.retry.map(|retry| retry.turn),
+                    retried_turn: request.retry.as_ref().map(|retry| retry.turn),
                     copy: copy.as_ref().zip(request.catalog_folder),
                     access: prepared.begun.as_ref(),
                 },

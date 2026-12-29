@@ -30,7 +30,7 @@ fn refused(message: &str) -> RequestOutcome {
 }
 
 impl Service {
-    fn retry_plan(&self, thread: &str, turn: &TurnRecord, retry: SendRetry) -> Result<RetryPlan, RequestOutcome> {
+    fn retry_plan(&self, thread: &str, turn: &TurnRecord, retry: &SendRetry) -> Result<RetryPlan, RequestOutcome> {
         let storage = |error: String| error_outcome(ErrorCode::StorageError, &error);
         let record = self.recorded();
         let Some(ThreadMeta {
@@ -50,6 +50,7 @@ impl Service {
             failure.cause == FailureCause::UsageLimit
                 && failure.instance.as_ref() == Some(&harness_instance)
                 && retry.at.is_some()
+                && retry.move_to.is_none()
                 && failure.resets_at == retry.at
         }) {
             return Err(refused("Choose the reset time on the unanswered message."));
@@ -72,7 +73,7 @@ impl Service {
             return Err(refused("This thread is stopped or unavailable. Nothing was scheduled."));
         }
         Ok(RetryPlan {
-            retry,
+            retry: retry.clone(),
             started: turn.started,
             instance: harness_instance,
             model,
@@ -87,7 +88,7 @@ impl Service {
         &mut self,
         thread: &str,
         turn: &TurnRecord,
-        retry: SendRetry,
+        retry: &SendRetry,
         expected_mode: Option<&str>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -130,8 +131,8 @@ impl Service {
             return Err(refused("Check the reset time and choose Retry."));
         }
         let thread = &wait.thread_id;
-        let turn = self.recorded().retried_turn(Some(thread), saved.retry)?;
-        if self.retry_plan(thread, &turn, saved.retry)? != saved {
+        let turn = self.recorded().retried_turn(Some(thread), &saved.retry)?;
+        if self.retry_plan(thread, &turn, &saved.retry)? != saved {
             return Err(refused("The thread’s settings changed. Check them and choose Retry."));
         }
         if crate::factory::is_auto(&saved.mode)

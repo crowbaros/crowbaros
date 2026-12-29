@@ -1888,9 +1888,12 @@ fn send_retry(value: &Value, continuing: bool) -> Decoded<Option<SendRetry>> {
     let Some(raw) = value.get("retry").filter(|raw| !raw.is_null()) else {
         return Ok(None);
     };
-    let Ok(retry) = serde_json::from_value(raw.clone()) else {
+    let Ok(retry) = serde_json::from_value::<SendRetry>(raw.clone()) else {
         return refused("Name the turn whose message to send again.");
     };
+    if retry.move_to.is_some() && retry.at.is_some() {
+        return refused("Choose a harness now or the current harness at its reset time.");
+    }
     let says_nothing = |field: &Value| match field {
         Value::Null => true,
         Value::String(text) => text.is_empty(),

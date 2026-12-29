@@ -11,6 +11,85 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn usage_limit_moves_require_a_signed_in_destination_and_preserve_access() {
+    let mut status: HarnessInstanceStatus = serde_json::from_value(json!({
+        "id":"target","kind":"claude-code","name":"Target","program":"example","enabled":true,"state":"signed-in"
+    }))
+    .unwrap();
+    for state in [
+        InstanceState::Off,
+        InstanceState::NotInstalled,
+        InstanceState::NotSignedIn,
+        InstanceState::Ready,
+        InstanceState::Locked,
+        InstanceState::UnsupportedVersion,
+        InstanceState::SignedIn,
+    ] {
+        for mask in 0..8 {
+            status.state = state;
+            status.config.enabled = mask & 1 != 0;
+            status.installed = mask & 2 != 0;
+            status.keyring_locked = mask & 4 == 0;
+            for kind in HarnessKind::ALL {
+                status.config.kind = kind;
+                for mode in [
+                    "ask-first",
+                    "plan",
+                    "auto",
+                    "accept-edits",
+                    "full-access",
+                    "read-only",
+                    "read-only+never",
+                    "workspace-write",
+                    "workspace-write+automatic",
+                    "unrestricted",
+                    "unknown",
+                ] {
+                    let target = status.retry_mode(mode);
+                    if let Some(access) = target {
+                        assert_eq!((state, mask), (InstanceState::SignedIn, 7));
+                        assert!(is_known_mode(access) && kind.permits_mode(access));
+                        assert_eq!(kind.configured_access(), AccessMode::parse(access).is_some());
+                        assert!(
+                            same_access(access, mode) || is_auto_mode(access) && is_auto_mode(mode),
+                            "{kind:?} {mode} {access}"
+                        );
+                    }
+                    if is_auto_mode(mode) {
+                        let ready = state == InstanceState::SignedIn && mask == 7 && kind != HarnessKind::OpenCode;
+                        assert_eq!(target.is_some(), ready, "{kind:?} {state:?} {mode}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn usage_limit_moves_use_only_models_offered_for_this_mode_and_folder() {
+    let status: HarnessInstanceStatus = serde_json::from_value(json!({
+        "id":"target","kind":"claude-code","name":"Target","program":"example","enabled":true,"state":"signed-in",
+        "models":{"hidden":["hidden"]}
+    }))
+    .unwrap();
+    let mut offer: Offer = serde_json::from_value(json!({
+        "supported":true, "modes":[{"id":"auto","name":"Auto"}],
+        "models":[{"id":"manual","auto_unavailable":true},{"id":"hidden"},{"id":"added","added":true},{"id":"reader"}]
+    }))
+    .unwrap();
+    assert_eq!(
+        status
+            .retry_models(AccessMode::AUTO_ID, &offer)
+            .map(|m| &*m.id)
+            .collect::<Vec<_>>(),
+        ["reader"]
+    );
+    assert!(status.retry_models("full-access", &offer).next().is_none());
+    offer.supported = false;
+    assert!(status.retry_models("auto", &offer).next().is_none());
+}
+
+#[test]
 fn an_open_project_request_can_omit_the_checkout_identity_but_cannot_silently_lose_it() {
     let mut wire = json!({"op":"open-project","path":"/work/Book"});
     let ordinary: ClientRequest = serde_json::from_value(wire.clone()).unwrap();

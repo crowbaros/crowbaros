@@ -706,3 +706,67 @@ fn a_failed_assignment_is_not_the_persons_to_send_again_but_a_later_question_is(
     let refused = retry(&mut peer, child, 2);
     assert_eq!(refused["code"], "may-repeat", "{refused}");
 }
+
+#[test]
+fn usage_limit_move_checks_the_destination_and_preserves_auto_and_the_working_folder() {
+    let dir = TempDir::new();
+    let script = crate::common::write_script(
+        &dir.0,
+        &json!({
+            "version":"2.1.345",
+            "rules":[{"contains":"refused by the Model","steps":[{"step":"text","text":"Finished the backup."}]}]
+        }),
+    );
+    let claude = crate::thread_moves::claude_instance("claude", "Claude Code", &dir.0.join("account"), &script, None);
+    let signed_out =
+        crate::claude_code::claude_instance_json("other", "Other", &script, None, Some(&dir.0.join("empty")));
+    let lever = start_with_instances(&dir.0, vec![claude, signed_out]);
+    let mut peer = handshake(&lever.person);
+    crate::claude_code::wait_for_instance_state(&mut peer, "claude", "signed-in");
+    let models = call(&mut peer, json!({"op":"models","instance":"claude","cwd":"/tmp"}));
+    let model = models["models"][0]["id"].as_str().unwrap();
+    let error = json!({"message":"Out of requests","codexErrorInfo":"usageLimitExceeded"});
+    std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+    let (thread, turn) = send(&mut peer, None, "refused by the Model");
+    let failed = turn_events(&mut peer, &thread, turn).pop().unwrap();
+    assert_eq!(failed["failure"]["cause"], "usage-limit", "{failed}");
+    let original = resume(&mut peer, &thread);
+    assert_eq!(original["mode"], "workspace-write+automatic");
+    let choice = json!({
+        "op":"send", "thread":thread,
+        "retry":{"turn":turn, "move_to":{
+            "instance":"claude","model":model,"cwd":original["cwd"],"mode":original["mode"]
+        }}
+    });
+    for (field, wrong) in [
+        ("instance", "fixture"),
+        ("instance", "other"),
+        ("model", "missing"),
+        ("cwd", "/"),
+        ("mode", "full-access"),
+    ] {
+        let mut stale = choice.clone();
+        stale["retry"]["move_to"][field] = json!(wrong);
+        let refused = call(&mut peer, stale);
+        assert_eq!(refused["code"], "refused", "{field} {refused}");
+    }
+    let mut timed = choice.clone();
+    timed["retry"]["at"] = json!(1);
+    assert_eq!(call(&mut peer, timed)["code"], "invalid-request");
+    let before = resume(&mut peer, &thread);
+    assert_eq!(before["instance"], "fixture");
+    assert_eq!(before["turns"].as_array().unwrap().len(), 1);
+    let sent = call(&mut peer, choice.clone());
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let events = turn_events(&mut peer, &thread, 2);
+    assert_eq!(text_of(&events), "Finished the backup.", "{events:?}");
+    assert_eq!(call(&mut peer, choice)["code"], "refused");
+    let after = resume(&mut peer, &thread);
+    assert_eq!(after["instance"], "claude");
+    assert_eq!(after["mode"], "auto");
+    assert_eq!(after["cwd"], original["cwd"]);
+    assert_eq!(after["model"], model);
+    assert_eq!(after["moves"].as_array().unwrap().len(), 1);
+    assert_eq!(after["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(after["turns"][1]["message"], original["turns"][0]["message"]);
+}
