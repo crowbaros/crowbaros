@@ -54,10 +54,12 @@ all its tasks, and Lever reads only that one.
   the mixed thread of 10,000 acts. Those rows are rare, so the indexes are
   seldom written.
 
-Of 3,377 different statements recorded from part of the store's tests, 91 got
-another plan. They are the lookups here, searches by session that no longer
-scan every thread, and reads of a whole thread or table through a smaller
-index. None reads more rows than before.
+The plans of statements recorded from part of the store's tests were compared
+with and without the indexes. Sixteen different statements got another plan.
+Each ran on 1,000 and 10,000 acts, whose call IDs sort against their order, and
+on 300 and 3,000 threads. All gave the same rows, and none took over 2% or 14
+instructions more. Most are the lookups here and searches by session.
+The rest count the threads or list them, and read every thread either way.
 
 ## Finding a saved session
 

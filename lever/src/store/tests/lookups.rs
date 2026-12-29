@@ -215,7 +215,7 @@ fn a_disk_too_full_for_the_lookups_leaves_the_database_open_without_them_until_a
         .unwrap()
     };
     let whole = names(&store.conn);
-    assert!(store.has_lookups() && whole > 0);
+    assert!(store.has_lookups().unwrap() && whole > 0);
     for name in schema::LOOKUPS.split("EXISTS ").skip(1) {
         let name = name.split(' ').next().unwrap();
         store.conn.execute_batch(&format!("DROP INDEX {name}")).unwrap();
@@ -229,8 +229,7 @@ fn a_disk_too_full_for_the_lookups_leaves_the_database_open_without_them_until_a
     let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
     conn.execute_batch(&format!("PRAGMA cache_size=5; PRAGMA max_page_count={}", pages + 12))
         .unwrap();
-    let has_lookups = schema::initialize(&conn, &path, 4).unwrap();
-    assert!(!has_lookups);
+    schema::initialize(&conn, &path, 4).unwrap();
     assert_eq!(names(&conn), 0);
     let mut log = path.clone().into_os_string();
     log.push("-wal");
@@ -239,14 +238,14 @@ fn a_disk_too_full_for_the_lookups_leaves_the_database_open_without_them_until_a
         path: path.clone(),
         state_identity,
         conn,
-        has_lookups,
     };
+    assert!(!full.has_lookups().unwrap());
     assert_eq!(full.next_activity_seq("book").unwrap(), 5008);
     let (_, act) = full.upsert_act(&patch("book", 100, "fresh", true), 5).unwrap();
     full.close().unwrap();
 
     let store = Store::open(&path, 6).unwrap();
-    assert!(store.has_lookups());
+    assert!(store.has_lookups().unwrap());
     assert_eq!(names(&store.conn), whole);
     assert_eq!(store.act_of_call("book", None, "fresh").unwrap().unwrap().id, act.id);
     discard(store);

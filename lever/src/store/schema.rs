@@ -20,7 +20,7 @@ fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-fn create_lookups(conn: &Connection) -> rusqlite::Result<bool> {
+fn create_lookups(conn: &Connection) -> rusqlite::Result<()> {
     let create = || {
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
         tx.execute_batch(LOOKUPS)?;
@@ -29,10 +29,20 @@ fn create_lookups(conn: &Connection) -> rusqlite::Result<bool> {
     match create() {
         Err(error) if error.sqlite_error_code() == Some(ErrorCode::DiskFull) => {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
-            Ok(false)
+            Ok(())
         }
-        made => made.map(|()| true),
+        made => made,
     }
+}
+
+/// Whether every index in [`LOOKUPS`] is there. A disk too full for them
+/// leaves the database without them until the next start.
+pub(super) fn has_lookups(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT count(*) = ?2 FROM main.sqlite_master WHERE type = 'index' AND instr(?1, ' EXISTS ' || name || ' ON ')",
+        params![LOOKUPS, LOOKUPS.matches("CREATE INDEX ").count() as i64],
+        |row| row.get(0),
+    )
 }
 
 pub(super) fn withdraw_all_waiting(conn: &Connection) -> Result<(), String> {
@@ -47,9 +57,7 @@ pub(super) fn withdraw_all_waiting(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("could not withdraw waiting requests: {e}"))
 }
 
-/// Whether the database has its [`LOOKUPS`]. A disk too full for them leaves
-/// it without them until the next start.
-pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<bool, String> {
+pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
     let failed = |e| format!("could not initialize database {}: {e}", path.display());
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -59,7 +67,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<boo
     )
     .map_err(failed)?;
     create_if_empty(conn).map_err(failed)?;
-    let has_lookups = create_lookups(conn).map_err(failed)?;
+    create_lookups(conn).map_err(failed)?;
     super::connection::text::prepare(conn).map_err(failed)?;
 
     conn.execute_batch(&format!(
@@ -572,7 +580,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<boo
     )
     .map_err(|e| format!("could not track thread list changes: {e}"))?;
 
-    Ok(has_lookups)
+    Ok(())
 }
 
 pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {

@@ -539,7 +539,6 @@ pub struct Store {
     path: PathBuf,
     state_identity: DirectoryIdentity,
     conn: connection::StoreConnection,
-    has_lookups: bool,
 }
 
 impl Store {
@@ -574,8 +573,8 @@ impl Store {
         &self.path
     }
 
-    pub(crate) fn has_lookups(&self) -> bool {
-        self.has_lookups
+    pub(crate) fn has_lookups(&self) -> Result<bool, String> {
+        schema::has_lookups(&self.conn).map_err(|e| format!("could not check the lookup indexes: {e}"))
     }
 
     /// Opens or creates the SQLite database at `path` in WAL mode with
@@ -608,13 +607,12 @@ impl Store {
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
         conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
         let conn = connection::StoreConnection::new(conn)?;
-        let has_lookups = schema::initialize(&conn, path, now)?;
+        schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
         let store = Self {
             path: database,
             state_identity,
             conn,
-            has_lookups,
         };
         store.retire_scheduled_sessions(None)?;
         Ok(store)
