@@ -469,13 +469,6 @@ impl Service {
         broadcasts(self.advance_waiting_tasks(std::time::Instant::now() + elapsed, log))
     }
 
-    pub fn lose_idle_connection_for_test(&mut self, thread: &str, session: &str) -> bool {
-        let key = HarnessKey::Thread(thread.into());
-        self.harnesses.lost_connection_for_test = Some(key.clone());
-        self.slot_instance_id(&key)
-            .is_some_and(|instance| self.lost_idle_connection(&key, &instance, session))
-    }
-
     pub fn compact_after_idle(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
         broadcasts(self.compact_idle_threads(std::time::Instant::now() + elapsed, log))
     }

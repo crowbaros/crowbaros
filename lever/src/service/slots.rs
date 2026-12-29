@@ -153,7 +153,7 @@ fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) lost_connection_for_test: Option<HarnessKey>,
+    lost_connection_for_test: Option<HarnessKey>,
     session_clock: super::later::SessionClock,
     departures: Vec<Departure>,
     held: BTreeMap<String, Held>,
@@ -1900,6 +1900,14 @@ impl Service {
             && !harness.wants_write()
             && !slot.processes.has_children())
         .then_some(slot)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lose_idle_connection_for_test(&mut self, thread: &str, session: &str) -> bool {
+        let key = HarnessKey::Thread(thread.into());
+        self.harnesses.lost_connection_for_test = Some(key.clone());
+        self.slot_instance_id(&key)
+            .is_some_and(|instance| self.lost_idle_connection(&key, &instance, session))
     }
 
     pub(super) fn lost_idle_connection(&self, key: &HarnessKey, instance: &str, session: &str) -> bool {
