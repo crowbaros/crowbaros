@@ -6,6 +6,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const FAST: &str = "fast";
 
+pub(crate) fn compact_command() -> HarnessCommand {
+    HarnessCommand {
+        kind: CommandKind::Compact,
+        name: "compact".into(),
+        description: "Summarize context and keep the thread's record".into(),
+        hint: None,
+    }
+}
+
 pub(super) fn probes(cwd: &str) -> Vec<(&'static str, Value)> {
     vec![
         ("skills/list", json!({"cwds":[cwd]})),
@@ -435,6 +444,9 @@ impl Extras {
 
     pub(super) fn commands(&self, thread_id: Option<&str>) -> HarnessEvent {
         let mut commands = vec![];
+        if thread_id.is_some() && !self.lacks(Ability::Compaction) {
+            commands.push(compact_command());
+        }
         let mut add = |kind, name: &str, description: &str, hint: Option<&str>| {
             commands.push(HarnessCommand {
                 kind,
@@ -443,18 +455,10 @@ impl Extras {
                 hint: hint.map(str::to_owned),
             });
         };
-        if thread_id.is_some() {
-            if !self.lacks(Ability::Compaction) {
-                add(
-                    CommandKind::Compact,
-                    "compact",
-                    "Summarize context and keep the thread's record",
-                    None,
-                );
-            }
-            if let Some(context) = &self.context {
-                add(CommandKind::Context, "context", context, None);
-            }
+        if thread_id.is_some()
+            && let Some(context) = &self.context
+        {
+            add(CommandKind::Context, "context", context, None);
         }
         if let Some(limits) = &self.limits {
             add(CommandKind::Limits, "limits", limits, None);

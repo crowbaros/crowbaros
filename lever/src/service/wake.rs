@@ -121,6 +121,7 @@ impl Service {
             self.next_task_start(),
             self.next_steer_check(),
             self.next_catalog_search(),
+            self.catalog.next_command_wait(),
             self.next_model_reads(),
             self.next_change_wait(),
             self.next_launch_check(),
@@ -166,6 +167,7 @@ impl Service {
         self.advance_departures(log);
         effects.extend(self.release_held(log));
         effects.extend(self.apply_pending_harness_events(log));
+        effects.extend(self.finish_command_waits(log));
         effects.extend(self.fleet_updates(log));
         self.collect_abandoned_fork_archives(log);
         self.recheck_deferred_fork_discards();

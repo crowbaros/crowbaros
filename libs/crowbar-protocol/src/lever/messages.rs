@@ -1069,6 +1069,8 @@ pub enum Reply {
         commands: Vec<CommandInfo>,
         #[serde(default = "default_true")]
         known: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        fallback: bool,
     },
     ModelSet {
         thread: String,

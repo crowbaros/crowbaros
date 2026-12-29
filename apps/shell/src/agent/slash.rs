@@ -270,7 +270,9 @@ impl Menu {
     pub(crate) fn empty_completion(&self, draft: &str) -> bool {
         let draft = self.inline.clone().and_then(|range| draft.get(range)).unwrap_or(draft);
         self.items.is_empty()
-            && (self.kind == MenuKind::Targets || (self.kind == MenuKind::Commands && skill_query(draft).is_some()))
+            && (self.kind == MenuKind::Targets
+                || self.inline.is_some() && self.kind != MenuKind::Commands
+                || self.kind == MenuKind::Commands && skill_query(draft).is_some())
     }
 
     /// The row a new list starts on: the choice the thread is at, else the
@@ -401,6 +403,9 @@ pub(super) fn menu_for_draft(
     if let Some((range, query)) = command_at(text, caret) {
         if let Some(own) = standalone_drawer_command(text) {
             return Some(commands(own.name(), state, stale_stop));
+        }
+        if range.start == 0 && is_drawer_command(text.trim_end()) {
+            return None;
         }
         let mut menu = commands(query, state, stale_stop);
         if range != (0..text.len()) || caret != text.len() {

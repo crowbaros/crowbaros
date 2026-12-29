@@ -3153,3 +3153,49 @@ fn a_codex_picture_lever_cannot_read_leaves_the_row_and_the_turn_alone() {
     );
     assert!(!json!([events, record]).to_string().contains("UNREADABLE-PICTURE"));
 }
+
+#[test]
+fn command_lookup_a_reopened_codex_thread_keeps_its_compact_command_during_instance_fallback() {
+    let dir = TempDir::new();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "answered");
+    let offered = call(&mut peer, json!({"op":"commands","thread":thread}));
+    assert!(
+        offered["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["kind"] == "compact"),
+        "{offered}"
+    );
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let models = call(
+        &mut peer,
+        json!({"op":"models","instance":"fixture","cwd":"/tmp","refresh":true}),
+    );
+    assert_eq!(models["reply"], "models", "{models}");
+    let instance = call(&mut peer, json!({"op":"commands","instance":"fixture"}));
+    assert_eq!(instance["known"], true, "{instance}");
+    assert!(
+        !instance["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["kind"] == "compact"),
+        "{instance}"
+    );
+    let fallback = call(&mut peer, json!({"op":"commands","thread":thread}));
+    assert!(
+        fallback["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["kind"] == "compact"),
+        "{fallback}"
+    );
+    assert_eq!(fallback["fallback"], true, "{fallback}");
+}

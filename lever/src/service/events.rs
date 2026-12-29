@@ -205,7 +205,7 @@ impl Service {
                 afresh,
                 catalog,
                 current_model,
-            } => self.on_session_ready(&thread_id, &session_id, afresh, catalog, current_model, log),
+            } => self.session_opened(thread_id, session_id, afresh, catalog, current_model, log),
             HarnessEvent::SessionFailed {
                 thread_id,
                 turn,
@@ -783,9 +783,7 @@ impl Service {
                         effects.push_outcome(Some(item.peer_id), outcome);
                     }
                 }
-                if home {
-                    self.catalog.note_offer_read(&instance_id);
-                }
+                self.catalog.note_offer_read(&instance_id, home);
             }
             Err(msg) => {
                 self.catalog.refuse_models_waiters_in(
@@ -800,7 +798,7 @@ impl Service {
         effects
     }
 
-    fn on_session_ready(
+    pub(super) fn on_session_ready(
         &mut self,
         thread_id: &str,
         session_id: &str,

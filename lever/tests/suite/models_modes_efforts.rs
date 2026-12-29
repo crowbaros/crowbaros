@@ -2532,16 +2532,17 @@ fn commands_refuses_with_no_harness_and_does_not_reprobe_when_harness_names_none
     let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
 
-    write_frame(&mut peer, &json!({ "op": "commands" })).unwrap();
-    let first = read_frame(&mut peer).unwrap();
+    ask_lever(&mut peer, json!({"op":"watch"}));
+    let first = ask_lever(&mut peer, json!({"op":"commands"}));
     assert_eq!(first["reply"], "commands", "{first}");
-    write_frame(&mut peer, &json!({ "op": "models" })).unwrap();
-    let models = read_frame(&mut peer).unwrap();
+    assert_eq!(first["known"], false, "{first}");
+    let empty = read_until(&mut peer, |event| event["event"] == "commands");
+    assert_eq!(empty["commands"], json!([]), "{empty}");
+    let models = ask_lever(&mut peer, json!({"op":"models"}));
     assert_eq!(models["reply"], "models", "{models}");
 
     for _ in 0..5 {
-        write_frame(&mut peer, &json!({ "op": "commands" })).unwrap();
-        let polled = read_frame(&mut peer).unwrap();
+        let polled = ask_lever(&mut peer, json!({"op":"commands"}));
         assert_eq!(polled["reply"], "commands", "{polled}");
         assert_eq!(polled["known"], true, "{polled}");
     }
@@ -3068,4 +3069,25 @@ fn an_acp_picture_reaches_the_drawer() {
     let (thread, turn) = send(&mut peer, None, "Look");
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Seen.");
     common::assert_pictures(&lever, &thread, &[(Some("shot.png"), 320, 200)]);
+}
+
+#[test]
+fn command_lookup_unsuccessful_or_silent_probes_always_notify_the_drawer() {
+    for fails in [false, true] {
+        let dir = TempDir::new();
+        let mut script = json!({"emit_available_commands":false});
+        if fails {
+            script["new_session_error"] = json!({"code":-32603,"message":"No catalog available"});
+        }
+        let script = write_script(&dir.0, &script);
+        let lever = Stub::opencode(&script).start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        ask_lever(&mut peer, json!({"op":"watch"}));
+        let first = ask_lever(&mut peer, json!({"op":"commands"}));
+        assert_eq!(first["known"], false, "{first}");
+        let empty = read_until(&mut peer, |event| event["event"] == "commands");
+        assert_eq!(empty, json!({"event":"commands","instance":"opencode","commands":[]}));
+        let second = ask_lever(&mut peer, json!({"op":"commands"}));
+        assert_eq!(second["known"], !fails, "{second}");
+    }
 }

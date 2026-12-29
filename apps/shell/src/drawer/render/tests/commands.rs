@@ -170,3 +170,27 @@ fn the_send_button_cannot_run_archive_even_after_the_list_closes(cx: &mut TestAp
     win.run_until_parked();
     projects::assert_send(win, true, "Send message · Enter");
 }
+
+#[gpui::test]
+fn command_lookup_the_send_button_cannot_change_access_while_editing_a_mode(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = child_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("/mode full-access");
+    for _ in "e full-access".chars() {
+        win.simulate_keystrokes("left");
+    }
+    win.run_until_parked();
+    assert_eq!(
+        view.read_with(win, |v, cx| v.input.read(cx).cursor_offset()),
+        "/mod".len()
+    );
+    projects::assert_send(win, false, "Press Enter to use this drawer command");
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    projects::assert_send(win, false, "Press Enter to use this drawer command");
+}

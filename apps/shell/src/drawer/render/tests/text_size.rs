@@ -373,6 +373,28 @@ fn inline_commands_keep_keyboard_help_visible_in_a_narrow_drawer_at_large_text()
     deliver(&view, win, json!({"event":"done","thread":"parent","turn":2}));
     check(win, &["↑↓ move", "Esc close"]);
     assert_eq!(control_bounds(&view, win, "command:stop"), Some(stop));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"models","supported":true,"models":[{"id":"example","name":"Example"}],
+            "modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"}]}),
+    );
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("Keep /mode this");
+    win.simulate_keystrokes("left left left left left tab");
+    check(win, &["↑↓ move", "Enter pick", "Esc close"]);
+    win.simulate_input("zzzzzz");
+    check(win, &["Esc close and keep text"]);
+    let nodes = Nodes::shown(win);
+    for key in ["Enter pick", "↑↓ move", "Enter send"] {
+        assert!(
+            !nodes
+                .0
+                .iter()
+                .any(|(role, text, _)| *role == Role::Label && text.contains(key)),
+            "{key}"
+        );
+    }
 }
 
 fn staged(

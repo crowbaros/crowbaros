@@ -544,28 +544,6 @@ fn a_catalog_reply_cannot_send_an_edited_draft() {
 }
 
 #[test]
-fn commands_not_reported_or_empty_let_prose_with_directories_send_its_quote() {
-    for known in [false, true] {
-        let mut ctrl = resumed_with_quote();
-        ctrl.handle_intent(AgentIntent::DraftChanged("Read /tmp first".into()));
-        let mut effects = ctrl.handle_intent(AgentIntent::Enter);
-        effects.extend(ctrl.handle_event(AgentEvent::Commands {
-            thread: Some("t-1".into()),
-            instance: None,
-            commands: Vec::new(),
-            known,
-        }));
-        assert!(
-            has_command(
-                &effects,
-                |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == "> for later\n\nRead /tmp first")
-            ),
-            "{effects:?}"
-        );
-    }
-}
-
-#[test]
 fn prose_and_paths_need_no_command_read_to_send_a_quote() {
     for draft in [
         "Plain text",
@@ -693,5 +671,246 @@ fn mentions_of_native_controls_and_drawer_commands_keep_their_quotes() {
             if text == &format!("> reference\n\n{}",draft.trim()))),
             "{draft:?}: {sent:?}"
         );
+    }
+}
+
+fn command_catalog(thread: Option<&str>, known: bool, names: &[&str]) -> AgentEvent {
+    AgentEvent::Commands {
+        thread: thread.map(str::to_owned),
+        instance: None,
+        commands: names
+            .iter()
+            .map(|name| CommandInfo {
+                name: (*name).into(),
+                ..Default::default()
+            })
+            .collect(),
+        known,
+    }
+}
+
+#[test]
+fn command_lookup_waits_for_the_probe_before_forwarding_an_advertised_command() {
+    let mut ctrl = resumed_with_quote();
+    let draft = "  Please /review before lunch  ";
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    let mut waiting = ctrl.handle_intent(AgentIntent::Enter);
+    waiting.extend(ctrl.handle_event(command_catalog(Some("t-1"), false, &[])));
+    assert!(
+        !has_command(&waiting, |cmd| matches!(cmd, AgentCommand::Send { .. })),
+        "{waiting:?}"
+    );
+    assert!(ctrl.render_snapshot().checking_commands);
+    let sent = ctrl.handle_event(command_catalog(None, true, &["review"]));
+    assert!(
+        has_command(
+            &sent,
+            |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+        ),
+        "{sent:?}"
+    );
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    let late = ctrl.handle_event(command_catalog(Some("t-1"), true, &["review"]));
+    assert!(!has_command(&late, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+}
+
+#[test]
+fn command_lookup_unreported_or_empty_lists_let_directory_prose_send_its_quote() {
+    for known in [false, true] {
+        let mut ctrl = resumed_with_quote();
+        ctrl.handle_intent(AgentIntent::DraftChanged("Read /tmp first".into()));
+        let mut effects = ctrl.handle_intent(AgentIntent::Enter);
+        effects.extend(ctrl.handle_event(command_catalog(Some("t-1"), known, &[])));
+        if !known {
+            assert!(
+                !has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })),
+                "{effects:?}"
+            );
+            effects.extend(ctrl.handle_event(command_catalog(None, true, &[])));
+        }
+        assert!(
+            has_command(
+                &effects,
+                |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == "> for later\n\nRead /tmp first")
+            ),
+            "{effects:?}"
+        );
+        assert!(!ctrl.render_snapshot().checking_commands);
+    }
+}
+
+#[test]
+fn command_lookup_a_fallback_never_hides_the_next_instance_update_or_overrides_a_session() {
+    let mut ctrl = resumed_with_quote();
+    let reply = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"commands", "thread":"t-1", "fallback":true, "known":true, "commands":[]
+    }))
+    .unwrap();
+    ctrl.handle_event(reply);
+    ctrl.handle_event(command_catalog(None, true, &["review"]));
+    assert_eq!(
+        ctrl.state().harness_commands().first().map(|c| c.name.as_str()),
+        Some("review")
+    );
+    ctrl.handle_event(command_catalog(Some("t-1"), true, &[]));
+    ctrl.handle_event(command_catalog(None, true, &["compact"]));
+    assert!(ctrl.state().harness_commands().is_empty());
+}
+
+#[test]
+fn command_lookup_a_mode_with_arguments_is_never_offered_as_a_message() {
+    let mut ctrl = drawer();
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    edit(&mut ctrl, "/mod", "e full-access");
+    assert!(ctrl.menu().as_ref().is_none_or(|m| !m.enter_sends), "{:?}", ctrl.menu());
+    let changes = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(
+            &changes,
+            |cmd| matches!(cmd, AgentCommand::SetMode { mode, .. } if mode == "full-access")
+        ),
+        "{changes:?}"
+    );
+}
+
+#[test]
+fn command_lookup_an_empty_inline_mode_filter_only_offers_dismissal() {
+    let mut ctrl = drawer();
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    edit(&mut ctrl, "Keep /mo", " this");
+    let at = row(&ctrl, "command:mode");
+    ctrl.handle_intent(AgentIntent::ClickMenuRow(at));
+    edit(&mut ctrl, "Keep /mode zzzzzz", " this");
+    let menu = ctrl.menu().unwrap();
+    assert!(menu.items.is_empty());
+    assert!(menu.empty_completion(ctrl.current_draft()));
+    assert!(!menu.takes_arrows());
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(!has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::Send { .. } | AgentCommand::SetMode { .. }
+    )));
+    assert_eq!(ctrl.current_draft(), "Keep /mode zzzzzz this");
+}
+
+#[test]
+fn command_lookup_editing_the_name_of_a_drawer_action_preserves_existing_arguments() {
+    for (before, after) in [
+        ("/si", "de quick question"),
+        ("/la", "unch fix bug"),
+        ("/mo", "del large"),
+        ("/ef", "fort high"),
+        ("/arc", "hive extra"),
+        ("/la", "unch first\nline"),
+    ] {
+        let mut ctrl = drawer();
+        ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+        edit(&mut ctrl, before, after);
+        assert!(
+            ctrl.menu()
+                .as_ref()
+                .is_none_or(|menu| !menu.enter_sends && menu.inline.is_none()),
+            "{before}|{after}"
+        );
+    }
+}
+
+#[test]
+fn command_lookup_an_existing_model_argument_is_never_turned_into_an_inline_filter() {
+    let mut ctrl = drawer();
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    edit(&mut ctrl, "/mo", "del large");
+    let effects = ctrl.handle_intent(AgentIntent::TakeMenuRow);
+    assert!(
+        !ctrl.current_draft().contains("  "),
+        "{:?} {effects:?}",
+        ctrl.current_draft()
+    );
+    assert!(ctrl.menu().as_ref().is_none_or(|menu| menu.inline.is_none()));
+}
+
+#[test]
+fn command_lookup_a_probe_started_by_typing_finishes_the_send_only_once() {
+    let mut ctrl = resumed_with_quote();
+    let mut effects = ctrl.handle_intent(AgentIntent::DraftChanged("Please /rev".into()));
+    effects.extend(ctrl.handle_event(command_catalog(Some("t-1"), false, &[])));
+    let draft = "  Please /review before lunch  ";
+    effects.extend(ctrl.handle_intent(AgentIntent::DraftChanged(draft.into())));
+    effects.extend(ctrl.handle_intent(AgentIntent::Enter));
+    effects.extend(ctrl.handle_event(command_catalog(Some("t-2"), true, &["review"])));
+    assert!(ctrl.render_snapshot().checking_commands);
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(
+                effect,
+                AgentEffect::SendLeverCommand(AgentCommand::FetchCommands { .. })
+            ))
+            .count(),
+        1
+    );
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    let sent = ctrl.handle_event(command_catalog(None, true, &["review"]));
+    assert!(
+        has_command(
+            &sent,
+            |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+        ),
+        "{sent:?}"
+    );
+    let later = ctrl.handle_event(command_catalog(None, true, &["review"]));
+    assert!(!has_command(&later, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+}
+
+#[test]
+fn command_lookup_a_warm_codex_fallback_keeps_the_quote_for_the_next_message() {
+    for before_send in [false, true] {
+        let mut ctrl = resumed_with_quote();
+        let reply = crate::agent::wire::parse_agent_event(&serde_json::json!({
+            "reply":"commands", "thread":"t-1", "known":true, "fallback":true,
+            "commands":[{"kind":"compact","name":"compact","description":"Summarize context"}]
+        }))
+        .unwrap();
+        if before_send {
+            ctrl.handle_event(reply.clone());
+            ctrl.handle_event(command_catalog(None, true, &[]));
+        }
+        let draft = "  Please /compact before lunch  ";
+        ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+        let mut effects = ctrl.handle_intent(AgentIntent::Enter);
+        if !before_send {
+            assert!(ctrl.render_snapshot().checking_commands);
+            effects.extend(ctrl.handle_event(reply));
+        }
+        assert!(
+            has_command(
+                &effects,
+                |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == draft)
+            ),
+            "{effects:?}"
+        );
+        ctrl.handle_event(AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 2,
+        });
+        assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+    }
+}
+
+#[test]
+fn command_lookup_filling_a_leading_choice_reuses_its_argument_separator() {
+    for separator in [" ", "\t", "  "] {
+        let mut ctrl = drawer();
+        ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+        edit(&mut ctrl, "/mo", &format!("{separator}large"));
+        let at = row(&ctrl, "command:model");
+        ctrl.handle_intent(AgentIntent::ClickMenuRow(at));
+        assert_eq!(ctrl.current_draft(), format!("/model{separator}large"));
+        assert_eq!(ctrl.draft_caret(), Some("/model".len()));
+        assert!(ctrl.menu().is_none());
     }
 }

@@ -3982,3 +3982,43 @@ fn commands_during_pending_move_return_target_instance_commands_and_cancel_resto
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn command_lookup_a_cold_acp_move_waits_for_the_new_sessions_command_report() {
+    for retry in [false, true] {
+        let (dir, mut lever, peer, thread, log) = move_with_commands(retry, retry, None);
+        drop(peer);
+        lever.kill_and_wait();
+        let lever = RunningLever::start_raw(
+            &dir.0,
+            my_uid(),
+            my_uid(),
+            &["--settings".into(), dir.0.join("lever.json").to_str().unwrap().into()],
+            &[],
+        );
+        let mut peer = handshake(&lever.person);
+        let command = "  Please run /review src/main.rs  ";
+        let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":thread,"text":command}));
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Reviewed.");
+        write_frame(&mut peer, &json!({"op":"commands","thread":thread})).unwrap();
+        let offered = read_reply(&mut peer);
+        assert!(
+            offered["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|cmd| cmd["name"] == "review"),
+            "{offered}"
+        );
+        let messages = stub_prompts(&log);
+        assert_eq!(messages[0], command, "retry={retry}");
+        let (_, turn) = send_req(&mut peer, &json!({"op":"send","thread":thread,"text":"Continue"}));
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Continued.");
+        let messages = stub_prompts(&log);
+        assert!(
+            messages[1].contains("<thread-history>") && messages[1].contains("Save the introduction."),
+            "{messages:?}"
+        );
+        assert_eq!(rpc_loads(&log).len(), usize::from(retry));
+    }
+}

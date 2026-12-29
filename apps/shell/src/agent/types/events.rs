@@ -469,6 +469,11 @@ pub(crate) enum AgentEvent {
         model: String,
         efforts: Vec<EffortInfo>,
     },
+    CommandFallback {
+        thread: String,
+        instance: Option<String>,
+        commands: Vec<CommandInfo>,
+    },
     Commands {
         thread: Option<String>,
         instance: Option<String>,

@@ -10,6 +10,47 @@ use std::sync::Arc;
 const MAX_LIVE_ACT_OUTPUT_BYTES: usize = 64 * 1024;
 
 impl AgentState {
+    fn apply_commands(
+        &mut self,
+        thread: Option<String>,
+        instance: Option<String>,
+        commands: Vec<crowbar_protocol::lever::CommandInfo>,
+        fallback: bool,
+    ) -> bool {
+        use crowbar_protocol::lever::CommandKind;
+
+        if matches!((instance.as_deref(), self.active_instance()), (Some(a), Some(b)) if a != b) {
+            return false;
+        }
+        if let Some(thread) = thread {
+            if self.thread() != Some(&thread)
+                || fallback && self.thread_commands.is_some() && !self.thread_commands_are_fallback
+            {
+                return false;
+            }
+            let changed =
+                self.thread_commands.as_ref() != Some(&commands) || self.thread_commands_are_fallback != fallback;
+            self.thread_commands = Some(commands);
+            self.thread_commands_are_fallback = fallback;
+            return changed;
+        }
+        let mut changed = self.commands != commands;
+        if self.thread_commands_are_fallback
+            && let Some(current) = &mut self.thread_commands
+        {
+            let mut refreshed = commands.clone();
+            if let Some(compact) = current.iter().find(|cmd| cmd.kind == CommandKind::Compact)
+                && !refreshed.iter().any(|cmd| cmd.kind == CommandKind::Compact)
+            {
+                refreshed.insert(0, compact.clone());
+            }
+            changed |= current != &refreshed;
+            *current = refreshed;
+        }
+        self.commands = commands;
+        changed
+    }
+
     /// The generated images and embedded videos of every reply, by ID, with
     /// how the last opening of each went.
     fn launches_mut(&mut self) -> impl Iterator<Item = (&str, &mut ImageLaunch)> {
@@ -1490,41 +1531,17 @@ impl AgentState {
                 self.efforts.insert(key, efforts);
                 is_active && changed
             }
+            AgentEvent::CommandFallback {
+                thread,
+                instance,
+                commands,
+            } => self.apply_commands(Some(thread), instance, commands, true),
             AgentEvent::Commands {
                 thread,
                 instance,
                 commands,
                 known,
-            } => {
-                if !known {
-                    return false;
-                }
-                match thread {
-                    Some(thread) if self.thread.as_deref() == Some(thread.as_str()) => {
-                        if let Some(ref cmd_inst) = instance
-                            && let Some(active) = self.active_instance()
-                            && cmd_inst != active
-                        {
-                            return false;
-                        }
-                        let changed = self.thread_commands.as_ref() != Some(&commands);
-                        self.thread_commands = Some(commands);
-                        changed
-                    }
-                    Some(_) => false,
-                    None => {
-                        if let Some(ref cmd_inst) = instance
-                            && let Some(active) = self.active_instance()
-                            && cmd_inst != active
-                        {
-                            return false;
-                        }
-                        let changed = self.commands != commands;
-                        self.commands = commands;
-                        changed
-                    }
-                }
-            }
+            } => known && self.apply_commands(thread, instance, commands, false),
             AgentEvent::DelegateTargets {
                 key,
                 parent_mode,

@@ -118,6 +118,10 @@ pub(crate) fn instance_access(
     }
 }
 
+pub(crate) fn thread_command(kind: HarnessKind) -> Option<crate::harness::HarnessCommand> {
+    (kind == HarnessKind::Codex).then(codex::compact_command)
+}
+
 pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<bool> {
     match instance.kind {
         HarnessKind::Codex if version.and_then(crate::version::parse_semver) >= codex::HARNESS_SPEC.min_version => {

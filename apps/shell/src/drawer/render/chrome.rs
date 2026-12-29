@@ -2717,7 +2717,7 @@ impl AgentSurface {
             Some(reason)
         } else if controller.menu.as_ref().is_some_and(|menu| !menu.enter_sends) {
             Some("Choose an item or press Escape")
-        } else if agent::slash::standalone_drawer_command(&controller.draft).is_some() {
+        } else if agent::slash::is_drawer_command(controller.draft.trim_end()) {
             Some("Press Enter to use this drawer command")
         } else {
             controller

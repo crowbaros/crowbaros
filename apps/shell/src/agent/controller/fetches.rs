@@ -44,6 +44,7 @@ struct CommandRead {
     thread: Option<String>,
     instance: Option<String>,
     status: CommandStatus,
+    waiting_for_instance: bool,
 }
 
 #[derive(Debug)]
@@ -548,6 +549,7 @@ impl CatalogFetches {
                 thread,
                 instance,
                 status: CommandStatus::Reading,
+                waiting_for_instance: false,
             });
         }
         if let Some(draft) = send
@@ -571,12 +573,17 @@ impl CatalogFetches {
         state: &AgentState,
         thread: Option<&str>,
         instance: Option<&str>,
+        known: bool,
     ) -> Option<String> {
         let read = self.asked_commands.as_mut()?;
         if !read.matches(state)
-            || thread != state.thread()
+            || thread != state.thread() && !(thread.is_none() && read.waiting_for_instance)
             || matches!((instance, state.active_instance()), (Some(a), Some(b)) if a != b)
         {
+            return None;
+        }
+        read.waiting_for_instance = !known;
+        if !known {
             return None;
         }
         match std::mem::replace(&mut read.status, CommandStatus::Answered) {

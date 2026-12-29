@@ -978,8 +978,10 @@ exercise the choices and verify which prompts reach the harness.
   A failed turn that needs a sign-in has its own **Sign in** for the
   instance it ran on, even after the thread moves to another harness.
   The list starts on the choice the thread is at. A command typed whole, as
-  `/mode plan`, needs no list. What a list needs is asked of Lever when the
-  list opens, with `models` and `efforts`, since that starts the harness.
+  `/mode plan`, needs no list. Press Enter to use it. Send stays disabled
+  even when the cursor moves back into the command name.
+  The drawer asks Lever for `models` and `efforts` when the list opens,
+  since those requests start the harness.
 - `/model` is the Model picker: when one harness is on, the providers it has
   Models from sit on a rail beside the Models of the one picked, and Left and
   Right move between providers; when more than one harness is on, `/model`
@@ -1009,8 +1011,10 @@ exercise the choices and verify which prompts reach the harness.
   the whole message, including whitespace and arguments. Quotes, files
   and a selected delegate stay staged for another message. If you paste
   a possible command into a reopened thread with something attached, the
-  drawer checks the thread’s commands before sending. Editing the draft
-  cancels that send.
+  drawer checks the thread’s commands before sending. It waits for a
+  pending check, even if typing opened the list first. Editing the draft
+  cancels that send. If the check ends without a list, words such as
+  `/tmp` in `Read /tmp first` keep the attachments.
   Use whitespace around a command in prose. Paths like `/tmp/foo`, URLs,
   `//comment`, `a/b` and unlisted names in sentences stay ordinary text.
 - When the harness offers skills, type `$` at the start of a word to

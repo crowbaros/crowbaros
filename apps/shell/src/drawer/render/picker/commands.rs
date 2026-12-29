@@ -386,9 +386,13 @@ impl AgentSurface {
         body = body.child(rows.flex_1());
         let narrow = column < f32::from(p.grow(400.));
         let narrow_targets = menu.kind == MenuKind::Targets && narrow;
-        let narrow_commands = menu.kind == MenuKind::Commands && narrow;
+        let narrow_commands = (menu.kind == MenuKind::Commands || menu.inline.is_some()) && narrow;
         let show_count = !narrow_targets && !narrow_commands && menu.items.len() > LIST_ROWS;
+        let resolves_drawer = menu.enter_sends && agent::slash::is_drawer_command(controller.draft.trim_end());
         let keys: &[&str] = match menu.items.get(highlight).map(|item| &item.take) {
+            None | Some(agent::slash::Take::Unavailable) if resolves_drawer => &["Esc close"],
+            Some(agent::slash::Take::Refuse(_)) if resolves_drawer => &["Tab details  Esc close"],
+            Some(_) if resolves_drawer => &["Tab pick  Esc close"],
             Some(agent::slash::Take::Unavailable) if menu.caret_only && menu.enter_sends => &["Enter send  Esc close"],
             Some(agent::slash::Take::Refuse(_)) if menu.caret_only && menu.enter_sends => {
                 &["Tab details", "Enter send  Esc close"]
@@ -411,6 +415,7 @@ impl AgentSurface {
             Some(agent::slash::Take::Unavailable) if narrow_commands => &["↑↓ move", "Esc close"],
             Some(agent::slash::Take::Unavailable) if menu.rail.is_empty() => &["↑↓ move  Esc close"],
             Some(agent::slash::Take::Unavailable) => &["↑↓ move  ←→ provider  Esc close"],
+            _ if narrow_commands && !menu.rail.is_empty() => &["↑↓ move  ←→ provider", "Enter pick  Esc close"],
             _ if narrow_commands => &["↑↓ move", "Enter pick  Esc close"],
             _ if menu.rail.is_empty() => &["↑↓ move  Enter pick  Esc close"],
             _ => &["↑↓ move  ←→ provider  Enter pick  Esc close"],

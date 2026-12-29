@@ -485,6 +485,7 @@ fn full_state() -> AgentState {
         ]),
         commands: wire(json!([{ "name": "review", "description": "Review the change.", "hint": "[path]" }])),
         thread_commands: Some(wire(json!([{ "name": "compact" }]))),
+        thread_commands_are_fallback: false,
         working_threads: vec!["t-1".into()],
         waiting_threads: vec!["t-2".into()],
         waits: WaitList {

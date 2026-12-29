@@ -1475,9 +1475,12 @@ ACP today:
   line breaks and other whitespace separate words. Paths like `/tmp/foo`,
   URLs, `//comment` and `a/b` stay ordinary text.
   Lever checks the commands again when a session opens, including after
-  a move or a failed resume. A match at either point saves the fresh
-  session’s `<thread-history>`, assignments and goals for the next ordinary
-  message. A single-line message can start with a command before the harness
+  a move or a failed resume. If a message with a possible command needs
+  history, Lever allows a quarter second for the new session’s command
+  list to follow the session reply. A later list applies to later messages.
+  A match before or during session startup saves the fresh session’s
+  `<thread-history>`, assignments and goals for the next ordinary message.
+  A single-line message can start with a command before the harness
   lists it. Elsewhere, unlisted names such as `/tmp` in `Read /tmp` keep
   their history. Mentions of drawer commands such as `Please /stop` stay
   ordinary text. The drawer handles its own actions when the person picks
@@ -6581,9 +6584,16 @@ Reports the last list of commands the thread’s session supplied. Without
 a `thread` or a list from its session, Lever uses the session it opened
 to read the harness’s Models. Lever replies immediately. If it has no
 list and has yet to finish that check, `known` is `false` and Lever starts
-the check if needed. A completed check without a command report counts
-as an empty list. Connections that sent `watch` receive updates in
-`commands` events. With `thread`, the reply carries it.
+the check if needed. A request with `thread` gets that thread ID back.
+With `fallback: true`, the reply uses the instance list. A report from
+the thread’s session takes precedence, even when empty. A Codex thread
+also offers `/compact` while it waits for its session.
+
+Connections that sent `watch` receive updates in `commands` events. If
+the check finishes without a list, Lever allows a quarter second for
+the command notification, then reports an empty list. If the check fails
+or takes more than five seconds, waiting drawers also get an empty list.
+A later request can retry, and a later notification updates the list.
 
 Request:
 

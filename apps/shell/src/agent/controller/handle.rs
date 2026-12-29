@@ -789,10 +789,20 @@ impl AgentController {
         let mut resume_start = None;
         let mut resume_send = None;
         match &event {
-            AgentEvent::Commands { thread, instance, .. } => {
+            AgentEvent::Commands {
+                thread,
+                instance,
+                known,
+                ..
+            } => {
+                resume_send =
+                    self.fetches
+                        .commands_arrived(&self.state, thread.as_deref(), instance.as_deref(), *known);
+            }
+            AgentEvent::CommandFallback { thread, instance, .. } => {
                 resume_send = self
                     .fetches
-                    .commands_arrived(&self.state, thread.as_deref(), instance.as_deref());
+                    .commands_arrived(&self.state, Some(thread), instance.as_deref(), true);
             }
             AgentEvent::Catalog { scope, .. } if *scope != self.state.catalog_scope() || !self.state.connected() => {
                 return Vec::new();

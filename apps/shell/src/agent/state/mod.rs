@@ -536,6 +536,8 @@ pub(crate) struct AgentState {
     /// has said them.
     commands: Vec<CommandInfo>,
     thread_commands: Option<Vec<CommandInfo>>,
+    #[serde(skip)]
+    thread_commands_are_fallback: bool,
     /// The threads working and waiting, from Lever's `activity`.
     working_threads: Vec<String>,
     waiting_threads: Vec<String>,

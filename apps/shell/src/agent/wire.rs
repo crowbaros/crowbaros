@@ -172,10 +172,22 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
                 .collect(),
         }),
         WireReply::Commands {
+            thread: Some(thread),
+            instance,
+            commands,
+            known: true,
+            fallback: true,
+        } => Some(AgentEvent::CommandFallback {
+            thread,
+            instance,
+            commands,
+        }),
+        WireReply::Commands {
             thread,
             instance,
             commands,
             known,
+            ..
         } => Some(AgentEvent::Commands {
             thread,
             instance,

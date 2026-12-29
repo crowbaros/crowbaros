@@ -25,6 +25,7 @@ pub(crate) use access_settings::instance_access;
 use copies::InCopy;
 use crowbar_protocol::lever::{CODEX_HOME_ENV, ProjectCopy, StartFailure};
 pub(crate) use discovery::discoverer;
+pub(crate) use extras::compact_command;
 use extras::{Ability, Control, Extras, SettingsChange};
 use requests::Request;
 use serde::Deserialize;
