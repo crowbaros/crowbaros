@@ -161,8 +161,10 @@ impl Service {
     #[cfg(any(test, feature = "test-support"))]
     pub fn expire_thread_requests_for_test(&mut self) {
         for held in self.mcp.confirmations.values_mut() {
-            if let Confirmation::Thread(pending) = held {
-                pending.deadline = Duration::ZERO;
+            match held {
+                Confirmation::Thread(pending) => pending.deadline = Duration::ZERO,
+                Confirmation::Search(pending) => pending.deadline = Duration::ZERO,
+                _ => {}
             }
         }
     }

@@ -1,4 +1,5 @@
 use super::Store;
+use crate::store::NoteReplay;
 use crowbar_protocol::lever::{
     ForkMessage, ForkPoint, HistoryCursor, HistoryLink, HistoryMatch, HistoryPage, HistoryPassage, HistoryPosition,
     HistoryQuery,
@@ -33,17 +34,13 @@ fn match_bytes(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
     None
 }
 
-fn excerpt(text: &str, needle: &str) -> Option<(String, HistoryPosition)> {
+fn excerpt(text: &str, needle: &str, keep_context: bool) -> Option<(String, HistoryPosition)> {
     const BEFORE: usize = 12;
     const AFTER: usize = 52;
     let matched = match_bytes(text, needle)?;
-    let position = HistoryPosition {
-        offset: matched.start as u64,
-        text: text[matched.clone()].to_owned(),
-    };
     let (left, right) = if text
         .chars()
-        .nth(BEFORE + position.text.chars().count() + AFTER)
+        .nth(BEFORE + text[matched.clone()].chars().count() + AFTER)
         .is_none()
     {
         (0, text.len())
@@ -71,6 +68,11 @@ fn excerpt(text: &str, needle: &str) -> Option<(String, HistoryPosition)> {
     if right < text.len() {
         excerpt.push('…');
     }
+    let source = if keep_context { left..right } else { matched };
+    let position = HistoryPosition {
+        offset: source.start as u64,
+        text: text[source].to_owned(),
+    };
     Some((excerpt, position))
 }
 
@@ -94,7 +96,41 @@ fn passage(position: &HistoryPosition, start: u64, bytes: u64, slice: &[u8]) -> 
     })
 }
 
+fn search_notes(
+    db: &Connection,
+    reader: &str,
+    thread: &str,
+    point: ForkPoint,
+    unavailable: &[&str],
+) -> rusqlite::Result<NoteReplay> {
+    let part = match point.message {
+        ForkMessage::Message => 0,
+        ForkMessage::Reply => 1,
+        ForkMessage::Steer(index) => i64::from(index) + 2,
+    };
+    let input = db.prepare_cached(
+        "SELECT last_input FROM goal_note_readers
+         WHERE thread_id=?1 AND turn_number=?2 AND CASE ?3
+           WHEN 0 THEN EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2
+                              AND (origin IS NOT NULL OR sender IS NOT NULL))
+           WHEN 1 THEN 1
+           ELSE (SELECT sender IS NOT NULL FROM steers WHERE thread_id=?1 AND turn_number=?2 ORDER BY id LIMIT 1 OFFSET max(?3-2,0))
+         END",
+    )?.query_row(params![thread, point.turn as i64, part], |row| row.get(0)).optional()?;
+    Store::note_replay_on(db, input, Some(reader), unavailable)
+}
+
 impl Store {
+    pub(crate) fn search_notes(
+        &self,
+        reader: &str,
+        link: &HistoryLink,
+        unavailable: &[&str],
+    ) -> Result<NoteReplay, String> {
+        let point = link.point.ok_or("Missing message.")?;
+        search_notes(&self.conn, reader, &link.thread, point, unavailable).map_err(|e| e.to_string())
+    }
+
     pub(crate) fn search_history(
         path: &Path,
         query: &HistoryQuery,
@@ -102,12 +138,63 @@ impl Store {
         mut deliver: impl FnMut(HistoryPage) -> bool,
     ) -> rusqlite::Result<()> {
         let mut page = HistoryPage::default();
+        let mut stopped = false;
+        Self::scan_history(path, query, None, &cancelled, |cursor, hit| {
+            if page.matches.len() == PAGE_SIZE {
+                page.next = Some(cursor);
+                if !deliver(std::mem::take(&mut page)) {
+                    stopped = true;
+                    return false;
+                }
+            }
+            page.matches.push(hit);
+            true
+        })?;
+        if !stopped && !cancelled() {
+            deliver(page);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn search_threads(
+        path: &Path,
+        query: &HistoryQuery,
+        reader: &str,
+        excluded: &[&str],
+        count: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> rusqlite::Result<Vec<(HistoryCursor, HistoryMatch)>> {
+        let mut matches = Vec::new();
+        Self::scan_history(path, query, Some((reader, excluded)), cancelled, |cursor, hit| {
+            matches.push((cursor, hit));
+            matches.len() < count
+        })?;
+        Ok(matches)
+    }
+
+    fn scan_history(
+        path: &Path,
+        query: &HistoryQuery,
+        reader: Option<(&str, &[&str])>,
+        cancelled: impl Fn() -> bool,
+        mut deliver: impl FnMut(HistoryCursor, HistoryMatch) -> bool,
+    ) -> rusqlite::Result<()> {
         let needle = UniCase::new(query.text.trim()).to_folded_case();
         if needle.is_empty() {
-            deliver(page);
             return Ok(());
         }
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut filter = match reader {
+            Some((caller, excluded)) => Some((
+                caller,
+                excluded,
+                conn.prepare(&format!(
+                    "{} AND t.id=?1 AND t.beside IS NULL",
+                    super::projects::AGENT_HISTORY
+                ))?,
+            )),
+            None => None,
+        };
         let mut statements = conn.prepare(
             "SELECT r.id, r.thread_id, t.project_id, r.turn_number,
                     CASE WHEN r.origin NOT IN ('wait','harness','task-result') OR r.origin IS NULL THEN r.message END, r.answer
@@ -129,28 +216,33 @@ impl Store {
                 if query.cursor.is_some_and(|c| c.record == record && part < c.part) {
                     return Ok(false);
                 }
-                let Some((excerpt, position)) = excerpt(text, &needle) else {
+                let Some((excerpt, position)) = excerpt(text, &needle, filter.is_some()) else {
                     return Ok(false);
                 };
-                if page.matches.len() == PAGE_SIZE {
-                    page.next = Some(HistoryCursor { record, part });
-                    if !deliver(std::mem::take(&mut page)) {
-                        return Ok(true);
-                    }
+                let point = ForkPoint {
+                    turn: turn as u64,
+                    message,
+                };
+                if let Some((caller, excluded, eligible)) = &mut filter
+                    && (excluded.contains(&thread)
+                        || !eligible.exists([thread])?
+                        || search_notes(&conn, caller, thread, point, excluded)? == NoteReplay::Withheld
+                        || text.contains("<shared-") && crate::fulcrum::strip_share_fences(text) != text)
+                {
+                    return Ok(false);
                 }
-                page.matches.push(HistoryMatch {
-                    link: HistoryLink {
-                        thread: thread.to_owned(),
-                        project: row.get(2)?,
-                        position: Some(position),
-                        point: Some(ForkPoint {
-                            turn: turn as u64,
-                            message,
-                        }),
+                Ok(!deliver(
+                    HistoryCursor { record, part },
+                    HistoryMatch {
+                        link: HistoryLink {
+                            thread: thread.to_owned(),
+                            project: row.get(2)?,
+                            position: Some(position),
+                            point: Some(point),
+                        },
+                        excerpt,
                     },
-                    excerpt,
-                });
-                Ok(false)
+                ))
             };
             if add(
                 0,
@@ -172,7 +264,6 @@ impl Store {
                 index += 1;
             }
         }
-        deliver(page);
         Ok(())
     }
 
@@ -225,12 +316,12 @@ mod tests {
     #[test]
     fn excerpts_keep_the_literal_match_and_bound_context_at_character_boundaries() {
         let reply = "Another blue heron.";
-        assert_eq!(excerpt(reply, "heron").unwrap().0, reply);
+        assert_eq!(excerpt(reply, "heron", false).unwrap().0, reply);
         for sample in ["a", "字", "İ", "Ⱥ", "K", "🙂", "Σ"] {
             for left in 0..=65 {
                 for right in 0..=65 {
                     let text = format!("{}BÉTA_100%\n{}", sample.repeat(left), sample.repeat(right));
-                    let (found, position) = excerpt(&text, "béta_100%").unwrap();
+                    let (found, position) = excerpt(&text, "béta_100%", false).unwrap();
                     assert_eq!(position.text, "BÉTA_100%");
                     assert_eq!(position.offset as usize, sample.len() * left);
                     assert!(found.contains("BÉTA_100% "));
@@ -242,7 +333,7 @@ mod tests {
                     }
                     assert!(!found.contains('\n'));
                     assert!(found.chars().count() <= 12 + 9 + 52 + 2);
-                    assert!(excerpt(&text, "béta_10%").is_none());
+                    assert!(excerpt(&text, "béta_10%", false).is_none());
                 }
             }
         }

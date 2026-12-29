@@ -18,6 +18,7 @@ mod secrets;
 mod task_workspace;
 mod tasks;
 mod thread_request;
+mod thread_search;
 
 use super::decode::McpCall;
 use super::delegation::Card;
@@ -49,6 +50,7 @@ enum Confirmation {
     Removal(Box<removal::Pending>),
     Secret(Box<secrets::PendingSecret>),
     Thread(thread_request::PendingThread),
+    Search(Box<thread_search::Pending>),
     Note(notes::PendingNote),
     Action(Box<ConfirmedAction>),
     Image(Box<images::PendingImage>),
@@ -61,6 +63,7 @@ impl Confirmation {
         match self {
             Self::Secret(held) => Some(held.deadline),
             Self::Thread(held) => Some(held.deadline),
+            Self::Search(held) => Some(held.deadline),
             Self::Note(held) => Some(held.deadline),
             Self::Removal(_) | Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
         }
@@ -111,6 +114,7 @@ pub(super) struct McpTools {
     waiting_lists: HashMap<u64, String>,
     image_checks: HashMap<u64, images::ImageCheck>,
     lookups: HashMap<u64, harnesses::Lookup>,
+    searches: HashMap<u64, thread_search::Job>,
     launches: HashMap<u64, launch::PendingLaunch>,
     actions: HashMap<u64, actions::Action>,
     project_actions: HashMap<u64, project_actions::PendingProjectAction>,
@@ -141,6 +145,7 @@ impl McpTools {
             waiting_lists: HashMap::new(),
             image_checks: HashMap::new(),
             lookups: HashMap::new(),
+            searches: HashMap::new(),
             launches: HashMap::new(),
             actions: HashMap::new(),
             project_actions: HashMap::new(),
@@ -161,6 +166,7 @@ impl McpTools {
         self.waiting_lists.remove(&peer);
         self.image_checks.remove(&peer);
         self.lookups.remove(&peer);
+        self.searches.remove(&peer);
         self.launches.remove(&peer);
         self.project_actions.remove(&peer);
         if let Some(active) = self.project_runs.get_mut(&peer)
@@ -331,6 +337,7 @@ impl Service {
             .flat_map(|peer| match self.mcp.confirmations.get(&peer) {
                 Some(Confirmation::Secret(_)) => self.expire_secret(peer, log),
                 Some(Confirmation::Thread(_)) => self.expire_thread_request(peer, log),
+                Some(Confirmation::Search(_)) => self.expire_search(peer, log),
                 Some(Confirmation::Note(_)) => self.expire_note(peer, log),
                 _ => Vec::new(),
             })
@@ -525,6 +532,7 @@ impl Service {
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
         if matches!(self.mcp.confirmations.get(&peer_id), Some(Confirmation::Removal(_)))
+            || self.mcp.searches.contains_key(&peer_id)
             || self.mcp.integrations.active(peer_id)
             || self.mcp.removals.active(peer_id)
         {
@@ -549,6 +557,7 @@ impl Service {
         }
         let held = self.mcp.confirmations.remove(&peer)?;
         let mut result = match held {
+            Confirmation::Search(pending) => self.answer_search(peer, request_id, *pending, answer == "once"),
             Confirmation::Removal(pending) if answer == "once" => self.approve_removal(peer, *pending, log),
             Confirmation::Image(image) if accepted => self.approve_image(peer, request_id, *image, log),
             Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),
@@ -654,6 +663,9 @@ impl Service {
         if tool == mcp::TOOL_REQUEST_SECRET {
             return self.request_secret(peer_id, owner_tid, &call, log);
         }
+        if tool == mcp::TOOL_LIST_THREADS && arguments.get("search").is_some() {
+            return self.search_threads(peer_id, &owner_tid, &call, log);
+        }
         if tool == mcp::TOOL_REQUEST_THREAD {
             return self.request_thread(peer_id, &owner_tid, &call, log);
         }
@@ -684,6 +696,13 @@ impl Service {
         } else if let Some(sid) = meta_session {
             let Some(harness) = self.thread_harness(&owner_tid) else {
                 return mcp_error("No active harness session for this tool call.");
+            };
+            let sid = if tool == mcp::TOOL_READ_THREAD && arguments.get("thread_id").is_some() {
+                harness
+                    .request_call_session(&owner_tid, meta_session, tool, arguments)
+                    .unwrap_or(sid)
+            } else {
+                sid
             };
             let is_subagent = harness.is_subagent_session(sid);
             let tid = if is_subagent {
@@ -925,15 +944,20 @@ impl Service {
                     return self.find_notes(&thread_id, turn, &call);
                 }
                 let result = if tool == mcp::TOOL_READ_THREAD {
-                    self.record().read_thread_mcp(&thread_id, turn, arguments)
+                    let searched = !is_subagent
+                        && arguments.get("thread_id").is_some()
+                        && self.can_read_search(&thread_id, turn, &call);
+                    self.record().read_thread_mcp(&thread_id, turn, arguments, searched)
                 } else {
-                    self.recorded().list_threads_mcp(&thread_id, arguments)
+                    self.recorded()
+                        .list_threads_mcp(&thread_id, arguments)
+                        .map(|text| (text, Vec::new()))
                 };
                 match result {
-                    Ok(text) => RequestOutcome {
+                    Ok((text, broadcasts)) => RequestOutcome {
                         reply: Some(mcp_result(true, text, None)),
                         subscribe: None,
-                        broadcasts: Vec::new(),
+                        broadcasts,
                     },
                     Err(msg) => mcp_error(&msg),
                 }

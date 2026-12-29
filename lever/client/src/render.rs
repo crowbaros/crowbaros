@@ -8,9 +8,10 @@ use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActState, ActWire, DelegateAccess, ErrorCode, Event, FleetTaskView, MessageSender, NoteWire, PendingMoveWire,
     QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire, RetryOffer,
-    SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy,
-    TaskDiscussion, TaskOverlap, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure,
-    TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
+    SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_READ_THREAD,
+    TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
+    TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint,
+    mode_can_write, steer_offset,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -747,7 +748,9 @@ pub(crate) fn show_request(
         }
         return Ok(());
     }
-    if request.kind == TOOL_REQUEST_THREAD {
+    if request.kind == TOOL_REQUEST_THREAD
+        || request.kind == TOOL_READ_THREAD && request.state == RequestState::Answered && request.choice.is_some()
+    {
         show_thread_request(&tag, request, thread, asking);
         return Ok(());
     }
@@ -949,11 +952,21 @@ fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: b
         return;
     };
     let project = chosen.project.as_deref().map_or("No project".into(), plain);
-    eprintln!(
-        "{tag} {} ({}) · {project} · {receipt}",
-        plain(&chosen.title),
-        plain(&chosen.thread)
-    );
+    if request.kind == TOOL_READ_THREAD {
+        let link =
+            crowbar_protocol::lever::thread_link(&chosen.thread, &chosen.title).unwrap_or_else(|| chosen.title.clone());
+        if choice.is_some_and(|choice| choice.readable) {
+            eprintln!("[read] {} · {project} · {receipt}", plain(&link));
+        } else {
+            eprintln!("[read] {} · {project}", plain(&link));
+        }
+    } else {
+        eprintln!(
+            "{tag} {} ({}) · {project} · {receipt}",
+            plain(&chosen.title),
+            plain(&chosen.thread)
+        );
+    }
     if choice.is_some_and(|choice| choice.readable) {
         eprintln!(
             "  End access with: {command} --answer {} {TAKE_BACK}",

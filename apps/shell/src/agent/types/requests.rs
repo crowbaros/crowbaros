@@ -55,7 +55,13 @@ impl Request {
     }
 
     pub(crate) fn chooses_thread(&self) -> bool {
-        self.kind == crowbar_protocol::lever::TOOL_REQUEST_THREAD
+        self.kind == crowbar_protocol::lever::TOOL_REQUEST_THREAD || self.search_read()
+    }
+
+    pub(crate) fn search_read(&self) -> bool {
+        self.kind == crowbar_protocol::lever::TOOL_READ_THREAD
+            && self.state == RequestState::Answered
+            && self.choice.as_ref().is_some_and(|choice| choice.chosen.is_some())
     }
 
     pub(crate) fn suggests_note(&self) -> bool {

@@ -881,3 +881,26 @@ fn a_held_antigravity_delegate_expires_when_its_turn_session_harness_or_caller_n
         );
     }
 }
+
+#[test]
+fn antigravity_search_across_projects_requires_the_main_conversation_on_both_calls() {
+    let mut caller = Caller::start("1.6.3", "full-access");
+    crate::common::search_target(&caller.lever);
+    let query = json!({"search":"ochre"});
+    let target = json!({"thread_id":"t-atlas"});
+    for agent in [None, Some(HELPER), Some("other-agent")] {
+        assert_eq!(caller.call("list_threads", agent, &query)["ok"], false);
+    }
+    let result = caller.call("list_threads", Some(MAIN), &query);
+    assert_eq!(result["ok"], true, "{result}");
+    let page: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+    assert_eq!(page["threads"][0]["thread_id"], "t-atlas");
+    for agent in [None, Some(HELPER), Some("other-agent")] {
+        let refusal = caller.call("read_thread", agent, &target);
+        assert_eq!(refusal["ok"], false, "{refusal}");
+        assert!(!refusal.to_string().contains("north bank"));
+    }
+    let result = caller.call("read_thread", Some(MAIN), &target);
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(result["text"].as_str().unwrap().contains("north bank"));
+}

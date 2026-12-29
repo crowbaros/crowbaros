@@ -31,6 +31,17 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_crowbar-lever");
 
+pub(crate) fn search_target(lever: &RunningLever) {
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    db.execute_batch(
+        "INSERT INTO projects(id,name) VALUES('p-atlas','Atlas');
+         INSERT INTO threads(id,harness_name,mode,project_id,project_state,title,cwd,created_at,updated_at,needs_history,harness_instance)
+         VALUES('t-atlas','Fixture','ask-first','p-atlas','chosen','River notes','/atlas',1,1,0,'fixture');
+         INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at)
+         VALUES ('t-atlas',1,'Where was the ochre bridge?','We chose the north bank.','done',1,1);",
+    ).unwrap();
+}
+
 pub(crate) fn link_fixture(dir: &Path, name: &str, script: &str) -> PathBuf {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite").join(script);
     let program = dir.join(name);

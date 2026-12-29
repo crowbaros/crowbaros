@@ -54,7 +54,7 @@ impl Service {
             return Err(RESTRICTED);
         }
         let session = harness
-            .request_call_session(thread, call.meta_session, call.arguments)
+            .request_call_session(thread, call.meta_session, call.tool, call.arguments)
             .ok_or(RESTRICTED)?;
         let is_subagent = harness.is_subagent_session(session);
         self.current_bridge_session(thread, call.auth, call.session, session, is_subagent)

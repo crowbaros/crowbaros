@@ -7,6 +7,7 @@ mod launches;
 mod recovery;
 mod retries;
 mod rows;
+mod search;
 
 use super::compaction::{COMPACT, Candidate};
 use super::notices::{Notices, PendingNotice};
@@ -34,6 +35,7 @@ pub(super) use instructions::{Given, SessionStart};
 use launches::{SessionLaunches, Source};
 use retries::AfterFailure;
 pub(super) use retries::{Missing, NextRead};
+pub(super) use search::{SearchAccess, SearchHits, SearchPage, SearchRecipient};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 
@@ -212,10 +214,12 @@ pub(super) struct WorkingTurn {
     /// the person's message took over what it was doing.
     pub(super) heard_before_prompt: bool,
     pub(super) reads: Vec<ThreadRead>,
+    pub(super) search: Option<Box<SearchAccess>>,
     pub(super) notices: Notices,
 }
 
 pub(super) struct ThreadRead {
+    pub(super) searched: bool,
     pub(super) request: String,
     pub(super) asking: String,
     pub(super) target: String,
@@ -280,6 +284,7 @@ impl WorkingTurn {
             stop_asked: None,
             heard_before_prompt: false,
             reads: Vec::new(),
+            search: None,
             notices: Notices::default(),
         }
     }

@@ -3658,3 +3658,52 @@ fn a_claude_picture_lever_cannot_read_leaves_the_row_and_the_turn_alone() {
     );
     assert!(!json!([events, record]).to_string().contains("UNREADABLE-PICTURE"));
 }
+
+#[test]
+fn claude_search_across_projects_binds_the_read_to_a_main_tool_use() {
+    let dir = TempDir::new();
+    let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
+    let search = |id: &str| step(id, "list_threads", json!({"search":"ochre"}));
+    let read = |id: &str| step(id, "read_thread", json!({"thread_id":"t-atlas"}));
+    let config = json!({"version":"2.1.345","rules":[{"contains":"Check the other project","steps":[
+        read("before"),search("search"),
+        {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+            search("worker-search"),read("worker-read"),{"step":"text","text":"Native reply"}
+        ]},
+        read("read"),{"step":"text","text":"Parent reply"}
+    ]}]});
+    let (lever, mut peer) = configured_parent(&dir.0, config);
+    common::search_target(&lever);
+    let work = dir.0.join("Book");
+    std::fs::create_dir(&work).unwrap();
+    let project = call(&mut peer, json!({"op":"open-project","path":work}));
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude-code","cwd":work,"project":project["project"],
+        "mode":"full-access","text":"Check the other project"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["before", false],
+            ["search", true],
+            ["worker-search", false],
+            ["worker-read", false],
+            ["read", true]
+        ])
+    );
+    let saved = resume(&mut peer, thread);
+    assert_eq!(
+        saved["turns"][0]["requests"][0]["choice"]["chosen"]["thread_id"],
+        "t-atlas"
+    );
+}

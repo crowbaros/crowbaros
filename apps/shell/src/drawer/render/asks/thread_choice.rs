@@ -307,10 +307,16 @@ impl AgentSurface {
             .py(px(2.))
             .text_size(p.interface.px(style::SMALL))
             .line_height(p.interface.line(18.));
-        let place = format!("{} · {receipt}", chosen.project.as_deref().unwrap_or("No project"));
+        let project = chosen.project.as_deref().unwrap_or("No project");
+        let place = if request.search_read() && !(working && choice.readable) {
+            project.to_owned()
+        } else {
+            format!("{project} · {receipt}")
+        };
         let opens = state.connected() && !state.is_busy() && self.quote_send_blocker(cx).is_none();
         let (link, thread) = (format!("read-thread:{}", request.id), chosen.thread.clone());
-        let open = relation(&link, format!("Thread · {}", chosen.title), opens, p)
+        let action = if request.search_read() { "Read" } else { "Thread" };
+        let open = relation(&link, format!("{action} · {}", chosen.title), opens, p)
             .child(self.thread_control(link))
             .when(opens, |link| {
                 activate_button(

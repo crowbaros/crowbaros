@@ -5232,6 +5232,7 @@ impl Service {
                 stop_asked: None,
                 heard_before_prompt: false,
                 reads: Vec::new(),
+                search: None,
                 notices: Default::default(),
             },
         );

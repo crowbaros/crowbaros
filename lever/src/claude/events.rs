@@ -1398,14 +1398,13 @@ impl ClaudeHarness {
                     if is_new
                         && self.main_session_works()
                         && !self.stop_requested
-                        && matches!(
-                            crowbar_mcp_tool_name(name),
-                            Some(
-                                crate::mcp::TOOL_REQUEST_SECRET
-                                    | crate::mcp::TOOL_REQUEST_THREAD
-                                    | crate::mcp::TOOL_KEEP_NOTE
-                            )
-                        )
+                        && let Some(tool) = crowbar_mcp_tool_name(name)
+                        && (matches!(
+                            tool,
+                            crate::mcp::TOOL_REQUEST_SECRET
+                                | crate::mcp::TOOL_REQUEST_THREAD
+                                | crate::mcp::TOOL_KEEP_NOTE
+                        ) || crate::mcp::names_history_caller(tool, &input))
                         && let Some(session) = self.thread_to_session.get(&thread_id)
                         && child_task.as_ref().is_none_or(|task| {
                             self.task_to_thread
@@ -1414,7 +1413,7 @@ impl ClaudeHarness {
                         })
                     {
                         self.caller
-                            .observe_request(value, &call_id, session, child_task.as_deref(), &input);
+                            .observe_request(value, &call_id, session, child_task.as_deref(), tool, &input);
                     }
                     if let Some(ref task_id) = child_task {
                         events.push(HarnessEvent::SubagentAct {

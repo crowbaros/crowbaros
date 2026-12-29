@@ -397,6 +397,26 @@ fn the_record_names_the_thread_links_to_it_and_takes_it_back_only_while_the_turn
 }
 
 #[gpui::test]
+fn the_search_record_opens_the_thread_that_was_read(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    let mut read = json!({"request":"read","kind":"read_thread","title":"Read a thread found by search",
+        "state":"answered","choice":{"chosen":{"thread_id":"draft","title":"First draft","project":"Book"},"readable":true}});
+    show(&view, win, &read, "working");
+    assert!(has(win, Role::Link, "Read · First draft"));
+    assert!(has(win, Role::Group, "First draft · Book · Readable this turn"));
+    click_drawer_control(&view, win, "take-back:read");
+    assert_eq!(sending(&view, win).as_deref(), Some("take-back"));
+    read["choice"].as_object_mut().unwrap().remove("readable");
+    show(&view, win, &read, "done");
+    assert!(has(win, Role::Group, "First draft · Book"));
+    assert_eq!(control_bounds(&view, win, "take-back:read"), None);
+    click_drawer_control(&view, win, "read-thread:read");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("draft"));
+    });
+}
+
+#[gpui::test]
 fn a_request_without_a_thread_says_how_it_ended(cx: &mut TestAppContext) {
     let (view, win) = card(cx, None);
     for (state, answer, receipt) in [

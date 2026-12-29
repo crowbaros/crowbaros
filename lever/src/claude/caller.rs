@@ -51,7 +51,7 @@ pub(super) struct ParentCalls {
     seen_prompts: Option<HashSet<String>>,
     turn_digests: Vec<String>,
     calls: HashMap<String, Call>,
-    request_calls: HashMap<String, (String, Value)>,
+    request_calls: HashMap<String, (String, String, Value)>,
     reports: Option<reports::Reports>,
     origins: reports::Origins,
 }
@@ -291,6 +291,7 @@ impl ParentCalls {
         id: &str,
         session: &str,
         child: Option<&str>,
+        tool: &str,
         input: &Value,
     ) {
         if message["session_id"] == session
@@ -298,20 +299,25 @@ impl ParentCalls {
             && input.is_object()
             && message.get("isReplay").is_none()
             && message.get("is_replay").is_none()
-            && (child.is_some() || (message.get("parent_tool_use_id") == Some(&Value::Null) && main_only(message)))
+            && (child.is_some()
+                || (message.get("parent_tool_use_id") == Some(&Value::Null)
+                    && main_only(message)
+                    && (!crate::mcp::names_history_caller(tool, input) || main_event(message))))
         {
-            self.request_calls
-                .insert(id.to_owned(), (child.unwrap_or(session).to_owned(), input.clone()));
+            self.request_calls.insert(
+                id.to_owned(),
+                (child.unwrap_or(session).to_owned(), tool.to_owned(), input.clone()),
+            );
         }
     }
 
-    pub(super) fn request_session(&self, id: &str, arguments: &Value) -> Option<&str> {
-        let (owner, observed) = self.request_calls.get(id)?;
-        (arguments == observed).then_some(owner)
+    pub(super) fn request_session(&self, id: &str, tool: &str, arguments: &Value) -> Option<&str> {
+        let (owner, name, observed) = self.request_calls.get(id)?;
+        (tool == name && arguments == observed).then_some(owner)
     }
 
     pub(super) fn retire_subagent(&mut self, task: &str) {
-        self.request_calls.retain(|_, (owner, _)| owner != task);
+        self.request_calls.retain(|_, (owner, _, _)| owner != task);
     }
 
     pub(super) fn finish(&mut self, id: &str) {
@@ -645,20 +651,21 @@ mod tests {
         let mut calls = parent();
         let input = json!({"label":"Code","reason":"Pair the tablet"});
         let message = json!({"session_id":"owner","message":{"role":"assistant"},"parent_tool_use_id":null});
-        calls.observe_request(&message, "first", "owner", None, &input);
-        calls.observe_request(&message, "second", "owner", Some("child"), &input);
-        assert_eq!(calls.request_session("second", &input), Some("child"));
+        calls.observe_request(&message, "first", "owner", None, "request_secret", &input);
+        calls.observe_request(&message, "second", "owner", Some("child"), "request_secret", &input);
+        assert_eq!(calls.request_session("second", "request_secret", &input), Some("child"));
         calls.retire_subagent("child");
-        assert_eq!(calls.request_session("second", &input), None);
-        assert_eq!(calls.request_session("first", &input), Some("owner"));
+        assert_eq!(calls.request_session("second", "request_secret", &input), None);
+        assert_eq!(calls.request_session("first", "request_secret", &input), Some("owner"));
+        assert_eq!(calls.request_session("first", "list_threads", &input), None);
         calls.close();
-        assert_eq!(calls.request_session("first", &input), None);
+        assert_eq!(calls.request_session("first", "request_secret", &input), None);
         for flag in ["isReplay", "is_replay"] {
             let mut replay = message.clone();
             replay[flag] = json!(true);
             for child in [None, Some("child")] {
-                calls.observe_request(&replay, "late", "owner", child, &input);
-                assert_eq!(calls.request_session("late", &input), None);
+                calls.observe_request(&replay, "late", "owner", child, "request_secret", &input);
+                assert_eq!(calls.request_session("late", "request_secret", &input), None);
             }
         }
     }

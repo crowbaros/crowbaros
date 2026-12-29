@@ -7087,3 +7087,29 @@ fn terminal_selection_review_and_recovery_work_without_a_display_or_a_goal() {
     assert_eq!(fs::read(alternative.join("map.png")).unwrap(), b"\0right");
     assert_ne!(fixture.run(&["integrate", "Book", copy, "--apply", digest]).status, 0);
 }
+
+#[test]
+fn the_terminal_names_and_links_search_reads_live_and_on_resume() {
+    let lab = Lab::empty();
+    let receipt = json!({"request":"r-1","kind":"read_thread","title":"Read a thread found by search",
+        "state":"answered","choice":{"chosen":{"thread_id":"t-2","title":"River notes","project":"Atlas"}}});
+    let turns = json!([{"turn":1,"state":"done","message":"Find it","answer":"Done","requests":[receipt]}]);
+    let (mut client, mut stream) = resume_for_links(&lab, turns);
+    client.wait_for_err("[read] [River notes](crowbar-thread://t-2) · Atlas");
+    write_framed(
+        &mut stream,
+        &json!({"event":"message","thread":"t-1","turn":2,"text":"Look again"}),
+    );
+    let mut live = receipt;
+    live["event"] = json!("request");
+    live["thread"] = json!("t-1");
+    live["turn"] = json!(2);
+    live["request"] = json!("r-2");
+    live["choice"]["readable"] = json!(true);
+    write_framed(&mut stream, &live);
+    client.wait_for_err("[read] [River notes](crowbar-thread://t-2) · Atlas · Readable this turn");
+    client.wait_for_err("crowbar-agent --resume t-1 --answer r-2 take-back");
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":2}));
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+}

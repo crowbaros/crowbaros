@@ -1314,6 +1314,7 @@ pub trait Harness {
         &'a self,
         thread: &str,
         evidence: Option<&'a str>,
+        _tool: &str,
         _arguments: &serde_json::Value,
     ) -> Option<&'a str> {
         evidence.or_else(|| self.session_for_thread(thread))

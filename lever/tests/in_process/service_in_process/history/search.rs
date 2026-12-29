@@ -3,7 +3,7 @@ mod peer;
 use super::*;
 use std::os::fd::RawFd;
 
-fn fixture(db: &Connection) {
+pub(super) fn fixture(db: &Connection) {
     db.execute_batch(
         "INSERT INTO projects(id,name) VALUES('p-books','Books'),('p-routes','Routes');
          INSERT INTO threads(id,harness_name,mode,project_id,project_state,title,cwd,created_at,updated_at,needs_history,harness_instance,harness_session_id)
@@ -397,7 +397,7 @@ fn finish_scan(svc: &mut Service, log: &mut Log, query: &Value) {
     wait_for_scan(svc, &before);
 }
 
-fn wait_for_scan(svc: &Service, before: &[RawFd]) {
+pub(super) fn wait_for_scan(svc: &Service, before: &[RawFd]) {
     let fd = svc.wait_poll_fds().into_iter().find(|fd| !before.contains(fd)).unwrap();
     let mut worker = [libc::pollfd {
         fd,
