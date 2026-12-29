@@ -42,6 +42,7 @@ POLL = 0.5
 GAVE_UP = 75
 TIMED_OUT = 124
 GRACE = 5
+LONGEST_WAIT = 86400
 FROM_KERNEL = 0x80
 SAME_CHECKOUT = "this checkout already runs a guest"
 REQUEST = re.compile(r"[0-9]{12,}-[0-9]+\.request")
@@ -387,6 +388,15 @@ def _say(text):
     print(f"capacity: {text}", file=sys.stderr, flush=True)
 
 
+def _report(text):
+    """`_say`, for a run whose exit code must survive a reader that has gone."""
+    try:
+        _say(text)
+    except OSError:
+        with open(os.devnull, "w") as nowhere:
+            os.dup2(nowhere.fileno(), sys.stderr.fileno())
+
+
 def _first_in_line(live):
     occupied = {entry["place"] for entry in live if entry["active"] and entry["kind"] == "guest"}
     waiting = [entry for entry in live if not entry["active"]
@@ -510,8 +520,15 @@ class Deadline:
         self.killed = 0
 
     def next_signal(self, signals):
-        """The next of `signals`, or `None` once the time is up."""
-        return signal.sigtimedwait(signals, max(0, self.ends - time.monotonic()))
+        """The next of `signals`, or `None` once the time is up.
+
+        A signal is trusted only before that: Python returns an arbitrary one
+        when this process was suspended until the wait was over."""
+        while (left := self.ends - time.monotonic()) > 0:
+            sent = signal.sigtimedwait(signals, min(left, LONGEST_WAIT))
+            if sent and time.monotonic() < self.ends:
+                return sent
+        return None
 
     def stop(self, status):
         """Give the command `GRACE` seconds to end. The run then has `status`."""
@@ -529,18 +546,20 @@ class Deadline:
     def result(self, status):
         """The run's exit code for a command that ended with `status`."""
         self.ended = status
+        if self.stopped is None and time.monotonic() >= self.ends:
+            self.stopped = TIMED_OUT
         if self.stopped is None or (self.stopped != TIMED_OUT and status and not self.killed):
             return status
         return self.stopped
 
     def close(self):
         """End what the command left running, wait until it is gone and report it."""
-        self.killed += self.group.empty(_say)
+        self.killed += self.group.empty(_report)
         if self.stopped == TIMED_OUT:
-            _say(f"timed out after {self.seconds:g} s, so this run shows neither a pass nor a failure")
+            _report(f"timed out after {self.seconds:g} s, so this run shows neither a pass nor a failure")
         if self.ended is not None:
-            _say(f"the command ended with status {self.ended}; processes killed: {self.killed}, "
-                 f"remaining: {self.group.running()}; processor time: {self.group.cpu_seconds():.2f} s")
+            _report(f"the command ended with status {self.ended}; processes killed: {self.killed}, "
+                    f"remaining: {self.group.running()}; processor time: {self.group.cpu_seconds():.2f} s")
 
 
 def _start(words, env, space, mask, group=None):
@@ -634,6 +653,8 @@ def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=
         finally:
             if deadline:
                 deadline.close()
+                while deadline.stopped == TIMED_OUT and signal.sigtimedwait(signals, 0):
+                    pass
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 

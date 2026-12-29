@@ -84,9 +84,9 @@ class LeverSuite(unittest.TestCase):
         root = self.checkout("checkout")
         (root / "third_party/gpui/packaging/prepare-gpui.py").write_text(
             'import os, signal, sys, time\n'
-            'def stop(number, frame):\n    print("stopped", flush=True)\n    sys.exit(128 + number)\n'
+            'def stop(number, frame):\n    os.write(1, b"stopped\\n")\n    sys.exit(128 + number)\n'
             'signal.signal(signal.SIGTERM, stop)\n'
-            'print(os.environ["TMPDIR"], flush=True)\ntime.sleep(5)\n')
+            'os.write(1, os.fsencode(os.environ["TMPDIR"]) + b"\\n")\ntime.sleep(5)\n')
         with subprocess.Popen([sys.executable, root / "lever/suite.py", "uses_this_stub"], cwd=self.root,
                               env=self.env, stdout=subprocess.PIPE, text=True) as child:
             folder = Path(child.stdout.readline().strip())

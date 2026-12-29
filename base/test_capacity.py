@@ -725,6 +725,53 @@ class Deadlines(Room):
                 _, said = self.finish(child, 128 + number, held)
                 self.assertNotIn('timed out', said)
 
+    def test_a_command_that_ends_after_the_deadline_timed_out_however_late_that_is_seen(self):
+        for late, status in ((False, 101), (True, capacity.TIMED_OUT)):
+            deadline = capacity.Deadline(60, None)
+            deadline.ends -= 61 * late
+            self.assertEqual(deadline.result(101), status)
+
+    def test_a_signal_seen_after_the_deadline_is_not_trusted(self):
+        deadline = capacity.Deadline(60, None)
+
+        def suspended(signals, seconds):
+            self.assertLessEqual(seconds, capacity.LONGEST_WAIT)
+            deadline.ends = time.monotonic()
+            return mock.Mock(si_signo=signal.SIGSYS)
+        with mock.patch.object(signal, 'sigtimedwait', suspended):
+            self.assertIsNone(deadline.next_signal({signal.SIGCHLD}))
+
+    def test_a_long_deadline_is_waited_for_in_parts(self):
+        waits = []
+        deadline = capacity.Deadline(1e12, None)
+
+        def nothing(signals, seconds):
+            waits.append(seconds)
+            return None if len(waits) == 1 else mock.sentinel.sent
+        with mock.patch.object(signal, 'sigtimedwait', nothing):
+            self.assertIs(deadline.next_signal({signal.SIGCHLD}), mock.sentinel.sent)
+        self.assertEqual(waits, [capacity.LONGEST_WAIT] * 2)
+        self.finish(self.start('--deadline', '1e12', command=['true']), 0, [])
+
+    def test_a_timeout_keeps_its_status_through_a_late_signal_and_a_closed_pipe(self):
+        code = ('import capacity, os, owned, signal, sys\n'
+                'empty = owned.Group.empty\n'
+                'def stopped(group, say):\n'
+                '    os.kill(os.getpid(), signal.SIGTERM)\n'
+                '    return empty(group, say)\n'
+                'if sys.argv[1] == "signal":\n'
+                '    owned.Group.empty = stopped\n'
+                'sys.exit(capacity.run(["sleep", "30"], "build", seconds=0.5))\n')
+        self.folder.chmod(0o700)
+        env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONPATH=str(SCRIPT.parent))
+        for case in ('signal', 'pipe'):
+            with self.subTest(case):
+                child = subprocess.Popen([sys.executable, '-c', code, case], env=env, stderr=subprocess.PIPE)
+                self.addCleanup(child.stderr.close)
+                if case == 'pipe':
+                    child.stderr.close()
+                self.assertEqual(child.wait(timeout=capacity.GRACE + 15), capacity.TIMED_OUT)
+
     def test_the_clock_starts_once_there_is_room(self):
         with self.reserve(jobs=10_000, limits=Limits(10_000, None, None)):
             child = self.start('--deadline', '1', command=['true'])
