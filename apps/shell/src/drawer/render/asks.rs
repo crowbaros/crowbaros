@@ -119,6 +119,7 @@ fn choice_colors(p: Palette, once: bool) -> ChoiceColors {
 fn request_kind_label(kind: &str) -> &'static str {
     match kind {
         crowbar_protocol::lever::CHOOSE_ACCESS => "Choose access",
+        crowbar_protocol::lever::TOOL_LIST_THREADS => "Search",
         "command" => "Run a command",
         "edit" => "Edit a file",
         "delete" => "Delete a file",

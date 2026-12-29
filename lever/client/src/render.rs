@@ -816,6 +816,7 @@ pub(crate) fn show_request(
                 }
             } else {
                 let what = match request.kind.as_str() {
+                    crowbar_protocol::lever::TOOL_LIST_THREADS => "Search",
                     "edit" => "Edit",
                     "delete" => "Delete",
                     "move" => "Move",

@@ -145,7 +145,8 @@ impl Act {
             "edit" => "Edit",
             "delete" => "Delete",
             "move" => "Move",
-            "search" | TOOL_LIST_THREADS => "Search",
+            "search" => "Search",
+            TOOL_LIST_THREADS => "List threads",
             "command" | "execute" | "shell" | "bash" => "Command",
             "think" => "Think",
             "fetch" => "Fetch",
@@ -276,7 +277,7 @@ impl Act {
             "edit" | "write" => "pencil",
             "command" | "execute" | "shell" | "bash" => "terminal",
             "read" => "file",
-            "search" | "fetch" | TOOL_LIST_THREADS => "search",
+            "search" | "fetch" => "search",
             "wait" => "clock",
             "think" => "brain",
             _ => "wrench",
@@ -1061,7 +1062,7 @@ impl BurstCategory {
                 "command" | "execute" | "shell" | "bash" => Self::Command,
                 "edit" | "delete" | "move" => Self::Edit,
                 "read" => Self::Read,
-                "search" | TOOL_LIST_THREADS => Self::Search,
+                "search" => Self::Search,
                 "fetch" => Self::Fetch,
                 "input" => Self::Input,
                 _ => Self::Other,
@@ -1414,6 +1415,7 @@ pub(crate) enum TimelineItem<'a> {
     Recording(&'a str, crowbar_protocol::lever::ThreadRecording),
     InspectViewer(&'a str, crowbar_protocol::viewer::Presentation),
     GeneratedImage(&'a GeneratedImageCard),
+    ThreadSearch(&'a str, &'a str, &'a str),
     Compaction(&'a Compaction),
     Thought(&'a Thought),
     WorkBurst {
@@ -1503,6 +1505,12 @@ fn place_act<'a>(act: &'a Act, pending: &mut Vec<WorkEntry<'a>>, items: &mut Vec
     } else if let Some(card) = &act.generated_image {
         flush_work_entries(pending, items);
         items.push(TimelineItem::GeneratedImage(card));
+    } else if act.kind == TOOL_LIST_THREADS
+        && act.state == ActState::Done
+        && let Some(detail) = act.detail.as_deref().filter(|text| !text.trim().is_empty())
+    {
+        flush_work_entries(pending, items);
+        items.push(TimelineItem::ThreadSearch(&act.id, &act.title, detail));
     } else {
         pending.push(WorkEntry::Act(act));
     }

@@ -10048,7 +10048,9 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
 
                         for item in &items {
                             match item {
-                                TimelineItem::InspectViewer(id, _) | TimelineItem::Recording(id, _) => {
+                                TimelineItem::InspectViewer(id, _)
+                                | TimelineItem::Recording(id, _)
+                                | TimelineItem::ThreadSearch(id, ..) => {
                                     seen_acts.push(*id);
                                 }
                                 TimelineItem::GeneratedImage(card) => seen_acts.push(card.image.id.as_str()),

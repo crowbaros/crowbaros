@@ -471,7 +471,7 @@ fn search_discloses_the_recipient_even_when_work_is_folded(cx: &mut TestAppConte
         for expanded in [false, true] {
             if expanded {
                 view.update_in(win, |v, w, cx| {
-                    v.action(ThreadAction::WorkBurst("burst:other".into()), w, cx)
+                    v.action(ThreadAction::WorkBurst("burst:other".into()), w, cx);
                 });
                 frame(win);
             }
