@@ -35,9 +35,11 @@ times compare loosely. Queue time is not included.
 | One file changed, cache | 1 | 23.1 | 37.7 | 1.87 | 0 / 0 |
 
 In both trials the cache took about 31% off the second checkout's processor time.
-Filling it cost 173 s more than the plain first build, though the machine was
-also busier then. That is about what one later build saves, so the cache starts
-to pay with the second. It did nothing for the edited file: Cargo compiles
+Filling it cost 173.1 s more than the plain first build, though the machine was
+also busier then. The later build saved 189.1 s in one trial and 166.3 s in the
+other, so over two checkouts the cache came out 16.0 s ahead and 6.8 s behind.
+That is about even. A gain needs a third checkout, which I did not
+build. The cache did nothing for the edited file: Cargo compiles
 workspace crates incrementally, and sccache passes those through, as it does
 programs and procedural macros. With no hits, the gap between the two edit
 rows is not the cache's doing.

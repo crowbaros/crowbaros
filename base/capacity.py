@@ -532,6 +532,12 @@ class Deadline:
         if self.stopped is None:
             self.stopped, self.ends = status, time.monotonic() + GRACE
 
+    def passed(self):
+        """Whether the time was up before a command could start. The run is then over."""
+        if time.monotonic() >= self.ends:
+            self.stop(TIMED_OUT)
+        return self.stopped is not None
+
     def expire(self, pid):
         if self.stopped is None:
             self.stop(TIMED_OUT)
@@ -654,16 +660,21 @@ def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=
         try:
             env = {**space.environment(), **extra}
             deadline = Deadline(seconds, group) if seconds else None
-            for words in commands:
-                with outputs.hold(words):
-                    status = _finish(_start(words, env, space, mask, group), signals, deadline)
-                if status:
-                    return status
-            return 0
+            with contextlib.ExitStack() as held:
+                try:
+                    for words in commands:
+                        held.enter_context(outputs.hold(words, deadline.ends if deadline else None))
+                        if deadline and deadline.passed():
+                            return TIMED_OUT
+                        status = _finish(_start(words, env, space, mask, group), signals, deadline)
+                        if status:
+                            return status
+                    return 0
+                finally:
+                    if deadline:
+                        deadline.close()
         finally:
-            if deadline:
-                deadline.close()
-            else:
+            if not deadline:
                 signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 

@@ -37,12 +37,21 @@ TAG_TEXT = (b"Signature: 8a477f597d28d172789f06886806bc55\n"
 FIELDS = {"version", "id", "kind", "folder", "inode", "checkout", "checkout_inode", "programs", "shared"}
 IDENTIFIER = re.compile(r"[0-9a-f]{12}")
 BUILDS = {"b", "bench", "build", "c", "check", "clippy", "d", "doc", "nextest", "r", "run", "rustc", "t", "test"}
+NEXTEST_BUILDS = {"archive", "bench", "list", "r", "run"}
+ONLY_SAYS = re.compile(r"--(help|version|list|explain)(=.*)?|-[qv]*[hV]")
 CARGO_LOCK = re.compile(r"\.cargo(-[a-z]+)?-lock")
 CARGO_FILES = {".rustc_info.json", ".rustdoc_fingerprint.json", ".future-incompat-report.json"}
 CARGO_FOLDERS = {"build", "deps", "incremental", ".fingerprint"}
+HASH = re.compile(r"[0-9a-f]{16}")
+HASHED = re.compile(r".+-[0-9a-f]{16}(\..*)?")
+HASHED_SESSIONS = re.compile(r".+-[0-9a-z]{13}")
 FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 POLL = 0.2
+GATE_POLL = 0.02
+QUESTION_POLL = 0.05
+QUESTION_LIMIT = 30
+STOPS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 
 
 class Keep(Exception):
@@ -50,7 +59,11 @@ class Keep(Exception):
 
 
 class Gone(Keep):
-    """Nothing is at the recorded path any more."""
+    """Nothing at the recorded path can be released any more."""
+
+
+class Stopped(Exception):
+    """A blocked signal is pending, or the time to mark a folder is up."""
 
 
 @dataclass
@@ -83,6 +96,11 @@ class Plan:
     def linked(self):
         """The bytes of files that also have a name outside these entries."""
         return sum(size for size, links, names in self.files().values() if links > len(names))
+
+
+def _go_on(until=None):
+    if STOPS & signal.sigpending() or (until is not None and time.monotonic() >= until):
+        raise Stopped
 
 
 def _say(text):
@@ -139,9 +157,15 @@ class Records:
             raise PermissionError("the folder of output records is not a private folder of this user")
 
     @contextlib.contextmanager
-    def gate(self):
+    def gate(self, go_on=lambda: None):
+        """Hold the records. While another process does, `go_on` may raise to give up."""
         with open(self.folder / "gate", "a") as gate:
-            fcntl.flock(gate, fcntl.LOCK_EX)
+            while True:
+                with contextlib.suppress(BlockingIOError):
+                    fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                go_on()
+                time.sleep(GATE_POLL)
             yield
 
     def path(self, identifier):
@@ -196,7 +220,7 @@ def _question(words):
     words = words[:words.index("--")] if "--" in words else words
     toolchain = [word for word in words[1:2] if word.startswith("+")]
     rest = words[1 + len(toolchain):]
-    asked, target, action = [], None, None
+    asked, target, action, others = [], None, None, set()
     while rest:
         word = rest.pop(0)
         name, equals, value = word.partition("=")
@@ -208,24 +232,50 @@ def _question(words):
                 asked += [name, value]
         elif word.startswith(("-C", "-Z")) or name in ("--lockfile-path", "--artifact-dir"):
             return None
-        elif action is None and not word.startswith("-"):
+        elif ONLY_SAYS.fullmatch(word) and not (action in ("r", "run") and others):
+            return None
+        elif word.startswith("-"):
+            continue
+        elif action is None:
             action = word
-    if action not in BUILDS:
+        else:
+            others.add(word)
+    if action not in BUILDS or (action == "nextest" and not others & NEXTEST_BUILDS):
         return None
     return [words[0], *toolchain, "metadata", "--no-deps", "--offline", "--format-version", "1", *asked], target
 
 
-def locate(words):
+def _ask(command, env, until):
+    """What a command prints, or None when it fails. A pending signal or `until` ends it."""
+    ends = time.monotonic() + QUESTION_LIMIT
+    with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True, process_group=0) as asked:
+        try:
+            while True:
+                try:
+                    answer, _ = asked.communicate(timeout=QUESTION_POLL)
+                    return None if asked.returncode else answer
+                except subprocess.TimeoutExpired:
+                    _go_on(until)
+                    if time.monotonic() >= ends:
+                        raise
+        except BaseException:
+            if asked.returncode is None:
+                os.killpg(asked.pid, signal.SIGKILL)
+            raise
+
+
+def locate(words, until=None):
     """The checkout a Cargo command builds, the folders Cargo says it will write, and its programs' names."""
     question = _question(words)
     if question is None:
         return None
     command, target = question
     env = dict(os.environ, CARGO_TARGET_DIR=target) if target else None
-    answer = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
-    if answer.returncode:
+    answer = _ask(command, env, until)
+    if answer is None:
         return None
-    found = json.loads(answer.stdout)
+    found = json.loads(answer)
     folders = {}
     for kind, name in (("target", "target_directory"), ("intermediate", "build_directory")):
         if found.get(name):
@@ -239,31 +289,68 @@ def locate(words):
 
 
 @contextlib.contextmanager
-def hold(words):
+def hold(words, until=None):
     """Mark the folders a command creates, and keep a release away while it runs.
 
-    A folder that already holds something without a mark stays unmarked. A
-    failure to record never stops the build."""
-    with contextlib.ExitStack() as stack:
+    A folder that already holds something without a mark stays unmarked, and a
+    folder still empty afterwards loses its mark. A failure to record never
+    stops the build. A caller blocks signals. Once one is pending, or the
+    clock reaches `until`, this stops waiting and the caller must not start
+    the command."""
+    records, marks = None, []
+    try:
         if os.environ.get("GITHUB_ACTIONS") != "true" and os.environ.get(SETTING) != "off":
             try:
-                if place := locate(words):
+                if place := locate(words, until):
                     checkout, folders, programs = place
+                    records = Records()
                     for folder, kind in sorted(folders.items()):
-                        if mark := claim(Records(), folder, kind, checkout, programs):
-                            stack.enter_context(mark)
+                        if mark := claim(records, folder, kind, checkout, programs, until):
+                            marks.append((folder, mark))
+            except Stopped:
+                pass
             except (OSError, ValueError, KeyError, Keep, subprocess.SubprocessError) as error:
                 _say(f"this build's folders are not recorded: {getattr(error, 'strerror', None) or error}")
         yield
+    finally:
+        for folder, mark in marks:
+            _let_go(records, folder, mark)
 
 
-def claim(records, folder, kind, checkout, programs=()):
+def _let_go(records, folder, mark):
+    """Close a mark, and remove it when nothing was built and no other build holds it.
+
+    This never waits for the records, so an interrupted command ends at once."""
+    with mark, contextlib.suppress(OSError, Keep), _folder(folder) as handle:
+        if _is_bare(handle):
+            fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            mark.seek(0)
+            record = _parse(mark)
+            there = os.stat(MARKER, dir_fd=handle, follow_symlinks=False)
+            if record and os.path.samestat(there, os.fstat(mark.fileno())) and _is_bare(handle):
+                _unmark(records, record, handle)
+
+
+def _is_bare(handle):
+    return set(os.listdir(handle)) <= {MARKER, TAG}
+
+
+def _unmark(records, record, handle):
+    for name in (TAG, MARKER):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=handle)
+    records.forget(record["id"])
+
+
+def claim(records, folder, kind, checkout, programs=(), until=None):
     """Mark a new or empty folder, and return its mark, locked for a build.
 
-    A caller that blocks signals gets None once one is pending, and must then stop."""
+    Raises `Stopped` instead of waiting on once a blocked signal is pending or
+    the clock reaches `until`."""
     told = False
     while True:
-        with records.gate():
+        _go_on(until)
+        with records.gate(lambda: _go_on(until)):
             Path(folder).mkdir(parents=True, exist_ok=True)
             with _folder(folder) as handle:
                 mark = _claim_once(records, handle, folder, kind, checkout, programs)
@@ -272,8 +359,6 @@ def claim(records, folder, kind, checkout, programs=()):
         if not told:
             _say("waiting for a release of this folder to finish")
             told = True
-        if {signal.SIGINT, signal.SIGTERM, signal.SIGHUP} & signal.sigpending():
-            return None
         time.sleep(POLL)
 
 
@@ -300,6 +385,9 @@ def _claim_once(records, handle, folder, kind, checkout, programs):
     try:
         fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except BlockingIOError:
+        file.close()
+        return False
+    if not os.fstat(file.fileno()).st_nlink:
         file.close()
         return False
     record = _parse(file)
@@ -336,16 +424,38 @@ def _is_profile(handle):
 
 
 def _products(folder, names):
-    """The dependency lists among `names`, and the files each says it is for."""
+    """The dependency lists among `names` that name files of this folder, and those files."""
     found = set()
     for name in names:
         if name.endswith(".d"):
             with os.fdopen(os.open(name, os.O_RDONLY | FILE_FLAGS, dir_fd=folder), "rb") as file:
                 rules = [line.split(b": ")[0].split(b":\n")[0] for line in file if b":" in line]
-            made = {os.fsdecode(rule).rsplit("/", 1)[-1] for rule in rules if rule.startswith(b"/")}
-            if made := {product for product in made if product.split(".")[0] == name[:-2]}:
+            made = {Path(os.fsdecode(rule.replace(b"\\ ", b" "))) for rule in rules if rule.startswith(b"/")}
+            made = {path for path in made if path.name.split(".")[0] == name[:-2]}
+            if made := {path.name for path in made if _is_at(path.parent, folder)}:
                 found |= {name, *made}
     return found
+
+
+def _is_at(path, handle):
+    try:
+        return os.path.samestat(os.stat(path), os.fstat(handle))
+    except OSError:
+        return False
+
+
+def _is_built(parent, name):
+    """Whether a folder with a name Cargo uses holds an entry named with one of Cargo's hashes."""
+    hashed = HASHED_SESSIONS if name == "incremental" else HASHED
+    with _folder(name, parent) as handle:
+        for below, info in _entries(handle):
+            if hashed.fullmatch(below):
+                return True
+            if name == "build" and stat.S_ISDIR(info.st_mode):
+                with _folder(below, handle) as package:
+                    if any(HASH.fullmatch(unit) for unit in os.listdir(package)):
+                        return True
+    return False
 
 
 def _is_empty(parent, name, info):
@@ -364,6 +474,11 @@ def _mount(handle):
     raise Keep("its mount is unknown")
 
 
+def _refuse_another(handle):
+    if {MARKER, ".git"} & set(os.listdir(handle)):
+        raise Keep("it holds a checkout or another build's output")
+
+
 def _measure(parent, name, mount):
     """Every file below an entry. Raises `Keep` for anything Cargo would not have put there."""
     info = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -375,9 +490,8 @@ def _measure(parent, name, mount):
     with _folder(name, parent) as handle:
         if _mount(handle) != mount or os.fstat(handle).st_dev != os.fstat(parent).st_dev:
             raise Keep("another folder is mounted in it")
+        _refuse_another(handle)
         for below, _ in _entries(handle):
-            if below in (MARKER, ".git"):
-                raise Keep("it holds a checkout or another build's output")
             for key, (size, links, names) in _measure(handle, below, mount).items():
                 files.setdefault(key, (size, links, []))[2].extend(names)
     return files
@@ -398,19 +512,34 @@ def _survey(handle, record):
         except Keep as reason:
             plan.kept.append((label, str(reason)))
 
-    def profile(parent, folder):
+    def is_another(folder, *label):
+        try:
+            _refuse_another(folder)
+        except Keep as reason:
+            plan.kept.append(("/".join(label), str(reason)))
+            return True
+        return False
+
+    def profile(parent, folder, folders=CARGO_FOLDERS):
         entries = _entries(folder)
-        plain = {name for name, info in entries if stat.S_ISREG(info.st_mode)}
-        files = _products(folder, plain) | plain & set(record["programs"])
+        listed = _products(folder, {name for name, info in entries if stat.S_ISREG(info.st_mode)})
+        programs = []
         for name, info in entries:
             if _is_empty(folder, name, info):
                 add(parent, folder, name, True)
-            elif stat.S_ISDIR(info.st_mode) and name == "examples":
+            elif stat.S_ISDIR(info.st_mode) and name == "examples" and folders:
                 with _folder(name, folder) as below:
-                    profile((*parent, name), below)
+                    if not is_another(below, *parent, name):
+                        profile((*parent, name), below, ())
+            elif stat.S_ISDIR(info.st_mode):
+                add(parent, folder, name, name in folders and _is_built(folder, name))
+            elif stat.S_ISREG(info.st_mode) and name in record["programs"] and name not in listed:
+                programs.append((name, info))
             else:
-                known = CARGO_FOLDERS if stat.S_ISDIR(info.st_mode) else files
-                add(parent, folder, name, name in known or _is_cargo_lock(name, info))
+                add(parent, folder, name, name in listed or _is_cargo_lock(name, info))
+        made = {key for part in plan.parts for key in part.files}
+        for name, info in programs:
+            add(parent, folder, name, (info.st_dev, info.st_ino) in made)
 
     for name, info in _entries(handle):
         if name in (MARKER, TAG):
@@ -421,6 +550,8 @@ def _survey(handle, record):
             plan.parts.append(Part((), name, _measure(handle, name, mount)))
         else:
             with _folder(name, handle) as folder:
+                if is_another(folder, name):
+                    continue
                 if _is_profile(folder):
                     profile((name,), folder)
                     continue
@@ -428,7 +559,7 @@ def _survey(handle, record):
                 triple = False
                 for inner in below:
                     with _folder(inner, folder) as profile_folder:
-                        if _is_profile(profile_folder):
+                        if not is_another(profile_folder, name, inner) and _is_profile(profile_folder):
                             triple = True
                             profile((name, inner), profile_folder)
                 if not triple:
@@ -531,13 +662,15 @@ def examine(records, identifier):
         except OSError as error:
             blocked = error.errno in (errno.ELOOP, errno.ENOTDIR)
             raise Keep("a link is in its path" if blocked else error.strerror) from None
+        try:
+            mark = stack.enter_context(os.fdopen(os.open(MARKER, os.O_RDWR | FILE_FLAGS, dir_fd=handle), "r+b"))
+        except FileNotFoundError:
+            raise Gone("its mark is gone, and what is there now stays") from None
+        except OSError:
+            raise Keep("its mark is gone") from None
         info = os.fstat(handle)
         if not _is_ours(info) or info.st_ino != record["inode"]:
             raise Keep("another folder is there now")
-        try:
-            mark = stack.enter_context(os.fdopen(os.open(MARKER, os.O_RDWR | FILE_FLAGS, dir_fd=handle), "r+b"))
-        except OSError:
-            raise Keep("its mark is gone") from None
         _lock_or_keep(mark, "a build is using it")
         marked = _parse(mark)
         if marked and marked["shared"]:
@@ -566,7 +699,7 @@ def release(records, identifier, remove=False, before_delete=lambda: None):
 
 
 def _set_aside(record, handle, plan):
-    """Move what goes into one folder, and put it all back if something still uses it.
+    """Move what goes into one folder, and put it all back if something uses or changed it.
 
     Cargo's locks move last, so a build that starts meanwhile waits for them."""
     trash = TRASH + record["id"]
@@ -584,6 +717,9 @@ def _set_aside(record, handle, plan):
                 moved.append((part, name))
             if user := user_of(record["folder"], handle, plan.files()):
                 raise Keep(f"{user} started using it")
+            for part, name in moved:
+                if _measure(aside, name, _mount(handle)).keys() - part.files.keys():
+                    raise Keep("something was written to it meanwhile")
         except BaseException:
             for part, name in reversed(moved):
                 _put_back(handle, aside, part, name)
@@ -620,11 +756,8 @@ def _finish(records, record, handle, plan):
             with contextlib.suppress(OSError), _below(handle, parent[:depth - 1]) as folder:
                 os.rmdir(parent[depth - 1], dir_fd=folder)
     with records.gate():
-        if set(os.listdir(handle)) <= {MARKER, TAG}:
-            for name in (TAG, MARKER):
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(name, dir_fd=handle)
-            records.forget(record["id"])
+        if _is_bare(handle):
+            _unmark(records, record, handle)
             folder = Path(record["folder"])
             with contextlib.suppress(OSError), _folder(folder.parent) as parent:
                 os.rmdir(folder.name, dir_fd=parent)

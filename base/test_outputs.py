@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import capacity
 import outputs
+import owned
 
 BASE = Path(__file__).resolve().parent
 
@@ -35,8 +36,8 @@ class Fixture(unittest.TestCase):
         self.checkout.mkdir()
         self.folder = self.root / 'external/target'
 
-    def claim(self, folder=None, checkout=None):
-        return outputs.claim(self.records, folder or self.folder, 'target', checkout or self.checkout)
+    def claim(self, folder=None, checkout=None, programs=()):
+        return outputs.claim(self.records, folder or self.folder, 'target', checkout or self.checkout, programs)
 
     def build(self, folder=None, checkout=None):
         """Mark a folder and fill it as a build would. Returns its ID."""
@@ -44,17 +45,17 @@ class Fixture(unittest.TestCase):
         with self.claim(folder, checkout):
             debug = folder / 'debug'
             self.assertIn(b'Signature: 8a477f597d28d172789f06886806bc55', (folder / outputs.TAG).read_bytes())
-            for below in ('deps', 'incremental/app-1', '.fingerprint/app-1', 'build/app-1/out', 'examples'):
+            for below in ('deps', 'incremental/app-036ri00oir0t5', '.fingerprint/app-0123456789abcdef', 'build/app-0123456789abcdef/out', 'examples'):
                 (debug / below).mkdir(parents=True)
             (folder / 'tmp').mkdir()
             (folder / '.rustc_info.json').write_text('{}')
             for lock in ('.cargo-lock', '.cargo-build-lock'):
                 (debug / lock).touch()
-            (debug / 'deps/app-1').write_bytes(b'x' * 100_000)
-            os.link(debug / 'deps/app-1', debug / 'app')
+            (debug / 'deps/app-0123456789abcdef').write_bytes(b'x' * 100_000)
+            os.link(debug / 'deps/app-0123456789abcdef', debug / 'app')
             (debug / 'app.d').write_text(f'{debug}/app: /src/main.rs\n')
-            (debug / 'examples/stub-2').write_text('stub')
-            (debug / 'examples/stub-2.d').write_text(f'{debug}/examples/stub-2: /src/stub.rs\n\n/src/stub.rs:\n')
+            (debug / 'examples/stub-fedcba9876543210').write_text('stub')
+            (debug / 'examples/stub-fedcba9876543210.d').write_text(f'{debug}/examples/stub-fedcba9876543210: /src/stub.rs\n\n/src/stub.rs:\n')
         return json.loads((folder / outputs.MARKER).read_text())['id']
 
     def tree(self, folder=None):
@@ -113,18 +114,63 @@ class Release(Fixture):
 
     def test_a_checkout_or_another_output_inside_cargos_folders_keeps_that_folder(self):
         identifier = self.build()
-        (self.folder / 'debug/build/app-1/out/.git').mkdir()
+        (self.folder / 'debug/build/app-0123456789abcdef/out/.git').mkdir()
         (self.folder / 'debug/deps/other').mkdir()
         (self.folder / 'debug/deps/other' / outputs.MARKER).write_text('{}')
         plan = outputs.release(self.records, identifier, remove=True)
         self.assertEqual({name for name, _ in plan.kept}, {'debug/build', 'debug/deps'})
-        self.assertTrue((self.folder / 'debug/deps/app-1').exists())
+        self.assertTrue((self.folder / 'debug/deps/app-0123456789abcdef').exists())
         self.assertFalse((self.folder / 'debug/incremental').exists())
 
-    def test_a_program_without_a_dependency_list_is_known_by_the_name_the_workspace_gives_it(self):
+    def test_another_output_inside_is_kept_whole_while_it_builds_and_after(self):
+        for place in ('nested', 'triple/nested', 'debug/examples', 'debug/nested'):
+            with self.subTest(place):
+                self.folder = self.root / f'external/{time.monotonic_ns()}'
+                identifier, inner = self.build(), self.folder / place
+                if place == 'triple/nested':
+                    (self.folder / 'triple/debug').mkdir(parents=True)
+                    (self.folder / 'triple/debug/.cargo-lock').touch()
+                if inner.exists():
+                    shutil.rmtree(inner)
+                second = self.build(inner)
+                before = self.tree(inner)
+                with self.claim(inner):
+                    plan = outputs.release(self.records, identifier, remove=True)
+                self.assertIn(place, [name for name, _ in plan.kept])
+                self.assertEqual(self.tree(inner), before)
+                self.assertFalse((self.folder / 'debug/deps').exists())
+                self.assertEqual(outputs.release(self.records, second, remove=True).kept, [])
+                self.assertFalse(inner.exists())
+
+    def test_a_name_alone_does_not_make_a_file_cargos(self):
         identifier = self.build()
-        for name in ('server', 'letter'):
-            (self.folder / 'debug' / name).write_text(name)
+        self.claim(programs={'report', 'server'}).close()
+        personal = ['debug/report', 'debug/examples/report', 'debug/examples/build/x-0123456789abcdef',
+                    'debug/notes.d',
+                    'debug/notes.o', 'images/build/plan.md', 'images/deps/my-documentation.txt']
+        for name in personal:
+            (self.folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.folder / name).write_text('mine')
+        (self.folder / 'images/.cargo-lock').touch()
+        (self.folder / 'debug/notes.d').write_text('/elsewhere/notes.o: /src/notes.c\n')
+        os.link(self.folder / 'debug/deps/app-0123456789abcdef', self.folder / 'debug/server')
+        plan = outputs.release(self.records, identifier, remove=True)
+        self.assertIn(('debug/report', "it is not known to be Cargo's"), plan.kept)
+        left = {str(path.relative_to(self.folder)) for path in self.folder.rglob('*') if path.is_file()}
+        self.assertEqual(left, {*personal, outputs.MARKER, outputs.TAG})
+
+    def test_both_layouts_of_cargos_folders_are_known(self):
+        identifier = self.build()
+        shutil.rmtree(self.folder / 'debug/build')
+        (self.folder / 'debug/build/app/03d3000463abf6a6/deps').mkdir(parents=True)
+        (self.folder / 'debug/build/app/03d3000463abf6a6/deps/app').write_text('app')
+        self.assertEqual(outputs.release(self.records, identifier, remove=True).kept, [])
+        self.assertFalse(self.folder.exists())
+
+    def test_a_program_without_a_dependency_list_is_known_by_its_name_and_its_file_in_cargos_folders(self):
+        identifier = self.build()
+        os.link(self.folder / 'debug/deps/app-0123456789abcdef', self.folder / 'debug/server')
+        (self.folder / 'debug/letter').write_text('letter')
         self.assertEqual([name for name, _ in outputs.release(self.records, identifier).kept],
                          ['debug/letter', 'debug/server'])
         outputs.claim(self.records, self.folder, 'target', self.checkout, {'server'}).close()
@@ -135,7 +181,7 @@ class Release(Fixture):
 
     def test_a_folder_mounted_inside_is_kept_on_the_same_filesystem_too(self):
         identifier = self.build()
-        outside, inside = self.root / 'personal', self.folder / 'debug/build/app-1/out'
+        outside, inside = self.root / 'personal', self.folder / 'debug/build/app-0123456789abcdef/out'
         outside.mkdir()
         (outside / 'letter').write_text('mine')
         namespace = ['unshare', '--user', '--map-root-user', '--mount']
@@ -158,7 +204,7 @@ class Release(Fixture):
         (outside / 'letter').write_text('mine')
         os.link(outside / 'letter', self.folder / 'debug/deps/letter')
         (self.folder / 'debug/deps/link').symlink_to(outside)
-        (self.folder / 'debug/build/app-1/out/link').symlink_to(outside / 'letter')
+        (self.folder / 'debug/build/app-0123456789abcdef/out/link').symlink_to(outside / 'letter')
         plan = outputs.release(self.records, identifier, remove=True)
         self.assertGreater(plan.linked(), 0)
         self.assertEqual((outside / 'letter').read_text(), 'mine')
@@ -279,8 +325,8 @@ class Idle(Fixture):
 
     def test_a_program_that_runs_from_or_stands_in_the_output_keeps_it(self):
         identifier = self.build()
-        shutil.copyfile(shutil.which('sleep'), self.folder / 'debug/deps/app-1')
-        (self.folder / 'debug/deps/app-1').chmod(0o700)
+        shutil.copyfile(shutil.which('sleep'), self.folder / 'debug/deps/app-0123456789abcdef')
+        (self.folder / 'debug/deps/app-0123456789abcdef').chmod(0o700)
         for words, place in (([self.folder / 'debug/app', '60'], '/'), (['sleep', '60'], self.folder / 'debug/deps')):
             with self.subTest(words), subprocess.Popen(words, cwd=place) as program:
                 try:
@@ -290,14 +336,14 @@ class Idle(Fixture):
 
     def test_a_program_that_only_maps_a_file_or_runs_its_other_name_keeps_the_output(self):
         identifier = self.build()
-        shutil.copyfile(shutil.which('sleep'), self.folder / 'debug/deps/app-1')
-        (self.folder / 'debug/deps/app-1').chmod(0o700)
-        os.link(self.folder / 'debug/deps/app-1', self.root / 'elsewhere')
+        shutil.copyfile(shutil.which('sleep'), self.folder / 'debug/deps/app-0123456789abcdef')
+        (self.folder / 'debug/deps/app-0123456789abcdef').chmod(0o700)
+        os.link(self.folder / 'debug/deps/app-0123456789abcdef', self.root / 'elsewhere')
         maps = ('import mmap, sys, time\nextra = {"trackfd": False} if sys.version_info >= (3, 13) else {}\n'
                 'with open(sys.argv[1], "rb") as file:\n'
                 '    held = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ, **extra)\n'
                 'print("mapped", flush=True)\ntime.sleep(60)\n')
-        for words in ([self.root / 'elsewhere', '60'], [sys.executable, '-c', maps, self.folder / 'debug/deps/app-1']):
+        for words in ([self.root / 'elsewhere', '60'], [sys.executable, '-c', maps, self.folder / 'debug/deps/app-0123456789abcdef']):
             with self.subTest(words), subprocess.Popen(words, stdout=subprocess.PIPE) as program:
                 try:
                     if len(words) == 4:
@@ -322,6 +368,27 @@ class Idle(Fixture):
             self.assert_kept(identifier, 'cargo started using it')
         outputs.release(self.records, identifier, remove=True)
         self.assertFalse(self.folder.exists())
+
+    def test_what_a_build_wrote_before_the_move_gets_everything_back(self):
+        nested = 'debug/build/app-0123456789abcdef/out/nested'
+        for change, reason in ((lambda: self.build(self.folder / nested), 'it holds a checkout or another'),
+                               (lambda: (self.folder / 'debug/deps/new').write_text('new'), 'written to it meanwhile')):
+            with self.subTest(reason):
+                self.folder = self.root / f'external/{time.monotonic_ns()}'
+                identifier = self.build()
+                changes = iter([change, lambda: None])
+                after = []
+
+                def scan(*_):
+                    next(changes)()
+                    after.append(self.tree())
+
+                with mock.patch.object(outputs, 'user_of', scan), self.assertRaisesRegex(outputs.Keep, reason):
+                    outputs.release(self.records, identifier, remove=True)
+                left = self.tree()
+                left.pop(outputs.TRASH + identifier)
+                self.assertEqual(left, after[0])
+        self.assertEqual(len(self.records.all()), 3)
 
     def test_cargos_locks_move_last(self):
         identifier = self.build()
@@ -377,6 +444,167 @@ class Idle(Fixture):
         outputs.release(self.records, identifier, remove=True)
         self.assertFalse(self.folder.exists())
 
+    def test_a_release_interrupted_before_it_forgets_is_finished_by_the_next_one(self):
+        code = ('import os, outputs, signal, sys\n'
+                'outputs.Records.forget = lambda *_: os.kill(os.getpid(), signal.SIGKILL)\n'
+                'outputs.release(outputs.Records(), sys.argv[1], True)\n')
+        for state in ('empty', 'used again', 'replaced', 'removed'):
+            with self.subTest(state):
+                self.folder = self.root / f'external/{state}'
+                identifier = self.build()
+                done = subprocess.run([sys.executable, '-c', code, identifier], env=dict(os.environ, PYTHONPATH=str(BASE)))
+                self.assertEqual(done.returncode, -signal.SIGKILL)
+                self.assertEqual(list(self.folder.iterdir()), [])
+                if state in ('replaced', 'removed'):
+                    self.folder.rename(self.root / 'aside')
+                if state in ('used again', 'replaced'):
+                    (self.folder / 'debug/deps').mkdir(parents=True)
+                    (self.folder / 'debug/.cargo-lock').touch()
+                    (self.folder / 'debug/deps/app-0123456789abcdef').write_text('unmarked')
+                before = self.tree()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(outputs.main(['release', identifier, '--remove']), 0)
+                self.assertEqual(self.tree(), before)
+                self.assertIsNone(self.records.read(identifier))
+
+
+STAND_IN = '''#!{python}
+import json, os, sys, time
+if sys.argv[1] == 'metadata':
+    open('asked', 'w').close()
+    time.sleep(float(os.environ.get('SLOW', 0)))
+    print(json.dumps({{'target_directory': os.environ['TARGET'], 'build_directory': os.environ['BUILD'],
+                      'packages': [], 'workspace_root': os.getcwd()}}))
+else:
+    print('ran', flush=True)
+    if 'write' in sys.argv:
+        os.makedirs(os.environ['TARGET'] + '/debug')
+'''
+
+
+class Marking(Fixture):
+    """Commands run through `capacity.py` with a stand-in for Cargo that builds nothing unless told to."""
+
+    def setUp(self):
+        super().setUp()
+        tools = self.root / 'tools'
+        tools.mkdir()
+        (tools / 'cargo').write_text(STAND_IN.format(python=sys.executable))
+        (tools / 'cargo').chmod(0o700)
+        self.intermediate = self.root / 'external/zbuild'
+        self.settings = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', TARGET=str(self.folder),
+                             BUILD=str(self.intermediate), CROWBAR_CAPACITY='off')
+
+    def start(self, *words, options=(), **settings):
+        (self.checkout / 'asked').unlink(missing_ok=True)
+        child = subprocess.Popen([sys.executable, str(BASE / 'capacity.py'), 'run', *options, '--', 'cargo', *words],
+                                 cwd=self.checkout, env={**self.settings, **settings}, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(child.communicate)
+        self.addCleanup(child.kill)
+        return child
+
+    def assert_unmarked(self):
+        self.assertEqual(self.records.all(), [])
+        self.assertEqual(list(self.root.glob('external/**/.crowbar-output.json')), [])
+
+    def assert_stops(self, child, number):
+        """A signal sent while folders are being marked ends the run at once, before the command."""
+        while not (self.checkout / 'asked').exists():
+            self.assertIsNone(child.poll())
+            time.sleep(0.01)
+        time.sleep(0.3)
+        self.assertIsNone(child.poll())
+        began = time.monotonic()
+        child.send_signal(number)
+        output, said = child.communicate(timeout=60)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual((child.returncode, output), (128 + number, ''), said)
+
+    def test_a_signal_ends_the_wait_for_the_records(self):
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(number), self.records.gate():
+                self.assert_stops(self.start('build'), number)
+                self.assert_unmarked()
+
+    def test_a_signal_ends_a_slow_question_to_cargo(self):
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(number):
+                self.assert_stops(self.start('build', SLOW='15'), number)
+                self.assert_unmarked()
+
+    def test_a_signal_between_two_marks_takes_the_first_one_back(self):
+        identifier = self.build(self.intermediate)
+        with outputs.examine(self.records, identifier):
+            child = self.start('build')
+            self.assertIn('waiting for a release', child.stderr.readline())
+            self.assertTrue((self.folder / outputs.MARKER).exists())
+            self.assert_stops(child, signal.SIGTERM)
+        self.assertFalse((self.folder / outputs.MARKER).exists())
+        self.assertEqual([record['id'] for record in self.records.all()], [identifier])
+
+    def test_a_deadline_ends_the_wait_and_starts_nothing(self):
+        try:
+            with owned.group(next(capacity._cgroups(Path('/proc'), Path('/sys/fs/cgroup')), None)):
+                pass
+        except owned.NotOwned:
+            self.skipTest('needs a control group of this user')
+        with self.records.gate():
+            output, said = self.start('build', options=('--deadline', '1')).communicate(timeout=20)
+        self.assertIn('timed out after 1 s', said)
+        self.assertNotIn('the command ended', said)
+        self.assertEqual(output, '')
+        self.assert_unmarked()
+
+    def test_a_deadline_keeps_the_output_held_until_every_process_is_gone(self):
+        code = ('import capacity, contextlib, outputs, sys\nfrom unittest import mock\n'
+                '@contextlib.contextmanager\n'
+                'def hold(*_):\n'
+                '    yield\n'
+                '    print("let go")\n'
+                'outputs.hold = hold\n'
+                'capacity.owned.group = lambda _: contextlib.nullcontext(mock.Mock())\n'
+                'capacity.Deadline.close = lambda self: print("all gone")\n'
+                'sys.exit(capacity.run_all([["true"], ["true"]], "test", seconds=30))\n')
+        done = subprocess.run([sys.executable, '-c', code], env=dict(self.settings, PYTHONPATH=str(BASE)),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.splitlines(), ['all gone', 'let go', 'let go'], done.stderr)
+
+    def test_only_a_command_that_wrote_something_leaves_a_mark(self):
+        for words, marked in ((['build', '--help'], False), (['build'], False), (['build', 'write'], True)):
+            with self.subTest(words):
+                output, said = self.start(*words).communicate(timeout=20)
+                self.assertEqual((output, said), ('ran\n', ''))
+                self.assertEqual((self.folder / outputs.MARKER).exists(), marked)
+                self.assertEqual(len(self.records.all()), marked)
+                self.assertEqual(self.folder.exists(), words != ['build', '--help'])
+
+    def test_a_mark_removed_before_a_build_locks_it_is_made_again(self):
+        first = self.claim()
+        lock = fcntl.flock
+        calls = []
+
+        def race(file, how):
+            if how == fcntl.LOCK_SH | fcntl.LOCK_NB and not calls:
+                calls.append(how)
+                outputs._let_go(self.records, self.folder, first)
+            lock(file, how)
+
+        with mock.patch.object(fcntl, 'flock', race), contextlib.redirect_stderr(io.StringIO()):
+            second = self.claim()
+        with second:
+            self.assertTrue(os.path.samestat(os.fstat(second.fileno()), (self.folder / outputs.MARKER).stat()))
+            self.assertEqual(len(self.records.all()), 1)
+
+    def test_an_empty_folder_keeps_its_mark_while_another_build_has_it(self):
+        with mock.patch.object(outputs, 'locate', lambda *_: (self.checkout, {self.folder: 'target'}, set())):
+            with outputs.hold(['cargo', 'build']):
+                with outputs.hold(['cargo', 'build']):
+                    pass
+                self.assertTrue((self.folder / outputs.MARKER).exists())
+                self.assertEqual(len(self.records.all()), 1)
+        self.assert_unmarked()
+
 
 class Question(unittest.TestCase):
     def test_metadata_is_asked_with_the_settings_the_build_has(self):
@@ -386,13 +614,18 @@ class Question(unittest.TestCase):
                  ['--manifest-path', 'a/Cargo.toml'], None),
                 (['cargo', '--config=build.jobs=1', 'nextest', 'run', '--target-dir=out'], ['--config', 'build.jobs=1'], 'out')):
             with self.subTest(words):
+                self.assertIsNotNone(outputs._question(['cargo', 'run', 'one', '--help']))
                 command, found = outputs._question(words)
                 self.assertEqual(command[-len(asked):] if asked else [], asked)
                 self.assertEqual(('+1.101.0' in command, found), ('+1.101.0' in words, target))
 
     def test_commands_that_build_nothing_or_cannot_be_asked_about_are_left_alone(self):
         for words in (['sh', 'build'], ['cargo', 'fmt'], ['cargo', 'clean'], ['cargo'], ['cargo', '-C', 'x', 'build'],
-                      ['cargo', 'build', '--artifact-dir', 'x'], ['cargo', 'metadata']):
+                      ['cargo', 'build', '--artifact-dir', 'x'], ['cargo', 'metadata'], ['cargo', 'build', '--help'],
+                      ['cargo', 'help', 'build'], ['cargo', 'test', '-p', 'x', '-h'], ['cargo', 'clippy', '-qV'],
+                      ['cargo', 'clippy', '--version'], ['cargo', '--list'], ['cargo', 'run', '--help'],
+                      ['cargo', 'clippy', '--explain', 'x'], ['cargo', 'nextest', '--version'],
+                      ['cargo', 'nextest', 'show-config'], ['cargo', 'nextest', 'run', '--help']):
             with self.subTest(words):
                 self.assertIsNone(outputs._question(words))
 
@@ -429,6 +662,7 @@ class RealCargo(Fixture):
         second = self.package('second', self.root / 'outside/second')
         for root in (first, second):
             self.run_cargo(root, 'test')
+            self.run_cargo(root, 'build')
         found = self.records.all()
         self.assertEqual({(record['checkout'], record['kind'], record['folder']) for record in found},
                          {(str(self.root / name), kind, str(self.root / 'outside' / name / folder))
@@ -440,6 +674,16 @@ class RealCargo(Fixture):
         self.assertIn('Fresh', self.run_cargo(second, 'build', '-v').stderr)
         self.assertNotIn('Compiling', self.run_cargo(second, 'test').stderr)
         self.assertEqual(self.run_cargo(first, 'run').stdout, 'first\n')
+
+    def test_a_program_cargo_wrote_no_list_for_stays_until_it_has_one(self):
+        root = self.package('first', self.root / 'outside')
+        self.run_cargo(root, 'test')
+        (target,) = [record for record in self.records.all() if record['kind'] == 'target']
+        kept = outputs.release(self.records, target['id'], remove=True).kept
+        self.assertEqual(kept, [('debug/app', "it is not known to be Cargo's")])
+        self.run_cargo(root, 'build')
+        self.assertEqual(outputs.release(self.records, target['id'], remove=True).kept, [])
+        self.assertFalse(Path(target['folder']).exists())
 
     def test_two_workspaces_of_one_checkout_may_share_a_folder(self):
         root = self.package('first', self.root / 'outside')

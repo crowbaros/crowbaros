@@ -4971,23 +4971,30 @@ python3 base/outputs.py release <ID>... --remove   # removes it
 ```
 
 - **Marked.** A folder is marked only while it is new or empty. One that
-  already held a build stays unmarked and is never released. `cargo clean`
-  removes the mark, and the next recorded build makes a new one. GitHub's
-  runners and `CROWBAR_OUTPUTS=off` record nothing. Neither does a build
-  started without `capacity.py`, nor the Base build in its container.
-- **Kept.** An output stays when a build, Cargo or another program is using it,
-  its checkout holds a reservation, a second checkout has used it through
+  already held a build stays unmarked and is never released. A folder still
+  empty when the command ends loses its mark, and help, version and list
+  commands are not marked at all. `cargo clean` removes the mark, and the next
+  recorded build makes a new one. GitHub's runners and `CROWBAR_OUTPUTS=off`
+  record nothing. Neither does a build started without `capacity.py`, nor the
+  Base build in its container.
+- **Kept.** An output stays when a build, Cargo or another program is using
+  it, its checkout holds a reservation, a second checkout has used it through
   `capacity.py`, its mark or folder is not the recorded one, or a link is in
   its path. These checks run under the lock a recorded build takes, and the
   search for running programs is repeated once the files are set aside. If it
-  finds one, the files go back. Programs of another user and the few that
-  hide their files from their own user cannot be seen.
+  finds one, or a build wrote something new to those files, they all go back.
+  Programs of another user and the few that hide their files from their own
+  user cannot be seen.
 - **Removed.** Cargo's own folders, its locks, the files its dependency lists
-  name, and the workspace's programs. Everything else in the folder stays and is
-  named, `doc` and test records in `tmp` included. Put nothing of your own inside
-  `deps`, `build`, `incremental` or `.fingerprint`. They go whole, unless they
-  hold a checkout, another marked output, another user's file or a mount.
-- **Stopped partway.** Release the same ID again to finish.
+  name, and a workspace program that is the same file as one in Cargo's
+  folders. Everything else stays and is named, `doc` and test records in `tmp`
+  included. With a separate intermediate folder, `cargo test` leaves programs
+  no list names. They stay too, and can go after a `cargo build` lists them.
+  Put nothing of your own inside `deps`, `build`, `incremental` or
+  `.fingerprint`. They go whole, unless they hold a checkout, another marked
+  output, another user's file or a mount.
+- **Stopped partway.** Release the same ID again to finish. A folder whose
+  mark is gone is left alone, and `--remove` drops only its record.
 
 The size shown counts each file once. On a filesystem that shares extents
 between copies, less may come back. Nothing is chosen by size or age, and a
@@ -4996,11 +5003,12 @@ missing checkout is only reported.
 #### A compiler cache
 
 [sccache](https://github.com/mozilla/sccache) can reuse compiled dependencies
-between checkouts. It is optional and nothing here sets it up. In
-[the trial](development/build-reuse-2026-12-29.md), a second checkout's Lever
-build took about 31% less processor time, and the first build into an empty cache
-took more. It pays when you build several checkouts. To try it, install
-sccache and set these in the shells you build from:
+between checkouts. It is optional and nothing here sets it up. In [the
+trial](development/build-reuse-2026-12-29.md), a second checkout's Lever build
+took about 31% less processor time, and the first build into an empty cache
+took about as much more as that saved. Two checkouts come out about even, so
+try it only when you build three or more. To try it, install sccache and set
+these in the shells you build from:
 
 ```sh
 export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE=10G
