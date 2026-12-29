@@ -3731,12 +3731,17 @@ class PortalChecks(unittest.TestCase):
                                   '            )']
                     lines += ['         ]', '      )']
             replies[asked] = '\n'.join([*lines, '   ]'])
-        send = ('dbus-send() { for asked; do :; done; case $asked in '
-                + ''.join(f"array:string:{asked}) printf '%s\\n' {shlex.quote(reply)};; "
+        call = f'--session --print-reply {boot_checks.PORTAL} org.freedesktop.portal.Settings.ReadAll array:string:'
+        answers = ''.join(f"{shlex.quote(call + asked)}) printf '%s\\n' {shlex.quote(reply)};;\n"
                           for asked, reply in replies.items())
-                + '*) exit 1;; esac; }; ')
-        return subprocess.run(['sh', '-c', send + boot_checks.PORTAL_SETTINGS_IN_GUEST],
-                              capture_output=True, text=True, check=True).stdout
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / 'dbus-send'
+            stub.write_text(f'#!/bin/sh\ncase "$*" in\n{answers}*) echo "unexpected call: $*" >&2; exit 1;;\nesac\n')
+            stub.chmod(0o755)
+            read = subprocess.run(['sh', '-c', boot_checks.PORTAL_SETTINGS_IN_GUEST], capture_output=True, text=True,
+                                  check=True, env={**os.environ, 'PATH': f'{tmp}:{os.environ["PATH"]}'})
+        self.assertEqual(read.stderr, '')
+        return read.stdout
 
     def test_the_boot_check_accepts_the_settings_the_portal_serves_and_no_others(self):
         command, ok, _ = self.checks[self.APPEARANCE]
