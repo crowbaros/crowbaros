@@ -235,3 +235,22 @@ impl McpPage {
         }
     }
 }
+
+#[test]
+fn shared_mcp_review_addresses_accept_mixed_case_schemes_without_changing_paths() {
+    for (input, canonical) in [
+        ("HTTPS://example.org/mcp-Auth", "https://example.org/mcp-Auth"),
+        ("HttP://localhost:8899/Mcp", "http://localhost:8899/Mcp"),
+    ] {
+        assert_eq!(
+            parse_target(input),
+            Ok(McpTarget::Http {
+                address: canonical.into()
+            })
+        );
+    }
+    assert!(matches!(
+        parse_target("runner 'two words'"),
+        Ok(McpTarget::Command { .. })
+    ));
+}

@@ -161,3 +161,108 @@ fn shared_mcp_import_reports_invalid_files_without_showing_contents_or_following
     );
     assert!(!serde_json::to_string(&preview).unwrap().contains("private-invalid"));
 }
+
+#[test]
+fn shared_mcp_review_suggests_names_and_distinguishes_packages_and_addresses_without_private_values() {
+    let mut catalog = Catalog::default();
+    for (name, package) in [
+        ("books.example", "book-server@1.0.0"),
+        ("My Books", "other-server@9.9.9"),
+    ] {
+        let doc = json!({"servers":{(name):{"command":["npx","-y",package,"--folder","/private/example"]}}});
+        catalog
+            .source("Source".into())
+            .servers(&doc, "servers", |entry| Definition::argv(&entry["command"], None));
+    }
+    for path in ["books", "magazines"] {
+        let doc = json!({"servers":{"shelf":{"url":format!("https://example.org/{path}/mcp")}}});
+        catalog
+            .source("Source".into())
+            .servers(&doc, "servers", |entry| Definition::http(&entry["url"], None));
+    }
+    for flag in [
+        "--accessToken",
+        "--clientSecret",
+        "--pat",
+        "--githubToken=example-private",
+    ] {
+        let doc = json!({"servers":{"bad":{"command":["server",flag,"example-private"]}}});
+        catalog
+            .source("Source".into())
+            .servers(&doc, "servers", |entry| Definition::argv(&entry["command"], None));
+    }
+    add(&mut catalog, "Source", "sk-private.example", "example-key", true);
+    let (preview, _) = catalog.preview().unwrap();
+    let rows = &preview.entries;
+    for row in &rows[..4] {
+        assert!(row.selectable && is_valid_instance_id(&row.name), "{row:?}");
+    }
+    assert!(rows[0].detail.contains("book-server@1.0.0"));
+    assert!(rows[1].detail.contains("other-server@9.9.9"));
+    assert_ne!(rows[2].detail, rows[3].detail);
+    assert!(rows[4..].iter().all(|row| !row.selectable));
+    let public = serde_json::to_string(&preview).unwrap();
+    for hidden in ["example-private", "/private/example", "sk-private", "example-key"] {
+        assert!(!public.contains(hidden));
+    }
+}
+
+#[test]
+fn shared_mcp_review_saved_header_matches_and_locked_comparisons_leave_unrelated_choices_valid() {
+    let keys = MemoryKeyring::unlocked();
+    let saved = Change::prepare(
+        vec![],
+        McpChange::Save {
+            expected: None,
+            setup: McpSetup {
+                name: "books".into(),
+                target: McpTarget::Http {
+                    address: "https://example.org/mcp".into(),
+                },
+                enabled: true,
+                variables: vec!["Authorization".into()],
+                excluded: vec![],
+            },
+            values: [("Authorization".into(), "Bearer example-private".into())].into(),
+        },
+        keys.as_ref(),
+    )
+    .unwrap()
+    .servers;
+    let inspect = |field: &str| {
+        let mut catalog = Catalog::default();
+        let doc = json!({"servers":{
+            "books":{"url":"https://example.org/mcp","headers":{(field):"Bearer example-private"}},
+            "plain":{"url":"https://example.org/public"}
+        }});
+        catalog.source("Source".into()).servers(&doc, "servers", |entry| {
+            Definition::http(&entry["url"], entry.get("headers"))
+        });
+        catalog.compare(&saved, keys.as_ref());
+        catalog
+    };
+    let (preview, _) = inspect("authorization").preview().unwrap();
+    assert!(!preview.entries[0].selectable && preview.entries[0].detail.contains("Already"));
+    keys.set_locked(true);
+    let (preview, lease) = inspect("Authorization").preview().unwrap();
+    let row = &preview.entries[0];
+    assert!(!row.selectable && !row.conflict && row.detail.to_lowercase().contains("unlock"));
+    keys.set_locked(false);
+    let select = |index| McpSelection {
+        preview: preview.id.clone(),
+        selected: vec![McpChoice {
+            index,
+            name: "new".into(),
+        }],
+    };
+    assert!(
+        inspect("Authorization")
+            .apply(&lease, select(0), saved.clone(), keys.as_ref())
+            .is_err()
+    );
+    assert!(
+        inspect("Authorization")
+            .apply(&lease, select(1), saved.clone(), keys.as_ref())
+            .is_ok()
+    );
+}

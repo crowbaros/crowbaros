@@ -255,3 +255,46 @@ fn a_private_value_changed_after_preview_invalidates_the_selection_and_a_locked_
     assert!(keys.holds_value(r#"{"KEY":"example-new"}"#));
     service.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn shared_mcp_review_reload_retires_only_gone_or_replaced_keys_and_retries_after_unlock() {
+    let dir = TempDir::new();
+    let keys = MemoryKeyring::unlocked();
+    let (mut service, mut log, _, path, ..) = make_service(&dir, Some(profiles(&dir.0)), Arc::clone(&keys));
+    wait_for_probe(&mut service, &mut log);
+    for name in ["keep", "gone", "changed", "restored"] {
+        let request = json!({"op":"change-mcp-servers","action":"save","setup":{
+            "name":name,"target":{"transport":"command","program":"books"},
+            "enabled":true,"variables":["KEY"]
+        },"values":{"KEY":format!("dummy-{name}")}});
+        assert_eq!(mcp_request(&mut service, &mut log, &request)["reply"], "ok");
+    }
+    let contains = |name: &str| keys.holds_value(&json!({"KEY":format!("dummy-{name}")}).to_string());
+    let mut file = service.settings_snapshot().clone();
+    file.mcp_servers[0].setup.enabled = false;
+    file.mcp_servers[0].setup.name = "renamed".into();
+    let restore = file.mcp_servers.pop().unwrap();
+    file.mcp_servers[2].revision = "0".repeat(32);
+    file.mcp_servers.remove(1);
+    keys.set_locked(true);
+    let reload =
+        |settings: &LeverSettings, service: &mut crowbar_lever::service::Service, log: &mut crowbar_lever::log::Log| {
+            crowbar_lever::settings::write_settings_file(&path, settings).unwrap();
+            service.on_settings_changed(log);
+            assert_eq!(service.settings_snapshot().mcp_servers, settings.mcp_servers);
+        };
+    reload(&file, &mut service, &mut log);
+    file.mcp_servers.push(restore);
+    reload(&file, &mut service, &mut log);
+    assert!(contains("keep") && contains("restored"));
+    keys.set_locked(false);
+    service.on_keyring_changed(&mut log);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while contains("gone") || contains("changed") {
+        assert!(Instant::now() < deadline, "orphaned values remain");
+        service.on_probe_ready(&mut log);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(contains("keep") && contains("restored"));
+    service.shutdown(&mut log).unwrap();
+}

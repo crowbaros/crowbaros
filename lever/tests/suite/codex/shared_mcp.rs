@@ -293,3 +293,38 @@ fn real_antigravity_denies_the_registered_tool_even_in_full_access() {
     assert!(answer.contains(&server.registered_name()), "{answer}");
     assert!(!dir.0.join("called").exists());
 }
+
+fn transport(case: &str) {
+    let home = TempDir::new();
+    let result = std::process::Command::new("/usr/bin/python3")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home.0)
+        .current_dir(&home.0)
+        .arg(fixture().with_file_name("shared_transport.py"))
+        .arg(case)
+        .arg(crate::common::BIN)
+        .status()
+        .unwrap();
+    assert!(result.success(), "{case}");
+}
+
+#[test]
+fn shared_mcp_transport_cancellation_reaches_a_pending_http_request_and_frees_the_client() {
+    transport("cancel");
+}
+
+#[test]
+fn shared_mcp_transport_recovers_a_lost_session_without_replaying_a_call() {
+    transport("expired");
+}
+
+#[test]
+fn shared_mcp_transport_answers_server_questions_during_an_event_stream() {
+    transport("question");
+}
+
+#[test]
+fn shared_mcp_transport_rejects_invalid_stdout_and_answers_the_waiting_client() {
+    transport("invalid");
+}

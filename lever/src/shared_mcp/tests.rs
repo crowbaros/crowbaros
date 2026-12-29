@@ -445,3 +445,79 @@ fn shared_mcp_an_http_authentication_error_or_redirect_does_not_echo_the_server_
         worker.join().unwrap();
     }
 }
+
+#[test]
+fn shared_mcp_review_flags_and_attached_credentials_never_reach_public_settings() {
+    for arg in [
+        "--accessToken",
+        "--clientSecret",
+        "--githubToken=example-private",
+        "--pat",
+        "--pAt:example-private",
+        "--apiKey",
+        "--authHeader",
+        "--httpHeaders",
+        "--privateKey",
+        "--password-file",
+        "-HAuthorization: example-private",
+        "-uuser:example-private",
+    ] {
+        let target = McpTarget::Command {
+            program: "books".into(),
+            args: vec![arg.into()],
+        };
+        assert!(
+            validation::validate_setup(&McpSetup { target, ..setup() }).is_err(),
+            "{arg}"
+        );
+    }
+    for address in ["https://example.org/mcp-auth", "https://example.org/v1/auth/mcp"] {
+        let target = McpTarget::Http {
+            address: address.into(),
+        };
+        assert!(validation::validate_setup(&McpSetup { target, ..setup() }).is_ok());
+    }
+    for address in [
+        "https://example.org/sk-example",
+        "https://example.org/apiKey=example-private",
+    ] {
+        let target = McpTarget::Http {
+            address: address.into(),
+        };
+        assert!(validation::validate_setup(&McpSetup { target, ..setup() }).is_err());
+    }
+}
+
+#[test]
+fn shared_mcp_review_common_values_leave_ids_envelopes_and_schema_identifiers_intact() {
+    let values = [
+        ("LOG_LEVEL".into(), "error".into()),
+        ("OUTPUT_FORMAT".into(), "text".into()),
+        ("DB_NAME".into(), "books".into()),
+        ("X-Type".into(), "object".into()),
+        ("X-Id".into(), "id".into()),
+        ("PAGE".into(), "2".into()),
+        ("KEY".into(), "example-private".into()),
+    ]
+    .into();
+    let mut message = json!({"jsonrpc":"2.0","id":"id","result":{"tools":[
+        {"name":"list_books","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},
+        "description":"example-private page 2 of 200"}
+    ]}});
+    let mut expected = message.clone();
+    expected["result"]["tools"][0]["description"] = json!("[redacted] page [redacted] of 200");
+    redact(&mut message, &values);
+    assert_eq!(message, expected);
+    let mut error = json!({"jsonrpc":"2.0","id":5,"error":{"code":-32000,"message":"error 2 of 200"}});
+    redact(&mut error, &values);
+    assert_eq!(
+        error,
+        json!({"jsonrpc":"2.0","id":5,"error":{"code":-32000,"message":"[redacted] [redacted] of 200"}})
+    );
+    let mut content = json!({"jsonrpc":"2.0","id":5,"result":{"structuredContent":{"id":{"text":"text","type":"id"},"page":"2 and 200"}}});
+    redact(&mut content, &values);
+    assert_eq!(
+        content["result"]["structuredContent"],
+        json!({"[redacted]":{"[redacted]":"[redacted]","type":"[redacted]"},"page":"[redacted] and 200"})
+    );
+}
