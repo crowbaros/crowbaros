@@ -3,6 +3,7 @@
 mod commands;
 mod delegation;
 mod details;
+mod diffs;
 mod history;
 mod keep;
 
@@ -12,6 +13,7 @@ pub use delegation::{
     ThreadParent, Wait,
 };
 pub use details::ThreadDetails;
+pub use diffs::{FileDiff, ReadDiff};
 pub use history::{ForkSource, MessagePart, SearchCursor, SearchMatch, ThreadHistory};
 
 use super::{Cursor, Scope, Secret};
@@ -48,6 +50,7 @@ pub enum Request {
         thread: String,
         turn: TurnId,
     },
+    ReadDiff(ReadDiff),
     ReadImage {
         thread: String,
         image: String,
@@ -189,7 +192,8 @@ impl Request {
             | Self::Waits {}
             | Self::Tasks { .. }
             | Self::DelegateTargets { .. }
-            | Self::TaskEvidence { .. } => Scope::LeverRead,
+            | Self::TaskEvidence { .. }
+            | Self::ReadDiff(_) => Scope::LeverRead,
             Self::Send { .. }
             | Self::Stop { .. }
             | Self::Answer { .. }
@@ -313,6 +317,12 @@ pub enum Reply {
         summary: Changes,
         #[serde(deserialize_with = "super::records")]
         files: Vec<ChangedFile>,
+    },
+    Diff {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        #[serde(deserialize_with = "super::object")]
+        diff: FileDiff,
     },
     Image {
         #[serde(deserialize_with = "super::object")]

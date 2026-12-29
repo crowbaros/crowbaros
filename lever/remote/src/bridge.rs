@@ -3,6 +3,7 @@
 mod choices;
 mod commands;
 mod delegation;
+mod diffs;
 mod events;
 mod history;
 mod requests;

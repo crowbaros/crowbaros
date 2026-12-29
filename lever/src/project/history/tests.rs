@@ -121,7 +121,7 @@ fn a_turn_keeps_the_net_edits_and_no_binary_contents() {
         Some("@@ -1,2 +1,2 @@\n keep\n-original\n+final\n")
     );
     assert!(result.files[1].1.is_none());
-    assert_eq!(result.files[2].1.as_deref(), Some("Empty file"));
+    assert_eq!(result.files[2].1.as_deref(), Some(EMPTY_FILE_DIFF));
     assert!(result.files[3].1.as_deref().unwrap().contains("-removed"));
 }
 
@@ -694,7 +694,7 @@ fn change_and_diff_budgets_apply_to_utf8_and_many_small_files() {
     let result = compare(before, p.capture());
     assert!(result.incomplete);
     assert_eq!(result.files.len(), MAX_CHANGES);
-    assert!(result.files[0].1.as_ref().unwrap().ends_with("… Diff truncated\n"));
+    assert!(result.files[0].1.as_ref().unwrap().ends_with(TRUNCATED_DIFF));
     assert!(
         result
             .files

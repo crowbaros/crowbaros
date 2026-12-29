@@ -4,6 +4,7 @@
 
 mod commands;
 mod delegation;
+mod diffs;
 mod history;
 mod threads;
 
@@ -135,10 +136,17 @@ impl RealLever {
 
     /// Start a thread from the phone with the first Model and mode Lever offers it.
     pub(crate) fn send(&self, text: &str) -> String {
-        let choices = self.phone.lever(json!({"type":"choices","project":null,"thread":null}));
+        self.send_in(None, text)
+    }
+
+    /// Start a thread as [`Self::send`] does, in a project.
+    pub(crate) fn send_in(&self, project: Option<&str>, text: &str) -> String {
+        let choices = self
+            .phone
+            .lever(json!({"type":"choices","project":project,"thread":null}));
         let instance = &choices["instances"][0];
         let sent = self.phone.lever(json!({"type":"send","text":text,"target":{
-            "type":"new","project":null,"instance":instance["id"],"effort":null,
+            "type":"new","project":project,"instance":instance["id"],"effort":null,
             "model":instance["models"][0]["id"],"mode":instance["modes"][0]["id"]}}));
         assert_eq!(sent["type"], "sent", "{sent}");
         sent["thread"].as_str().unwrap().to_owned()

@@ -1,0 +1,25 @@
+{
+  "requests": {
+    "lever:read": [
+      {"type":"read_diff","thread":"t1","turn":"2","file":0,"path":"src/shelf.rs","offset":0},
+      {"type":"read_diff","thread":"t1","turn":"2","file":0,"path":"src/shelf.rs","offset":31}
+    ]
+  },
+  "replies": [
+    {"type":"diff","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},
+     "diff":{"type":"text","text":"@@ -1,2 +1,2 @@\n Shelf\n-Old\n+New\n","next_offset":null,"truncated":false}},
+    {"type":"diff","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},
+     "diff":{"type":"text","text":"@@ -0,0 +1 @@\n+Added é\n","next_offset":null,"truncated":false}},
+    {"type":"diff","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},
+     "diff":{"type":"text","text":"@@ -1 +0,0 @@\n-Deleted\n\\ No newline at end of file\n","next_offset":null,"truncated":false}},
+    {"type":"diff","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},
+     "diff":{"type":"text","text":"","next_offset":null,"truncated":false}},
+    {"type":"diff","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},
+     "diff":{"type":"text","text":"@@ -0,0 +1,9000 @@\n+First page\n","next_offset":31,"truncated":true}},
+    {"type":"diff","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},
+     "diff":{"type":"text","text":"+Last page, cut here","next_offset":null,"truncated":true}},
+    {"type":"diff","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"diff":{"type":"binary"}},
+    {"type":"diff","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"diff":{"type":"unavailable"}}
+  ],
+  "events": []
+}

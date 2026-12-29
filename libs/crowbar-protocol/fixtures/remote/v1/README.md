@@ -43,8 +43,8 @@ granted and active scopes. An empty set grants nothing. A client receiving
 
 ### Features
 
-A feature adds fields or events to v1 records. List the ones your decoder
-reads in `features` when you negotiate, as in [features.json](features.json).
+A feature adds requests, or fields and events of v1 records. List the ones
+your decoder reads in `features` when you negotiate, as in [features.json](features.json).
 The host ignores names it does not know and answers with the ones both ends
 know. They stay with the session until it negotiates again, also after the
 host restarts. A live stream keeps the features it had at its upgrade, so
@@ -68,6 +68,7 @@ Each feature has a file of examples in the form of `lever.json`:
 | [`commands`](commands.json) | The [commands](#commands-and-single-stops) a harness offers, `commands_changed`, `background` on work, and requests to take back a message or a task and to stop one command or a group |
 | [`history`](history.json) | `history` on a thread: how many `turns` it has, whether it waits for its windows to close (`closing`), and the thread and turn it was forked from (`fork_of`). Its file also shows search, delete, a new title, finish, fork and retry |
 | [`delegation`](delegation.json) | `delegation` on a thread that another thread gave its work, `waits` in the snapshot, the `waits` and `task` events, and the requests under [Delegation and waits](#delegation-and-waits) |
+| [`diffs`](diffs.json) | The `read_diff` request and its `diff` reply. No v1 record changes |
 
 Key client state by `machine.id`, a generated 128-bit value written as
 32 lowercase hexadecimal digits. The bridge persists it across restarts.
@@ -223,6 +224,37 @@ the jobs.
 These requests need their scope and no negotiation, because only a client
 that reads the answer sends them. The feature decides what the snapshot,
 events and thread records carry.
+
+### File diffs
+
+Send `read_diff` only to a host that answered with the `diffs` feature. Take
+`file` and `path` from one entry of a `turn_changes` reply: its position,
+counted from zero, and its path. The host answers with an error when the two
+do not match. A path never opens a file.
+
+- `text` is a page of a unified diff. It starts at the first `@@` line, with
+  no file names. A page holds up to 32 KiB of text. Each page before the
+  last ends after a line feed, or between characters when it has none.
+  Continue at `next_offset` until it is null and join the pages. An empty
+  `text` at offset 0 with `truncated` false means that an empty file was
+  added or deleted.
+- `truncated` is true on every page of a diff that Lever kept only the start
+  of. The text can then stop anywhere, in the first line or before it, and
+  the rest cannot be fetched.
+- `[PNG image omitted]` or `[JPEG image omitted]` in `text` stands for a
+  picture that the file holds as base64. It can also take in the text right
+  after the picture, line feeds and the start of the next lines included.
+  `truncated` does not count it, and `incomplete` in the summary is true.
+- `binary` means that a side is not text.
+- `unavailable` means that Lever could not compare the file or had no room
+  for its diff.
+
+Lever keeps up to 64 KiB for a file, 256 KiB for a turn and 128 files.
+`incomplete` in the summary covers the whole turn, so it can be true when
+the diff you read is whole. A renamed file is one deleted and one added.
+Lever compares the files after the turn ends. From then on the list and the
+diffs stay the same, and a `turn_changes` event replaces only the summary.
+A running turn and an archived thread have no diffs.
 
 ## Reconnecting
 

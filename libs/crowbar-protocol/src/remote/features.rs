@@ -2,17 +2,24 @@
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A part of the contract that adds fields or events to v1 records.
+/// A part of the contract that adds requests, or fields and events of v1 records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     Details,
     Commands,
     History,
     Delegation,
+    Diffs,
 }
 
 impl Feature {
-    pub const ALL: [Self; 4] = [Self::Details, Self::Commands, Self::History, Self::Delegation];
+    pub const ALL: [Self; 5] = [
+        Self::Details,
+        Self::Commands,
+        Self::History,
+        Self::Delegation,
+        Self::Diffs,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -20,6 +27,7 @@ impl Feature {
             Self::Commands => "commands",
             Self::History => "history",
             Self::Delegation => "delegation",
+            Self::Diffs => "diffs",
         }
     }
 

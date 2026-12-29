@@ -114,9 +114,16 @@ The worker refreshes pending prompts and desktop waits at least once a
 second while idle and rechecks the prompt before forwarding an answer.
 Only harness prompts and third-party secret requests have answer IDs.
 Show a desktop wait as **Waiting on desktop**.
-The bridge never accepts a file path. A read must match an image in the
-named thread and turn. Sent attachments are PNGs up to 2 MiB. Generated
+The bridge never opens a file path that a client sends. An image must be
+in the named thread and turn. Sent attachments are PNGs up to 2 MiB. Generated
 and viewed images use Lever's stored PNG previews.
+
+`read_diff` returns the changes in one file of a turn, 32 KiB at a time. The
+host asks Lever for the turn's list first, and reads a diff only when the
+number and path match an entry in it. The path goes no further. Diffs hold
+the contents of project files, and `lever:read` is enough to read them.
+Lever leaves out files with private names such as `.env`, but a secret in
+any other file shows in its diff.
 
 If Lever goes away, the host discards outstanding work, returns HTTP 503
 for unavailable operations and rebuilds its view on a new connection.

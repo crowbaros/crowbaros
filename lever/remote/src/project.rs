@@ -2,14 +2,17 @@
 
 mod commands;
 mod delegation;
+mod diffs;
 mod history;
 mod images;
+mod pages;
 mod turns;
 
 use crowbar_protocol::{lever as local, remote::lever as wire};
 
 pub(crate) use commands::commands;
 pub(crate) use delegation::{evidence, places, target, task, wait};
+pub(crate) use diffs::diff;
 pub(crate) use history::{history, point, results};
 pub(crate) use images::{Image, image, image_reply, image_turn};
 pub(crate) use turns::{queued_state, turn};

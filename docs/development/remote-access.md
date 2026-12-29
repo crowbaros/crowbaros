@@ -188,8 +188,9 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   expanding full command/tool output (`ReadText`), viewing changed-file
   summaries and counts (`TurnChanges`), and authenticated read-only viewing of
   inline and generated images (bounded bytes, checked against thread records
-  with no arbitrary filesystem reads). Defer sending attachments and
-  interactive code diffs to v2.
+  with no arbitrary filesystem reads). The `diffs` feature adds the diff of
+  each changed file (`ReadChanges`), in bounded pages and only for a file in
+  the turn's changes. Defer sending attachments to v2.
 - **R22. Harness requests and third-party `AnswerSecret`.** Support answering
   harness permission requests, structured/freeform questions and third-party
   `AnswerSecret` prompts (masked input over Tailscale HTTPS, never written to
@@ -205,11 +206,11 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
 
   Desktop Settings UI follows in v1.1.
   [Tracker #2107](https://github.com/crowbaros/crowbaros/issues/2107) then
-  extends the host toward desktop parity, one feature at a time. History
-  search, thread deletion and Fork are part of it. A thread whose windows are
-  still open is deleted only once they close, and the choice to end them stays
-  on the desktop. Deferred from v1: sending file/image attachments, interactive
-  code diffs, Side conversations, creating or browsing new project folders,
+  extends the host toward desktop parity, one feature at a time. File diffs,
+  history search, thread deletion and Fork are part of it. A thread whose
+  windows are still open is deleted only once they close, and the choice to
+  end them stays on the desktop. Deferred from v1: sending file/image
+  attachments, Side conversations, creating or browsing new project folders,
   worktree copies, council setup, undo/rollback, Lever Settings, background
   push, unified
   multi-machine fleet aggregation and `/api/v1/system/*` OS controls.

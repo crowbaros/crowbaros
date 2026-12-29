@@ -1,6 +1,9 @@
 use super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, group_id, open_entry, unchanged};
 use super::{Folder, ProjectError, copies};
-use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity};
+use crowbar_protocol::lever::{
+    ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity, EMPTY_FILE_DIFF,
+    TRUNCATED_DIFF,
+};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
@@ -771,16 +774,15 @@ fn difference(
     limit: usize,
     deadline: Instant,
 ) -> Option<(String, bool)> {
-    const CLIPPED: &str = "\n… Diff truncated\n";
     fn text(c: Option<&Contents>) -> Option<&str> {
         c.map_or(Some(""), Contents::text)
     }
     let (old, new) = (text(old)?, text(new)?);
-    if limit < CLIPPED.len() || too_many_lines(old) || too_many_lines(new) {
+    if limit < TRUNCATED_DIFF.len() || too_many_lines(old) || too_many_lines(new) {
         return None;
     }
     if old.is_empty() && new.is_empty() {
-        return Some(("Empty file".into(), false));
+        return Some((EMPTY_FILE_DIFF.into(), false));
     }
     let diff = TextDiff::configure()
         .deadline(deadline.min(Instant::now() + Duration::from_millis(30)))
@@ -788,8 +790,8 @@ fn difference(
     let mut patch = diff.unified_diff().to_string();
     let clipped = patch.len() > limit;
     if clipped {
-        patch.truncate(patch.floor_char_boundary(limit - CLIPPED.len()));
-        patch.push_str(CLIPPED);
+        patch.truncate(patch.floor_char_boundary(limit - TRUNCATED_DIFF.len()));
+        patch.push_str(TRUNCATED_DIFF);
         patch.shrink_to_fit();
     }
     Some((patch, clipped))

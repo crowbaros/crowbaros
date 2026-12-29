@@ -7,6 +7,8 @@ use proptest::prelude::*;
 use serde_json::{from_value, json};
 use wire::{DesktopWait, Prompt, Reply, Row, SubagentItem, TextSource};
 
+mod diffs;
+
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==";
 
 #[test]

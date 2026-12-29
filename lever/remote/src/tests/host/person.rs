@@ -15,7 +15,7 @@ pub(super) const PNG: &str =
 fn turn() -> Value {
     json!({
         "turn":1,"state":"working","message":"Inspect","answer":"A",
-        "changes":{"files":1,"incomplete":false,"with_others":1},
+        "changes":{"files":diffs::FILES.len(),"incomplete":true,"with_others":1},
         "images":[{"id":"img-a","mime_type":"image/png","width":1,"height":1}],
         "acts":[{"act":"a","title":"Draw","detail":"Start","generated_image":{
             "id":"image-b","mime_type":"image/png","width":1,"height":1,
@@ -77,8 +77,7 @@ impl Person {
                         assert_eq!(request["act"], "a");
                         json!({"reply":"text","thread":"t","turn":1,"text":"act","act":"a","offset":5,"slice":"é","bytes":8})
                     }
-                    "read-changes" => json!({"reply":"changes","thread":"t","turn":1,
-                        "files":[{"path":"file.txt","kind":"added","detail":"text"}]}),
+                    "read-changes" => diffs::changes(&request),
                     "read-attachment" => {
                         assert_eq!(request["id"], "img-a");
                         json!({"reply":"attachment","id":"img-a","mime_type":"image/png","width":1,"height":1,"data_base64":PNG})

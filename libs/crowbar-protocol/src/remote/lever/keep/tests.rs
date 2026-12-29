@@ -24,6 +24,10 @@ const FEATURES: [(Feature, &str); Feature::ALL.len()] = [
         Feature::Delegation,
         include_str!("../../../../fixtures/remote/v1/delegation.json"),
     ),
+    (
+        Feature::Diffs,
+        include_str!("../../../../fixtures/remote/v1/diffs.json"),
+    ),
 ];
 
 #[derive(Debug, Serialize, Deserialize)]
