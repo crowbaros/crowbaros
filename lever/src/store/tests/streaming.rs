@@ -393,3 +393,23 @@ fn a_failed_save_for_one_stream_keeps_the_others_on_their_deadline() {
     assert_eq!(store.get_thread("full").unwrap().unwrap().turns[0].answer, "Read");
     discard(store);
 }
+
+#[test]
+fn a_piece_arriving_at_a_failed_save_stays_in_the_available_batch_space() {
+    let store = store_in_temp("stream-room");
+    begin_thread(&store, "t", "Tell me");
+    store.append_answer("t", 1, "A", 11).unwrap();
+    store.append_answer("t", 1, " b", 12).unwrap();
+    store
+        .conn
+        .execute_batch("CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    std::thread::sleep(store.text_wait().unwrap());
+    store.append_answer("t", 1, " c", 13).unwrap();
+    store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+    store.append_answer("t", 1, " d", 14).unwrap();
+    store.finish_turn("t", 1, &TurnState::Done, None, 15).unwrap();
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.answer, "A b c d");
+    discard(store);
+}
