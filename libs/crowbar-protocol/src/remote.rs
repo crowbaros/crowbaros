@@ -60,6 +60,15 @@ fn optional_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     Ok(Option::<Record<T>>::deserialize(deserializer)?.map(|item| item.0))
 }
 
+fn optional_records<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<T>>, D::Error> {
+    Ok(
+        Option::<Vec<Record<T>>>::deserialize(deserializer)?
+            .map(|items| items.into_iter().map(|item| item.0).collect()),
+    )
+}
+
 pub mod routes {
     pub const EXCHANGE: &str = "/api/v1/auth/exchange";
     pub const RENEW: &str = "/api/v1/auth/renew";

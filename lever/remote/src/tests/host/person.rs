@@ -14,7 +14,8 @@ pub(crate) const PNG: &str =
 
 fn turn() -> Value {
     json!({
-        "turn":1,"state":"working","message":"Inspect","answer":"A",
+        "turn":1,"state":"working","message":"Inspect","answer":"A","started":1_800_000_000,
+        "requests":[{"request":"done","act":"a","state":"answered","answer":"once"}],
         "changes":{"files":diffs::FILES.len(),"incomplete":true,"with_others":1},
         "images":[{"id":"img-a","mime_type":"image/png","width":1,"height":1,"label":"Desk"}],
         "documents":[{"id":"doc-a","name":"notes.txt","mime_type":"text/plain","size":5,"path":"/private/doc-a.txt"}],
@@ -123,6 +124,12 @@ impl Person {
                             "set-model" => json!({"reply":"model-set","thread":"t","instance":"h","model":"m"}),
                             "set-effort" => json!({"reply":"effort-set","thread":"t","effort":"high"}),
                             "set-mode" => json!({"reply":"mode-set","thread":"t","mode":"ask"}),
+                            "set-switch" => {
+                                let switches = json!({request["switch"].as_str().unwrap(): request["on"]});
+                                let change = json!({"event":"thread-updated","thread":"t","switches":switches});
+                                write_frame(&mut *output.lock().unwrap(), &change).unwrap();
+                                json!({"reply":"switches-set","thread":"t","switches":switches})
+                            }
                             "seen" | "mark-unread" => {
                                 let change = json!({"event":"thread-updated","thread":"t","unread":op=="mark-unread"});
                                 write_frame(&mut *output.lock().unwrap(), &change).unwrap();

@@ -28,7 +28,7 @@ fn background(event: Event) -> (usize, Vec<(String, bool)>) {
                     }
                 }
             }
-            Row::Steer { .. } | Row::Thought { .. } => {}
+            Row::Steer { .. } | Row::Thought { .. } | Row::Compaction { .. } => {}
         }
     }
     (turn.queued.len(), found)

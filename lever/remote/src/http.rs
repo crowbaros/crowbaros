@@ -28,7 +28,7 @@ pub enum Outcome {
     Devices(DeviceList),
     Revoked,
     Ticket(Ticket),
-    Lever(lever::Request, Caller),
+    Lever(Box<lever::Request>, Caller),
     Upgrade(Connection),
 }
 
@@ -217,7 +217,7 @@ impl Auth {
             }
             Operation::Ticket => Outcome::Ticket(next.ticket(hash, jkt, now)?),
             Operation::Lever(operation) => Outcome::Lever(
-                *operation,
+                operation,
                 Caller {
                     device: binding.device.device_id.clone(),
                     features: binding.features,

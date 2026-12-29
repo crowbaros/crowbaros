@@ -96,7 +96,7 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   - `lever:operate`: start threads, upload attachments, send, steer, stop a
     turn, a background command or a group of tasks, take back a queued message
     or a task that waits to start, answer harness questions/permissions, update
-    Model/effort/mode, rename, archive and sync `Seen`/unread state, delete or
+    Model/effort/mode/switches, rename, archive and sync `Seen`/unread state, delete or
     finish a thread, ask for a new title, fork from a message, retry a failed
     turn and end a scheduled wait. Browse folders in the person's home, open,
     create, change, archive and restore projects, prepare a copy and run or
@@ -195,7 +195,10 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   each changed file (`ReadChanges`), in bounded pages and only for a file in
   the turn's changes. The `attachments` feature adds sending images, documents
   and quotes: bounded uploads staged in the host's private state under names it
-  generates, with their metadata shown on each message.
+  generates, with their metadata shown on each message. The `details` feature
+  shows when each turn ran, what became of each permission, where a harness
+  compacted its history, and why a turn failed with what the person can do
+  about it.
 - **R22. Harness requests and third-party `AnswerSecret`.** Support answering
   harness permission requests, structured/freeform questions and third-party
   `AnswerSecret` prompts (masked input over Tailscale HTTPS, never written to

@@ -159,3 +159,55 @@ fn a_session_without_delegation_keeps_its_place_and_gets_no_waits() {
     let snapshot = &serde_json::to_value(&frame).unwrap()["snapshot"];
     assert_eq!(*snapshot, serde_json::json!({"projects":[],"threads":[],"turns":[]}));
 }
+
+fn with_an_extra_field(value: &Value) -> Vec<Value> {
+    match value {
+        Value::Object(fields) => {
+            let mut found = Vec::new();
+            for (name, inner) in fields {
+                for changed in with_an_extra_field(inner) {
+                    let mut copy = fields.clone();
+                    copy.insert(name.clone(), changed);
+                    found.push(Value::Object(copy));
+                }
+            }
+            let mut extra = fields.clone();
+            extra.insert("unlisted".into(), Value::Object(Default::default()));
+            found.push(Value::Object(extra));
+            found
+        }
+        Value::Array(items) => (0..items.len())
+            .flat_map(|at| {
+                with_an_extra_field(&items[at]).into_iter().map(move |changed| {
+                    let mut copy = items.clone();
+                    copy[at] = changed;
+                    Value::Array(copy)
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn no_record_of_a_feature_reads_a_field_the_contract_does_not_list() {
+    for (_, json) in FEATURES {
+        let examples: Value = serde_json::from_str(json).unwrap();
+        let requests = examples["requests"].as_object().unwrap().values();
+        for request in requests.flat_map(|list| list.as_array().unwrap()) {
+            for changed in with_an_extra_field(request) {
+                assert!(serde_json::from_value::<Request>(changed.clone()).is_err(), "{changed}");
+            }
+        }
+        for reply in examples["replies"].as_array().unwrap() {
+            for changed in with_an_extra_field(reply) {
+                assert!(serde_json::from_value::<Reply>(changed.clone()).is_err(), "{changed}");
+            }
+        }
+        for event in examples["events"].as_array().unwrap() {
+            for changed in with_an_extra_field(event) {
+                assert!(serde_json::from_value::<Event>(changed.clone()).is_err(), "{changed}");
+            }
+        }
+    }
+}

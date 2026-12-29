@@ -4,6 +4,7 @@ mod attachments;
 mod choices;
 mod commands;
 mod delegation;
+mod details;
 mod diffs;
 mod events;
 mod history;
@@ -143,6 +144,7 @@ struct Session<'a> {
     initial: Option<wire::Snapshot>,
     projects: projects::Projects,
     threads: BTreeMap<String, lever::ThreadSummary>,
+    reads: details::Reads,
     status: lever::RemoteStatus,
     refresh: BTreeSet<String>,
     deferred: BTreeMap<String, Instant>,
@@ -164,6 +166,7 @@ impl<'a> Session<'a> {
             initial: Some(wire::Snapshot::default()),
             projects: projects::Projects::default(),
             threads: BTreeMap::new(),
+            reads: details::Reads::default(),
             status: lever::RemoteStatus::default(),
             refresh: BTreeSet::new(),
             deferred: BTreeMap::new(),
@@ -237,7 +240,7 @@ impl<'a> Session<'a> {
                 let call = calls.recv().map_err(|_| disconnected())?;
                 self.deadline = call.deadline;
                 if Instant::now() < self.deadline
-                    && let Some(call) = self.aside(call, pools)
+                    && let Some(call) = self.aside(call, pools)?
                 {
                     let reply = self.dispatch(call.request)?;
                     let _ = call.result.send(reply);
@@ -249,8 +252,17 @@ impl<'a> Session<'a> {
 
 impl Session<'_> {
     /// Hand a slow request to a side connection. Any other comes back to be answered here.
-    fn aside(&self, mut call: Call, pools: &Pools) -> Option<Call> {
-        match &call.request {
+    fn aside(&mut self, mut call: Call, pools: &Pools) -> io::Result<Option<Call>> {
+        if let wire::Request::Send { target, .. } = &mut call.request
+            && let wire::Target::New { place, .. } = &*target
+            && (place.is_some() || call.files.is_some())
+            && let Err(refused) = self.only_asked_switches(target)?
+        {
+            drop(call.files.take());
+            let _ = call.result.send(side::error(refused));
+            return Ok(None);
+        }
+        Ok(match &call.request {
             wire::Request::Choices { project, thread } => {
                 let cwd = match (thread, project) {
                     (Some(id), _) => self.threads.get(id).map(|t| t.cwd.clone()),
@@ -296,12 +308,14 @@ impl Session<'_> {
                 ) {
                     drop(call.files.take());
                     let _ = call.result.send(side::error(FILES_IN_A_COPY));
-                    return None;
+                    return Ok(None);
                 }
                 let home = self.projects.home().to_owned();
                 match requests::send(target.clone(), text.clone(), quotes, |id| self.projects.primary(id)) {
                     Ok(send) => {
-                        let files = call.files.take()?;
+                        let Some(files) = call.files.take() else {
+                            return Ok(None);
+                        };
                         pools
                             .sends
                             .start(call, move |side| attachments::send(&side, send, files, &home));
@@ -314,7 +328,7 @@ impl Session<'_> {
                 None
             }
             _ => self.projects.aside(call, pools, self.stream.cursor()),
-        }
+        })
     }
 }
 

@@ -15,7 +15,10 @@ pub use delegation::{
     DelegateTarget, Evidence, EvidenceTurn, Paired, Places, TargetModel, Task, TaskChild, TaskPage, TaskState,
     ThreadParent, Wait,
 };
-pub use details::ThreadDetails;
+pub use details::{
+    Cause, Failure, HarnessMark, MAX_SWITCH_ID_BYTES, Outcome, Retry, Suggestion, Switch, Switches, ThreadDetails,
+    TurnDetails,
+};
 pub use diffs::{FileDiff, ReadDiff};
 pub use history::{ForkSource, MessagePart, SearchCursor, SearchMatch, ThreadHistory};
 pub use projects::{
@@ -118,6 +121,12 @@ pub enum Request {
     SetMode {
         thread: String,
         mode: String,
+    },
+    /// Turns one switch of the thread's Model on or off from its next turn.
+    SetSwitch {
+        thread: String,
+        switch: String,
+        on: bool,
     },
     Rename {
         thread: String,
@@ -310,6 +319,7 @@ impl Request {
             | Self::SetModel { .. }
             | Self::SetEffort { .. }
             | Self::SetMode { .. }
+            | Self::SetSwitch { .. }
             | Self::Rename { .. }
             | Self::Archive { .. }
             | Self::Unqueue { .. }
@@ -364,6 +374,9 @@ pub enum Target {
             skip_serializing_if = "Option::is_none"
         )]
         place: Option<Place>,
+        /// The switches to start with. Every other one starts off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        switches: Option<Switches>,
     },
 }
 
@@ -679,6 +692,12 @@ pub struct Instance {
     pub models: Vec<Model>,
     #[serde(deserialize_with = "super::records")]
     pub modes: Vec<Choice>,
+    #[serde(
+        default,
+        deserialize_with = "super::optional_record",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mark: Option<HarnessMark>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,6 +707,13 @@ pub struct Model {
     pub name: String,
     #[serde(deserialize_with = "super::records")]
     pub efforts: Vec<Choice>,
+    /// Absent until Lever reads them.
+    #[serde(
+        default,
+        deserialize_with = "super::optional_records",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub switches: Option<Vec<Switch>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -804,6 +830,12 @@ pub struct Turn {
     pub changes: Option<Changes>,
     #[serde(default, deserialize_with = "super::records", skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    #[serde(
+        default,
+        deserialize_with = "super::optional_record",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub details: Option<TurnDetails>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -844,6 +876,14 @@ pub enum Row {
         #[serde(deserialize_with = "super::records")]
         items: Vec<SubagentItem>,
     },
+    /// The harness shortened the history it sends its Model.
+    Compaction {
+        at: u32,
+        id: String,
+        state: State,
+        started: Option<i64>,
+        ended: Option<i64>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -856,6 +896,8 @@ pub struct Work {
     /// The command runs on beside the turn, so it can be stopped by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

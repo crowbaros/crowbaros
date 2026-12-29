@@ -946,7 +946,7 @@ impl Service {
                 .filter(|share| !share.resolving)
                 .map(|share| share.thread_id.clone())
                 .collect(),
-            prompts: Default::default(),
+            ..Default::default()
         };
         status.shares.sort_unstable();
         status.shares.dedup();

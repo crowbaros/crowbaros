@@ -3,6 +3,7 @@
 mod attachments;
 mod commands;
 mod delegation;
+mod details;
 mod diffs;
 mod history;
 mod images;
@@ -14,16 +15,18 @@ use crowbar_protocol::{lever as local, remote::lever as wire};
 
 pub(crate) use commands::commands;
 pub(crate) use delegation::{evidence, places, target, task, wait};
+pub(crate) use details::{Opened, may_move, suggestion};
 pub(crate) use diffs::diff;
 pub(crate) use history::{history, point, results};
 pub(crate) use images::{Image, image, image_reply, image_turn};
 pub(crate) use records::{action, archive_scope, copy, count, note, projects, run};
 pub(crate) use turns::{queued_state, turn};
 
-pub(crate) fn instance(id: &str, name: &str, offer: &local::Offer) -> wire::Instance {
+pub(crate) fn instance(harness: &local::HarnessInfo, offer: &local::Offer) -> wire::Instance {
     wire::Instance {
-        id: id.to_owned(),
-        name: name.to_owned(),
+        id: harness.id.clone(),
+        name: harness.name.clone(),
+        mark: details::mark(harness),
         models: offer
             .models
             .iter()
@@ -31,6 +34,7 @@ pub(crate) fn instance(id: &str, name: &str, offer: &local::Offer) -> wire::Inst
                 id: model.id.clone(),
                 name: model.label().to_owned(),
                 efforts: Vec::new(),
+                switches: details::switches(model),
             })
             .collect(),
         modes: offer
@@ -133,7 +137,11 @@ fn prompt(request: &local::RequestWire) -> Option<wire::Prompt> {
     })
 }
 
-pub(crate) fn thread(summary: &local::ThreadSummary, status: &local::RemoteStatus) -> wire::Thread {
+pub(crate) fn thread(
+    summary: &local::ThreadSummary,
+    status: &local::RemoteStatus,
+    opened: Option<&Opened>,
+) -> wire::Thread {
     let mut desktop_waiting = Vec::new();
     if status.roots.contains(&summary.thread) {
         desktop_waiting.push(wire::DesktopWait::RootAsk);
@@ -163,10 +171,7 @@ pub(crate) fn thread(summary: &local::ThreadSummary, status: &local::RemoteStatu
         working: summary.working,
         pending,
         desktop_waiting,
-        details: Some(wire::ThreadDetails {
-            finished: summary.finished,
-            titling: summary.titling,
-        }),
+        details: Some(details::thread(summary, status, opened)),
         history: Some(history(summary)),
         delegation: summary.parent.as_deref().map(delegation::parent),
     }

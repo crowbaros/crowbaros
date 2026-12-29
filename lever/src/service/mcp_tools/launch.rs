@@ -1003,6 +1003,7 @@ mod tests {
                 model: None,
                 effort: None,
                 switches: Default::default(),
+                no_default_switches: false,
                 mode: None,
                 request_id: Some(key.into()),
             }

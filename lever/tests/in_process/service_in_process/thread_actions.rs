@@ -1931,7 +1931,9 @@ fn allowance_replies_preserve_the_confirmed_root_asks_seen_by_wait_thread() {
         let roots = if waiting { json!([pair.target]) } else { json!([]) };
         assert_eq!(
             reply,
-            json!({"reply":"remote-status","roots":roots,"shares":[],"prompts":{}})
+            json!({"reply":"remote-status","roots":roots,"shares":[],"prompts":{},"default_instance":"fake","harnesses":[
+                {"id":"fake","name":"Fake","kind":"opencode","accent":"#49D7E8","state":"signed-in"}
+            ]})
         );
         let refused = pair
             .service

@@ -957,6 +957,8 @@ class Changes(unittest.TestCase):
         self.assertTrue(variables)
         for variable in variables:
             self.assertIn(f' {variable}="$PWD/target/debug/', script)
+        for stub in set(re.findall(r'crowbar-stub-\w+', rig)):
+            self.assertIn(f' --example {stub}', script)
         files = sorted((tests / 'real').rglob('*.rs'))
         self.assertEqual(sorted(re.findall(r'^mod (\w+);$', rig, re.M)), [path.stem for path in files])
         for path in files:

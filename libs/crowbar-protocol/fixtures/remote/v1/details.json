@@ -1,17 +1,65 @@
 {
-  "requests": {},
+  "requests": {
+    "lever:operate": [
+      {"type":"set_switch","thread":"t1","switch":"fast","on":true},
+      {"type":"send","target":{"type":"new","project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask","switches":{"fast":true}},"text":"Run tests"}
+    ]
+  },
   "replies": [
     {"type":"threads","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"threads":[
       {"id":"t1","title":"Library","updated":"1800000000","order":null,"project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
        "archived":false,"unread":false,"working":false,"pending":[],"desktop_waiting":[],
-       "details":{"finished":true,"titling":false}}
+       "details":{"finished":true,"titling":false,"last_turn":"done","harness":"Example","mark":{"kind":"codex","accent":"#10A37F"},
+        "switches":{"fast":true},"suggestion":{"turn":"1","text":"Now run the linter"}}},
+      {"id":"t2","title":"New","updated":"1800000000","order":null,"project":null,"instance":"h2","model":null,"effort":null,"mode":null,
+       "archived":false,"unread":false,"working":false,"pending":[],"desktop_waiting":[],
+       "details":{"finished":false,"titling":false,"last_turn":null,"harness":null,"mark":null,"switches":null,"suggestion":null}}
+    ]},
+    {"type":"turns","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"turns":[
+      {"thread":"t1","turn":"1","state":"done","message":"Run tests","answer":"Done","error":null,"queued":[],"cut":[],"images":[],"changes":null,
+       "rows":[
+         {"type":"work","at":0,"work":{"id":"w1","title":"Tests","state":"done","preview":"Passed","outcome":"allowed"}},
+         {"type":"work","at":0,"work":{"id":"w2","title":"Lint","state":"done","preview":"Clean","outcome":"always_allowed"}},
+         {"type":"work","at":0,"work":{"id":"w3","title":"Publish","state":"failed","preview":"","outcome":"declined"}},
+         {"type":"work","at":0,"work":{"id":"w4","title":"Fetch","state":"stopped","preview":"","outcome":"withdrawn"}},
+         {"type":"subagent","at":0,"id":"s1","title":"Review","state":"done","items":[
+           {"type":"work","work":{"id":"w5","title":"Read","state":"done","preview":"","outcome":"answered"}}
+         ]},
+         {"type":"compaction","at":4,"id":"c1","state":"done","started":1800000010,"ended":1800000020}
+       ],
+       "details":{"started":1800000000,"ended":1800000030,"failure":null,"retry":null}}
+    ],"more":false},
+    {"type":"choices","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"instances":[
+      {"id":"h1","name":"Example","modes":[{"id":"ask","label":"Ask first"}],"mark":{"kind":"codex","accent":"#10A37F"},"models":[
+        {"id":"m1","name":"Example Model","efforts":[{"id":"high","label":"High"}],
+         "switches":[{"id":"fast","label":"Fast","description":"Answers sooner and uses more of your plan."}]},
+        {"id":"m2","name":"Plain Model","efforts":[],"switches":[]},
+        {"id":"m3","name":"Unread Model","efforts":[]}
+      ]}
     ]}
   ],
   "events": [
     {"type":"threads","threads":[
       {"id":"t1","title":"Library","updated":"1800000000","order":null,"project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
        "archived":false,"unread":false,"working":true,"pending":[],"desktop_waiting":[],
-       "details":{"finished":false,"titling":true}}
-    ],"removed":[]}
+       "details":{"finished":false,"titling":true,"last_turn":"running","harness":"Example","mark":{"kind":"codex","accent":"#10A37F"},
+        "switches":{},"suggestion":null}}
+    ],"removed":[]},
+    {"type":"turn","turn":
+      {"thread":"t1","turn":"2","state":"running","message":"Continue","answer":"","error":null,"queued":[],"cut":[],"images":[],"changes":null,
+       "rows":[{"type":"compaction","at":0,"id":"c2","state":"running","started":1800000040,"ended":null}],
+       "details":{"started":1800000040,"ended":null,"failure":null,"retry":null}}},
+    {"type":"turn","turn":
+      {"thread":"t1","turn":"2","state":"failed","message":"Continue","answer":"","error":"429 too many tokens","queued":[],"cut":[],"images":[],"changes":null,
+       "rows":[],
+       "details":{"started":1800000040,"ended":1800000050,
+        "failure":{"cause":"usage_limit","reason":"Example has reached a usage limit.","harness":"Example","resets_at":1800003600,"sign_in":false},
+        "retry":{"warning":"“Tests” ran in this turn. Retry may run it again.","leaves_out":"Retry leaves out what you shared with this message.","choose_model":true}}}},
+    {"type":"turn","turn":
+      {"thread":"t1","turn":"3","state":"failed","message":"Continue","answer":"","error":"401","queued":[],"cut":[],"images":[],"changes":null,
+       "rows":[],
+       "details":{"started":1800000060,"ended":1800000061,
+        "failure":{"cause":"not_signed_in","reason":"Example needs you to sign in.","harness":"Example","resets_at":null,"sign_in":true},
+        "retry":{"warning":null,"leaves_out":null,"choose_model":false}}}}
   ]
 }
