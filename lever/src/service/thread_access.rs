@@ -340,6 +340,7 @@ impl ThreadPermit {
             .state
             .for_work(self.instance.kind)
         {
+            InstanceState::CheckingSignIn => InstanceReadiness::Checking,
             InstanceState::Ready | InstanceState::SignedIn => InstanceReadiness::Ready,
             InstanceState::NotSignedIn => InstanceReadiness::Unavailable(error_outcome(
                 ErrorCode::Refused,

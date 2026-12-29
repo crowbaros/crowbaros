@@ -118,6 +118,7 @@ fn same_named_delegates_remain_distinct_in_the_list_and_on_the_unsent_message() 
 fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access() {
     for (status, hint) in [
         (DelegateStatus::IncompatibleAccess, "Check thread access"),
+        (DelegateStatus::CheckingSignIn, "Checking sign-in…"),
         (DelegateStatus::NoModels, "No eligible Models"),
         (DelegateStatus::Off, "Switched off"),
         (DelegateStatus::DelegationOff, "Delegation disabled"),

@@ -3400,10 +3400,15 @@ impl AgentSurface {
                     .child(status.clone())
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(status.clone(), p)).into()),
             )
-            .child(
-                self.composer_link(id, glyph, label, action, p, cx)
-                    .aria_description(hint)
-                    .text_color(rgb(p.text)),
+            .when(
+                !matches!(problem, agent::InstanceUnusable::CheckingSignIn { .. }),
+                |row| {
+                    row.child(
+                        self.composer_link(id, glyph, label, action, p, cx)
+                            .aria_description(hint)
+                            .text_color(rgb(p.text)),
+                    )
+                },
             )
     }
 

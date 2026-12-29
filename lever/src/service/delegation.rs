@@ -61,7 +61,9 @@ const MODELS_UNREAD_BY_A_READER: &str = "Lever hasn’t read the Models for this
 
 /// What the Agent is told instead of why no harness can take its work.
 fn told_to_agent(reasons: &str, models_unread: &'static str) -> &'static str {
-    if reasons.contains(DelegateStatus::CatalogUnknown.label()) {
+    if reasons.contains(DelegateStatus::CheckingSignIn.label()) {
+        DelegateStatus::CheckingSignIn.label()
+    } else if reasons.contains(DelegateStatus::CatalogUnknown.label()) {
         models_unread
     } else {
         NO_ELIGIBLE_HARNESS

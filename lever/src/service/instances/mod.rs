@@ -47,6 +47,7 @@ pub(super) struct InstanceCoordinator {
     last_desktop_locked: bool,
     probe_runner: Option<ProbeRunner>,
     probed: HashMap<String, ProbeResult>,
+    first_checks: HashSet<String>,
     changed_names: HashSet<String>,
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
@@ -84,6 +85,10 @@ pub(super) struct InstanceCoordinator {
     access: Option<access::Pending>,
     provider_keys: ProviderKeys,
     last_capabilities: Option<CapabilityStatus>,
+}
+
+fn checks_sign_in(inst: &HarnessInstanceConfig) -> bool {
+    inst.enabled && inst.kind.tracks_signin() && factory::describe(inst.kind).probe_account.is_some()
 }
 
 fn start_worker<T: Send + 'static>(
@@ -149,6 +154,7 @@ impl InstanceCoordinator {
             probed.insert(inst.id.clone(), prober.quick_probe(inst));
         }
         let mut probe_runner = ProbeRunner::new(prober).ok();
+        let mut first_checks = HashSet::new();
         let mut requested_gen = 0;
         let mut settings_probe_gen = 0;
         if run_initial_probe
@@ -165,6 +171,14 @@ impl InstanceCoordinator {
             if !sensitive.is_empty() {
                 settings_probe_gen = runner.request_keyring_probe(sensitive);
             }
+            first_checks.extend(
+                settings
+                    .settings()
+                    .instances
+                    .iter()
+                    .filter(|inst| checks_sign_in(inst))
+                    .map(|inst| inst.id.clone()),
+            );
             requested_gen = runner.request_probe(settings.settings().instances.clone());
             if settings_probe_gen == 0 {
                 settings_probe_gen = requested_gen;
@@ -190,6 +204,7 @@ impl InstanceCoordinator {
             last_desktop_locked: false,
             probe_runner,
             probed,
+            first_checks,
             changed_names: HashSet::new(),
             pending_checks: Vec::new(),
             projects: Vec::new(),
@@ -314,6 +329,10 @@ impl InstanceCoordinator {
     /// and keyring.
     pub(super) fn probe_of(&self, instance_id: &str) -> Option<&ProbeResult> {
         self.probed.get(instance_id)
+    }
+
+    pub(super) fn checking_sign_in(&self, id: &str) -> bool {
+        self.first_checks.contains(id)
     }
 
     fn probing(&self) -> bool {
@@ -675,6 +694,7 @@ impl Service {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
                     for (id, res) in results {
+                        let first = self.instances.first_checks.remove(&id);
                         if let Some(config) = self.instances.settings().instance(&id) {
                             let version_changed = config.enabled
                                 && self.instances.settings_error().is_none()
@@ -694,7 +714,9 @@ impl Service {
                                         },
                                     );
                             let was_locked = self.instances.probed.get(&id).is_some_and(|p| p.keyring_locked);
-                            if self.instances.probed.get(&id) != Some(&res) {
+                            if self.instances.probed.get(&id) != Some(&res)
+                                || first && res.state == InstanceState::NotSignedIn
+                            {
                                 changed = true;
                             }
                             if was_locked && !res.keyring_locked {
@@ -706,6 +728,10 @@ impl Service {
                                 self.mark_instance_slots_stale(&id, log);
                             }
                         }
+                    }
+                    if batch.finished && !self.instances.first_checks.is_empty() {
+                        self.instances.first_checks.clear();
+                        changed = true;
                     }
                 }
                 ProbeBatchResults::KeyringOnly(results) => {
@@ -883,6 +909,7 @@ impl Service {
                         &mut replies,
                     );
                     self.instances.probed.remove(&old.id);
+                    self.instances.first_checks.remove(&old.id);
                     self.forget_catalogs(&old.id, log);
                     self.catalog.remove_instance(&old.id);
                 }
@@ -930,6 +957,11 @@ impl Service {
             if prev_same && let Some(existing) = self.instances.probed.get(&inst.id) {
                 new_probed.insert(inst.id.clone(), existing.clone());
             } else if let Some(runner) = self.instances.probe_runner.as_ref() {
+                if checks_sign_in(inst) {
+                    self.instances.first_checks.insert(inst.id.clone());
+                } else {
+                    self.instances.first_checks.remove(&inst.id);
+                }
                 let mut quick = runner.quick_probe(inst);
                 let existing = self.instances.probed.get(&inst.id);
                 let same_binary_and_config = old.is_some_and(|o| {

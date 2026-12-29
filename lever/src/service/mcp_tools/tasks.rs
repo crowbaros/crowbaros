@@ -181,16 +181,24 @@ impl Service {
         let unread = DelegateStatus::CatalogUnknown;
         for target in &mut *targets {
             let limited = target.read_only.as_mut();
-            for (_, detail) in std::iter::once((target.status, &mut target.detail))
+            for (status, detail) in std::iter::once((target.status, &mut target.detail))
                 .chain(limited.map(|limited| (limited.status, &mut limited.detail)))
-                .filter(|(status, _)| *status == unread)
             {
-                *detail = Some(models_unread.to_owned());
+                match status {
+                    DelegateStatus::CheckingSignIn => *detail = Some(status.label().to_owned()),
+                    DelegateStatus::CatalogUnknown => *detail = Some(models_unread.to_owned()),
+                    _ => {}
+                }
             }
         }
         outcome.subscribe = None;
         outcome.reply = Some(if !targets.iter().any(takes_work) {
-            let unavailable = if targets.iter().any(|target| target.status == unread) {
+            let unavailable = if targets
+                .iter()
+                .any(|target| target.status == DelegateStatus::CheckingSignIn)
+            {
+                DelegateStatus::CheckingSignIn.label()
+            } else if targets.iter().any(|target| target.status == unread) {
                 models_unread
             } else {
                 NO_ELIGIBLE_HARNESS

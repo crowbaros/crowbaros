@@ -30,6 +30,7 @@ pub(crate) enum InstanceUnusable {
     Off { name: String },
     Removed { name: String },
     NotInstalled { name: String },
+    CheckingSignIn { name: String },
     NotSignedIn { name: String },
     Locked { name: String },
     UnsupportedVersion { name: String },
@@ -44,6 +45,7 @@ impl InstanceUnusable {
         match inst.state.for_work(inst.config.kind) {
             InstanceState::Off => Some(Self::Off { name: name() }),
             InstanceState::NotInstalled => Some(Self::NotInstalled { name: name() }),
+            InstanceState::CheckingSignIn => (!has_models()).then(|| Self::CheckingSignIn { name: name() }),
             InstanceState::NotSignedIn => {
                 let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
                 (!free_hosted && !has_models()).then(|| Self::NotSignedIn { name: name() })
@@ -56,13 +58,14 @@ impl InstanceUnusable {
 
     /// Whether the person can resolve this state in Lever Settings.
     pub(crate) fn fixable_in_settings(&self) -> bool {
-        !matches!(self, Self::Removed { .. })
+        !matches!(self, Self::Removed { .. } | Self::CheckingSignIn { .. })
     }
 
     pub(crate) fn fixed_harness_hint(&self) -> &'static str {
         match self {
             Self::Removed { .. } => "This harness was removed. Start a new thread",
             Self::NoInstanceOn | Self::Off { .. } => "Turn on this harness in Lever Settings",
+            Self::CheckingSignIn { .. } => "Checking sign-in…",
             Self::NotSignedIn { .. } => "Sign in to this harness",
             Self::NotInstalled { .. } | Self::Locked { .. } | Self::UnsupportedVersion { .. } => {
                 "Check this harness in Lever Settings"
@@ -77,6 +80,7 @@ impl InstanceUnusable {
             Self::Off { .. } => "Off",
             Self::Removed { .. } => "Removed",
             Self::NotInstalled { .. } => "Not installed",
+            Self::CheckingSignIn { .. } => "Checking sign-in…",
             Self::NotSignedIn { .. } => "Not signed in",
             Self::Locked { .. } => "Locked",
             Self::UnsupportedVersion { .. } => "Unsupported",
@@ -90,6 +94,7 @@ impl InstanceUnusable {
             Self::Off { name }
             | Self::Removed { name }
             | Self::NotInstalled { name }
+            | Self::CheckingSignIn { name }
             | Self::NotSignedIn { name }
             | Self::Locked { name }
             | Self::UnsupportedVersion { name } => format!("{name} ({})", self.badge_tag()),
@@ -106,6 +111,7 @@ impl InstanceUnusable {
                 format!("{name} is not installed — pick another harness or open Lever Settings")
             }
             Self::NotInstalled { name } => format!("{name} is not installed — open Lever Settings"),
+            Self::CheckingSignIn { name } => format!("Checking sign-in for {name}…"),
             Self::NotSignedIn { name } if has_other_enabled => {
                 format!("{name} is not signed in — sign in below or pick another harness")
             }
@@ -955,7 +961,10 @@ impl AgentState {
 
     pub(crate) fn no_harness_signed_in(&self) -> Option<&HarnessInstanceStatus> {
         let enabled = self.enabled_instances();
-        if enabled.iter().any(|instance| self.unusable(instance).is_none()) {
+        if enabled
+            .iter()
+            .any(|instance| instance.state == InstanceState::CheckingSignIn || self.unusable(instance).is_none())
+        {
             return None;
         }
         let signed_out = || enabled.iter().filter(|instance| self.signs_in(instance));
@@ -1719,6 +1728,9 @@ impl AgentState {
         if self.draft_project().is_some()
             && let Some(reason) = self.instance_unusable()
         {
+            if matches!(reason, InstanceUnusable::CheckingSignIn { .. }) {
+                return Some(reason.placeholder(false));
+            }
             if reason == InstanceUnusable::NoInstanceOn {
                 return Some("Draft not sent. Turn on a harness in Lever Settings.".into());
             }
