@@ -291,6 +291,7 @@ fn shared_mcp_import_is_explicit_and_keyboard_selection_resolves_conflicts(cx: &
     keypress(cx, "escape");
     focused(cx, Role::Button, "Import");
     assert_eq!(*counts.lock().unwrap(), (1, 0));
+    resize(cx, 244., 220.);
     activate(cx, Role::Button, "Import");
     assert!(
         assert_window_tree(cx)
@@ -306,5 +307,27 @@ fn shared_mcp_import_is_explicit_and_keyboard_selection_resolves_conflicts(cx: &
     edit(cx, "Shared name 2 · books", "collection");
     activate(cx, Role::Button, "Import selected");
     assert_eq!(*counts.lock().unwrap(), (2, 1));
+    focused(cx, Role::Button, "Import");
+}
+
+#[gpui::test]
+fn shared_mcp_empty_import_keeps_cancel_in_reach_without_offering_a_save(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::McpPreview;
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    backends.mcp = Arc::new(|request| match request {
+        ClientRequest::McpServers => Fake::default().request(request),
+        ClientRequest::PreviewMcpServers => Ok(Reply::McpPreview(McpPreview {
+            id: "empty".into(),
+            entries: vec![],
+        })),
+        _ => panic!("unexpected request"),
+    });
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::McpServers, w, cx));
+    resize(cx, 244., 220.);
+    activate(cx, Role::Button, "Import");
+    focused(cx, Role::Button, "Cancel");
+    keypress(cx, "enter");
     focused(cx, Role::Button, "Import");
 }

@@ -295,8 +295,8 @@ impl View<'_, '_> {
             .gap_3()
             .child(self.heading("Import from harnesses"))
             .child(self.note(
-                "Choose servers you trust to share across harnesses. Arguments and private values are hidden. \
-                 Lever saves values in your keyring.",
+                "Check the original before sharing. This preview hides arguments and address paths. \
+                 Lever saves commands and addresses in settings and keeps variable and header values in your keyring.",
             ))
             .child(self.note(
                 "Each original can still start. To recover memory, turn it off or remove it in the named \
@@ -337,8 +337,19 @@ impl View<'_, '_> {
             }
             form = form.child(common::reveal_group(group, row.focus.is_focused(self.window), self.cx));
         }
+        let selected = preview.rows.iter().any(|row| row.selected);
+        if selected {
+            form = form
+                .child(self.heading("Stopping the original"))
+                .child(self.note(
+                    "After checking the shared copy, use the original name in the same harness instance. \
+                     In Codex or OpenCode, set enabled to false in the original entry.",
+                ))
+                .child(self.note("Claude Code · claude mcp remove --scope user NAME"))
+                .child(self.note("Antigravity · agy mcp disable NAME"));
+        }
         let confirm = View {
-            enabled: self.enabled && preview.rows.iter().any(|row| row.selected),
+            enabled: self.enabled && selected,
             ..*self
         };
         form.child(
