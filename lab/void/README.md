@@ -8,9 +8,10 @@ keeps the checks and the code that drives a guest.
 
 ## Check a desktop change
 
-From the repository root, run one check at a time. Each builds the current
-checkout and drives a disposable guest with QEMU input. See [host
-requirements](../../base/README.md#what-the-host-needs). The build replaces
+From the repository root, run one check at a time. The
+[project gallery](#prepare-a-gallery-host) runs directly on the host.
+The desktop and compositor checks drive a disposable guest with QEMU input.
+Their [build](../../base/README.md#what-the-host-needs) replaces
 `.lab/base/base.raw` with a lab image with a public password.
 
 | Changed behavior | Run | Inspect in the printed run directory |
@@ -18,11 +19,12 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Five `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
+| [Project list](#review-the-project-list-in-both-themes) | `lab/void/project_gallery.py` | 60 frames of project navigation, drafts and keyboard focus in both themes |
 | [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
 | [Paired assignments](#review-paired-assignments) | `lab/void/project_gallery.py --paired-tasks` | Two machines with the same name, a partial result, a pending decision, Stop and the assigned thread |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Images the Agent looked at](#review-the-images-the-agent-looked-at) | `lab/void/project_gallery.py --viewed-images` | 84 frames of thumbnail rows, the full-size view, keyboard focus, a missing larger picture and a subagent in both themes |
-| [Quote from the full-size view](#review-quote-in-the-full-size-view) | `lab/void/project_gallery.py --quoted-images` | 48 frames of the Quote button, the staged picture, a full message, the reasons Quote is off and a subagent's picture in both themes |
+| [Quote from the full-size view](#review-quote-in-the-full-size-view) | `lab/void/project_gallery.py --quoted-images` | 42 frames of the Quote button, the staged picture, a full message, the reasons Quote is off and a subagent's picture in both themes |
 | [Videos in a reply](#review-videos-in-a-reply) | `lab/void/project_gallery.py --videos` | 36 frames of recordings with and without a still, a long name, keyboard focus and a failed opening in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Ten `drawer-recovery-*.png` frames, a visit from another project's draft, one assignment, the rest of its group, a repeat warning, Stop group and restart |
@@ -737,12 +739,42 @@ The shell's `videos` tests check the accessible names, pointer, Enter and
 Space, each notice, a still that comes late or cannot be read, a subagent's
 pane, a parent beside its child and copying across a video.
 
+### Prepare a gallery host
+
+Install the tools on each machine that runs `project_gallery.py`, including
+its other scenes. Both package managers supply `sway` and `swaymsg` together
+in `sway`. The `wtype` and `grim` packages each supply the command of the same name.
+
+| Gallery host | Package source | Setup from the repository root |
+| --- | --- | --- |
+| Native CrowbarOS development host | Void XBPS | [`base/crowbar_dev.py setup`](../../base/README.md#developing-crowbaros-on-crowbaros) includes the tools even with `--no-vm`. Use `base/crowbar_dev.py setup gallery` on an existing development host. |
+| Arch or Omarchy lab host | [Arch packages](../../base/README.md#what-the-host-needs) | `sudo pacman -S --needed sway wtype grim` |
+
+Run `lab/void/project_gallery.py --check-tools` as the user who will run the
+gallery. It checks PATH without building the shell or starting a display.
+Every run makes the same check and lists all missing commands and the setup
+remedy before it builds.
+
+Sway provides a private headless Wayland display. The driver uses `swaymsg`
+for pointer input, `wtype` for keys and `grim` for captures. CrowbarOS runs
+Fulcrum and already ships `grim`. Keep Sway and `wtype` out of the runtime
+image, the build root and the VM guest. Hosts that only run the Python
+tests need none of these tools.
+
 ### Review the project list in both themes
 
-Run `lab/void/project_gallery.py` from the repository root with GPUI
-[prepared](../../apps/shell/README.md#build-and-run) and `sway`, `swaymsg`,
-`wtype` and `grim` on PATH. It builds the shell gallery, opens a private
-headless Sway display and prints the capture directory. The `project-list`
+On a [prepared host](#prepare-a-gallery-host) with the
+[shell build dependencies](../../apps/shell/README.md#build-and-run) and
+a working Vulkan driver, run these commands from the repository root.
+
+```sh
+python3 third_party/gpui/packaging/prepare-gpui.py
+lab/void/project_gallery.py
+```
+
+The driver builds the shell gallery, opens the display and prints the run
+directory. Keep `gallery.log` and the PNGs together under
+`.lab/project-gallery-<timestamp>/` on each host. The `project-list`
 scene uses fixed records, including two requests with the same ID in
 different threads. It runs without a guest, Lever or a Model.
 

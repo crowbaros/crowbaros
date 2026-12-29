@@ -17,6 +17,7 @@ import guest
 
 LAYOUTS = (('drawer', 360, 'default'), ('drawer', 760, 'large'), ('window', 1024, 'large'))
 THEMES = ('dark', 'light')
+TOOLS = ('sway', 'swaymsg', 'wtype', 'grim')
 SWAY = """swaybg_command -
 xwayland disable
 output * mode 1280x960
@@ -83,7 +84,7 @@ def display(log):
 
 def older_threads_visible(before, after, width):
     edge = width if width == 360 else 288
-    controls = slice((edge - 36) * 3, (edge - 4) * 3)
+    controls = slice((edge - 25) * 3, (edge - 14) * 3)
     titles = slice(40 * 3, (edge - 80) * 3)
 
     def has_ink(line):
@@ -105,13 +106,15 @@ def older_threads_visible(before, after, width):
     scroll = old[-1] - new[-4] if old else 0
     if scroll < 0 or any(a - b not in (0, scroll) for a, b in zip(old, new[:-3], strict=True)):
         return False
-    if any(b - a != 30 for a, b in pairwise(new[-4:])):
+    spacing = {b - a for a, b in pairwise(new[-4:])}
+    if spacing not in ({30}, {46}):
         return False
     for center in new[-3:]:
-        if center < 9 or center + scroll + 9 > len(before):
+        if center < 9 or center + 9 > len(after):
             return False
         label = [r[titles] for r in after[center - 9:center + 9]]
-        previous = [r[titles] for r in before[center + scroll - 9:center + scroll + 9]]
+        reference = center + scroll if center + scroll + 9 <= len(before) else center
+        previous = [r[titles] for r in before[reference - 9:reference + 9]]
         if sum(map(has_ink, label)) < 5 or not frames_differ(previous, label):
             return False
     return True
@@ -185,12 +188,14 @@ def exercise(*args):
         run('wtype', '-s', '200', '-M', 'ctrl', '-k', 'l', '-m', 'ctrl', '-s', '250',
             '-M', 'shift', '-k', 'F10', '-m', 'shift')
         capture(5, 'project-menu')
-        run('wtype', '-s', '200', *(['-k', 'Down', '-s', '80'] * 3), '-k', 'Right')
+        run('wtype', '-s', '200', *(['-k', 'Down', '-s', '80'] * 5), '-k', 'Right')
         capture(6, 'icons')
         run('wtype', '-s', '200', '-k', 'Escape', '-s', '120', '-k', 'Escape', '-s', '120',
             '-k', 'Menu', '-s', '100', '-k', 'Return')
         capture(7, 'focused')
-        run('wtype', '-s', '200', '-k', 'End', '-s', '120', '-k', 'Return')
+        run('wtype', '-s', '200', '-k', 'End')
+        capture(None, 'show-more', channels=300)
+        run('wtype', '-s', '200', '-k', 'Return')
         capture(8, 'older')
         run('wtype', '-s', '200', '-k', 'Home', '-s', '120', '-k', 'F2', '-s', '150',
             '-d', '45', 'Second edition', '-s', '300')
@@ -344,9 +349,11 @@ def delegates(*args):
         capture(18, 'project-queue')
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
+    group.add_argument('--check-tools', action='store_true',
+                       help='Check the host tools on PATH and exit without building or starting a display')
     group.add_argument('--delegates', action='store_true',
                        help='Check what delegates did, their access, keyboard focus and evidence')
     group.add_argument('--paired-tasks', action='store_true',
@@ -358,7 +365,16 @@ def main():
                        help='Check Quote in the full-size view, its limit and the reasons it is off')
     group.add_argument('--videos', action='store_true',
                        help='Check the videos a reply embeds, with and without a still, and keyboard focus')
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
+    missing = [tool for tool in TOOLS if not shutil.which(tool)]
+    if missing:
+        raise SystemExit(f"Missing on PATH: {', '.join(missing)}\n"
+                         "On CrowbarOS run\n  base/crowbar_dev.py setup gallery\n"
+                         "On Arch or Omarchy run\n  sudo pacman -S --needed sway wtype grim")
+    if options.check_tools:
+        print(f"Found on PATH: {', '.join(TOOLS)}")
+        return
+
     layouts = LAYOUTS
     if options.delegates:
         prefix, check, steps = 'delegates', delegates, 19
@@ -371,15 +387,12 @@ def main():
     elif options.viewed_images:
         prefix, check, steps = 'viewed-images', viewed_images, 14
     elif options.quoted_images:
-        prefix, check, steps = 'quoted-images', quoted_images, 8
+        prefix, check, steps = 'quoted-images', quoted_images, 7
     elif options.videos:
         prefix, check, steps = 'videos', videos, 6
     else:
         prefix, check, steps = 'project', exercise, 10
 
-    for program in ('sway', 'swaymsg', 'wtype', 'grim'):
-        if not shutil.which(program):
-            raise SystemExit(f'The project gallery needs {program} on PATH')
     binary = build()
     directory = Path('.lab') / time.strftime(f'{prefix}-gallery-%Y%m%d-%H%M%S')
     directory.mkdir(parents=True)

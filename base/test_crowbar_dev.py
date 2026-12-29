@@ -1099,6 +1099,32 @@ class LeverWatchdog(unittest.TestCase):
 
 
 class SetupHelpers(unittest.TestCase):
+    def test_native_setup_includes_gallery_tools_with_or_without_a_vm(self):
+        for flags in ([], ["--no-vm"]):
+            with self.subTest(flags=flags), contextlib.redirect_stdout(io.StringIO()) as output:
+                crowbar_dev.main(["setup", *flags, "--dry-run"])
+                packages = output.getvalue().splitlines()[0].split()
+                for package in ("sway", "wtype", "grim"):
+                    self.assertEqual(packages.count(package), 1)
+                self.assertNotIn("swaymsg", packages)
+                self.assertEqual("qemu-img" in packages, not flags)
+
+    def test_gallery_setup_installs_only_the_host_packages(self):
+        def install(argv, *, cwd, snapshot_label):
+            self.assertEqual(argv[-2], "_setup-root")
+            self.assertTrue(snapshot_label)
+            with patch.object(Path, "is_file", return_value=True):
+                crowbar_dev.run_setup_root(argv[-1])
+
+        with (patch.object(crowbar_dev, "elevate_command", side_effect=install),
+              patch.object(crowbar_dev, "install_packages") as packages,
+              patch.object(crowbar_dev.subprocess, "run") as run,
+              patch.object(image, "rust_toolchain") as rust):
+            crowbar_dev.main(["setup", "gallery"])
+            packages.assert_called_once_with(["sway", "wtype", "grim"])
+            run.assert_not_called()
+            rust.assert_not_called()
+
     def test_ensure_subid_entry_is_idempotent_and_avoids_overlap(self):
         initial = "alice:100000:65536\n"
         unchanged, changed = crowbar_dev.ensure_subid_entry(initial, "alice")

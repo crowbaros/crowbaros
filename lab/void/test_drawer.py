@@ -1,4 +1,8 @@
+from contextlib import redirect_stdout
+import io
+from itertools import combinations, pairwise
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +19,56 @@ from scenarios import agent_threads, drawer
 
 
 class ProjectGallery(unittest.TestCase):
+    def test_project_gallery_opens_change_icon_and_waits_for_show_more_before_paging(self):
+        keys = []
+        steps = {}
+
+        def run(tool, *args):
+            if tool == 'wtype':
+                if 'show-more' in steps and 'older' not in steps:
+                    self.assertEqual(args[:2], ('-s', '200'))
+                keys.extend(key for flag, key in pairwise(args) if flag == '-k')
+
+        def capture(number, name, **options):
+            steps[name] = list(keys)
+            keys.clear()
+
+        with patch.object(project_gallery, 'gallery_scene') as scene:
+            scene.return_value.__enter__.return_value = run, capture, 0, 0
+            project_gallery.exercise()
+        self.assertEqual(steps['project-menu'][-1], 'F10')
+        self.assertEqual(steps['icons'], ['Down'] * 5 + ['Right'])
+        self.assertEqual(steps['show-more'], ['End'])
+        self.assertEqual(steps['older'], ['Return'])
+
+    def test_missing_tools_stop_the_gallery_before_build_and_give_the_setup_commands(self):
+        tools = ('sway', 'swaymsg', 'wtype', 'grim')
+        with patch.object(project_gallery, 'build') as build:
+            for count in range(1, len(tools) + 1):
+                for missing in combinations(tools, count):
+                    with self.subTest(missing=missing), tempfile.TemporaryDirectory() as folder:
+                        for program in tools:
+                            if program not in missing:
+                                (Path(folder) / program).symlink_to(sys.executable)
+                        for flags in ([], ['--check-tools']):
+                            with patch.dict(os.environ, PATH=folder), self.assertRaises(SystemExit) as stopped:
+                                project_gallery.main(flags)
+                            message = str(stopped.exception)
+                            self.assertEqual(message.splitlines()[0], f"Missing on PATH: {', '.join(missing)}")
+                            self.assertIn('base/crowbar_dev.py setup gallery', message)
+                            self.assertIn('pacman -S --needed sway wtype grim', message)
+            build.assert_not_called()
+
+    def test_check_tools_reports_success_without_building_or_starting_a_display(self):
+        with (patch.object(project_gallery.shutil, 'which', side_effect=lambda name: '/bin/' + name),
+              patch.object(project_gallery, 'build') as build,
+              patch.object(project_gallery, 'display') as display,
+              redirect_stdout(io.StringIO()) as output):
+            project_gallery.main(['--check-tools'])
+        build.assert_not_called()
+        display.assert_not_called()
+        self.assertIn('sway, swaymsg, wtype, grim', output.getvalue())
+
     def test_delegate_captures_follow_focus_selection_and_typing_back_in_the_draft(self):
         steps = []
         keys = []
@@ -109,6 +163,27 @@ class ProjectGallery(unittest.TestCase):
             ('unavailable', '1', 2, 0), ('subagent', None, None, 0),
         ])
 
+    def test_quote_capture_numbers_continue_across_layouts_and_themes(self):
+        numbers = []
+
+        def gallery_scene(scene, *args):
+            start = args[-1]
+
+            def capture(number, name, **options):
+                if number is not None:
+                    numbers.append(start + number)
+
+            context = MagicMock()
+            context.__enter__.return_value = Mock(), capture, 0, 0
+            return context
+
+        with (patch.object(project_gallery.shutil, 'which', return_value='tool'),
+              patch.object(project_gallery, 'build'), patch.object(project_gallery, 'display'),
+              patch.object(project_gallery, 'Path'), patch.object(project_gallery, 'gallery_scene', gallery_scene),
+              redirect_stdout(io.StringIO())):
+            project_gallery.main(['--quoted-images'])
+        self.assertEqual(numbers, list(range(1, 43)))
+
     def test_quoted_image_captures_reach_quote_from_the_thumbnail_at_every_width(self):
         thread = ['reply-menu', 'copy-reply']
         scenes = {
@@ -190,6 +265,31 @@ class ProjectGallery(unittest.TestCase):
             ('still', None), ('still-focus', 'video-0'), ('no-still', None), ('no-still-focus', 'video-0'),
             ('long-name', None), ('failed', None),
         ])
+
+    def test_large_text_paging_scrolls_the_last_label_in_from_below_the_window(self):
+        blank = bytes(760 * 3)
+        ink = bytes([255]) * 3
+
+        def rows(centers):
+            lines = [blank] * 400
+            for center in centers:
+                for y in range(center - 3, center + 3):
+                    line = bytearray(blank)
+                    line[264 * 3:272 * 3] = ink * 8
+                    if center in (269, 315, 361):
+                        line[48 * 3:96 * 3] = ink * 48
+                    lines[y] = bytes(line)
+            return lines
+
+        before = rows([180, 226, 272, 318])
+        focus_corner = blank[:280 * 3] + ink * 3 + blank[283 * 3:]
+        before[342:347] = [focus_corner] * 5
+        before[381:385] = [focus_corner] * 4
+        after = rows([85, 131, 177, 223, 269, 315, 361])
+        self.assertTrue(project_gallery.older_threads_visible(before, after, 760))
+        self.assertFalse(project_gallery.older_threads_visible(before, before, 760))
+        after[358:364] = [blank[:264 * 3] + ink * 8 + blank[272 * 3:]] * 6
+        self.assertFalse(project_gallery.older_threads_visible(before, after, 760))
 
     def test_paging_requires_three_new_thread_labels_and_their_detail_controls(self):
         for theme, width in [('light', 360), ('dark', 760), ('light', 1024)]:

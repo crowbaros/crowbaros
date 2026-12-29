@@ -5,7 +5,7 @@
 Builds CrowbarOS natively on a running CrowbarOS machine and applies changes
 live without rebuilding a disk image. Uses only the Python standard library.
 
-    crowbar_dev.py setup [kani] [--no-vm] [--dry-run]
+    crowbar_dev.py setup [gallery|kani] [--no-vm] [--dry-run]
     crowbar_dev.py apply [WHAT...] [--changed] [--all] [--since REF] [--dev]
                          [--test] [--no-restart] [--restart-now] [--no-snapshot]
                          [--lever-timeout SECONDS] [--include-lab] [--dry-run]
@@ -61,6 +61,7 @@ RUST_DEV_COMPONENTS = ("clippy-preview", "rustfmt-preview")
 KANI_BIN_LINKS = ("cargo-kani", "kani")
 RUST_DEV_TOOLS = ("rustfmt", "cargo-fmt", "cargo-clippy", "clippy-driver")
 RUST_BIN_LINKS = ("cargo", "rustc", "rustdoc", *RUST_DEV_TOOLS)
+GALLERY_PACKAGES = ("sway", "wtype", "grim")
 VM_PACKAGES = (
     "qemu-system-amd64",
     "qemu-img",
@@ -1363,6 +1364,8 @@ def run_setup_root(plan_path):
 
     print(f"Installing {len(packages)} Void development packages...", flush=True)
     install_packages(packages)
+    if plan.get("component") == "gallery":
+        return
     if Path("/usr/local/bin/crowbar-boot-kernel").is_file():
         subprocess.run(["/usr/local/bin/crowbar-boot-kernel"], check=True)
 
@@ -1489,10 +1492,11 @@ def link_rust_toolchain(toolchain, home=None):
     return link, linked, skipped
 
 
-def setup_packages(args, install_vm):
-    packages = list(dict.fromkeys([*CFG["build_packages"], *(VM_PACKAGES if install_vm else ())]))
+def setup_packages(args, packages, *, install_vm=False):
+    packages = list(dict.fromkeys([*packages, *(VM_PACKAGES if install_vm else ())]))
     username = pwd.getpwuid(os.getuid()).pw_name
     plan = {
+        "component": args.component,
         "packages": packages,
         "person": username,
         "install_vm": install_vm,
@@ -1515,6 +1519,9 @@ def setup_packages(args, install_vm):
 
 
 def cmd_setup(args):
+    if args.component == "gallery":
+        setup_packages(args, GALLERY_PACKAGES)
+        return
     kani = args.component == "kani"
     if kani:
         import dev_kani
@@ -1524,8 +1531,10 @@ def cmd_setup(args):
             destination = home / ".local/bin" / tool
             if not args.dry_run and not tool_path_available(destination, home / ".local/share/crowbaros/rust"):
                 die(f"Keeping the existing {destination}. Move it before running setup kani.")
-    if not kani or not all(shutil.which(tool) for tool in ("gcc", "patch")):
-        setup_packages(args, install_vm=not (kani or args.no_vm))
+        if not all(shutil.which(tool) for tool in ("gcc", "patch")):
+            setup_packages(args, CFG["build_packages"])
+    else:
+        setup_packages(args, [*CFG["build_packages"], *GALLERY_PACKAGES], install_vm=not args.no_vm)
     if args.dry_run:
         print(f"[dry-run] Pinned Rust: {CFG['rust_url']} (+ {', '.join(RUST_DEV_COMPONENTS)})")
         print(f"[dry-run] Link Rust tools into ~/.local/bin: {', '.join(RUST_BIN_LINKS)}")
@@ -1826,9 +1835,9 @@ def build_parser():
     parser.add_argument("--store", help="state and backup directory (default: /var/lib/crowbar-dev)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    setup_p = sub.add_parser("setup", help="bootstrap native build dependencies, pinned Rust, and VM tooling")
-    setup_p.add_argument("component", nargs="?", choices=["kani"],
-                         help="install the pinned verifier and its private nightly without VM tooling")
+    setup_p = sub.add_parser("setup", help="bootstrap native builds, pinned Rust, gallery tools and VM tooling")
+    setup_p.add_argument("component", nargs="?", choices=["gallery", "kani"],
+                         help="install only the gallery tools or the pinned verifier with its private nightly")
     setup_p.add_argument("--no-vm", action="store_true", help="skip QEMU, OVMF, subuid/subgid, and kvm setup")
     setup_p.add_argument("--no-snapshot", action="store_true", help="skip automatic pre-setup Btrfs snapshot")
     setup_p.add_argument("--dry-run", action="store_true", help="print what setup would do without changing anything")
