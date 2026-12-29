@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 const SAVE_AFTER: Duration = Duration::from_millis(50);
 const BATCH_BYTES: i64 = 8 * 1024;
 
-pub(super) fn prepare(db: &Connection) -> rusqlite::Result<()> {
+pub(in crate::store) fn prepare(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TEMP TABLE pending_text (
             turn_id INTEGER NOT NULL, thought TEXT NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL,

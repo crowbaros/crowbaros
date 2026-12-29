@@ -30,6 +30,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(failed)?;
     create_if_empty(conn).map_err(failed)?;
+    super::connection::text::prepare(conn).map_err(failed)?;
 
     conn.execute_batch(&format!(
         "CREATE TEMP TRIGGER leave_auto AFTER UPDATE OF mode,planning_session,pre_move_mode ON main.threads

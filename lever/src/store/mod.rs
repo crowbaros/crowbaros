@@ -601,7 +601,8 @@ impl Store {
 
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
         conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
-        let conn = connection::StoreConnection::new(conn, path, now)?;
+        let conn = connection::StoreConnection::new(conn)?;
+        schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
         let store = Self {
             path: database,

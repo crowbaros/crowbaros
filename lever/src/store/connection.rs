@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-mod text;
+pub(super) mod text;
 
 pub(super) struct StoreConnection {
     db: Connection,
@@ -22,11 +22,9 @@ impl StoreConnection {
         Ok(db)
     }
 
-    pub(super) fn new(db: Connection, path: &Path, now: i64) -> Result<Self, String> {
+    pub(super) fn new(db: Connection) -> Result<Self, String> {
         let request_ends = PendingEnds::register(&db, "request_ended")?;
         let desktop_ends = PendingEnds::register(&db, "desktop_ask_ended")?;
-        super::schema::initialize(&db, path, now)?;
-        text::prepare(&db).map_err(|e| format!("could not prepare streamed text: {e}"))?;
         Ok(Self {
             db,
             text_deadline: Cell::new(None),
