@@ -97,6 +97,7 @@ impl Service {
                 session_id,
                 mode,
                 configured,
+                source,
             } => {
                 let mut effects = Effects::default();
                 if key.thread_id() != Some(thread_id.as_str())
@@ -123,16 +124,10 @@ impl Service {
                 }
                 match self
                     .record()
-                    .effective_access(&thread_id, session_id.as_deref(), &mode, &configured)
+                    .effective_access(&thread_id, session_id.as_deref(), &mode, &configured, source)
                 {
-                    Ok(true) => effects.broadcasts.push(thread_updated(
-                        &thread_id,
-                        ThreadChange {
-                            mode: Some(mode),
-                            ..ThreadChange::default()
-                        },
-                    )),
-                    Ok(false) => {}
+                    Ok(Some(change)) => effects.broadcasts.push(thread_updated(&thread_id, change)),
+                    Ok(None) => {}
                     Err(err) => {
                         store_failed(log, &err);
                         self.request_kill_for_thread(&thread_id, "could not save the thread's access");
@@ -1200,6 +1195,8 @@ impl Service {
                 default_model: None,
                 modes: Vec::new(),
                 forbidden: Vec::new(),
+                access_source: None,
+                requires_mode: false,
             };
             let instance = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()));
             if let Some(id) = instance.as_deref()

@@ -4178,33 +4178,62 @@ impl<'a> Recorder<'a> {
         session: Option<&str>,
         mode: &str,
         configured: &str,
-    ) -> Result<bool, String> {
+        source: Option<crowbar_protocol::lever::AccessSource>,
+    ) -> Result<Option<ThreadChange>, String> {
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             let Some(meta) = self.store.thread_meta(thread_id)? else {
-                return Ok(false);
+                return Ok(None);
             };
             if meta.has_pending_move() || meta.harness_session_id.as_deref() != session {
-                return Ok(false);
+                return Ok(None);
             }
             let Some((_, cwd)) = self.store.access_config(thread_id)? else {
-                return Ok(false);
+                return Ok(None);
             };
             self.store
-                .set_effective_access(thread_id, None, mode, configured, &cwd, session)?;
-            return Ok(meta.mode != mode);
+                .set_effective_access(thread_id, None, (mode, None), configured, &cwd, session)?;
+            return Ok((meta.mode != mode).then(|| ThreadChange {
+                mode: Some(mode.to_owned()),
+                ..ThreadChange::default()
+            }));
         };
         if let Some(pending) = active.move_commit.as_mut().filter(|pending| !pending.committed) {
             pending.confirmed_access = session
                 .filter(|sid| !sid.is_empty() && mode == active.mode && mode != crowbar_protocol::lever::CHOOSE_ACCESS)
                 .map(|sid| (sid.to_owned(), configured.to_owned()));
-            return Ok(false);
+            return Ok(None);
         }
-        self.store
-            .set_effective_access(thread_id, Some(active.turn), mode, configured, &active.cwd, session)?;
-        let changed = active.mode != mode;
+        let previous = self.store.inherited_access(thread_id)?;
+        let first = active
+            .launch
+            .as_ref()
+            .and_then(|start| start.session.as_ref())
+            .is_some_and(|start| start.configured_access)
+            || active.access.as_deref().is_some_and(|id| {
+                id == crowbar_protocol::lever::CONFIGURED_ACCESS
+                    || crowbar_protocol::lever::AccessMode::parse(id).is_some()
+            });
+        let inherited = if mode == configured {
+            (first || previous.is_some() || active.mode != mode).then_some(crate::store::InheritedAccess(source))
+        } else {
+            previous.map(|_| crate::store::InheritedAccess(None))
+        };
+        self.store.set_effective_access(
+            thread_id,
+            Some(active.turn),
+            (mode, inherited),
+            configured,
+            &active.cwd,
+            session,
+        )?;
+        let changed = active.mode != mode || previous != inherited || first;
         active.mode = mode.to_string();
         active.access = Some(format!("{configured}/{mode}"));
-        Ok(changed)
+        Ok(changed.then(|| ThreadChange {
+            mode: Some(mode.to_owned()),
+            access_source: inherited.and_then(|access| access.0),
+            ..ThreadChange::default()
+        }))
     }
 
     /// Keeps the mode a harness says a thread's session is at: in the turn

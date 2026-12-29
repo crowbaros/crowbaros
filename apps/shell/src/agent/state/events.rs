@@ -554,6 +554,9 @@ impl AgentState {
                     self.turns.clear();
                     self.title = None;
                     let start = self.resolved_start();
+                    let access_source = self
+                        .access_source()
+                        .filter(|_| self.thread.is_none() && !self.in_side());
                     self.cwd.choice = if self.thread.is_none()
                         && sent.is_some()
                         && !self.in_side()
@@ -586,6 +589,7 @@ impl AgentState {
                     self.thread_instance.clear();
                     self.thread_instance.side = side;
                     self.thread_instance.set_target(target.clone());
+                    self.thread_instance.access_source = access_source;
                     self.thread_instance.session = target;
                     self.thread_harness_name = self
                         .thread_instance
@@ -1136,6 +1140,7 @@ impl AgentState {
                 session_instance,
                 harness_name,
                 mode,
+                access_source,
                 model,
                 effort,
                 switches,
@@ -1247,8 +1252,10 @@ impl AgentState {
                     }
                 }
                 if let Some(mode) = mode
-                    && self.mode.as_deref() != Some(mode.as_str())
+                    && (self.mode.as_deref() != Some(mode.as_str())
+                        || self.thread_instance.access_source != access_source)
                 {
+                    self.thread_instance.access_source = access_source;
                     self.mode = Some(mode);
                     changed = true;
                 }
@@ -1311,9 +1318,12 @@ impl AgentState {
             | AgentEvent::CloneChecked(..)
             | AgentEvent::CloneFinished(..) => false,
             AgentEvent::ModeSet { thread, mode } => {
-                if self.thread.as_deref() != Some(thread.as_str()) || self.mode.as_deref() == Some(mode.as_str()) {
+                if self.thread.as_deref() != Some(thread.as_str())
+                    || (self.mode.as_deref() == Some(mode.as_str()) && self.thread_instance.access_source.is_none())
+                {
                     return false;
                 }
+                self.thread_instance.access_source = None;
                 self.mode = Some(mode);
                 self.instances.clear_delegate_targets();
                 true
@@ -1593,6 +1603,7 @@ impl AgentState {
                 if let Some(mode_val) = mode
                     && self.mode.as_deref() != Some(mode_val.as_str())
                 {
+                    self.thread_instance.access_source = None;
                     self.mode = Some(mode_val);
                     changed = true;
                 }

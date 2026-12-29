@@ -480,6 +480,7 @@ pub(super) fn parent_reports(working: &mut Working, kind: HarnessKind, mode: &st
     }
     working.pair.harness.set_session_mode("main", mode);
     working.pair.harness.push_event(HarnessEvent::AccessChanged {
+        source: None,
         thread_id: parent,
         session_id: Some("main".into()),
         mode: mode.into(),

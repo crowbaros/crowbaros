@@ -338,6 +338,7 @@ fn parses_every_lever_surface_message() {
             "event": "thread-updated", "thread": "t-1", "title": "Inspect workspace"
         })),
         Some(AgentEvent::ThreadUpdated {
+            access_source: None,
             model: None,
             effort: None,
             switches: Default::default(),
@@ -480,6 +481,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     );
     state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             model: None,
             effort: None,
             switches: Default::default(),
@@ -682,6 +684,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     state.set_model_for_test(Some("stub/stub-1".into()));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -1728,6 +1731,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                access_source: None,
                 current_turn: None,
                 needs_history: false,
                 suggestion: None,
@@ -1945,6 +1949,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                access_source: None,
                 current_turn: None,
                 needs_history: false,
                 suggestion: None,
@@ -2244,6 +2249,7 @@ fn parses_requests_modes_and_activity() {
             "event": "thread-updated", "thread": "t-1", "mode": "plan"
         })),
         Some(AgentEvent::ThreadUpdated {
+            access_source: None,
             model: None,
             effort: None,
             switches: Default::default(),
@@ -2280,6 +2286,8 @@ fn parses_requests_modes_and_activity() {
             default_model: Some("stub/stub-1".into()),
             free_hosted_models: false,
             steering: false,
+            access_source: None,
+            requires_mode: false,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -2507,6 +2515,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                access_source: None,
                 current_turn: None,
                 needs_history: false,
                 suggestion: None,
@@ -2762,6 +2771,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     assert_eq!(state.mode(), Some("full-access"));
     state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             model: None,
             effort: None,
             switches: Default::default(),
@@ -2780,6 +2790,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     assert_eq!(state.title(), Some("Plan"));
     state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             model: None,
             effort: None,
             switches: Default::default(),
@@ -2814,6 +2825,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -3538,6 +3550,8 @@ fn offer() -> Offer {
         default_model: Some("acme/small".into()),
         free_hosted_models: false,
         steering: false,
+        access_source: None,
+        requires_mode: false,
         modes: Vec::new(),
     }
 }
@@ -3590,6 +3604,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             default_model: Some("acme/small".into()),
             free_hosted_models: false,
             steering: false,
+            access_source: None,
+            requires_mode: false,
             modes: Vec::new(),
         }))
     );
@@ -3680,6 +3696,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
     assert_eq!(
         parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "model": "acme/large" })),
         Some(AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             instance: None,
             session_instance: None,
@@ -3698,6 +3715,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             &serde_json::json!({ "event": "thread-updated", "thread": "t-1", "cwd": "/home/crowbar/Projects/demo" })
         ),
         Some(AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             instance: None,
             session_instance: None,
@@ -3744,6 +3762,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
     assert_eq!(
         parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": null })),
         Some(AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             instance: None,
             session_instance: None,
@@ -3760,6 +3779,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
     assert_eq!(
         parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": "high" })),
         Some(AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             instance: None,
             session_instance: None,
@@ -4077,6 +4097,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         true,
     );
     let told = |model: Option<&str>, effort: Option<Option<&str>>| AgentEvent::ThreadUpdated {
+        access_source: None,
         thread: "t-1".into(),
         instance: None,
         session_instance: None,
@@ -4100,6 +4121,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     assert!(state.apply(told(None, Some(None)), true));
     assert_eq!(state.shown_effort(), None);
     let other = AgentEvent::ThreadUpdated {
+        access_source: None,
         thread: "t-2".into(),
         instance: None,
         session_instance: None,
@@ -4127,6 +4149,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     assert_eq!(state.threads()[0].cwd, "/home/crowbar/Projects/demo");
     assert!(state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             instance: None,
             session_instance: None,
@@ -4743,6 +4766,7 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -4834,6 +4858,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         AgentEvent::Connected {
             status: st,
             resumed: Some(Box::new(ResumedThread {
+                access_source: None,
                 current_turn: None,
                 needs_history: false,
                 suggestion: None,
@@ -4876,6 +4901,8 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
                 switches: Default::default(),
             }],
             default_model: Some("a/model-1".into()),
+            access_source: None,
+            requires_mode: false,
             modes: Vec::new(),
             free_hosted_models: false,
             steering: true,
@@ -4892,6 +4919,8 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
             supported: true,
             models: Vec::new(),
             default_model: None,
+            access_source: None,
+            requires_mode: false,
             modes: Vec::new(),
             free_hosted_models: false,
             steering: false,
@@ -4919,6 +4948,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
     let epoch_before = state.catalog_epoch();
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -5252,6 +5282,7 @@ fn queued_recovery_keeps_the_new_composer_selected() {
     state.select_thread(None);
     assert!(!state.apply(
         AgentEvent::Recovered(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -6945,6 +6976,8 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                 added: false,
                 switches: Default::default(),
             }],
+            access_source: None,
+            requires_mode: false,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -6975,6 +7008,8 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                 added: false,
                 switches: Default::default(),
             }],
+            access_source: None,
+            requires_mode: false,
             modes: vec![
                 ModeInfo {
                     id: "ask-first".into(),
@@ -7016,6 +7051,8 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
         AgentEvent::Offer(Offer {
             instance: Some("opencode".into()),
             models: vec![],
+            access_source: None,
+            requires_mode: false,
             modes: vec![ModeInfo {
                 id: "ask-first".into(),
                 name: "Ask first".into(),
@@ -7516,6 +7553,7 @@ fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_id
     state.push_thread_for_test(summary("t-1", "/tmp", false));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -7556,6 +7594,7 @@ fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_id
     };
     assert!(state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -7653,6 +7692,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -7764,6 +7804,7 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
     state.set_thread_instance_for_test(Some("claude-work".into()));
     state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -8023,6 +8064,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            access_source: None,
             current_turn: None,
             needs_history: false,
             suggestion: None,
@@ -8066,6 +8108,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
     explicit_pending.mode_changed_to = None;
     state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -8087,6 +8130,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
 
     state.apply(
         AgentEvent::ThreadUpdated {
+            access_source: None,
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -8399,10 +8443,12 @@ fn the_drawer_uses_only_the_current_instances_access_and_its_own_explicit_pick()
         true,
     );
     assert_eq!(state.shown_mode(), None);
+    assert_eq!(state.shown_access_source(), None);
     for id in ["work", "personal"] {
         state.apply(
             AgentEvent::Offer(Offer {
                 instance: Some(id.into()),
+                access_source: Some(crowbar_protocol::lever::AccessSource::User),
                 modes: ["unrestricted", "read-only", "workspace-write"]
                     .into_iter()
                     .map(|id| ModeInfo {
@@ -8416,12 +8462,54 @@ fn the_drawer_uses_only_the_current_instances_access_and_its_own_explicit_pick()
         );
     }
     assert_eq!(state.shown_mode().as_deref(), Some("workspace-write"));
+    assert_eq!(state.shown_access_source(), None);
     state.pick_mode("read-only");
     assert_eq!(state.shown_mode().as_deref(), Some("read-only"));
     state.pick_instance_model("personal", "model");
     assert_eq!(state.shown_mode().as_deref(), Some("unrestricted"));
+    assert_eq!(state.shown_access_source(), Some("config.toml"));
+    let mut sent = state.clone();
+    sent.begin_sending("Check the work", None);
+    sent.apply(
+        AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 1,
+        },
+        true,
+    );
+    assert_eq!(sent.shown_access_source(), Some("config.toml"));
+    state.pick_mode("unrestricted");
+    assert_eq!(state.shown_access_source(), None);
     state.pick_instance_model("work", "model");
     assert_eq!(state.shown_mode().as_deref(), Some("workspace-write"));
+}
+
+#[test]
+fn a_threads_access_source_follows_the_record_and_clears_on_the_same_explicit_mode() {
+    use serde_json::json;
+    let mut state = connected_state(false);
+    for (message, expected) in [
+        (
+            json!({"reply":"resumed","thread":"one","instance":"work","mode":"unrestricted","access_source":"user"}),
+            Some("config.toml"),
+        ),
+        (
+            json!({"event":"thread-updated","thread":"one","title":"A title"}),
+            Some("config.toml"),
+        ),
+        (
+            json!({"event":"thread-updated","thread":"one","mode":"unrestricted"}),
+            None,
+        ),
+        (
+            json!({"event":"thread-updated","thread":"one","mode":"unrestricted","access_source":"project"}),
+            Some("Project config.toml"),
+        ),
+        (json!({"reply":"mode-set","thread":"one","mode":"unrestricted"}), None),
+    ] {
+        assert!(state.apply(parse_agent_event(&message).unwrap(), true));
+        assert_eq!(state.shown_access_source(), expected);
+    }
 }
 
 #[test]

@@ -155,6 +155,11 @@ fn preference(
     let caption = match (source, field) {
         (StartSource::Project, _) => "This project · Reset in the menu",
         (StartSource::Harness, Field::Harness) => "Lever Settings",
+        (StartSource::Harness, Field::Mode) => projects
+            .choices
+            .as_ref()
+            .and_then(|c| c.offer.access_source)
+            .map_or_else(|| source.label(), |s| s.label()),
         _ => source.label(),
     };
     let value_label = match id {

@@ -1185,6 +1185,7 @@ pub struct ThreadRecord {
     pub effort: Option<String>,
     pub switches: Switches,
     pub mode: String,
+    pub access_source: Option<crowbar_protocol::lever::AccessSource>,
     pub started: i64,
     pub updated: i64,
     pub working: bool,
@@ -1384,6 +1385,9 @@ pub enum ThreadProject {
     Chosen(String),
     Matched(Vec<String>),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InheritedAccess(pub(crate) Option<crowbar_protocol::lever::AccessSource>);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SavedAccess {

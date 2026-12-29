@@ -126,6 +126,18 @@ impl LeverSettingsState {
         self.offers.get(id)?.models.as_ref()
     }
 
+    pub(crate) fn access_from_harness(&self, id: &str) -> Option<String> {
+        if self.snapshot().new_thread.access_for(id).is_some() {
+            return None;
+        }
+        let offer = self.model_offer(id)?;
+        let source = offer.access_source?.in_sentence();
+        let name = crowbar_protocol::lever::mode_name(&offer.modes.first()?.id, &offer.modes);
+        Some(format!(
+            "In your home folder, new threads use {name} from {source}. Other folders can differ."
+        ))
+    }
+
     pub(crate) fn new_thread_switches(&self) -> Vec<(SwitchInfo, bool)> {
         let start = &self.snapshot().new_thread;
         let offer = start.instance.as_deref().and_then(|id| self.model_offer(id));

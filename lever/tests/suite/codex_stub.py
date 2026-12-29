@@ -527,6 +527,11 @@ for line in sys.stdin:
             result["config"].update({"sandbox_mode": "workspace-write", "approval_policy": "never"})
         if (home / "configured").exists():
             result["config"].update(json.loads((home / "configured").read_text()))
+        if params.get("includeLayers"):
+            settings = json.loads((home / "configured").read_text()) if (home / "configured").exists() else {}
+            if full:
+                settings.update({"sandbox_mode": "danger-full-access", "approval_policy": "never"})
+            result["origins"] = {key: {"name": {"type": "user", "profile": None}} for key in settings}
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
         if is_limited:

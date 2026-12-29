@@ -203,7 +203,12 @@ fn a_delegate_keeps_the_mode_of_a_parent_on_another_instance(
 ) {
     let mut pair = pair(dir, model, giver, taker, mode);
     let offered = pair.models("taker")["modes"].clone();
-    let listed = ["read-only", "workspace-write", "unrestricted"];
+    let listed = [
+        "read-only",
+        "workspace-write",
+        "workspace-write+automatic",
+        "unrestricted",
+    ];
     let ids = offered.as_array().unwrap().iter().map(|offer| offer["id"].as_str());
     assert!(ids.eq(listed.map(Some)), "{offered}");
     let target = pair.target();

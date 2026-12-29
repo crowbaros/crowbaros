@@ -71,7 +71,7 @@ impl Run {
             .unwrap();
         store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
         store
-            .set_effective_access("parent", None, mode, mode, "/tmp", Some("session"))
+            .set_effective_access("parent", None, (mode, None), mode, "/tmp", Some("session"))
             .unwrap();
         let parent = Expected {
             id: "parent".into(),
@@ -112,7 +112,7 @@ impl Run {
         let session = format!("session-{id}");
         self.store.set_harness_session_id(id, &session).unwrap();
         self.store
-            .set_effective_access(id, None, &opened, self.default, "/tmp", Some(&session))
+            .set_effective_access(id, None, (&opened, None), self.default, "/tmp", Some(&session))
             .unwrap();
         if !thread.picked {
             thread.own = thread

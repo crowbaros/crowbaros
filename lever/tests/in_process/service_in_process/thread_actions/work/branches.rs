@@ -26,6 +26,7 @@ impl Working {
         open_on(self, child, child, &mode, model);
         if model == "gpt" && !mode.starts_with("read-only") {
             self.pair.selected(HarnessEvent::AccessChanged {
+                source: None,
                 thread_id: child.into(),
                 session_id: Some(child.into()),
                 mode: mode.clone(),

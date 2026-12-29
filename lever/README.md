@@ -470,7 +470,12 @@ Harness instances are never passed on Lever's command line.
   request in the parent's name.
 - **Access in Codex.** New threads use the instance and folder configuration,
   including configured Full access, unless the person sets a Codex default
-  or picks a mode for that thread. Read only can run commands. Look at the
+  or picks a mode for that thread. The drawer and Lever Settings name
+  `config.toml` when it supplies the mode. Pick **Auto** to let Codex write
+  in the workspace and temporary folders with restricted network access.
+  [Codex reviews requests for more access](../docs/development/lever-codex-auto-2026-12-28.md).
+  Auto is available wherever the Codex policy allows it, even if the
+  instance has no access settings. Read only can run commands. Look at the
   mode's description for network access, writable folders and approval rules.
   Lever checks the policy before loading the session and again before each
   prompt. A policy that cannot be verified, such as extra writable roots or

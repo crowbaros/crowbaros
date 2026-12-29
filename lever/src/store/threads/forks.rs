@@ -340,6 +340,10 @@ impl Store {
                  baseline,baseline_instance,mode_named AND baseline_instance IS NOT harness_instance FROM threads WHERE id=?3",
             params![thread, now, request.thread, copy.as_ref().map(|c| &c.source.path)],
         )?;
+        tx.execute(
+            "INSERT INTO meta(key,value) SELECT 'access_source:'||?1,value FROM meta WHERE key='access_source:'||?2",
+            params![thread, request.thread],
+        )?;
         inherit(&tx, &thread, &origin)?;
         let message = serde_json::to_string(&point.message).map_err(|e| ProjectError::Storage(e.to_string()))?;
         tx.execute(

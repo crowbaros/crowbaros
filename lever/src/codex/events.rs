@@ -293,7 +293,7 @@ impl Codex {
                 let params = p
                     .copies
                     .holding(&p.cwd)
-                    .map_or_else(|| json!({"cwd":p.cwd}), |copy| copy.query());
+                    .map_or_else(|| json!({"cwd":p.cwd,"includeLayers":true}), |copy| copy.query());
                 self.call("config/read", params, Pending::Config);
             }
             Pending::Config => {
@@ -698,6 +698,7 @@ impl Codex {
                         p.mode = access.id();
                         p.requested = format!("{}/{}", access.configured_id(), p.mode);
                         p.events.push(Event::AccessChanged {
+                            source: None,
                             thread_id: p.thread.clone(),
                             session_id: p.session.clone(),
                             mode: p.mode.clone(),
@@ -1410,6 +1411,7 @@ impl Codex {
                         .ok_or("The session ended before its access was checked.")?;
                     p.mode = selected.id();
                     p.events.push(Event::AccessChanged {
+                        source: selected.selected_source(&p.requested),
                         thread_id: p.thread.clone(),
                         session_id: Some(session_id.clone()),
                         mode: selected.id(),
@@ -1682,6 +1684,7 @@ impl Codex {
         let p = &mut self.protocol;
         if !self.unsaved && p.limited.is_none() {
             p.events.push(Event::AccessChanged {
+                source: None,
                 thread_id: p.thread.clone(),
                 session_id: p.session.clone(),
                 mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
@@ -1733,6 +1736,7 @@ impl Codex {
         };
         if !self.unsaved {
             p.events.push(Event::AccessChanged {
+                source: access.selected_source(&p.requested),
                 thread_id: p.thread.clone(),
                 session_id: Some(sid.into()),
                 mode: access.id(),
@@ -1806,6 +1810,7 @@ impl Codex {
             }
         } else if !self.unsaved {
             p.events.push(Event::AccessChanged {
+                source: access.selected_source(&p.requested),
                 thread_id: p.thread.clone(),
                 session_id: p.session.clone(),
                 mode: access.id(),

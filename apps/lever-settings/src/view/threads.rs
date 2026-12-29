@@ -939,7 +939,12 @@ pub(crate) fn render_threads(
             options.extend(offer.modes.iter().map(|mode| (mode.id.as_str(), mode.name.as_str())));
         }
         if effective_mode.is_empty() {
-            "Uses the harness settings for the working folder, including Full access when configured.".into()
+            chosen_instance
+                .as_deref()
+                .and_then(|id| state.access_from_harness(id))
+                .unwrap_or_else(|| {
+                    "Uses the harness settings for the working folder, including Full access when configured.".into()
+                })
         } else {
             crowbar_protocol::lever::mode_description(effective_mode)
         }

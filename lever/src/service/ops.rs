@@ -3585,7 +3585,9 @@ impl Service {
         };
         switches.extend(parsed.requested_switches.clone());
 
-        let mode_changed = parsed.requested_mode.is_some_and(|m| m != meta.mode);
+        let mode_changed = parsed
+            .requested_mode
+            .is_some_and(|m| m != meta.mode || self.configured_access(&instance_id));
         let effort_changed = parsed
             .requested_effort
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
@@ -3968,7 +3970,7 @@ impl Service {
             if begun.named && target.mode == CONFIGURED_ACCESS {
                 let default = self
                     .model_catalog(&target.instance_id, &target.cwd)
-                    .and_then(|catalog| catalog.modes.first());
+                    .and_then(|catalog| catalog.initial_mode());
                 return Ok(default.map_or(CONFIGURED_ACCESS, String::as_str).to_owned());
             }
             return begun.next_request(&target.mode, begun.named).ok_or_else(asks);

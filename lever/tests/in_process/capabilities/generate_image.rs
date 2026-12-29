@@ -105,6 +105,7 @@ impl Caller {
         self.harness.set_session_mode("main", "plan");
         self.harness.push_event(if access {
             HarnessEvent::AccessChanged {
+                source: None,
                 thread_id: self.thread.clone(),
                 session_id: Some("main".into()),
                 mode: "plan".into(),
