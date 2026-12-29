@@ -2263,16 +2263,20 @@ compares the saved entry again before committing an edit. Public setup
 goes in Lever settings. Environment variables and HTTP headers have
 their values in the person's keyring, bound to the server, destination
 and revision. A replacement gets its own entry before the settings file
-changes. Failure discards the replacement.
+changes. Failure discards the replacement. After a file reload Lever
+retires keys whose server, revision or destination has gone away.
+Cleanup runs off the service loop, retries after unlock and drops
+pending removals for keys the file uses again.
 
 Only the person's **Import** action asks the adapters to read their
 instances' MCP configuration. Each adapter knows its own paths, formats
 and options. Lever compares the entries including their private values.
 The preview carries names, sources, a summary and any reason an entry
 cannot be copied. Lever keeps a random preview ID and a private digest
-of the entries for ten minutes. On confirmation it reads them again,
-checks the digest and validates the selected names. It stages their
-keyring entries and saves the selection in one settings change.
+of the source entries for ten minutes. On confirmation it reads them
+again, checks the digest and validates each selected entry against the
+preview and the current list. It stages the keyring entries and saves
+the selection in one settings change.
 Import never writes a harness file.
 
 Lever takes a snapshot when it starts a thread's harness. It omits

@@ -265,4 +265,17 @@ fn shared_mcp_review_saved_header_matches_and_locked_comparisons_leave_unrelated
             .apply(&lease, select(1), saved.clone(), keys.as_ref())
             .is_ok()
     );
+    keys.seed(
+        &secrets::keyring_entry(&saved[0]).unwrap(),
+        "variables",
+        r#"{"Authorization":"Bearer different-example"}"#,
+    );
+    let (changed, _) = inspect("Authorization").preview().unwrap();
+    assert!(changed.entries[0].selectable && changed.entries[0].conflict);
+    assert_eq!(
+        inspect("Authorization")
+            .apply(&lease, select(0), saved.clone(), keys.as_ref())
+            .err(),
+        Some(EXPIRED)
+    );
 }

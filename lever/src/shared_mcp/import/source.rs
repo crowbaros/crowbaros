@@ -178,7 +178,10 @@ impl Definition {
     pub(crate) fn http(url: &Value, headers: Option<&Value>) -> Result<Self> {
         Ok(Self {
             target: McpTarget::Http {
-                address: literal(url)?.to_owned(),
+                address: literal(url)?
+                    .split_once("://")
+                    .map(|(scheme, rest)| format!("{}://{rest}", scheme.to_ascii_lowercase()))
+                    .ok_or(SHAPE)?,
             },
             values: values(headers)?,
             enabled: true,
@@ -193,8 +196,18 @@ impl Definition {
     }
 
     fn candidate(self, name: &str) -> Result<Candidate> {
+        if validation::private(name)
+            || super::super::credentials(&self.values).any(|value| super::super::exposes(name, value))
+            || name.len() > 64
+            || name
+                .chars()
+                .any(|c| !c.is_ascii_alphanumeric() && !matches!(c, '.' | ' ' | '-' | '_'))
+        {
+            return Err("Use a short public name without credentials. Set this server up manually.");
+        }
+        let name = name.trim().replace([' ', '.'], "-");
         let setup = McpSetup {
-            name: name.to_owned(),
+            name,
             target: self.target,
             variables: self.values.keys().cloned().collect(),
             enabled: self.enabled,

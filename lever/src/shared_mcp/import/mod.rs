@@ -29,9 +29,80 @@ struct Candidate {
     values: Values,
 }
 
+fn package(program: &str, args: &[String]) -> Option<String> {
+    if program != "npx" {
+        return None;
+    }
+    let argument = args.iter().find(|word| !matches!(word.as_str(), "-y" | "--yes"))?;
+    let scoped = argument.strip_prefix('@').unwrap_or(argument);
+    let (name, version) = scoped.split_once('@').unwrap_or((scoped, ""));
+    if argument.len() > 96
+        || argument.starts_with('-')
+        || validation::private(argument)
+        || !name.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+        })
+        || name.matches('/').count() != usize::from(argument.starts_with('@'))
+        || !(version == "latest" || version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    {
+        return None;
+    }
+    Some(argument.clone())
+}
+
+fn endpoint(address: &str) -> String {
+    let Ok(url) = check_base_url(address) else {
+        return "HTTP server".into();
+    };
+    let path = url
+        .path
+        .split('/')
+        .map(|part| {
+            if part.len() <= 20
+                && part.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                && !part.contains("private")
+                && !validation::private(part)
+            {
+                part
+            } else {
+                "…"
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let authority = address.strip_suffix(url.path).unwrap_or(address);
+    format!("{authority}{path}")
+}
+
 impl Candidate {
+    fn same_setup(&self, setup: &McpSetup) -> bool {
+        self.setup.target == setup.target
+            && self.setup.enabled == setup.enabled
+            && match &setup.target {
+                McpTarget::Command { .. } => self.setup.variables == setup.variables,
+                McpTarget::Http { .. } => {
+                    self.setup.variables.len() == setup.variables.len()
+                        && setup
+                            .variables
+                            .iter()
+                            .all(|name| self.values.keys().any(|key| key.eq_ignore_ascii_case(name)))
+                }
+            }
+    }
+
     fn matches(&self, setup: &McpSetup, values: &Values) -> bool {
-        self.setup.target == setup.target && self.setup.enabled == setup.enabled && self.values == *values
+        self.same_setup(setup)
+            && match &setup.target {
+                McpTarget::Command { .. } => self.values == *values,
+                McpTarget::Http { .. } => self.values.iter().all(|(key, value)| {
+                    values
+                        .iter()
+                        .any(|(other, v)| other.eq_ignore_ascii_case(key) && value == v)
+                }),
+            }
     }
 
     fn detail(&self) -> String {
@@ -43,12 +114,10 @@ impl Candidate {
                     .unwrap_or("Program");
                 let count = args.len();
                 let noun = if count == 1 { "argument" } else { "arguments" };
-                format!("{name} · {count} {noun}")
+                let label = package(name, args).map_or_else(|| name.to_owned(), |package| format!("{name} {package}"));
+                format!("{label} · {count} {noun}")
             }
-            McpTarget::Http { address } => {
-                let host = check_base_url(address).map_or("HTTP server", |url| url.host);
-                format!("HTTP · {host}")
-            }
+            McpTarget::Http { address } => endpoint(address),
         };
         let status = if self.setup.enabled { "On" } else { "Off" };
         let count = self.values.len();
@@ -61,6 +130,25 @@ impl Candidate {
 struct Entry {
     public: McpPreviewEntry,
     candidate: Option<Candidate>,
+    #[serde(skip)]
+    unavailable: Option<&'static str>,
+    #[serde(skip)]
+    conflict: bool,
+}
+
+impl Entry {
+    fn available(&self) -> bool {
+        self.candidate.is_some() && self.unavailable.is_none()
+    }
+
+    fn render(mut self) -> McpPreviewEntry {
+        if let Some(reason) = self.unavailable {
+            self.public.detail = reason.into();
+            self.public.selectable = false;
+        }
+        self.public.conflict = self.conflict;
+        self.public
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +163,7 @@ pub(crate) struct Lease {
     id: String,
     stamp: [u8; 32],
     expires: Instant,
+    choices: Vec<Option<bool>>,
 }
 
 impl Lease {
@@ -98,10 +187,15 @@ impl Catalog {
         } else {
             result
         };
-        let public_name = if is_valid_instance_id(name) && !validation::private(name) {
-            name.to_owned()
+        let public_name = match &result {
+            Ok(candidate) => candidate.setup.name.clone(),
+            Err(_) if is_valid_instance_id(name) && !validation::private(name) => name.to_owned(),
+            Err(_) => format!("Entry {}", self.inspected),
+        };
+        let source = if result.is_ok() && public_name != name {
+            format!("{label} ({name})")
         } else {
-            format!("Entry {}", self.inspected)
+            label.to_owned()
         };
         let (detail, candidate) = match result {
             Ok(candidate) => {
@@ -111,8 +205,8 @@ impl Catalog {
                         .as_ref()
                         .is_some_and(|other| other.matches(&candidate.setup, &candidate.values))
                 }) {
-                    let source = if entry.public.name == name {
-                        label.to_owned()
+                    let source = if entry.public.name == name || public_name != name {
+                        source
                     } else {
                         format!("{label} ({public_name})")
                     };
@@ -128,12 +222,14 @@ impl Catalog {
         self.entries.push(Entry {
             public: McpPreviewEntry {
                 name: public_name,
-                sources: vec![label.to_owned()],
+                sources: vec![source],
                 detail,
                 selectable: candidate.is_some(),
                 conflict: false,
             },
             candidate,
+            unavailable: None,
+            conflict: false,
         });
     }
 
@@ -143,18 +239,26 @@ impl Catalog {
         let mut saved_values = HashMap::new();
         for entry in &mut self.entries {
             let Some(candidate) = &entry.candidate else { continue };
-            if saved.iter().any(|server| {
-                server.setup.target == candidate.setup.target
-                    && server.setup.variables == candidate.setup.variables
-                    && server.setup.enabled == candidate.setup.enabled
-                    && saved_values
-                        .entry(&server.id)
-                        .or_insert_with(|| secrets::read(server, keys))
-                        .as_ref()
-                        .is_ok_and(|values| candidate.matches(&server.setup, values))
-            }) {
-                entry.public.detail = "Already shared in Lever.".into();
-                entry.public.selectable = false;
+            for server in saved.iter().filter(|s| candidate.same_setup(&s.setup)) {
+                match saved_values
+                    .entry(&server.id)
+                    .or_insert_with(|| secrets::read(server, keys))
+                {
+                    Ok(values) if candidate.matches(&server.setup, values) => {
+                        entry.unavailable = Some("Already shared in Lever.");
+                        break;
+                    }
+                    Err(reason) if *reason == secrets::LOCKED => {
+                        entry.unavailable = Some("Unlock the keyring and open Import again to compare this server.");
+                    }
+                    Err(_) => {
+                        entry.unavailable =
+                            Some("Check the values for the saved server before comparing it. Open Import again.");
+                    }
+                    _ => {}
+                }
+            }
+            if !entry.available() {
                 continue;
             }
             let key = entry.public.name.to_ascii_lowercase();
@@ -163,8 +267,7 @@ impl Catalog {
             }
         }
         for entry in &mut self.entries {
-            entry.public.conflict =
-                entry.public.selectable && conflicts.contains(&entry.public.name.to_ascii_lowercase());
+            entry.conflict = entry.available() && conflicts.contains(&entry.public.name.to_ascii_lowercase());
         }
     }
 
@@ -179,10 +282,15 @@ impl Catalog {
             id: random_hex(16),
             stamp: self.stamp()?,
             expires: Instant::now() + Duration::from_secs(600),
+            choices: self
+                .entries
+                .iter()
+                .map(|row| row.available().then_some(row.conflict))
+                .collect(),
         };
         let preview = McpPreview {
             id: lease.id.clone(),
-            entries: self.entries.into_iter().map(|entry| entry.public).collect(),
+            entries: self.entries.into_iter().map(Entry::render).collect(),
         };
         Ok((preview, lease))
     }
@@ -209,7 +317,7 @@ impl Catalog {
             let mut candidate = self
                 .entries
                 .get_mut(choice.index)
-                .filter(|entry| entry.public.selectable)
+                .filter(|entry| entry.available() && lease.choices.get(choice.index) == Some(&Some(entry.conflict)))
                 .and_then(|entry| entry.candidate.take())
                 .ok_or(EXPIRED)?;
             if !names.insert(choice.name.to_ascii_lowercase()) {

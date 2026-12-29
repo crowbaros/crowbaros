@@ -225,9 +225,30 @@ process reads the keyring. For a command it starts the program directly
 with a small environment and the saved variables. For HTTP it sends
 the saved headers to that endpoint, follows no redirects and accepts
 JSON or event streams. A remote endpoint requires HTTPS. A local
-loopback endpoint can use HTTP. Lever discards a program's standard
-error and masks literal saved values in returned text. Only use servers
-you trust with those values. A server can use them outside Lever.
+loopback endpoint can use HTTP.
+
+Check and live sessions apply the same rules to server replies. Lever
+discards standard error, masks saved values in text and structured
+results, and preserves MCP fields, request IDs and tool definitions.
+Values shorter than four bytes match as whole words. A private folder
+remains masked in returned file paths. If a tool name or schema
+identifier contains a credential, Lever refuses the reply. A
+command must reserve standard output for MCP. Invalid output stops the
+server and reports the failure to waiting callers.
+
+Over HTTP, Lever accepts JSON or server-sent events. It answers pings
+while a request is pending. It forwards questions about roots, sampling
+or elicitation only when the harness advertises the corresponding
+capability. Check advertises none of these. A cancellation can reach the
+server during a call. If an existing session expires, Lever reports the
+failure and reconnects for the next request. It never replays that call.
+Check what happened before deciding whether to try again.
+
+Only use servers you trust. A server can use a value outside Lever or
+encode it in a form Lever cannot recognize. Keep credentials out of
+arguments and URL paths. Lever refuses recognizable credentials there,
+including common token and password flags. It cannot tell every
+unlabelled credential from an ordinary argument.
 
 **Names and permissions.** The harness keeps its own `books`. The shared
 copy uses a name like `lever_books_f1e2d3c4b5a6`, shown in Studio Settings,
@@ -257,9 +278,11 @@ for the Crowbar bridge apply only to that bridge.
 
 **Import** in Studio Settings sends `preview-mcp-servers` on the person
 socket. Each instance looks in its own configuration. The preview
-identifies the harness, instance and source, with a program name or
-HTTP host and counts of arguments and private values. No server runs
-as part of import. Adding a server by hand, refreshing the list and
+identifies the harness, instance and source. It shows the program,
+a recognizable `npx` package or an HTTP address with simple path
+components. Other arguments, opaque path components and private values
+stay hidden. Check the full command or address in its source. No server
+runs as part of import. Adding a server by hand, refreshing the list and
 starting a thread never request an import.
 
 | Harness | Where to find the original in that instance | How to stop the original starting |
@@ -274,7 +297,10 @@ and Streamable HTTP addresses with literal headers. It keeps the on
 or off switch and puts every value in the keyring. Keep project-only
 entries, sign-ins and tool restrictions in the harness. Lever skips
 unsupported options, file and variable references, and symbolic links.
-It reads up to 2 MiB per file, 8 MiB in all and 256 entries.
+It reads up to 2 MiB per file, 8 MiB in all and 256 entries. Matching
+ignores case in HTTP header names. Command variables are case-sensitive.
+If a saved server needs the keyring to compare its values, unlocking
+it does not invalidate a selection of unrelated entries.
 
 **Import selected** sends `import-mcp-servers` with the preview ID and
 the entries and shared names the person chose. Lever confirms the
