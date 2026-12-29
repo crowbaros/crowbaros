@@ -523,8 +523,8 @@ impl AgentSurface {
         }
         if req.kind == "plan" && !req.detail.trim().is_empty() {
             container = container.child(Self::render_plan_card_body(&req.detail, p));
-        } else if req.gives_work() {
-            container = container.child(Self::render_work_box(req, p));
+        } else if req.gives_work() || req.kind == crowbar_protocol::lever::TOOL_LIST_THREADS {
+            container = container.child(Self::render_request_text(req, p));
         } else if let Some(detail) = Self::render_request_detail_box(req, p) {
             container = container.child(detail);
         }
@@ -578,7 +578,7 @@ impl AgentSurface {
         box_div
     }
 
-    fn render_work_box(req: &agent::Request, p: Palette) -> Stateful<Div> {
+    fn render_request_text(req: &agent::Request, p: Palette) -> Stateful<Div> {
         div()
             .id(SharedString::from(format!("request-detail:{}", req.id)))
             .role(Role::Label)

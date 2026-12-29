@@ -941,6 +941,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The label comes from the answer. Use `crowbar-agent --list` to check
   the current title. Code examples and the saved transcript keep the
   original Markdown.
+- **Searching across projects.** When the Agent
+  [searches saved messages](../README.md#search-across-projects), the
+  terminal names the harness and Model that receive the text. Unless the
+  thread has Full access, answer `once` to allow searches and reads of
+  their matches for this turn, or `no` to decline. A `[read]` line links to
+  each thread opened. For `[River notes](crowbar-thread://t-51c79fa368ab)`,
+  run `crowbar-agent --resume t-51c79fa368ab`. While that search gives the
+  Agent access, the next line shows how to take it back.
 - **The answer is plain text on standard output**, a piece at a time, so it
   reads the same in a terminal and down a pipe. Acts (`[act] ...`), subagents
   (`[subagent] ...`), requests (`[request] ...`), harness moves (`[moved] ...`,

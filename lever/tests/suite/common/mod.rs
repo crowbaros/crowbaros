@@ -42,6 +42,25 @@ pub(crate) fn search_target(lever: &RunningLever) {
     ).unwrap();
 }
 
+pub(crate) fn allow_search(peer: &mut UnixStream, person: &mut UnixStream, parent: &str) {
+    let event = read_until(peer, |v| {
+        (v["event"] == "request" && v["state"] == "waiting") || matches!(v["event"].as_str(), Some("failed" | "done"))
+    });
+    assert_eq!(event["kind"], "list_threads", "{event}");
+    let detail = event["detail"].as_str().unwrap();
+    for part in ["all projects", "this turn", "harness", "Model", "ochre"] {
+        assert!(detail.contains(part), "{detail}");
+    }
+    assert!(!event.to_string().contains("Atlas"));
+    write_frame(
+        person,
+        &json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once"}),
+    )
+    .unwrap();
+    let answer = read_until(person, |v| v.get("reply").is_some());
+    assert_eq!(answer["reply"], "ok", "{answer}");
+}
+
 pub(crate) fn link_fixture(dir: &Path, name: &str, script: &str) -> PathBuf {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite").join(script);
     let program = dir.join(name);

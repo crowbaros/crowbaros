@@ -3661,6 +3661,12 @@ fn a_claude_picture_lever_cannot_read_leaves_the_row_and_the_turn_alone() {
 
 #[test]
 fn claude_search_across_projects_binds_the_read_to_a_main_tool_use() {
+    for mode in ["full-access", "ask-first", "auto"] {
+        search_with_claude(mode);
+    }
+}
+
+fn search_with_claude(mode: &str) {
     let dir = TempDir::new();
     let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
     let search = |id: &str| step(id, "list_threads", json!({"search":"ochre"}));
@@ -3680,10 +3686,13 @@ fn claude_search_across_projects_binds_the_read_to_a_main_tool_use() {
     let sent = call(
         &mut peer,
         json!({"op":"send","instance":"claude-code","cwd":work,"project":project["project"],
-        "mode":"full-access","text":"Check the other project"}),
+        "mode":mode,"text":"Check the other project"}),
     );
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap();
+    if mode != "full-access" {
+        common::allow_search(&mut peer, &mut handshake(&lever.person), thread);
+    }
     let events = turn_events(&mut peer, thread, 1);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
@@ -3703,7 +3712,7 @@ fn claude_search_across_projects_binds_the_read_to_a_main_tool_use() {
     );
     let saved = resume(&mut peer, thread);
     assert_eq!(
-        saved["turns"][0]["requests"][0]["choice"]["chosen"]["thread_id"],
+        saved["turns"][0]["requests"].as_array().unwrap().last().unwrap()["choice"]["chosen"]["thread_id"],
         "t-atlas"
     );
 }

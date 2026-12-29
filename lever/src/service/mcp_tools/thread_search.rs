@@ -202,7 +202,7 @@ impl Service {
             return self.start_search(peer, search, true, Vec::new());
         }
         let detail = format!(
-            "Allow searches across all projects and reading the threads they find for this turn. {}\n\nSearch for “{text}”",
+            "Allow the Agent to search all projects and read matching threads for this turn. {}\n\nSearch for “{text}”",
             search.disclosure()
         );
         let request = NewRequest {

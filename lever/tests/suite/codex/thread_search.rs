@@ -1,7 +1,14 @@
 use super::real_client::{PLAIN_CALLS, heard, instance_ready, real_codex};
 use super::*;
-use crate::common::search_target;
+use crate::common::{allow_search, search_target};
 use std::fs;
+
+const CODEX_MODES: [&str; 4] = [
+    "unrestricted",
+    "read-only",
+    "workspace-write",
+    "workspace-write+automatic",
+];
 
 fn page_and_read(prefix: &str) -> [Value; 2] {
     [
@@ -46,7 +53,7 @@ fn check_receipt(turn: &Value, asked: bool) {
 
 #[test]
 fn codex_search_across_projects_is_read_only_and_asks_once_in_ask_first_and_auto() {
-    for mode in ["unrestricted", "workspace-write", "workspace-write+automatic"] {
+    for mode in CODEX_MODES {
         let dir = TempDir::new();
         let work = dir.0.join("Book");
         fs::create_dir(&work).unwrap();
@@ -81,21 +88,7 @@ fn codex_search_across_projects_is_read_only_and_asks_once_in_ask_first_and_auto
         );
         let asks = mode != "unrestricted";
         if asks {
-            let event = read_until(&mut peer, |v| {
-                (v["event"] == "request" && v["state"] == "waiting")
-                    || matches!(v["event"].as_str(), Some("failed" | "done"))
-            });
-            assert_eq!(event["kind"], "list_threads", "{event}");
-            let detail = event["detail"].as_str().unwrap();
-            for part in ["all projects", "this turn", "harness", "Model", "ochre"] {
-                assert!(detail.contains(part), "{detail}");
-            }
-            assert!(!event.to_string().contains("Atlas"));
-            let answer = call(
-                &mut person,
-                json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once"}),
-            );
-            assert_eq!(answer["reply"], "ok", "{answer}");
+            allow_search(&mut peer, &mut person, parent);
         }
         let result = tool_results(&mut peer, parent, turn);
         let replies = &result["replies"];
@@ -160,7 +153,7 @@ fn a_delegate_with_the_parents_access_cannot_search_across_projects_or_be_found(
     assert!(!result.to_string().contains(child), "{result}");
 }
 
-fn real_search(kind: &str) {
+fn real_search(kind: &str, mode: &str) {
     let dir = TempDir::new();
     let work = dir.0.join("Book");
     fs::create_dir(&work).unwrap();
@@ -189,10 +182,10 @@ fn real_search(kind: &str) {
         "signed-in"
     };
     let models = instance_ready(&mut peer, &work, "real", state);
-    let (model, mode) = match kind {
-        "claude" => (real_claude::large_model(&models), "full-access"),
-        "opencode" => (real_opencode::MODEL.into(), "full-access"),
-        _ => (PLAIN_CALLS.into(), "unrestricted"),
+    let model = match kind {
+        "claude" => real_claude::large_model(&models),
+        "opencode" => real_opencode::MODEL.into(),
+        _ => PLAIN_CALLS.into(),
     };
     search_target(&lever);
     let project = call(&mut peer, json!({"op":"open-project","path":work}));
@@ -203,27 +196,37 @@ fn real_search(kind: &str) {
     );
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap();
+    let asks = !matches!(mode, "unrestricted" | "full-access");
+    if asks {
+        allow_search(&mut peer, &mut handshake(&lever.person), thread);
+    }
     let events = turn_events(&mut peer, thread, 1);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     let replies = heard(&mut peer, thread);
     received(&replies[offset], &replies[offset + 1]);
-    check_receipt(&resume(&mut peer, thread)["turns"][0], false);
+    check_receipt(&resume(&mut peer, thread)["turns"][0], asks);
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, an installed Codex"]
 fn real_codex_search_across_projects() {
-    real_search("codex");
+    for mode in CODEX_MODES {
+        real_search("codex", mode);
+    }
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
 fn real_claude_search_across_projects() {
-    real_search("claude");
+    for mode in ["full-access", "ask-first"] {
+        real_search("claude", mode);
+    }
 }
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an installed OpenCode"]
 fn real_opencode_search_across_projects() {
-    real_search("opencode");
+    for mode in ["full-access", "ask-first"] {
+        real_search("opencode", mode);
+    }
 }

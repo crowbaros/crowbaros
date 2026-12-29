@@ -253,6 +253,30 @@ fn invalid_input_cannot_prompt_or_change_an_ordinary_listing() {
 }
 
 #[test]
+fn pending_scans_leave_ordinary_work_available_and_only_delivered_matches_can_be_read() {
+    let mut h = History::start();
+    let target = h.target.clone();
+    h.approve_search(json!({"search":"unmatched"}));
+    let before = h.svc.wait_poll_fds();
+    let search = h.search_call(json!({"search":"draft"}));
+    for peer in 10..14 {
+        let out = h.svc.handle_request(peer, false, true, &search, &mut h.log);
+        assert!(out.reply.is_none() && out.broadcasts.is_empty());
+    }
+    assert_eq!(h.svc.wait_poll_fds().len(), before.len() + 4);
+    assert_eq!(h.list(json!({}))["total"], 1);
+    assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
+    h.refused_search(json!({"search":"draft"}));
+    for peer in 10..14 {
+        h.svc.on_peer_gone(peer);
+    }
+    let page = h.search_again(json!({"search":"draft"}));
+    assert_eq!(page["threads"][0]["thread_id"], target);
+    assert_eq!(h.read_found(&target)["ok"], true);
+    h.end();
+}
+
+#[test]
 fn completed_workers_recheck_caller_and_target_before_returning_any_text() {
     for change in ["model", "caller", "target", "excerpt", "disconnect", "stop"] {
         let mut h = History::start();
@@ -289,6 +313,39 @@ fn completed_workers_recheck_caller_and_target_before_returning_any_text() {
             }
         }
         assert_eq!(h.read_found(&target)["ok"], false);
+        h.end();
+    }
+}
+
+#[test]
+fn a_scheduled_turn_or_helper_report_cannot_inherit_the_persons_search() {
+    use crowbar_lever::harness::OwnTurnSource;
+
+    for source in [
+        OwnTurnSource::Scheduled,
+        OwnTurnSource::Callback,
+        OwnTurnSource::Report {
+            turn: 1,
+            reference: "report-1".into(),
+        },
+    ] {
+        let mut h = History::start();
+        let (caller, target) = (h.caller.clone(), h.target.clone());
+        h.approve_search(json!({"search":"draft"}));
+        assert_eq!(h.read_found(&target)["ok"], true);
+        finish_turn(&mut h.svc, &h.handle, &mut h.log, &caller, 1);
+        h.handle.report_own_turns();
+        h.handle.push_event(HarnessEvent::OwnTurnBegan {
+            thread_id: caller.clone(),
+            source,
+            message: "Work continued".into(),
+        });
+        h.svc.on_harness_readable(&mut h.log);
+        let saved = h.person(json!({"op":"resume","thread":caller}));
+        assert_eq!(saved["turns"][1]["origin"], "harness", "{saved}");
+        assert_eq!(h.list(json!({}))["total"], 1);
+        h.refused_search(json!({"search":"draft"}));
+        assert_eq!(h.read_found(&target)["text"], CANNOT_READ);
         h.end();
     }
 }
