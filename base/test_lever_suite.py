@@ -30,7 +30,8 @@ class LeverSuite(unittest.TestCase):
         self.env = dict(os.environ, CARGO_NET_OFFLINE="true", CARGO_BUILD_JOBS="1",
                         CARGO_TARGET_DIR=str(self.root / "shared target"),
                         CARGO_BUILD_BUILD_DIR=str(self.root / "shared build"),
-                        CROWBAR_CAPACITY_DIR=str(self.root / "room"), CROWBAR_SCRATCH=str(self.root))
+                        CROWBAR_CAPACITY_DIR=str(self.root / "room"),
+                        CROWBAR_OUTPUTS_DIR=str(self.root / "outputs"), CROWBAR_SCRATCH=str(self.root))
         for key in ("CROWBAR_CAPACITY", "CROWBAR_CAPACITY_HELD", "GITHUB_ACTIONS"):
             self.env.pop(key, None)
 
@@ -38,7 +39,8 @@ class LeverSuite(unittest.TestCase):
         root = self.root / name
         for directory in ("lever", "base", "third_party/gpui/packaging", "src", "examples", "tests"):
             (root / directory).mkdir(parents=True)
-        for file in ("lever/suite.py", "base/capacity.py", "base/config.json", "base/owned.py", "base/scratch.py"):
+        for file in ("lever/suite.py", "base/capacity.py", "base/config.json", "base/outputs.py",
+                     "base/owned.py", "base/scratch.py"):
             shutil.copyfile(ROOT / file, root / file)
         with (root / "base/capacity.py").open("a") as module:
             module.write("\nfrom functools import partial\n"
