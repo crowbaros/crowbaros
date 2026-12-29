@@ -129,6 +129,15 @@ mod tests {
         list.iter().map(ToString::to_string).collect()
     }
 
+    fn json(value: &OwnedValue) -> serde_json::Value {
+        match &**value {
+            zvariant::Value::U32(number) => (*number).into(),
+            zvariant::Value::F64(number) => (*number).into(),
+            zvariant::Value::Str(text) => text.as_str().into(),
+            other => panic!("the fixture has no form for {other:?}"),
+        }
+    }
+
     #[test]
     fn every_namespace_is_asked_for_by_none_or_an_empty_pattern() {
         assert!(asked_for(&[], APPEARANCE));
@@ -164,6 +173,24 @@ mod tests {
             text_scaling_factor(TextSize::new(18).unwrap())
         );
         assert!(read_all(&patterns(&["org.gnome.desktop.wm.*"]), DARK).is_empty());
+    }
+
+    #[test]
+    fn read_all_gives_the_settings_the_boot_check_is_tested_against() {
+        let fonts = Typography {
+            interface: FontName::new("M+ 1p (Display) v2.0").unwrap(),
+            monospace: FontName::new("Source_Code-Pro 3").unwrap(),
+        };
+        let served: serde_json::Value = read_all(&[], Appearance { fonts, ..DARK })
+            .into_iter()
+            .map(|(namespace, keys)| {
+                let keys: serde_json::Value = keys.iter().map(|(key, value)| (key.as_str(), json(value))).collect();
+                (namespace, keys)
+            })
+            .collect();
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../checks/portal_settings.json")).unwrap();
+        assert_eq!(served, expected);
     }
 
     #[test]
