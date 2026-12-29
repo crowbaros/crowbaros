@@ -12,6 +12,15 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_TERM_COLOR: always
+  CI_SOURCES: |
+    /*
+    !/docs/branding/**/*.zip
+    !/docs/branding/**/*.pdf
+    !/docs/branding/**/*.png
+    /docs/branding/crowbaros-brand-kit/wallpapers/**
+    !/docs/development/**/*.png
+    !/docs/development/**/*.jpg
+    !/.impeccable/review/**/*.png
 
 jobs:
   compositor:
@@ -28,6 +37,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
 
       - name: Install Rust
         id: rustc
