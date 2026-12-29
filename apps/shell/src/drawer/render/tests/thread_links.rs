@@ -2324,6 +2324,33 @@ fn private_draft_quote_comments_refuse_key_pastes_before_insertion(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_quote_refuses_a_key_completed_by_paste_even_when_more_typing_follows(cx: &mut TestAppContext) {
+    let (view, win) = quote_exhibition_link(cx);
+    let field = view.read_with(win, |v, _| v.quote_comment_entity());
+    field.update(win, |field, cx| {
+        field.paste_text("Check ghp_", cx);
+        let delay = cx.background_executor().timer(std::time::Duration::from_secs(1));
+        let read = cx.background_executor().spawn(async move {
+            delay.await;
+            Some("a".repeat(36))
+        });
+        field.receive_comment_paste(read, cx);
+    });
+    win.simulate_input("notes");
+    win.executor().advance_clock(std::time::Duration::from_secs(2));
+    win.run_until_parked();
+    view.read_with(win, |_, cx| {
+        assert_eq!(field.read(cx).text(), "Check ghp_notes");
+        assert!(
+            field
+                .read(cx)
+                .comment_paste_status()
+                .is_some_and(|notice| notice.contains("key"))
+        );
+    });
+}
+
+#[gpui::test]
 fn private_draft_comment_edits_and_pastes_cannot_repeat_an_attached_value(cx: &mut TestAppContext) {
     let (view, win) = quote_exhibition_link(cx);
     let sample = "example-value";

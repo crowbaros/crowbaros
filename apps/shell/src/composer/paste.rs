@@ -160,31 +160,35 @@ mod tests {
     #[test]
     fn a_paste_can_complete_every_missing_part_of_a_key_without_replacing_the_rest_of_the_line() {
         use crate::agent::private_paste::PrivatePaste;
-        let key = format!("ghp_{}", "a".repeat(36));
-        for start in 0..key.len() {
-            for end in start + 1..=key.len() {
-                let left = format!("Café\nTOKEN={}", &key[..start]);
-                let right = format!("{}\nKeep", &key[end..]);
-                let mut field = TextBuffer::new_multiline("", 512);
-                field.set_text_selected(format!("{left}?{right}"), left.len()..left.len() + 1);
-                let mut pastes = Pastes::default();
-                let point = pastes.begin(&field);
-                let clipboard = &key[start..end];
-                let (preview, inserted) = point.preview(&field, clipboard).unwrap();
-                let edge = PrivatePaste::across_boundary(preview.as_str(), inserted);
-                if clipboard == key {
-                    assert!(edge.is_none());
-                    continue;
+        for key in [
+            format!("ghp_{}", "a".repeat(36)),
+            format!("sk_test_{}{}", "a".repeat(24), "b".repeat(8)),
+        ] {
+            for start in 0..key.len() {
+                for end in start + 1..=key.len() {
+                    let left = format!("Café\nTOKEN={}", &key[..start]);
+                    let right = format!("{}\nKeep", &key[end..]);
+                    let mut field = TextBuffer::new_multiline("", 512);
+                    field.set_text_selected(format!("{left}?{right}"), left.len()..left.len() + 1);
+                    let mut pastes = Pastes::default();
+                    let point = pastes.begin(&field);
+                    let clipboard = &key[start..end];
+                    let (preview, inserted) = point.preview(&field, clipboard).unwrap();
+                    let edge = PrivatePaste::across_boundary(preview.as_str(), inserted);
+                    if clipboard == key {
+                        assert!(edge.is_none());
+                        continue;
+                    }
+                    let offer = edge.unwrap();
+                    assert!(offer.original() == clipboard && offer.single_value() == Some(key.as_str()));
+                    let (before, after) = offer.edges().unwrap();
+                    point.include_edges(before, after);
+                    let (public, values) = offer.private(&[]).unwrap();
+                    assert!(values["TOKEN"].as_str() == key);
+                    assert!(pastes.insert(point, &mut field, &public));
+                    assert_eq!(field.text(), "Café\nTOKEN=[private]\nKeep");
+                    assert_eq!(field.cursor_offset(), "Café\nTOKEN=[private]".len());
                 }
-                let offer = edge.unwrap();
-                assert!(offer.original() == clipboard && offer.single_value() == Some(key.as_str()));
-                let (before, after) = offer.edges().unwrap();
-                point.include_edges(before, after);
-                let (public, values) = offer.private(&[]).unwrap();
-                assert!(values["TOKEN"].as_str() == key);
-                assert!(pastes.insert(point, &mut field, &public));
-                assert_eq!(field.text(), "Café\nTOKEN=[private]\nKeep");
-                assert_eq!(field.cursor_offset(), "Café\nTOKEN=[private]".len());
             }
         }
     }
