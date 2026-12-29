@@ -745,6 +745,10 @@ impl Service {
 
     fn retry_wait_after_error(&mut self, id: &str, err: &str, log: &mut Log) {
         store_failed(log, err);
+        self.delay_wait_start(id);
+    }
+
+    fn delay_wait_start(&mut self, id: &str) {
         self.later
             .start_retry
             .insert(id.to_owned(), Instant::now() + START_RETRY);
@@ -991,7 +995,7 @@ impl Service {
     ) -> Option<String> {
         broadcasts.extend(outcome.broadcasts);
         let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) else {
-            self.later.start_retry.insert(record.id, Instant::now() + START_RETRY);
+            self.delay_wait_start(&record.id);
             return None;
         };
         self.later.pending.remove(&record.id);

@@ -5,6 +5,8 @@ use super::probes::Probe;
 use super::{ErrorCode, HarnessKey, ModelCatalog, RequestOutcome, Service, error_outcome};
 use crate::log::Log;
 pub(super) use crate::service::instance_resolve::permits_mode;
+use crate::store::TurnRecord;
+use crowbar_protocol::lever::{FailureCause, RetryMove};
 use std::task::Poll;
 
 pub(in super::super) struct CatalogChoice {
@@ -35,6 +37,69 @@ pub(super) fn hint<'a>(ids: impl Iterator<Item = &'a str>) -> String {
 }
 
 impl Service {
+    pub(in crate::service) fn retry_destination(
+        &self,
+        thread: &str,
+        turn: &TurnRecord,
+        destination: &RetryMove,
+    ) -> Result<String, RequestOutcome> {
+        let storage = |error: String| error_outcome(ErrorCode::StorageError, &error);
+        let refused = |message: &str| error_outcome(ErrorCode::Refused, message);
+        let record = self.recorded();
+        let meta = record
+            .meta(thread)
+            .map_err(storage)?
+            .ok_or_else(|| refused("Open this thread again."))?;
+        if !turn.failure.as_ref().is_some_and(|failure| {
+            failure.cause == FailureCause::UsageLimit && failure.instance.as_ref() == Some(&meta.harness_instance)
+        }) || meta.has_pending_move()
+            || meta.harness_instance == destination.instance
+            || meta.cwd != destination.cwd
+            || meta.mode != destination.mode
+        {
+            return Err(refused(
+                "The thread changed. Check the harness, folder and access before continuing.",
+            ));
+        }
+        if turn.delegate.is_some()
+            || record
+                .task_parent(thread)
+                .map_err(storage)?
+                .is_some_and(|parent| !parent.independent)
+            || record.held_link(thread).map_err(storage)?.is_some()
+        {
+            return Err(refused(
+                "Keep this assignment on its harness so the parent can track its work and access.",
+            ));
+        }
+        let instance = &destination.instance;
+        let unavailable =
+            || refused("Choose a signed-in harness that offers this Model and access in the thread’s folder.");
+        let config = self.instance_config(instance).ok_or_else(unavailable)?;
+        let mode = self
+            .instance_status(config)
+            .retry_mode(&meta.mode)
+            .ok_or_else(unavailable)?;
+        let catalog = self
+            .model_catalog(instance, &self.models_dir(instance, Some(&meta.cwd)))
+            .ok_or_else(unavailable)?;
+        if !catalog.supported
+            || !catalog.modes.iter().any(|id| id == mode)
+            || catalog.forbidden.iter().any(|id| id == mode)
+            || config.models.hidden.contains(&destination.model)
+            || !catalog.models.iter().any(|model| model.id == destination.model)
+            || crate::factory::is_auto(mode)
+                && self
+                    .auto_unavailable(instance, &meta.cwd, Some(&destination.model))
+                    .is_some()
+        {
+            return Err(unavailable());
+        }
+        self.check_cached_model(instance, &meta.cwd, &destination.model)?;
+        self.check_mode(Some(instance), Some(&meta.cwd), mode)?;
+        Ok(mode.to_owned())
+    }
+
     pub(super) fn check_model_offer(
         &self,
         instance: &str,

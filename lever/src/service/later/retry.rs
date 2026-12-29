@@ -238,9 +238,7 @@ impl Service {
         let Some(saved) = plan(wait) else { return false };
         let thread = &wait.thread_id;
         let Ok(ended) = self.end_later_wait(wait.clone(), "refused", log) else {
-            self.later
-                .start_retry
-                .insert(wait.id.clone(), std::time::Instant::now() + super::START_RETRY);
+            self.delay_wait_start(&wait.id);
             return true;
         };
         events.extend(ended);
