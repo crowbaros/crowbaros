@@ -204,8 +204,15 @@ struct Delivery {
     expires: Duration,
     files: Vec<PrivateFile>,
     patterns: Vec<Secret>,
+    output_paths: Vec<String>,
     retry: Option<(Prompt, Retry)>,
     follow_up: Option<FollowUp>,
+}
+
+impl Delivery {
+    fn has_redactions(&self) -> bool {
+        !self.patterns.is_empty() || !self.output_paths.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -262,7 +269,7 @@ impl Secrets {
             !entry.files.is_empty()
                 || entry.follow_up.is_some()
                 || entry.retry.is_some()
-                || (!entry.patterns.is_empty() && running(&entry.origin.thread))
+                || (entry.has_redactions() && running(&entry.origin.thread))
         });
     }
 
@@ -270,7 +277,7 @@ impl Secrets {
         self.active.retain_mut(|entry| {
             if entry.origin.thread == thread && entry.origin.turn == turn && entry.follow_up.is_none() {
                 entry.retry = None;
-                return !entry.files.is_empty() || !entry.patterns.is_empty();
+                return !entry.files.is_empty() || entry.has_redactions();
             }
             true
         });
@@ -337,6 +344,7 @@ impl Secrets {
                 expires: boottime().saturating_add(TTL),
                 files: Vec::new(),
                 patterns: Vec::new(),
+                output_paths: Vec::new(),
                 retry: Some((prompt, Retry::Immediate(Err(message)))),
                 follow_up: None,
             });
@@ -388,6 +396,11 @@ impl Secrets {
             paths.insert(key, path.to_owned());
             files.push(private);
         }
+        let output_paths = if follow_up.is_some() {
+            paths.values().cloned().collect()
+        } else {
+            Vec::new()
+        };
         let result = if prompt.fields.len() == 1 {
             paths
                 .into_values()
@@ -422,6 +435,7 @@ impl Secrets {
             expires: boottime().saturating_add(TTL),
             files,
             patterns,
+            output_paths,
             follow_up,
             retry,
         });
@@ -565,6 +579,16 @@ impl Secrets {
             .map(Secret::as_bytes)
     }
 
+    fn output_patterns<'a>(&'a self, thread: &'a str) -> impl Iterator<Item = &'a [u8]> + Clone {
+        let paths = self
+            .active
+            .iter()
+            .filter(move |entry| entry.origin.thread == thread)
+            .flat_map(|entry| &entry.output_paths)
+            .map(String::as_bytes);
+        self.patterns(thread).chain(paths)
+    }
+
     pub(super) fn redact<'t>(&self, thread: &str, text: &'t str) -> Cow<'t, str> {
         if self.patterns(thread).next().is_none() {
             return Cow::Borrowed(text);
@@ -669,7 +693,7 @@ pub(super) struct OutputRedactor {
 
 impl OutputRedactor {
     pub(super) fn push(&mut self, secrets: &Secrets, thread: &str, text: &str) -> String {
-        if self.prefix.is_none() && secrets.patterns(thread).next().is_none() {
+        if self.prefix.is_none() && secrets.output_patterns(thread).next().is_none() {
             return self.images.push(text);
         }
         let joined;
@@ -679,7 +703,7 @@ impl OutputRedactor {
         } else {
             (text, &[][..])
         };
-        let (safe, prefix) = redact(input, secrets.patterns(thread), true, known);
+        let (safe, prefix) = redact(input, secrets.output_patterns(thread), true, known);
         self.prefix = prefix;
         self.images.push(&safe)
     }
@@ -694,7 +718,12 @@ impl OutputRedactor {
 
     pub(super) fn flush(&mut self, secrets: &Secrets, thread: &str) -> String {
         let mut text = if let Some(prefix) = self.prefix.take() {
-            let (safe, _) = redact(prefix.text.as_str(), secrets.patterns(thread), false, &prefix.matches);
+            let (safe, _) = redact(
+                prefix.text.as_str(),
+                secrets.output_patterns(thread),
+                false,
+                &prefix.matches,
+            );
             self.images.push(&safe)
         } else {
             String::new()

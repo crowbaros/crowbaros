@@ -168,6 +168,49 @@ fn a_retry_of_submitted_input_gets_status_and_never_a_second_delivery() {
 }
 
 #[test]
+fn a_harness_echoing_the_late_file_across_chunks_leaves_neither_path_nor_value() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.fill(&event);
+    let (steer, context) = s.steers().pop().unwrap();
+    let path = s.private_file(&context, &event);
+    let path = path.to_str().unwrap();
+    let (prefix, suffix) = path.split_at(path.find("/secrets/").unwrap() + 4);
+    let (first, last) = SAMPLE.split_at(5);
+    s.handle.push_events([
+        HarnessEvent::SteerAnswered { steer, taken: Ok(()) },
+        HarnessEvent::TextChunk {
+            thread_id: s.thread.clone(),
+            text: format!("Read {prefix}"),
+        },
+        HarnessEvent::TextChunk {
+            thread_id: s.thread.clone(),
+            text: format!("{suffix} and {first}"),
+        },
+        HarnessEvent::TextChunk {
+            thread_id: s.thread.clone(),
+            text: format!("{last}."),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: s.thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    let output: String = s
+        .service
+        .on_harness_readable(&mut s.log)
+        .broadcasts
+        .iter()
+        .filter(|frame| frame.message["event"] == "text")
+        .map(|frame| frame.message["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(output, "Read [redacted] and [redacted].");
+    assert_eq!(s.resume()["turns"][0]["answer"], output);
+    s.check_request_storage();
+}
+
+#[test]
 fn the_same_form_in_a_later_turn_receives_status_while_the_answer_waits_for_delivery() {
     let mut s = Session::new("ask-first");
     let event = s.deferred();

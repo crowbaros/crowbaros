@@ -1450,7 +1450,8 @@ while its file exists. If Stop, archive, Move or a Model change clears the files
 during a turn, matching continues until the turn and its subagents finish,
 within the same 24-hour limit. Lever replaces exact matches in the
 thread's text, thoughts and act output with `[redacted]` before saving or
-broadcasting, including matches split across chunks. It refuses permission
+broadcasting, including matches split across chunks. It treats paths
+sent with late answers the same way in those streams. It refuses permission
 requests that would show those values. Visible fields such as login
 names, short codes, transformed values and output sent directly to a
 harness can still be exposed. Use
