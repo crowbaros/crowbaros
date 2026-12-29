@@ -241,9 +241,13 @@ def command_case():
     config = {"id": "0123456789ab", "revision": "a" * 32, "setup": setup}
     folder = Path.cwd() / "saved"
     folder.mkdir(mode=0o700)
-    setup_id = hashlib.sha256(json.dumps(config, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
-    (folder / (setup_id + ".json")).touch(mode=0o600)
     env = dict(os.environ, CROWBAR_MCP_TOOLS=base64.b64encode(os.fsencode(folder)).decode())
+
+    def reserve():
+        setup_id = hashlib.sha256(json.dumps(config, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        path = folder / (setup_id + ".json")
+        path.touch(mode=0o600)
+        return path
 
     def start():
         global child
@@ -263,6 +267,7 @@ def command_case():
             for pid in Path("starts").read_text().splitlines():
                 assert not Path("/proc", pid).exists(), "Server outlived its thread"
 
+    saved = reserve()
     Path("current").write_text("read")
     try:
         if case == "lazy-cancel":
@@ -335,6 +340,7 @@ def command_case():
         stop()
         executable = Path.cwd() / "missing-program"
         target["program"] = str(executable)
+        retry_saved = reserve()
         assert "error" in start()
         send("missing", "tools/call", name="read")
         failure = receive()
@@ -344,6 +350,7 @@ def command_case():
         assert receive()["id"] == "retry"
         assert Path("seen").read_text().splitlines() == calls + ["retry"]
         stop()
+        assert json.loads(retry_saved.read_text())["program"] == json.loads(saved.read_text())["program"]
         setup["start_with_session"] = True
         assert start()["result"]["tools"] == [tool("new")]
         send("eager", "tools/call", name="new")

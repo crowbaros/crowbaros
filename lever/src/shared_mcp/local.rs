@@ -68,6 +68,8 @@ struct Requests {
 type Wire = (ChildStdin, BufReader<ChildStdout>);
 type Mail = Inbox<Result<Option<Value>>, Wire>;
 
+const REFRESH_PREFIX: &str = "refresh-";
+
 struct Refresh {
     id: Value,
     deadline: Instant,
@@ -161,7 +163,11 @@ impl Refresh {
     }
 
     fn ask(&mut self, input: &SyncSender<Value>, params: Value) -> Result<()> {
-        let request = tools::list_request(params);
+        let mut request = tools::list_request(params);
+        let Value::String(id) = &mut request["id"] else {
+            return Err(PROTOCOL);
+        };
+        id.insert_str(0, REFRESH_PREFIX);
         self.id = request["id"].clone();
         transmit(input, request)
     }
@@ -184,8 +190,11 @@ fn relay(
     output: &mut impl std::io::Write,
 ) -> Result<()> {
     loop {
-        if let Some(check) = requests.refresh.take_if(|check| Instant::now() >= check.deadline) {
-            requests.ignore(check.id);
+        if requests
+            .refresh
+            .take_if(|check| Instant::now() >= check.deadline)
+            .is_some()
+        {
             inbox.list.finish(Err(TIMEOUT), output)?;
         }
         if requests.pending.is_empty() && inbox.list.begin() {
@@ -235,6 +244,11 @@ fn relay(
                 }
                 continue;
             }
+            if message["id"].as_str().is_some_and(|id| id.starts_with(REFRESH_PREFIX))
+                && !requests.pending.contains_key(&message["id"])
+            {
+                continue;
+            }
         }
         let Some(reply) = checked_reply(message, values, |reply| transmit(input, reply.clone()))? else {
             continue;
@@ -269,7 +283,8 @@ pub(super) fn serve(
     let mut inbox = Mail::new(cache)?;
     let mut stdout = std::io::stdout().lock();
     let (_process, wire) = if let Some(opening) = opening {
-        let Some(pair) = inbox.start(opening, &mut stdout, || {
+        let Some(pair) = inbox.start(opening, &mut stdout, |cache| {
+            cache.connected(&values);
             let (process, (mut input, mut output)) = launch()?;
             let keys = values.clone();
             let connect = move |hello, deadline| {
@@ -399,26 +414,33 @@ mod tests {
         assert!(inbox.list.schedule(false));
         assert!(inbox.list.begin());
         let (writer, reader) = sync_channel(8);
+        let mut refresh = Refresh::start(&writer).unwrap();
+        refresh.deadline = Instant::now();
+        let late = json!({"jsonrpc":"2.0","id":reader.try_recv().unwrap()["id"],"result":{"tools":[]}});
         let mut requests = Requests {
-            refresh: Some(Refresh {
-                id: json!("late"),
-                deadline: Instant::now(),
-                pages: Pages::default(),
-            }),
+            refresh: Some(refresh),
+            cancelled: (10..265).map(Value::from).collect(),
             ..Default::default()
         };
-        let call = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read"}});
+        let call = json!({"jsonrpc":"2.0","id":format!("{REFRESH_PREFIX}client"),"method":"tools/call","params":{"name":"read"}});
         requests.forward(&writer, call.clone()).unwrap();
-        let late = json!({"jsonrpc":"2.0","id":"late","result":{"tools":[] }});
-        let answer = json!({"jsonrpc":"2.0","id":5,"result":{"content":[]}});
+        let mut sent = vec![call.clone()];
+        for id in [6, 7] {
+            requests.pending.insert(json!(id), None);
+            let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+            inbox.tx.send(Event::Input(Ok(Some(cancel.clone())))).unwrap();
+            sent.push(cancel);
+        }
+        let answer = json!({"jsonrpc":"2.0","id":call["id"],"result":{"content":[]}});
         for reply in [late, answer.clone()] {
             inbox.tx.send(Event::Server(Ok(Some(reply)))).unwrap();
         }
         inbox.tx.send(Event::Input(Ok(None))).unwrap();
         relay(&mut inbox, &writer, &values, &mut requests, &mut output).unwrap();
-        assert_eq!(reader.try_iter().collect::<Vec<_>>(), [call]);
+        assert_eq!(reader.try_iter().collect::<Vec<_>>(), sent);
+        assert_eq!(requests.cancelled.len(), 1);
         assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), answer);
-        assert!(requests.pending.is_empty() && requests.cancelled.is_empty() && requests.refresh.is_none());
+        assert!(requests.pending.is_empty() && requests.refresh.is_none());
     }
 
     #[test]

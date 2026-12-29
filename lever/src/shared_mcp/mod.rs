@@ -165,7 +165,6 @@ pub fn run() -> Result<()> {
         }
     };
     let values = values?;
-    cache.connected(&values);
     match &server.setup.target {
         McpTarget::Command { program, args } => local::serve(program, args, values, opening, cache),
         McpTarget::Http { address } => http::Client::new(address, &values).serve(opening, cache),

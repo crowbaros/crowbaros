@@ -156,7 +156,7 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
         &mut self,
         mut opening: Opening,
         output: &mut impl Write,
-        mut launch: impl FnMut() -> Result<(G, F)>,
+        mut launch: impl FnMut(&mut SessionCache) -> Result<(G, F)>,
     ) -> Result<Option<(G, C)>>
     where
         F: FnOnce(Value, Instant) -> Result<(C, Tools)> + Send + 'static,
@@ -165,7 +165,7 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
         loop {
             let hello = opening.hello.clone();
             let mut listed = opening.listed;
-            match launch() {
+            match launch(&mut self.list.cache) {
                 Ok((guard, connect)) => match self.open(opening, generation, output, connect)? {
                     Attempt::Connected(client) => return Ok(Some((guard, client))),
                     Attempt::Closed => return Ok(None),
@@ -351,9 +351,9 @@ impl LiveList {
                 }
             }
             Err(reason) => {
-                if self.freshness != Freshness::Announced {
+                if self.freshness != Freshness::Announced || !self.waiting.is_empty() {
                     self.freshness = Freshness::Stale;
-                    if reported {
+                    if reported && self.waiting.is_empty() {
                         send(output, &json!({"jsonrpc":"2.0", "method":tools::CHANGED}))?;
                         self.freshness = Freshness::Announced;
                     }
@@ -456,6 +456,39 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<Value>(&output).unwrap(),
             Tools::default().reply(&request)
+        );
+    }
+
+    #[test]
+    fn shared_mcp_refresh_announces_a_confirmed_change_after_the_harness_relist_failed() {
+        let mut list = inbox().list;
+        let mut output = Vec::new();
+        list.update(Tools::default(), false, &mut output).unwrap();
+        assert!(list.schedule(true) && list.begin());
+        list.finish(Err(FAILED), &mut output).unwrap();
+        let notice = json!({"jsonrpc":"2.0","method":tools::CHANGED});
+        assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), notice);
+        output.clear();
+
+        let request = json!({"jsonrpc":"2.0","method":"tools/list","id":"list"});
+        assert!(list.handled(&request, &mut output).unwrap() && list.begin());
+        list.finish(Err(TIMEOUT), &mut output).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output).unwrap(),
+            error(&request["id"], -32000, TIMEOUT)
+        );
+        output.clear();
+
+        let renewed = json!([{"name":"renewed","inputSchema":{"type":"object"}}]);
+        let tools = serde_json::from_value(json!({"definitions":renewed})).unwrap();
+        assert!(list.schedule(true) && list.begin());
+        list.finish(Ok(tools), &mut output).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), notice);
+        output.clear();
+        assert!(list.handled(&request, &mut output).unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output).unwrap()["result"]["tools"],
+            renewed
         );
     }
 

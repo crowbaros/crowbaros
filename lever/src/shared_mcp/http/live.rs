@@ -242,7 +242,7 @@ impl Client {
         let hello = opening.as_ref().map(|o| o.hello.clone());
         if let Some(opening) = opening {
             let workers = Arc::new(());
-            let Some((_, client)) = inbox.start(opening, &mut output, || {
+            let Some((_, client)) = inbox.start(opening, &mut output, |_| {
                 if Arc::strong_count(&workers) > session::STARTING_LIMIT {
                     return Err("Too many pending requests. Wait for one to finish.");
                 }
