@@ -3,7 +3,7 @@
 use super::{
     ClientRequest as Local, Reply as Received, Session, commands,
     delegation::{NO_THREAD, WAIT_ENDED},
-    history, io, lever, project,
+    diffs, history, io, lever, project,
     side::{error, refusal},
     wire,
 };
@@ -152,6 +152,11 @@ impl Session<'_> {
             Request::Tasks { thread, before } => return self.tasks(thread, before),
             Request::ReadImage { thread, image } => return self.image(thread, image),
             Request::TurnChanges { thread, turn } => return self.changes(thread, turn),
+            Request::ReadDiff(read) => {
+                let diff = diffs::diff(&read, |request| self.ask(request))?;
+                let cursor = self.stream.cursor();
+                return Ok(diff.map_or_else(|refused| refused, |diff| Reply::Diff { cursor, diff }));
+            }
             Request::ReadText {
                 thread,
                 turn,

@@ -1,4 +1,5 @@
 use super::*;
+use crowbar_protocol::lever::TRUNCATED_DIFF;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::fs;
@@ -216,6 +217,20 @@ fn the_summary_list_and_diff_survive_a_restart_without_reopening_the_project_or_
     assert_eq!(h.handle.spawns(), 0);
     assert!(h.handle.take_calls().is_empty());
     assert_eq!(fs::read(&chapter).unwrap(), b"next revision");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn a_cut_diff_that_ends_in_an_encoded_picture_still_says_it_was_cut() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let picture = format!("iVBORw0KGgo{}\n", "A".repeat(70_000));
+    fs::write(h.root.0.join("chapter"), picture).unwrap();
+    assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":true}));
+    assert_eq!(
+        h.patch(1, 0)["diff"],
+        format!("@@ -1 +1 @@\n-first draft\n+[PNG image omitted]{TRUNCATED_DIFF}")
+    );
     h.svc.shutdown(&mut h.log).unwrap();
 }
 

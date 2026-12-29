@@ -1970,6 +1970,12 @@ pub enum ChangeDetail {
     Unavailable,
 }
 
+/// The whole diff of an empty file that was added or deleted.
+pub const EMPTY_FILE_DIFF: &str = "Empty file";
+
+/// How a diff ends when Lever kept only its start.
+pub const TRUNCATED_DIFF: &str = "\n… Diff truncated\n";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedFile {
     pub path: String,

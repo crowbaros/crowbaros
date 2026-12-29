@@ -3,7 +3,7 @@ use crate::project::recovery::{Ending, Keeper, KeeperNotice, Start};
 use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
 use crate::sys::WakePipe;
-use crowbar_protocol::lever::CopyFolder;
+use crowbar_protocol::lever::{CopyFolder, TRUNCATED_DIFF};
 use std::collections::{BTreeSet, HashMap};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -269,10 +269,13 @@ impl History {
                 let mut comparison = history::compare(&before, &after, TIME_LIMITS);
                 let ending = recoverable.then(|| Ending::new(&before, after));
                 for (_, patch) in &mut comparison.files {
-                    if let Some(text) = patch
-                        && let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_png_payloads(text)
-                    {
-                        *text = redacted;
+                    let Some(text) = patch else { continue };
+                    let (kept, end) = match text.strip_suffix(TRUNCATED_DIFF) {
+                        Some(kept) => (kept, TRUNCATED_DIFF),
+                        None => (text.as_str(), ""),
+                    };
+                    if let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_png_payloads(kept) {
+                        *text = redacted + end;
                         comparison.incomplete = true;
                     }
                 }
