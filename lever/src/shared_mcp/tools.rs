@@ -186,6 +186,24 @@ mod tests {
     }
 
     #[test]
+    fn shared_mcp_restarts_once_if_a_change_invalidates_a_page_cursor() {
+        let first =
+            json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"old","inputSchema":{}}],"nextCursor":"more"}});
+        let stale = json!({"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Invalid cursor"}});
+        let mut pages = Pages::default();
+        let more = Some(json!({"cursor":"more"}));
+        assert_eq!(pages.accept(first.clone(), &json!(1)).unwrap(), more);
+        assert!(pages.accept(stale.clone(), &json!(2)).is_err());
+        pages.changed = true;
+        assert!(pages.accept(stale.clone(), &json!(3)).is_err());
+        assert_eq!(pages.accept(stale.clone(), &json!(2)).unwrap(), Some(json!({})));
+        assert_eq!(pages.tools.len(), 0);
+        assert_eq!(pages.accept(first, &json!(1)).unwrap(), more);
+        pages.changed = true;
+        assert!(pages.accept(stale, &json!(2)).is_err());
+    }
+
+    #[test]
     fn shared_mcp_empty_optional_fields_do_not_hide_valid_tools() {
         let mut pages = Pages::default();
         pages
