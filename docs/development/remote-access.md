@@ -92,9 +92,9 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   - `lever:read`: inspect projects, threads, turns, `ReadText`, `TurnChanges`,
     read-only images, activity, the commands a harness offers, delegated tasks
     and their evidence, and scheduled waits, and search saved messages.
-  - `lever:operate`: start threads, send, steer, stop a turn, a background
-    command or a group of tasks, take back a queued message or a task that
-    waits to start, answer harness questions/permissions, update
+  - `lever:operate`: start threads, upload attachments, send, steer, stop a
+    turn, a background command or a group of tasks, take back a queued message
+    or a task that waits to start, answer harness questions/permissions, update
     Model/effort/mode, rename, archive and sync `Seen`/unread state, delete or
     finish a thread, ask for a new title, fork from a message, retry a failed
     turn and end a scheduled wait.
@@ -190,7 +190,9 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   inline and generated images (bounded bytes, checked against thread records
   with no arbitrary filesystem reads). The `diffs` feature adds the diff of
   each changed file (`ReadChanges`), in bounded pages and only for a file in
-  the turn's changes. Defer sending attachments to v2.
+  the turn's changes. The `attachments` feature adds sending images, documents
+  and quotes: bounded uploads staged in the host's private state under names it
+  generates, with their metadata shown on each message.
 - **R22. Harness requests and third-party `AnswerSecret`.** Support answering
   harness permission requests, structured/freeform questions and third-party
   `AnswerSecret` prompts (masked input over Tailscale HTTPS, never written to
@@ -207,10 +209,9 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   Desktop Settings UI follows in v1.1.
   [Tracker #2107](https://github.com/crowbaros/crowbaros/issues/2107) then
   extends the host toward desktop parity, one feature at a time. File diffs,
-  history search, thread deletion and Fork are part of it. A thread whose
-  windows are still open is deleted only once they close, and the choice to
-  end them stays on the desktop. Deferred from v1: sending file/image
-  attachments, Side conversations, creating or browsing new project folders,
-  worktree copies, council setup, undo/rollback, Lever Settings, background
-  push, unified
+  attachments and quotes, history search, thread deletion and Fork are part of
+  it. A thread whose windows are still open is deleted only once they close,
+  and the choice to end them stays on the desktop. Deferred from v1: Side
+  conversations, creating or browsing new project folders, worktree copies,
+  council setup, undo/rollback, Lever Settings, background push, unified
   multi-machine fleet aggregation and `/api/v1/system/*` OS controls.

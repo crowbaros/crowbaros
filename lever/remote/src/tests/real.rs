@@ -2,6 +2,7 @@
 
 //! A built `crowbar-lever` with a scripted harness, reached by a paired phone and by a desktop client.
 
+mod attachments;
 mod commands;
 mod delegation;
 mod diffs;

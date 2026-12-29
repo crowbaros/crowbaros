@@ -3,12 +3,30 @@
 use super::{
     ClientRequest as Local, Reply as Received, Session, commands,
     delegation::{NO_THREAD, WAIT_ENDED},
-    diffs, history, io, lever, project,
+    diffs, history, io, lever, project, quotes,
     side::{error, refusal},
     wire,
 };
 use lever::{TAKE_BACK, TurnText};
-use wire::{Prompt, Reply, Request, SecretAnswer, Target, TaskPage, TextSource, TurnId};
+use wire::{Prompt, Quote, Reply, Request, SecretAnswer, Target, TaskPage, TextSource, TurnId};
+
+pub(super) fn accepted(reply: Received) -> Reply {
+    match reply {
+        Received::Sent { thread, .. } => Reply::Sent { thread },
+        Received::Queued {
+            thread,
+            turn,
+            queued,
+            state,
+        } => Reply::Queued {
+            thread,
+            turn: TurnId(turn),
+            id: queued,
+            state: project::queued_state(&state),
+        },
+        other => refusal(other),
+    }
+}
 
 fn read_text(thread: String, turn: TurnId, source: TextSource, offset: u32) -> Local {
     let (text, act, thought, subagent, index) = match source {
@@ -42,7 +60,7 @@ impl Session<'_> {
         self.projects.iter().find(|p| p.id == id).map(|p| p.primary.clone())
     }
 
-    fn send(&self, target: Target, text: String) -> Option<Local> {
+    pub(super) fn send(&self, target: Target, text: String, quotes: &[Quote]) -> Result<Local, &'static str> {
         let (thread, project, cwd, instance, model, effort, mode) = match target {
             Target::Thread { thread } => (Some(thread), None, None, None, None, None, None),
             Target::New {
@@ -53,13 +71,13 @@ impl Session<'_> {
                 mode,
             } => {
                 let cwd = match &project {
-                    Some(id) => Some(self.primary(id)?),
+                    Some(id) => Some(self.primary(id).ok_or("This project is unavailable.")?),
                     None => None,
                 };
                 (None, project, cwd, Some(instance), Some(model), effort, Some(mode))
             }
         };
-        Some(Local::Send {
+        Ok(Local::Send {
             secrets: Default::default(),
             goal: None,
             conversation: None,
@@ -70,8 +88,8 @@ impl Session<'_> {
             thread,
             retry: None,
             project,
-            text,
-            has_quotes: false,
+            text: quotes::message(text, quotes)?,
+            has_quotes: !quotes.is_empty(),
             cwd,
             workspace: None,
             instance,
@@ -144,7 +162,10 @@ impl Session<'_> {
             | Request::Search { .. }
             | Request::Delete { .. }
             | Request::DelegateTargets { .. }
-            | Request::TaskEvidence { .. } => {
+            | Request::TaskEvidence { .. }
+            | Request::BeginUpload { .. }
+            | Request::AppendUpload { .. }
+            | Request::CancelUpload { .. } => {
                 return Ok(error("Lever could not complete this request."));
             }
             Request::Waits {} => return self.waits(),
@@ -163,12 +184,12 @@ impl Session<'_> {
                 source,
                 offset,
             } => read_text(thread, turn, source, offset),
-            Request::Send { target, text } => {
-                let Some(send) = self.send(target, text) else {
-                    return Ok(error("This project is unavailable."));
-                };
-                send
-            }
+            Request::Send {
+                target, text, quotes, ..
+            } => match self.send(target, text, &quotes) {
+                Ok(send) => send,
+                Err(refused) => return Ok(error(refused)),
+            },
             Request::Stop { thread, turn } => Local::Stop {
                 thread,
                 turn: Some(turn.0),
@@ -261,12 +282,10 @@ impl Session<'_> {
                 let in_copy = self.threads.get(&thread).is_some_and(|source| source.copy.is_some());
                 return Ok(history::forked(reply, in_copy));
             }
-            Request::Retry { thread, turn, repeat } => {
-                let Some(send) = self.send(Target::Thread { thread }, String::new()) else {
-                    return Ok(error("Lever could not complete this request."));
-                };
-                history::retry(send, turn, repeat)
-            }
+            Request::Retry { thread, turn, repeat } => match self.send(Target::Thread { thread }, String::new(), &[]) {
+                Ok(send) => history::retry(send, turn, repeat),
+                Err(refused) => return Ok(error(refused)),
+            },
         };
         Ok(match self.ask(local)? {
             Received::Ok
@@ -275,18 +294,6 @@ impl Session<'_> {
             | Received::EffortSet { .. }
             | Received::ModeSet { .. }
             | Received::ThreadFinished { .. } => Reply::Ok {},
-            Received::Sent { thread, .. } => Reply::Sent { thread },
-            Received::Queued {
-                thread,
-                turn,
-                queued,
-                state,
-            } => Reply::Queued {
-                thread,
-                turn: TurnId(turn),
-                id: queued,
-                state: project::queued_state(&state),
-            },
             Received::Text(text) => {
                 let next = text.offset.saturating_add(text.slice.len() as u64);
                 let next_offset = if next < text.bytes {
@@ -303,7 +310,7 @@ impl Session<'_> {
                     next_offset,
                 }
             }
-            other => refusal(other),
+            other => accepted(other),
         })
     }
 

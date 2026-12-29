@@ -1,0 +1,32 @@
+{
+  "requests": {
+    "lever:operate": [
+      {"type":"begin_upload","kind":"image","name":"Screenshot.png","bytes":67},
+      {"type":"begin_upload","kind":"document","name":"build.log","bytes":2048},
+      {"type":"append_upload","upload":"u1","offset":0,"data_base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg=="},
+      {"type":"cancel_upload","upload":"u2"},
+      {"type":"send","target":{"type":"thread","thread":"t1"},"text":"What went wrong?","uploads":["u1","u2"],
+       "quotes":[{"text":"The build failed.","comment":"This one"},{"text":"See `build.log`.","comment":""}]},
+      {"type":"send","target":{"type":"new","project":"p1","instance":"h1","model":"m1","effort":null,"mode":"ask"},"text":"","uploads":["u1"]}
+    ]
+  },
+  "replies": [
+    {"type":"upload","upload":"u1","received":0},
+    {"type":"upload","upload":"u1","received":67},
+    {"type":"turns","cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"7"},"turns":[
+      {"thread":"t1","turn":"1","state":"done","message":"> The build failed.\n\nThis one\n\nWhat went wrong?","answer":"A missing file","error":null,
+       "rows":[
+         {"type":"steer","at":0,"text":"And this","attachments":[{"type":"document","name":"notes.txt","mime_type":"text/plain","bytes":12}]}
+       ],
+       "queued":[],"cut":[],"images":["1:sent:img-a"],"changes":null,
+       "attachments":[
+         {"type":"image","image":"1:sent:img-a","name":"Screenshot.png","width":1,"height":1},
+         {"type":"document","name":"build.log","mime_type":"text/plain","bytes":2048}
+       ]}
+    ],"more":false}
+  ],
+  "events": [
+    {"type":"turn","turn":{"thread":"t1","turn":"2","state":"running","message":"Continue","answer":"","error":null,"rows":[],"images":["2:sent:img-b"],"changes":null,"cut":[],
+      "queued":[{"id":"q1","text":"","state":"queued","attachments":[{"type":"image","image":"2:sent:img-b","name":null,"width":640,"height":480}]}]}}
+  ]
+}

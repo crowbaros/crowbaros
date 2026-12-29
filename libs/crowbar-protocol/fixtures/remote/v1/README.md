@@ -69,6 +69,7 @@ Each feature has a file of examples in the form of `lever.json`:
 | [`history`](history.json) | `history` on a thread: how many `turns` it has, whether it waits for its windows to close (`closing`), and the thread and turn it was forked from (`fork_of`). Its file also shows search, delete, a new title, finish, fork and retry |
 | [`delegation`](delegation.json) | `delegation` on a thread that another thread gave its work, `waits` in the snapshot, the `waits` and `task` events, and the requests under [Delegation and waits](#delegation-and-waits) |
 | [`diffs`](diffs.json) | The `read_diff` request and its `diff` reply. No v1 record changes |
+| [`attachments`](attachments.json) | `attachments` on a turn, a `steer` row and a queued message: the images and documents sent with it. The host also takes uploads and `quotes` on `send` |
 
 Key client state by `machine.id`, a generated 128-bit value written as
 32 lowercase hexadecimal digits. The bridge persists it across restarts.
@@ -255,6 +256,41 @@ the diff you read is whole. A renamed file is one deleted and one added.
 Lever compares the files after the turn ends. From then on the list and the
 diffs stay the same, and a `turn_changes` event replaces only the summary.
 A running turn and an archived thread have no diffs.
+
+### Attachments and quotes
+
+A host that answers with `attachments` takes files ahead of the message:
+
+1. `begin_upload` names the file, its size in bytes and whether it is an
+   `image` or a `document`. The `upload` reply carries its ID.
+2. `append_upload` adds the next part as Base64. `received` in the reply is
+   the offset of the part after it. A part from any other offset changes
+   nothing and gets the same answer, so after a lost reply send it again or
+   go on from `received`.
+3. `send` names complete uploads in `uploads`. The text may be empty then.
+   Lever keeps images and documents apart and shows images first.
+
+Use parts of up to 512 KiB, so that a request fits in 1 MiB, and smaller
+ones on a slow link: a request has ten seconds to arrive. An image is a PNG
+of up to 2 MiB. Convert and scale a photo on the phone, or send it as a
+document. A document is any file of up to 25 MiB. A message carries up to
+six of each. A device can have 12 files and 64 MiB waiting. A file expires
+ten minutes after its last part. `cancel_upload` removes it at once.
+
+Lever's reply uses the files up, a refusal too. A refusal from the host
+itself, such as while two other messages are being sent, leaves them ready.
+After an error name them again, and upload them again only if the host says
+they are unavailable. After HTTP 503 or no reply at all, Lever may have the
+message: look for it in the thread before you upload or send anything again.
+Files of a message without a reply cannot be sent twice. Like an upload whose
+first reply was lost, they count toward the device's limit until they expire.
+
+`quotes` go above the text in order, each with its comment below it. Both are
+Markdown, and a passage can be up to 64 KiB. They arrive in the turn's
+`message` as blockquotes. Slash words in a message with quotes are plain text.
+
+Read a sent image with `read_image`. Its ID changes when a queued message
+becomes a turn. A document has a name, type and size, but cannot be read back.
 
 ## Reconnecting
 

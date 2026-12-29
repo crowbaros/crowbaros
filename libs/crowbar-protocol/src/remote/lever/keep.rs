@@ -19,6 +19,9 @@ impl Thread {
 
 impl Turn {
     fn keep(&mut self, features: Features) {
+        if !features.contains(Feature::Attachments) {
+            self.drop_attachments();
+        }
         for row in &mut self.rows {
             match row {
                 Row::Work { work, .. } => work.keep(features),

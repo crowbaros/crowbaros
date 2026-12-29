@@ -12,6 +12,9 @@
 //! [`agent::AgentRequest`].
 
 pub mod agent;
+mod message;
+
+pub use message::{Passage, blockquote, compose_message};
 
 use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1};
 use serde::de::DeserializeOwned;

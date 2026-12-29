@@ -28,8 +28,14 @@ pub enum Outcome {
     Devices(DeviceList),
     Revoked,
     Ticket(Ticket),
-    Lever(lever::Request, Features),
+    Lever(lever::Request, Caller),
     Upgrade(Connection),
+}
+
+/// The device behind a request, and what its session reads.
+pub struct Caller {
+    pub device: String,
+    pub features: Features,
 }
 
 enum Route {
@@ -210,7 +216,13 @@ impl Auth {
                 return Ok(Outcome::Revoked);
             }
             Operation::Ticket => Outcome::Ticket(next.ticket(hash, jkt, now)?),
-            Operation::Lever(operation) => Outcome::Lever(operation, binding.features),
+            Operation::Lever(operation) => Outcome::Lever(
+                operation,
+                Caller {
+                    device: binding.device.device_id.clone(),
+                    features: binding.features,
+                },
+            ),
             Operation::Upgrade => {
                 let session = next.tickets.remove(&hash).ok_or(Unauthorized)?.session;
                 let (_, close) = binding.sockets.get_or_insert_with(|| async_channel::bounded(1));

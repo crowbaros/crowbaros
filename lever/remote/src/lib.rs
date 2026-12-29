@@ -9,8 +9,9 @@ mod server;
 mod store;
 mod stream;
 mod tailscale;
+mod uploads;
 
-pub use http::{Outcome, Request};
+pub use http::{Caller, Outcome, Request};
 
 use async_channel::{Receiver, Sender};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -21,8 +22,14 @@ use crowbar_protocol::remote::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+    time::Instant,
+};
 use store::Store;
+use uploads::Uploads;
 
 const GRANT_LIFETIME: u64 = 5 * 60;
 const IDLE_LIMIT: u64 = 30 * 24 * 60 * 60;
@@ -220,6 +227,7 @@ impl Connection {
 /// One owner serializes access to the bridge's private state. All times are host Unix seconds.
 pub struct Auth {
     store: Store,
+    uploads: Arc<Uploads>,
     state: State,
     pending_save: bool,
     origin: Option<String>,
@@ -242,8 +250,10 @@ impl Auth {
                 state
             }
         };
+        let uploads = Uploads::open(directory, &store, Instant::now()).map_err(|_| Error::Storage)?;
         Ok(Self {
             store,
+            uploads: Arc::new(uploads),
             state,
             pending_save: false,
             origin,
@@ -314,6 +324,16 @@ impl Auth {
             self.save_removals()?;
         }
         Ok(())
+    }
+
+    fn expire_uploads(&self) {
+        let devices: BTreeSet<_> = self
+            .state
+            .sessions
+            .values()
+            .map(|binding| binding.device.device_id.as_str())
+            .collect();
+        self.uploads.expire(&devices, Instant::now());
     }
 
     /// Subscribe or resume on a live socket. V1 has no other client frames.

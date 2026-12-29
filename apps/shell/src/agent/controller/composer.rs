@@ -16,6 +16,7 @@ use crate::agent::state::AgentState;
 use crate::agent::types::{
     MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, SendDocument, SendImage, TurnDelegate, draft_after_send,
 };
+use crowbar_protocol::quote::{Passage, blockquote, compose_message};
 
 const UNSENT_DRAFT_PREFIX: &str = "draft:";
 
@@ -1351,43 +1352,27 @@ pub(super) fn draft_key(state: &AgentState) -> String {
 /// Composes staged quote+comment cards and optional overall message text into
 /// clean Markdown for Lever and every harness.
 pub(crate) fn compose_message_with_quotes(quotes: &[StagedQuote], draft: &str) -> String {
-    let trimmed_draft = draft.trim();
-    if quotes.is_empty() {
-        return trimmed_draft.to_string();
-    }
-    let mut sections: Vec<String> = Vec::with_capacity(quotes.len() + usize::from(!trimmed_draft.is_empty()));
-    for quote in quotes {
-        let header = quote.source.as_ref().and_then(QuoteSource::markdown_header);
+    let passages = quotes.iter().map(|quote| {
+        let source = quote.source.as_ref();
         let body = if quote.markdown.trim().is_empty() {
             None
         } else if quote.is_code {
             Some(quote.markdown.trim_end().to_string())
-        } else if quote.source.as_ref().is_some_and(QuoteSource::is_native_document) {
-            Some(blockquote_lines(&quote.markdown))
+        } else if source.is_some_and(QuoteSource::is_native_document) {
+            Some(blockquote(&quote.markdown))
         } else {
-            Some(blockquote_lines(quote.markdown.trim_end()))
+            Some(blockquote(quote.markdown.trim_end()))
         };
-        let from_thread = quote.source.as_ref().is_some_and(|source| source.thread.is_some());
-        let header = header.filter(|_| body.is_some() || !from_thread);
-        let comment = quote.comment.trim();
-        let mut parts: Vec<String> = Vec::new();
-        match (header, body) {
-            (Some(h), Some(b)) => parts.push(format!("{h}\n{b}")),
-            (Some(h), None) => parts.push(h),
-            (None, Some(b)) => parts.push(b),
-            (None, None) => {}
+        let from_thread = source.is_some_and(|source| source.thread.is_some());
+        Passage {
+            header: source
+                .and_then(QuoteSource::markdown_header)
+                .filter(|_| body.is_some() || !from_thread),
+            body,
+            comment: &quote.comment,
         }
-        if !comment.is_empty() {
-            parts.push(comment.to_string());
-        }
-        if !parts.is_empty() {
-            sections.push(parts.join("\n\n"));
-        }
-    }
-    if !trimmed_draft.is_empty() {
-        sections.push(trimmed_draft.to_string());
-    }
-    sections.join("\n\n")
+    });
+    compose_message(passages, draft)
 }
 
 /// Collects staged images from quote cards and composer attachments into `SendImage` payloads (capped at `MAX_SEND_IMAGES`).
@@ -1447,19 +1432,6 @@ fn quote_fallback_title(
         return Some(src.card_label());
     }
     has_images.then(|| "Quoted image".to_string())
-}
-
-fn blockquote_lines(text: &str) -> String {
-    text.split('\n')
-        .map(|line| {
-            if line.is_empty() {
-                ">".to_string()
-            } else {
-                format!("> {line}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// Reconciles staged quotes when Lever acknowledges `Sent`, removing only the

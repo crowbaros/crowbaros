@@ -98,7 +98,7 @@ Two searches and two deletes can run beside them the same way. The host
 asks Lever for a delete once and never repeats it. Lever goes on with a
 delete whose reply comes too late. Delegate targets and task evidence can
 wait for Lever to check a folder. Up to two of them use connections of
-their own too.
+their own too, and so do up to two messages with attachments.
 
 The worker watches the waits, and the tasks of each thread whose tasks a
 client reads. Reading them loads no history from a harness. Ending a wait
@@ -124,6 +124,18 @@ number and path match an entry in it. The path goes no further. Diffs hold
 the contents of project files, and `lever:read` is enough to read them.
 Lever leaves out files with private names such as `.env`, but a secret in
 any other file shows in its diff.
+
+Files for a message wait in `uploads` in the private store, a 0700
+folder that holds nothing else. The host names them itself and ties each to
+the device that sent it. It checks declared sizes, holds up to 64 MiB for a
+device and 256 MiB in all, and looks for a PNG header in an image. Lever
+decodes the image and detects a document's type. A document goes to Lever
+as a path into this folder, and Lever copies it before it replies. The
+files go once Lever replies. Without a reply Lever may still read them, so
+they stay until they expire, ten minutes after they were last used, also
+across a restart. Files that no message has claimed go with a revoked
+device. Cleanup removes only files with names the host generates, and only
+in this folder. A path in Lever's refusal never reaches the phone.
 
 If Lever goes away, the host discards outstanding work, returns HTTP 503
 for unavailable operations and rebuilds its view on a new connection.

@@ -22,7 +22,7 @@ fn records(turn: &local::TurnWire) -> impl Iterator<Item = (String, Source<'_>)>
         .chain(turn.steered.iter().flat_map(|s| &s.images))
         .chain(turn.queued.iter().flat_map(|q| &q.images))
         .filter(|i| valid_id(&i.id))
-        .map(move |i| (format!("{number}:sent:{}", i.id), Source::Sent(i.id.as_str())));
+        .map(move |i| (sent_id(number, &i.id), Source::Sent(i.id.as_str())));
     let acts = turn
         .acts
         .iter()
@@ -57,7 +57,11 @@ pub(super) fn ids(turn: &local::TurnWire) -> Vec<String> {
     records(turn).map(|(id, _)| id).collect()
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn sent_id(turn: u64, id: &str) -> String {
+    format!("{turn}:sent:{id}")
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
