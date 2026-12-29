@@ -607,7 +607,9 @@ fn usage_limit_choices_fit_and_take_the_keyboard_with_large_text_in_a_narrow_dra
     assert!(!drawer.offers(&timed));
     wait["held"] = json!("stop");
     drawer.hear(&json!({"event":"wait","state":"held","wait":wait}));
-    assert!(drawer.shows("Stop is holding this retry."));
+    assert!(
+        drawer.shows("Stop is holding this retry. A new message cancels it. Cancel it to choose the reset time again.")
+    );
     focus_button(drawer.win, "Cancel retry");
     press_and_hold(drawer.win, "space");
     assert!(
@@ -618,6 +620,48 @@ fn usage_limit_choices_fit_and_take_the_keyboard_with_large_text_in_a_narrow_dra
     );
     drawer.hear(&json!({"event":"wait","state":"ended","why":"ended","wait":wait}));
     assert!(drawer.offers(&timed));
+}
+
+#[gpui::test]
+fn usage_limit_a_running_session_job_hides_only_the_switch_until_it_ends(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    let at = crate::agent::types::unix_now() + 3600;
+    limited(&mut drawer, Some(at), false);
+    available(&mut drawer, "claude", "Example");
+    let mut job = json!({"on":"session","thread":"other","wait":"w-job","what":"Check the proof",
+        "jobs":[{"label":"Every five minutes"}],"repeat":true});
+    drawer.hear(&json!({"event":"wait","state":"waiting","wait":job}));
+    assert!(drawer.offers("Continue in Claude Code"));
+    job["thread"] = json!("parent");
+    job["wait"] = json!("w-current");
+    drawer.hear(&json!({"event":"wait","state":"waiting","wait":job}));
+    assert!(!drawer.offers("Continue in Claude Code"), "{:?}", drawer.labels());
+    assert!(drawer.offers("Retry") && drawer.labels().iter().any(|label| label.starts_with("Continue at ")));
+    assert!(
+        drawer.shows("Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses."),
+        "{:?}",
+        drawer.labels()
+    );
+    drawer.hear(&json!({"event":"wait","state":"ended","why":"ended","wait":job}));
+    assert!(drawer.offers("Continue in Claude Code"));
+    assert!(drawer.retries().is_empty());
+}
+
+#[test]
+fn usage_limit_stopped_retry_details_explain_supersession_and_a_new_choice() {
+    let wait: crate::agent::types::WaitWire = serde_json::from_value(json!({"wait":"w-time","thread":"parent",
+        "on":"time","what":"Retry","retry_turn":3,"held":"stop"}))
+    .unwrap();
+    let (line, tone) = super::wait_line(
+        &wait,
+        chrono::NaiveDate::default(),
+        crowbar_actions::time_format::TimeFormat::TwentyFourHour,
+    );
+    assert_eq!(tone, super::WaitTone::Held);
+    assert!(
+        line.contains("A new message cancels it.") && line.contains("choose the reset time again."),
+        "{line}"
+    );
 }
 
 #[gpui::test]

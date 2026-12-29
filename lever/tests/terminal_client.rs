@@ -7286,6 +7286,73 @@ fn usage_limit_in_the_terminal_keeps_delegation_checks_on_an_ordinary_retry() {
 }
 
 #[test]
+fn usage_limit_the_terminal_keeps_a_session_job_on_its_harness() {
+    let at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 3600;
+    let lab = Lab::empty();
+    let mut record = limit_record(Some(at), json!({}));
+    record["turns"][0]["failure"]["harness"] = json!("Claude Code");
+    record["mode"] = json!("auto");
+    let (mut client, mut lever) = resume_record(&lab, record.clone());
+    let waits = json!({"reply":"waits","waits":[{"wait":"w-job","thread":"t-1","on":"session",
+        "what":"Check the index","repeat":true,"jobs":[{"label":"Every five minutes"}]}]});
+    assert_eq!(read_framed(&mut lever), json!({"op":"waits","thread":"t-1"}));
+    write_framed(&mut lever, &waits);
+    writeln!(client.child.stdin.as_mut().unwrap(), "/retry --harness target").unwrap();
+    assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
+    write_framed(&mut lever, &record);
+    assert_eq!(read_framed(&mut lever), json!({"op":"waits","thread":"t-1"}));
+    write_framed(&mut lever, &waits);
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let shown = client.err.lock().unwrap();
+    assert_eq!(
+        shown
+            .matches("Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses.")
+            .count(),
+        2,
+        "{shown}"
+    );
+    assert!(
+        shown.contains("--at-reset") && shown.contains("Send it again with"),
+        "{shown}"
+    );
+    assert!(!shown.contains("--harness") && !shown.contains("Move to"), "{shown}");
+}
+
+#[test]
+fn usage_limit_the_terminal_wait_list_explains_how_to_replace_a_stopped_retry() {
+    use std::os::unix::net::UnixListener;
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let mut client = Running::start(lab.agent(&["waits"]));
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(read_framed(&mut stream), json!({"version":1}));
+    write_framed(&mut stream, &json!({"version":1}));
+    assert_eq!(read_framed(&mut stream)["op"], "waits");
+    write_framed(
+        &mut stream,
+        &json!({"reply":"waits","waits":[
+            {"thread":"t-1","wait":"w-1","retry_turn":1,"on":"time","what":"Try again","held":"stop"},
+            {"thread":"t-1","wait":"w-2","on":"time","what":"Another reminder","held":"stop"}
+        ]}),
+    );
+    assert_eq!(client.ended(), 0);
+    let shown = client.out.lock().unwrap();
+    assert!(
+        shown.contains("A new message cancels it.") && shown.contains("choose the reset time again."),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("held until your next message").count(), 1, "{shown}");
+}
+
+#[test]
 fn usage_limit_a_held_retry_in_the_terminal_is_not_offered_twice() {
     let at = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -7305,6 +7372,7 @@ fn usage_limit_a_held_retry_in_the_terminal_is_not_offered_twice() {
     limit_harnesses(&mut lever, false);
     client.wait_for_err("Stop is holding this retry.");
     client.wait_for_err("crowbar-agent end-wait w-1");
+    assert!(client.err.lock().unwrap().contains("A new message cancels it."));
     drop(client.child.stdin.take());
     assert_eq!(client.ended(), 1);
     let shown = client.err.lock().unwrap();

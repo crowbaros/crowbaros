@@ -62,6 +62,39 @@ fn usage_limit_reset_uses_only_a_rejected_claude_subscription_limit() {
 }
 
 #[test]
+fn usage_limit_claude_keeps_a_recurring_job_in_the_session_that_reached_its_limit() {
+    let dir = TempDir::new();
+    let at = scheduled::later() + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    let rejected = json!({"step":"session_event","message":{"type":"rate_limit_event",
+        "rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":at}}});
+    let fixture = dir.0.join("fixture");
+    std::fs::create_dir_all(&fixture).unwrap();
+    let (_lever, mut peer) = configured_parent_in(
+        &dir.0,
+        json!({"version":"2.1.354","rules":[
+            {"contains":"Schedule a review","steps":[scheduled::cron("a1b2c3d4",scheduled::later())]},
+            {"contains":"Find the index","steps":[rejected,said,result]}
+        ]}),
+        &fixture,
+        &[],
+        &[],
+    );
+    let (thread, turn) = send_to(&mut peer, None, Some("claude-code"), "Schedule a review", &dir.0);
+    assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    let waits = json!({"op":"waits","thread":thread});
+    let scheduled = call(&mut peer, waits.clone())["waits"].clone();
+    assert_eq!(scheduled[0]["on"], "session", "{scheduled}");
+    let (_, turn) = send_to(&mut peer, Some(&thread), Some("claude-code"), "Find the index", &dir.0);
+    let events = turn_events(&mut peer, &thread, turn);
+    let end = events.last().unwrap();
+    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(end["failure"]["resets_at"], at);
+    assert!(end["retry"].is_object(), "{end}");
+    assert_eq!(call(&mut peer, waits)["waits"], scheduled);
+}
+
+#[test]
 fn usage_limit_reset_tracks_only_the_current_claude_session_and_its_latest_status() {
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
