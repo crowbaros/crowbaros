@@ -31,6 +31,7 @@ pub(super) struct Editor {
     pub start_with_session: bool,
     pub add: FocusHandle,
     pub power: FocusHandle,
+    pub startup: FocusHandle,
 }
 
 pub(super) fn input(
@@ -127,6 +128,7 @@ impl Editor {
             start_with_session: setup.is_some_and(|s| s.start_with_session),
             add: tab_focus(cx),
             power: tab_focus(cx),
+            startup: tab_focus(cx),
             original: None,
         };
         if let Some(setup) = setup {

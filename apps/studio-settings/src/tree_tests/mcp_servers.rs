@@ -133,6 +133,14 @@ fn shared_mcp_keyboard_setup_masks_values_excludes_an_instance_checks_and_confir
         }
     );
     assert!(item.server.setup.enabled);
+    assert!(!item.server.setup.start_with_session);
+    assert_key_status(cx, "Starts on first use");
+    activate(cx, Role::Button, "Edit books");
+    activate(cx, Role::Switch, "Start with each session");
+    focused(cx, Role::Switch, "Start with each session");
+    activate(cx, Role::Button, "Save server");
+    assert!(fake.lock().unwrap().servers[0].server.setup.start_with_session);
+    assert_key_status(cx, "Starts with each session");
     activate(cx, Role::Button, "Check books");
     let error = cx.read(|cx| view.read(cx).pages.active(PageId::McpServers).error());
     assert!(error.unwrap().contains(FAILED));
@@ -154,13 +162,22 @@ fn shared_mcp_keyboard_setup_masks_values_excludes_an_instance_checks_and_confir
     );
     activate(cx, Role::Button, "Edit books");
     assert_window_omits(cx, PRIVATE);
+    reach(cx, "Start with each session");
+    assert_eq!(
+        assert_window_tree(cx)
+            .assert_visible(Role::Switch, "Start with each session")
+            .toggled,
+        Some(Toggled::True)
+    );
+    keypress(cx, "space");
     keypress(cx, "escape");
+    assert!(fake.lock().unwrap().servers[0].server.setup.start_with_session);
     focused(cx, Role::Button, "Edit books");
     activate(cx, Role::Button, "Remove books");
     focused(cx, Role::Button, "Cancel");
     keypress(cx, "escape");
     focused(cx, Role::Button, "Remove books");
-    assert_eq!(fake.lock().unwrap().edits, 2);
+    assert_eq!(fake.lock().unwrap().edits, 3);
     activate(cx, Role::Button, "Remove books");
     activate(cx, Role::Button, "Remove server");
     focused(cx, Role::Button, "Add server");
@@ -186,6 +203,8 @@ fn shared_mcp_compact_editor_keeps_every_control_in_reach_and_cancels_with_escap
         assert_window_omits(cx, PRIVATE);
         activate(cx, Role::Button, "Drop field 1");
         focused(cx, Role::Button, "Add field");
+        activate(cx, Role::Switch, "Start with each session");
+        focused(cx, Role::Switch, "Start with each session");
         activate(cx, Role::Switch, "Share this server");
         reach(cx, "Save server");
         focused(cx, Role::Button, "Save server");
