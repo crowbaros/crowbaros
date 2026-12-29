@@ -5,6 +5,7 @@ job's step that gives the files its cached build was made from an old time."""
 from contextlib import chdir, redirect_stdout
 import hashlib
 import io
+import itertools
 import json
 import os
 import random
@@ -39,6 +40,18 @@ COMPOSITOR_WORKFLOW = WORKFLOW_DIR / 'compositor.yml'
 CLASSIFY = WORKFLOW_DIR / 'classify.py'
 VERIFY = WORKFLOW_DIR / 'verify.py'
 REPO_ROOT = WORKFLOW_DIR.parents[1]
+INTERFACE_LEGS = ['Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
+MEDIA_TOOLS = {
+    'poppler-utils': {'pdfinfo', 'pdftoppm', 'pdftocairo', 'pdftotext'},
+    'qpdf': {'qpdf'},
+    'ffmpeg': {'ffmpeg', 'ffprobe'},
+    'libvips-tools': {'vips', 'vipsheader'},
+    'libheif-examples': {'heif-dec', 'heif-convert'},
+    'libheif-plugin-libde265': {'heif-dec', 'heif-convert'},
+    'libheif-plugin-dav1d': {'heif-dec', 'heif-convert'},
+    'libjxl-tools': {'djxl'},
+    'libmpv2': {'libmpv.so.2'},
+}
 
 
 def step_script(name, workflow=WORKFLOW):
@@ -131,6 +144,7 @@ class Changes(unittest.TestCase):
         outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
         self.interface_legs = [leg['suite'] for leg in json.loads(outputs.pop('interface_legs'))]
         self.rust_legs = json.loads(outputs.pop('rust_legs'))
+        self.sandbox_only = outputs.pop('sandbox_only')
         return outputs
 
     def test_docs_alone_need_no_job(self):
@@ -388,6 +402,19 @@ class Changes(unittest.TestCase):
                 needs = self.needs(base=before, head=head)
                 selected = set(needs['rust_packages'].split()) | set(needs['interface_packages'].split())
                 self.assertLessEqual(set(readers), selected)
+
+    def test_the_portals_settings_run_the_test_at_each_end(self):
+        for path, ends in {
+            'base/checks/portal_settings.json': ('true', True),
+            'base/portal/src/settings.rs': ('false', True),
+            'libs/crowbar-theme/src/generators.rs': ('false', True),
+            'base/boot_checks.py': ('true', False),
+        }.items():
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: 'changed\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual((needs['lab_scripts'], 'crowbar-portal' in needs['rust_packages'].split()), ends)
 
     def test_a_shell_wallpaper_runs_the_theme_validator_and_shell(self):
         head = self.commit({'apps/shell/assets/wallpaper.png': 'artwork\n'})
@@ -724,7 +751,7 @@ class Changes(unittest.TestCase):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.rust_legs) }}', job)
         self.assertIn('fail-fast: false', job)
-        for step, leg in [('Lint', 'Lint'), ('Install nextest', 'Crates'), ('Test', 'Crates')]:
+        for step, leg in [('Lint', 'Lint'), ('Test', 'Crates')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
         for step, legs in (('Test Lever', 'Lever'), ('Test Lever on real Codex', 'Codex')):
             self.assertIn(f"- name: {step}\n        if: startsWith(matrix.suite, '{legs}')\n"
@@ -779,6 +806,7 @@ class Changes(unittest.TestCase):
             ('xtask', []),
             ('crowbar-fs xtask', ['crowbar-fs']),
             ('crowbar-lever', []),
+            ('crowbar-lever xtask', []),
             ('crowbar-agent crowbar-lever', ['crowbar-agent']),
             ('crowbar-lever-ui', ['crowbar-lever-ui']),
             ('crowbar-fs crowbar-lever xtask', ['crowbar-fs']),
@@ -794,6 +822,83 @@ class Changes(unittest.TestCase):
                 if args := ''.join(f' -p {package}' for package in tested if package in documented):
                     expected.append(f'test --locked --all-features{args} --doc')
                 self.assertEqual(ran('Test', affected), expected)
+                self.assertEqual(classify.sandbox_only({'rust_packages': affected}, 'pull_request'), not expected)
+
+    def rust_steps(self, suite, event, packages):
+        """The steps one leg of the Rust job runs, from their conditions in ci.yml."""
+        job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
+        values = {'matrix.suite': suite, 'github.event_name': event, 'steps.selection.outputs.packages': packages,
+                  'steps.selection.outputs.save': 'false', 'needs.changes.outputs.sandbox_only': self.sandbox_only}
+
+        def holds(condition):
+            for name, value in values.items():
+                condition = condition.replace(name, repr(value))
+            condition = condition.replace('&&', 'and').replace('||', 'or')
+            return eval(condition, {'__builtins__': {}, 'contains': lambda text, part: part in text,
+                                    'startsWith': str.startswith})
+
+        flag = re.search(r'\n      SANDBOX_ONLY: \$\{\{ (.*) \}\}\n', job)[1]
+        values['env.SANDBOX_ONLY'] = 'true' if holds(flag) else 'false'
+        steps = [step.partition('\n') for step in job.split('\n      - name: ')[1:]]
+        conditions = [(name, re.search(r'^        if: (.*)$', body, re.M)) for name, _, body in steps]
+        return [name for name, condition in conditions if condition is None or holds(condition[1])]
+
+    def test_crates_sets_up_rust_unless_a_pull_request_leaves_it_only_the_sandbox_check(self):
+        setup = ['Install Rust', 'Restore Cargo cache', 'Prepare GPUI', 'Align file times with cached build',
+                 'Install nextest']
+        alone = 'Test that a downloaded harness runs alone'
+        workflow = WORKFLOW.read_text()
+        self.assertIn('\n      sandbox_only: ${{ steps.classify.outputs.sandbox_only }}\n', workflow)
+        self.assertEqual(workflow.count('test_harnesses.py Alone'), 1)
+        self.assertIn(f"- name: {alone}\n        if: matrix.suite == 'Crates'\n"
+                      '        run: python3 .github/workflows/test_harnesses.py Alone\n', workflow)
+        sandbox = ['Checkout', 'Select Rust packages', 'Prepare tests of system copies and app links', alone, 'Test']
+        lever, xtask = ({f'{crate}/src/main.rs': 'fn main() { loop {} }\n'} for crate in ('lever', 'xtask'))
+        for name, files, light in [
+            ('lever', lever, True),
+            ('xtask', xtask, True),
+            ('both', lever | xtask, True),
+            ('a document Lever reads', {'lever/README.md': 'Lever\n'}, True),
+            ('documents alone', {'docs/VISION.md': 'The vision, amended\n'}, False),
+            ('no crate', {'compositor/src/main.rs': 'fn main() { loop {} }\n'}, False),
+            ("Lever's client", {'lever/client/src/lib.rs': 'pub fn run() {}\n'}, False),
+            ('mixed', lever | {'base/person/src/account.rs': 'pub fn run() {}\n'}, False),
+            ('an unknown file', lever | {'unknown': 'new\n'}, False),
+            ('the workflow', lever | {'.github/workflows/ci.yml': 'name: CI\n'}, False),
+        ]:
+            before = self.git('rev-parse', 'HEAD')
+            head = self.commit(files)
+            for event in ({'base': before, 'head': head}, {'before': before, 'after': head},
+                          {'before': '0' * 40, 'after': head}, {'event': 'schedule', 'after': head}):
+                with self.subTest(name, **event):
+                    packages = self.needs(**event)['rust_packages']
+                    self.assertEqual(self.sandbox_only, 'true' if light and 'head' in event else 'false')
+                    kind = event.get('event', 'pull_request' if 'head' in event else 'push')
+                    ran = {leg: self.rust_steps(leg, kind, packages) for leg in self.rust_legs}
+                    self.assertEqual(sum(steps.count(alone) for steps in ran.values()), 1 if packages else 0)
+                    for leg, steps in ran.items():
+                        if leg == 'Crates' and self.sandbox_only == 'true':
+                            self.assertEqual(steps, sandbox)
+                        else:
+                            needed = setup if leg == 'Crates' else setup[:-1]
+                            self.assertEqual([step for step in steps if step in setup], needed)
+            self.commit({path: 'as before\n' for path in files})
+
+    def test_a_job_that_fails_or_is_cancelled_fails_the_gate(self):
+        job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
+        self.assertNotIn('continue-on-error', job)
+        self.assertIn('\n      CROWBAR_ISOLATION_TESTS: "1"\n', job)
+        gate = WORKFLOW.read_text().split('    name: CI passed\n', 1)[1]
+        self.assertRegex(gate, r'\n    needs: \[[^]]*\brust\b[^]]*\]\n')
+        self.assertTrue(gate.startswith('    if: always()\n'))
+        self.assertIn("RESULTS: ${{ join(needs.*.result, ' ') }}\n", gate)
+        script = step_script('Every job the change needed passed')
+        for results, passes in [('success success skipped', True), ('success failure skipped', False),
+                                ('failure success', False), ('success cancelled', False)]:
+            with self.subTest(results=results):
+                gate = subprocess.run(['bash', '-e', '-c', script], env=dict(self.env, RESULTS=results),
+                                      capture_output=True)
+                self.assertEqual(gate.returncode == 0, passes)
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
@@ -1072,11 +1177,68 @@ class Changes(unittest.TestCase):
                       "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
                       WORKFLOW.read_text())
 
-    def test_interface_installs_the_pdf_readers_for_viewer(self):
-        packages = step_script('Install libraries').split()
-        for name in ('poppler-utils', 'qpdf', 'ffmpeg', 'libheif-examples', 'libheif-plugin-libde265',
-                     'libheif-plugin-dav1d', 'libjxl-tools', 'libmpv2'):
-            self.assertIn(name, packages)
+    def interface_installs(self, leg):
+        """The Ubuntu packages the Interface job installs on a leg's runner."""
+        installer = self.repo / '.github/workflows/apt_install.sh'
+        installer.parent.mkdir(parents=True, exist_ok=True)
+        installer.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        installer.chmod(0o755)
+        return set(subprocess.check_output(['bash', '-e', '-c', step_script('Install libraries')], cwd=self.repo,
+                                           env=dict(self.env, SUITE=leg), text=True).splitlines())
+
+    def test_every_interface_leg_installs_what_gpui_links(self):
+        for leg in INTERFACE_LEGS:
+            with self.subTest(leg=leg):
+                self.assertLessEqual({'pkg-config', 'patch', 'libxkbcommon-dev', 'libxkbcommon-x11-dev', 'libwayland-dev',
+                                      'libfontconfig-dev', 'libfreetype-dev'}, self.interface_installs(leg))
+        step = WORKFLOW.read_text().split('- name: Install libraries\n', 1)[1].split('run: |', 1)[0]
+        self.assertIn('SUITE: ${{ matrix.suite }}\n', step)
+
+    def media_tools_named(self, added=None):
+        """The media tools named in the code each Interface leg runs, with `added` code in a package.
+
+        Desktop also runs one Viewer test, which is left out: Viewer's other code names every tool."""
+        workflow = WORKFLOW.read_text()
+        folders = {package: folder for folder, package in classify.load_workspace_graph(REPO_ROOT)[0].items()}
+        packages, headless = (set(re.search(rf'{name}: "(.*)"', workflow)[1].split())
+                              for name in ('INTERFACE_PACKAGES_ALL', 'HEADLESS_PACKAGES'))
+        fixtures = [REPO_ROOT / 'libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py',
+                    REPO_ROOT / 'libs/crowbar-spelling/tests/fixtures/desktop.py']
+        desktop = {name for path in fixtures for name in re.findall(r'"(crowbaros-[\w-]+)"', path.read_text())}
+        self.assertLessEqual({'crowbaros-shell', 'crowbaros-editor'}, desktop)
+        runs = {'Lint': headless, 'Apps': packages - {'crowbaros-shell', 'crowbaros-viewer'},
+                'Shell': {'crowbaros-shell'}, 'Viewer': {'crowbaros-viewer'}, 'Desktop': desktop - {'crowbaros-viewer'}}
+        tools = '|'.join(re.escape(tool) for tool in sorted(set().union(*MEDIA_TOOLS.values())))
+        name = re.compile(rf'"(?:/[\w./-]*/)?({tools})"|\b(ffmpeg)::')
+        named = {package: set() for package in packages}
+        for package in packages:
+            for code in [*(path.read_text() for path in (REPO_ROOT / folders[package]).rglob('*.rs')),
+                         (added or {}).get(package, '')]:
+                named[package].update(filter(None, itertools.chain(*name.findall(code))))
+        return {leg: set().union(*(named[package] for package in crates)) for leg, crates in runs.items()}
+
+    def test_a_media_tool_is_installed_on_the_legs_whose_code_names_it_and_no_other(self):
+        named = self.media_tools_named()
+        installed = {leg: self.interface_installs(leg) for leg in INTERFACE_LEGS}
+        shared = set.intersection(*installed.values())
+        self.assertEqual(set().union(*installed.values()) - shared, set(MEDIA_TOOLS))
+        for package, programs in MEDIA_TOOLS.items():
+            with self.subTest(package=package):
+                users = {leg for leg in INTERFACE_LEGS if named[leg] & programs}
+                self.assertTrue(users)
+                self.assertEqual({leg for leg in INTERFACE_LEGS if package in installed[leg]}, users)
+
+    def test_a_media_tool_is_seen_on_every_leg_that_would_run_it_however_it_is_started(self):
+        for package, code, tool, legs in [
+            ('crowbaros-monitor', 'command("/usr/bin/ffprobe", &[])', 'ffprobe', {'Lint', 'Apps'}),
+            ('crowbaros-monitor', 'command("/bin/ffprobe", &["-version"])', 'ffprobe', {'Lint', 'Apps'}),
+            ('crowbaros-theme-studio', 'Command::new("qpdf")', 'qpdf', {'Lint', 'Apps', 'Desktop'}),
+            ('crowbaros-shell', 'spawn(\n    "pdfinfo",\n)', 'pdfinfo', {'Shell', 'Desktop'}),
+            ('crowbaros-files', 'const THUMBNAILER: &str = "vips";', 'vips', {'Apps'}),
+        ]:
+            with self.subTest(package=package):
+                named = self.media_tools_named({package: code})
+                self.assertEqual({leg for leg in INTERFACE_LEGS if tool in named[leg]}, legs | {'Viewer'})
 
     def test_the_rust_job_installs_ffmpeg_before_it_tests_the_recorder(self):
         self.assertIn('ffmpeg', step_script('Install FFmpeg').split())

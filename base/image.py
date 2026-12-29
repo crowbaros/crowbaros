@@ -325,6 +325,13 @@ def fjord_release(pair, record, without_murmuration):
     return str(source), expected
 
 
+def image_file(path):
+    """The line of a build's output that names the image file it made. The
+    file keeps this identity when it is renamed into place."""
+    info = os.stat(path, follow_symlinks=False)
+    return f"Image file: device {info.st_dev}, inode {info.st_ino}, modified {info.st_mtime_ns}"
+
+
 def build(force=False, lab_account=False, murmuration_pair=None, murmuration_record=None, without_murmuration=False):
     preflight(build=True)
     account = person_account(lab_account)
@@ -380,7 +387,9 @@ def build(force=False, lab_account=False, murmuration_pair=None, murmuration_rec
                REPOS=rootfs.CFG["void_repository"], PKGCACHE=str(rootfs.CACHE / "packages"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/image.sh",
                *programs.values(), env=env)
+    made = image_file(part)
     part.replace(BASE_DISK)
     print(f"Built {BASE_DISK} with kernel {env['KVER']}")
     lab = " (the lab account; see the warning above)" if account["password"] else ""
     print(f"The image's person's account is `{account['name']}`{lab}.")
+    print(made)

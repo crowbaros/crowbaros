@@ -4735,6 +4735,11 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 | [`frames/`](../compositor/tests/fixtures/frames/README.md) | The bytes of two frames | `crowbar-ipc` |
 | [`thread-cgroup/`](../compositor/tests/fixtures/thread-cgroup/README.md) | What `/proc/<pid>/cgroup` can hold, and the thread each names | `crowbar-ipc` |
 
+The boot check runs only on `main`, so what the portal serves is held to it by
+one more file, [`portal_settings.json`](../base/checks/portal_settings.json),
+which a test in [`crowbar-portal`](../base/portal/README.md) and one of Base's
+Python tests both read on a pull request.
+
 ### The CI classifier
 
 Every run checks the [workflow tests](../.github/workflows/test_ci.py) in
@@ -5042,6 +5047,10 @@ CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
 do. In `Rust`, `Lint` lints every crate and saves the build cache, `Crates` tests
 every crate but Lever, and Lever's tests are shared between runners of their own.
+`Crates` also checks the sandbox that CI tests downloaded harnesses in. That
+check needs no Rust, so on a pull request that selects no crate but Lever and
+`xtask`, whose tests run in `Guardrails`, `Crates` runs it without installing
+Rust or restoring the build cache.
 `Interface` starts only the legs a change needs:
 
 | Leg | What it runs |
@@ -5050,6 +5059,12 @@ every crate but Lever, and Lever's tests are shared between runners of their own
 | `Apps` | The tests of every app but the shell and Viewer |
 | `Shell`, `Viewer` | The tests of that one app |
 | `Desktop` | The saved appearance and spelling checks |
+
+Every leg installs the libraries GPUI links. Only `Viewer` also installs the
+PDF, picture and video tools, since no other app names them. When the code of
+another app names one, `test_ci.py` fails until the legs that run that app
+install it. It reads the apps' own code. A shared library that starts a tool, or
+the one Viewer test `Desktop` runs, shows only in that leg's tests.
 
 `Shell` and `Viewer` run on [Depot](https://depot.dev), without a cache, for a
 pull request from this repository while the repository variable `CI_DEPOT` is

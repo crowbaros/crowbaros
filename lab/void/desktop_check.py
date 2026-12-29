@@ -9,9 +9,11 @@ with its own copy of the disk, firmware variables, SSH port, and Unix VNC and
 QMP sockets. It boots that copy through the firmware and GRUB, as a person's
 machine would, runs Base's boot checks and the desktop checks, and never
 touches Base's own disk. Failure leaves logs, screenshots, and the disk in
-place.
+place. `--only` takes several scenarios, separated by commas, and boots each
+in a run of its own from one fresh build.
 """
 import argparse
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import signal
@@ -20,6 +22,7 @@ import sys
 if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 
+import batch
 import desktop_session
 import guest
 from scenarios import project_capacity, project_search, visual_work
@@ -360,6 +363,17 @@ ONLY = {'appearance': run_appearance, 'archive-windows': run_archive_windows,
         'viewer-originals': run_viewer_originals, 'visual-work': run_visual_work, 'windows': run_windows}
 
 
+def routes(text):
+    """The scenarios `--only` names, in order."""
+    names = text.split(',')
+    for name in names:
+        if name not in ONLY:
+            raise argparse.ArgumentTypeError(f"invalid choice: {name!r} (choose from {', '.join(sorted(ONLY))})")
+    if len(set(names)) != len(names):
+        raise argparse.ArgumentTypeError('name each scenario once')
+    return names
+
+
 def terminate(signum, _frame):
     raise SystemExit(128 + signum)
 
@@ -368,8 +382,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     guest.add_arguments(parser)
-    parser.add_argument('--only', choices=sorted(ONLY),
-                        help="run one scenario in place of Base's boot checks and the rest")
+    parser.add_argument('--only', type=routes, default=[], metavar='SCENARIO[,SCENARIO...]',
+                        help="run these scenarios in place of Base's boot checks and the rest. Several share "
+                             f"one fresh build, and each boots its own copy. Choose from {', '.join(sorted(ONLY))}")
     parser.add_argument('--profile', choices=['compact'],
                         help='exercise notifications at 640 × 400 from 100%% through 300%%')
     parser.add_argument('--case', choices=compact_notifications.CASES, metavar='THEME-PERCENT',
@@ -377,9 +392,13 @@ def main():
     args = parser.parse_args()
     if args.case and args.profile != 'compact':
         parser.error('--case requires --profile compact')
-    if args.profile and args.only != 'notifications':
+    if args.profile and args.only != ['notifications']:
         parser.error('--profile compact requires --only notifications')
-    run = ONLY[args.only] if args.only else run_suite
+    if len(args.only) > 1:
+        if not args.build:
+            parser.error('several scenarios need a fresh build. Use --no-build with one')
+        return run_batch(args.only)
+    run = ONLY[args.only[0]] if args.only else run_suite
 
     def scenario(session, built):
         vm = session.guest
@@ -396,57 +415,115 @@ def main():
     return run_guest(args.build, scenario)
 
 
+def run_batch(names):
+    return stoppable(True, lambda: batch.run(names, lambda name, shared: run_check(True, ONLY[name], shared)))
+
+
 def run_guest(build, scenario):
+    return stoppable(build, lambda: run_check(build, scenario))
+
+
+def stoppable(build, work):
     void_base.preflight(vm=True, build=build)
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        return run_check(build, scenario)
+        return work()
     finally:
         signal.signal(signal.SIGTERM, previous)
 
 
-def run_check(build, scenario):
+def run_check(build, scenario, shared=None):
     vm = guest.Guest.create(guest.ROOT / '.lab/void-desktop-checks', 'crowbaros-desktop-check')
     session = desktop_session.DesktopSession(vm)
     session.log(f'Evidence and new guest disk: {vm.work}')
     terminated = False
     try:
         build_log = vm.work / 'build.log'
-        if build:
+        if shared:
+            shared.attach(vm)
+            session.log(f'Shared build {shared.image_sha256}, made once for this batch; its log is {shared.log}')
+        elif build:
             session.log(f"Building the image with Base's build; its output goes to {build_log}")
         else:
             session.log(guest.NOT_EVIDENCE)
-        built = guest.build_base(build_log, build=build)
-        vm.start()
+        built = shared.programs if shared else guest.build_base(build_log, build=build)
+        if shared:
+            vm.start(before_boot=shared.check)
+        else:
+            vm.start()
         vm.wait_ssh()
         scenario(session, built)
     except BaseException as error:
         # Catch BaseException (including Ctrl-C) so an aborted run records failure and keeps its disk.
-        terminated = isinstance(error, SystemExit) and error.code == 128 + signal.SIGTERM
-        error_text = 'SIGTERM' if terminated else repr(error)
-        if all(row['passed'] for row in session.results):
-            session.results.append({'name': 'smoke run completed', 'passed': False, 'detail': error_text})
-        session.log(f'FAIL: {error_text}')
-        if not isinstance(error, Exception):
+        terminated = incomplete(session, error)
+        if isinstance(error, batch.StaleBuild) or not isinstance(error, Exception):
             raise
     finally:
-        if vm.running():
-            try:
-                if not terminated:
-                    session.diagnostics()
-            finally:
+        try:
+            if vm.running() and not terminated:
+                session.diagnostics()
+        except BaseException as error:
+            incomplete(session, error)
+            raise
+        finally:
+            with interruptions_held() as came:
+                failed = finish(vm, session, build, came)
+    return int(failed != 0)
+
+
+def incomplete(session, error):
+    """Record that `error` ended the run, and return whether it was SIGTERM."""
+    terminated = isinstance(error, SystemExit) and error.code == 128 + signal.SIGTERM
+    fail(session, 'SIGTERM' if terminated else repr(error))
+    return terminated
+
+
+def fail(session, reason):
+    if all(row['passed'] for row in session.results):
+        session.results.append({'name': 'smoke run completed', 'passed': False, 'detail': reason})
+    session.log(f'FAIL: {reason}')
+
+
+@contextmanager
+def interruptions_held():
+    """Hold SIGINT and SIGTERM back until the block ends, then act on the first
+    that came. One that is ignored stays ignored. Yields the list of those that came."""
+    came = []
+    previous = {number: signal.signal(number, lambda number, _frame: came.append(number))
+                for number in (signal.SIGINT, signal.SIGTERM) if signal.getsignal(number) != signal.SIG_IGN}
+    try:
+        yield came
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        if came:
+            signal.raise_signal(came[0])
+
+
+def finish(vm, session, build, came):
+    """Stop the guest, write the results, let go of the run and return how many
+    checks failed. Every wait in it has a limit."""
+    with closing(vm), closing(session):
+        try:
+            if vm.running():
                 vm.stop()
-        results_name = 'results.json' if build else 'results-not-evidence.json'
-        session.write_results(vm.work / results_name)
+        finally:
+            if vm.running():
+                fail(session, 'The guest did not stop, so its disk is kept.')
+            results = vm.work / ('results.json' if build else 'results-not-evidence.json')
+            if not came:
+                session.write_results(results)
+            if came:
+                fail(session, signal.Signals(came[0]).name)
+                session.write_results(results)
         failed = len(session.failed())
         if not build:
             session.log(guest.NOT_EVIDENCE)
-        if not failed and not vm.discard_disk():
-            session.log('The guest did not stop, so its disk is kept.')
+        if not failed and not came:
+            vm.discard_disk()
         session.log(session.summary(not_evidence=not build))
         session.log(f'{"Evidence" if build else "Not evidence"}: {vm.work}')
-        session.close()
-    return int(failed != 0)
+    return failed
 
 
 if __name__ == '__main__':

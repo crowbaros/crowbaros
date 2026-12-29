@@ -16349,6 +16349,7 @@ fn assigned_turn_with(
         .to_string();
     drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-review", "ask-first");
     let db = rusqlite::Connection::open(db_path).unwrap();
+    db.pragma_update(None, "synchronous", "NORMAL").unwrap();
     db.execute_batch(
         "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('parent','fake','Fake','ask-first','Plan','/tmp',1,1);
          INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
