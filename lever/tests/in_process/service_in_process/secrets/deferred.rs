@@ -204,6 +204,66 @@ fn a_card_still_open_in_a_later_turn_absorbs_retries_by_id_or_by_form() {
 }
 
 #[test]
+fn stopping_the_current_turn_closes_an_earlier_card_as_stopped() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.finish();
+    s.person_message(2);
+    let reply = s.send(json!({"op":"stop","thread":s.thread,"turn":2}));
+    assert_ne!(reply["reply"], "error", "{reply}");
+    s.wake();
+    let resumed = s.resume();
+    let request = &resumed["turns"][0]["requests"][0];
+    assert_eq!(request["answer"], "stopped");
+    assert!(request.get("secret").is_none());
+    assert_eq!(s.submit(&event, json!({"secret": SAMPLE}))["code"], "no-request");
+}
+
+#[test]
+fn a_declined_deferred_card_stays_declined_on_a_retry_in_the_same_turn() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    assert_eq!(s.submit(&event, Value::Null)["reply"], "ok");
+    let out = s.service.handle_request(4, false, true, &s.call, &mut s.log);
+    assert!(out.broadcasts.is_empty());
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("declined"));
+}
+
+#[test]
+fn the_same_request_id_can_name_a_different_form_on_a_later_turn() {
+    let mut s = Session::new("ask-first");
+    let first = s.deferred();
+    s.finish();
+    s.person_message(2);
+    s.call["arguments"]["label"] = json!("Pairing code");
+    s.call["arguments"]["url"] = json!("https://example.org/pair");
+    let second = s.ask();
+    assert_ne!(first["request"], second["request"]);
+    assert_eq!(second["title"], "Pairing code");
+    assert_eq!(s.submit(&first, Value::Null)["reply"], "ok");
+    assert_eq!(s.submit(&second, Value::Null)["reply"], "ok");
+}
+
+#[test]
+fn a_restart_reports_a_late_submission_that_never_reached_the_agent() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.handle.set_decline_steer(true);
+    s.fill(&event);
+    drop(s.service);
+    (s.service, s.handle, s.log, _) = build_service(&s.dir, full_capabilities(), None);
+    s.service.set_secret_runtime_dir_for_test(s.runtime.0.clone());
+    let context = s.person_message(2);
+    assert!(context.contains(event["request"].as_str().unwrap()));
+    assert!(context.contains("restarted"));
+    assert!(!context.contains("/secrets/"));
+    assert!(!context.contains(SAMPLE));
+    s.check_request_storage();
+}
+
+#[test]
 fn a_submission_at_the_bridge_deadline_detaches_before_delivery_even_without_a_timer_wake() {
     let mut s = Session::new("ask-first");
     s.call["arguments"]["timeoutMs"] = json!(300000);
@@ -414,6 +474,7 @@ fn a_late_answer_cannot_go_to_a_different_model() {
         catalog: None,
     });
     s.service.on_harness_readable(&mut s.log);
+    assert!(s.resume()["turns"][0]["requests"][0].get("secret").is_none());
     assert_eq!(s.submit(&event, json!({"secret": SAMPLE}))["code"], "no-request");
     assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "access_changed");
     assert!(!s.runtime.0.join("crowbar-lever/secrets").exists());

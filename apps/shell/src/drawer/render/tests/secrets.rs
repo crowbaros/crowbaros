@@ -296,6 +296,27 @@ fn a_private_field_stays_focused_and_ready_to_submit_when_the_requesting_turn_fi
 }
 
 #[gpui::test]
+fn an_open_private_card_on_an_interrupted_turn_still_accepts_an_answer(cx: &mut TestAppContext) {
+    let (view, win) = single(cx);
+    let request = view.read_with(win, |v, cx| {
+        serde_json::to_value(&v.model.read(cx).agent.state().turns()[0].requests[0]).unwrap()
+    });
+    super::projects::deliver(
+        &view,
+        win,
+        json!({
+            "reply":"resumed","thread":"parent","working":false,
+            "turns":[{"turn":1,"state":"interrupted","message":"Connect","requests":[request]}]
+        }),
+    );
+    click_drawer_control(&view, win, "secret-field:ask:0");
+    win.simulate_input("unfinished-fixture");
+    win.simulate_keystrokes("enter");
+    frame(win);
+    assert_sending(&view, win, Some("provided"));
+}
+
+#[gpui::test]
 fn revisiting_the_visible_private_request_preserves_input_only_for_the_same_form(cx: &mut TestAppContext) {
     use super::projects::deliver;
 
