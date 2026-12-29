@@ -230,7 +230,8 @@ fn ready_to_move() -> (Session, PathBuf) {
 fn a_refused_private_move_leaves_the_original_thread_and_its_file_alone() {
     let (mut s, old) = ready_to_move();
     let before = s.resume();
-    let request = json!({"op":"send","text":"Move","thread":s.thread,"instance":"other","mode":"plan","secrets":attachment()});
+    let request =
+        json!({"op":"send","text":"Move","thread":s.thread,"instance":"other","mode":"plan","secrets":attachment()});
     let reply = s.send(request);
     assert_eq!(reply["code"], "refused", "{reply}");
     let after = s.resume();

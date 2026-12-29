@@ -196,6 +196,7 @@ struct ParsedSend<'a> {
     requested_model: Option<&'a str>,
     requested_mode: Option<&'a str>,
     expected_mode: Option<&'a str>,
+    has_secrets: bool,
     requested_effort: Option<&'a str>,
     requested_switches: &'a Switches,
     shares: Vec<SendShare>,
@@ -211,6 +212,7 @@ impl<'a> ParsedSend<'a> {
             requested_model: request.model.as_deref(),
             requested_mode: request.mode.as_deref(),
             expected_mode: request.expected_mode.as_deref(),
+            has_secrets: !request.secrets.is_empty(),
             requested_effort: request.effort.as_deref(),
             requested_switches: request.switches.as_ref().unwrap_or(&NO_SWITCHES),
             shares: request.shares.clone(),
@@ -3102,6 +3104,9 @@ impl Service {
         conversation::check_access(request, parsed.requested_mode.unwrap_or(&meta.mode))?;
         let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let requested_different_target = meta.harness_instance != instance_id;
+        if requested_different_target && parsed.has_secrets {
+            self.turns.secrets().check_message_names(&request.secrets)?;
+        }
         let running = self.turns.harness_turn_to_take_over(tid);
         let arriving = self.starting_own_turn(tid);
         let woken = running.filter(|&turn| {
@@ -3417,6 +3422,7 @@ impl Service {
                         model: desired_model.as_deref(),
                         requested_mode: parsed.requested_mode,
                         expected_mode: parsed.expected_mode,
+                        has_secrets: parsed.has_secrets,
                         requested_effort: parsed.requested_effort,
                         known_modes: None,
                     },
@@ -3605,6 +3611,7 @@ impl Service {
                     model: desired_model.as_deref(),
                     requested_mode: parsed.requested_mode,
                     expected_mode: parsed.expected_mode,
+                    has_secrets: parsed.has_secrets,
                     requested_effort: parsed.requested_effort,
                     known_modes: None,
                 },

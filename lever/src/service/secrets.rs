@@ -404,6 +404,26 @@ impl Secrets {
         ))
     }
 
+    pub(super) fn check_message_access(mode: &str) -> Result<(), RequestOutcome> {
+        if !super::thread_access::writable_mode(mode) {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Choose access that allows edits before sharing a secret.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_message_names(&self, values: &BTreeMap<String, SecretValue>) -> Result<(), RequestOutcome> {
+        if values.keys().any(|name| self.private_on_this_machine(name)) {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Choose public names for your secrets.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare_message<'a>(
         &self,
         thread: &str,
@@ -414,18 +434,8 @@ impl Secrets {
         if values.is_empty() {
             return Ok(PrivateMessage::plain(text));
         }
-        if !super::thread_access::writable_mode(mode) {
-            return Err(error_outcome(
-                ErrorCode::Refused,
-                "Choose access that allows edits before sharing a secret.",
-            ));
-        }
-        if values.keys().any(|name| self.private_on_this_machine(name)) {
-            return Err(error_outcome(
-                ErrorCode::Refused,
-                "Choose public names for your secrets.",
-            ));
-        }
+        Self::check_message_access(mode)?;
+        self.check_message_names(values)?;
         let origin = Origin {
             thread: thread.to_owned(),
             turn: 0,

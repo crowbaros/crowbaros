@@ -1937,6 +1937,7 @@ pub(super) struct TargetTransition<'a> {
     pub(super) model: Option<&'a str>,
     pub(super) requested_mode: Option<&'a str>,
     pub(super) expected_mode: Option<&'a str>,
+    pub(super) has_secrets: bool,
     pub(super) requested_effort: Option<&'a str>,
     pub(super) known_modes: Option<&'a [String]>,
 }
@@ -2005,6 +2006,7 @@ impl Service {
             model,
             requested_mode,
             expected_mode,
+            has_secrets,
             requested_effort,
             known_modes,
         } = req;
@@ -2021,6 +2023,9 @@ impl Service {
                     ErrorCode::InvalidMode,
                     "Choose access for this harness before sending.",
                 ));
+            }
+            if has_secrets {
+                super::secrets::Secrets::check_message_access(mode)?;
             }
             Ok(())
         };
@@ -2274,6 +2279,7 @@ impl Service {
                 model: Some(model),
                 requested_mode: None,
                 expected_mode: None,
+                has_secrets: false,
                 requested_effort: None,
                 known_modes: Some(&catalog.modes),
             },

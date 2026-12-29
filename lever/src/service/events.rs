@@ -47,7 +47,11 @@ impl Service {
                 thread_id,
                 outcome: TurnOutcome::Failed(failure),
             } => (thread_id.as_str(), &mut failure.message),
-            HarnessEvent::ModelSetFailed { thread_id, message, .. }
+            HarnessEvent::SessionDeleted {
+                thread_id,
+                result: Err(message),
+            }
+            | HarnessEvent::ModelSetFailed { thread_id, message, .. }
             | HarnessEvent::ModeSetFailed { thread_id, message, .. }
             | HarnessEvent::EffortSetFailed { thread_id, message, .. }
             | HarnessEvent::SwitchesSetFailed { thread_id, message, .. }

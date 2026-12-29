@@ -1939,7 +1939,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
     let retry = send_retry(value, continuing)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
-    let secrets = send_secrets(value)?;
+    let secrets = send_secrets(value, &images, &documents)?;
     let delegate = send_delegate(value)?.map(Box::new);
     let text = match value.get("text").and_then(Value::as_str) {
         text if retry.is_some() => text.unwrap_or_default(),
@@ -2113,7 +2113,11 @@ fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
     }
 }
 
-fn send_secrets(value: &Value) -> Decoded<BTreeMap<String, SecretValue>> {
+fn send_secrets(
+    value: &Value,
+    images: &[SendImage],
+    documents: &[SendDocument],
+) -> Decoded<BTreeMap<String, SecretValue>> {
     let Some(raw) = value.get("secrets") else {
         return Ok(BTreeMap::new());
     };
@@ -2135,6 +2139,12 @@ fn send_secrets(value: &Value) -> Decoded<BTreeMap<String, SecretValue>> {
         if !crowbar_protocol::lever::valid_attached_secret_name(name)
             || text.contains(secret)
             || fields.keys().any(|key| key.contains(secret))
+            || images
+                .iter()
+                .any(|image| image.label.as_ref().is_some_and(|label| label.contains(secret)))
+            || documents.iter().any(|document| {
+                document.path.contains(secret) || document.name.as_ref().is_some_and(|name| name.contains(secret))
+            })
         {
             return refused("Give each secret a public name and keep its value out of the message.");
         }
