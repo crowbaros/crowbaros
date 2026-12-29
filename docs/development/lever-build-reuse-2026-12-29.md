@@ -34,7 +34,10 @@ I estimated this and did not build it. The 12 programs Cargo reports are
 on four local processors. I assumed 8 s to pack and upload, 4 s to download and
 unpack, 10 s to start a machine and check out the sources, and 2 s in the queue.
 
-- Runner time falls by about 440 s of 2,875 s in a typical run.
+- Runner time falls by about 300 s of 2,875 s in a typical run. It falls by
+  about 400 s if the test jobs also skip restoring the cache, and by about 440 s
+  if they skip installing Rust too. One `Lever` job runs the documentation
+  tests, which need Cargo, so not every job could.
 - The slowest `Lever` job ends about 15 s later, the median over the 96 runs,
   because every job waits for the build and a second start. In most pull
   requests a `Lever` job is the last that `CI passed` waits for. The estimate
