@@ -3555,7 +3555,9 @@ On the person socket, [`crowbar-remote`](remote/README.md) watches projects,
 threads and turns. Only the person may request `{"op":"remote-status"}`.
 The reply lists thread IDs under `roots` and `shares` for desktop-only
 decisions. Its `prompts` map groups pending harness and private requests
-by thread. An Agent thread cannot use this operation.
+by thread. An Agent thread cannot use this operation. The service also
+[searches saved messages](#search-history-and-open-history) for the
+person's phone.
 
 The person socket also carries [fleet requests](fleet.md). A person can
 pair two machines and open a direct route for questions from one local
@@ -9822,7 +9824,8 @@ the watched list and the record.
 
 #### `search-history` and `open-history`
 
-Only the drawer's surface socket accepts these operations. The
+The surface and person sockets accept `search-history`. Only the drawer's
+surface socket accepts `open-history`. Lever refuses both from a thread. The
 [Agent's history tools](#who-can-read-a-thread) keep their own scope.
 Ctrl+K matches names and folders in the drawer. Lever searches the
 person's saved messages, follow-ups and replies, including

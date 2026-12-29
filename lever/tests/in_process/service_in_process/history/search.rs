@@ -578,25 +578,29 @@ fn movement_archive_and_deletion_invalidate_a_completed_scan_and_its_links() {
 }
 
 #[test]
-fn the_drawer_alone_can_search_and_follow_links() {
+fn the_person_alone_can_search_and_the_drawer_alone_follows_links() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
     fixture(&Connection::open(path).unwrap());
-    for request in [
-        json!({"op":"search-history","request":1,"text":"heron"}),
-        json!({"op":"open-history","request":2,"link":{"thread":"t-book","project":"p-books"}}),
-    ] {
-        for outcome in [
-            svc.handle_thread_request(1, false, "t-book", &request, &mut log),
-            svc.handle_request_from(2, false, false, None, &request, &mut log),
-            svc.handle_request(3, true, false, &request, &mut log),
-            svc.handle_request(4, false, true, &request, &mut log),
-        ] {
-            assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
-            let refusal = outcome.reply.unwrap();
-            assert_eq!(refusal["reply"], "error");
-            assert!(!refusal.to_string().contains("heron"));
+    let query = json!({"op":"search-history","request":1,"text":"heron"});
+    let link = json!({"op":"open-history","request":2,"link":{"thread":"t-book","project":"p-books"}});
+    let mut refused = vec![svc.handle_request(3, true, false, &link, &mut log)];
+    for request in [&query, &link] {
+        for is_person in [false, true] {
+            refused.push(svc.handle_thread_request(1, is_person, "t-book", request, &mut log));
+            refused.push(svc.handle_request_from(2, is_person, false, None, request, &mut log));
         }
+        refused.push(svc.handle_request(4, false, true, request, &mut log));
     }
+    for outcome in refused {
+        assert!(outcome.subscribe.is_none() && outcome.broadcasts.is_empty());
+        let refusal = outcome.reply.unwrap();
+        assert_eq!(refusal["reply"], "error");
+        assert!(!refusal.to_string().contains("heron"));
+    }
+    let drawer = search(&mut svc, &mut log, query.clone());
+    assert_eq!(drawer["matches"].as_array().unwrap().len(), 4);
+    assert!(svc.handle_request(3, true, false, &query, &mut log).reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 3)["page"], drawer);
     assert_eq!(handle.spawns(), 0);
 }

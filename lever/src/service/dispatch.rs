@@ -1125,7 +1125,6 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "read-viewed-image"
         | "open-viewed-image"
         | "open-video"
-        | "search-history"
         | "open-history"
         | "open-goal-source"
         | "task-parent"

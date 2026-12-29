@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ClientRequest as Local, Reply as Received, Session, commands, io, lever, project, side::error, wire};
+use super::{
+    ClientRequest as Local, Reply as Received, Session, commands, history, io, lever, project,
+    side::{error, refusal},
+    wire,
+};
 use lever::{TAKE_BACK, TurnText};
 use wire::{Prompt, Reply, Request, SecretAnswer, Target, TextSource, TurnId};
-
-fn refusal(reply: Received) -> Reply {
-    match reply {
-        Received::Error { message, .. } | Received::ThreadRefused { message, .. } => Reply::Error { message },
-        Received::Closing { .. } => error("Waiting on desktop"),
-        _ => error("Lever could not complete this request."),
-    }
-}
 
 fn read_text(thread: String, turn: TurnId, source: TextSource, offset: u32) -> Local {
     let (text, act, thought, subagent, index) = match source {
@@ -142,7 +138,9 @@ impl Session<'_> {
             Request::Turns { thread, before } => {
                 return self.turns(thread, before);
             }
-            Request::Choices { .. } => return Ok(error("Lever could not complete this request.")),
+            Request::Choices { .. } | Request::Search { .. } | Request::Delete { .. } => {
+                return Ok(error("Lever could not complete this request."));
+            }
             Request::ReadImage { thread, image } => return self.image(thread, image),
             Request::TurnChanges { thread, turn } => return self.changes(thread, turn),
             Request::ReadText {
@@ -228,13 +226,41 @@ impl Session<'_> {
             Request::StopCommand { thread, work } => Local::StopCommand { thread, act: work },
             Request::WithdrawTask { thread, task } => Local::WithdrawTask { thread, task },
             Request::StopGroup { thread, group } => Local::StopGroup { thread, group },
+            Request::RegenerateTitle { thread } => Local::RegenerateTitle { thread },
+            Request::Finish {
+                thread,
+                turns,
+                finished,
+            } => Local::FinishThread {
+                thread,
+                turns: u64::from(turns),
+                finished,
+            },
+            Request::Fork {
+                thread,
+                key,
+                turn,
+                part,
+                before,
+            } => {
+                let reply = self.ask(history::fork(thread.clone(), key, turn, part, before))?;
+                let in_copy = self.threads.get(&thread).is_some_and(|source| source.copy.is_some());
+                return Ok(history::forked(reply, in_copy));
+            }
+            Request::Retry { thread, turn, repeat } => {
+                let Some(send) = self.send(Target::Thread { thread }, String::new()) else {
+                    return Ok(error("Lever could not complete this request."));
+                };
+                history::retry(send, turn, repeat)
+            }
         };
         Ok(match self.ask(local)? {
             Received::Ok
             | Received::Archived { .. }
             | Received::ModelSet { .. }
             | Received::EffortSet { .. }
-            | Received::ModeSet { .. } => Reply::Ok {},
+            | Received::ModeSet { .. }
+            | Received::ThreadFinished { .. } => Reply::Ok {},
             Received::Sent { thread, .. } => Reply::Sent { thread },
             Received::Queued {
                 thread,

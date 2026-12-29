@@ -84,6 +84,8 @@ impl Person {
                                 reader.shutdown(std::net::Shutdown::Both).unwrap();
                                 return;
                             }
+                            "send" if request["retry"].is_object() => history::reply(&request),
+                            "fork-thread" | "finish-thread" => history::reply(&request),
                             "send" if request["thread"] == "t" => {
                                 json!({"reply":"queued","thread":"t","turn":1,"queued":"q","state":"steering"})
                             }
@@ -128,7 +130,7 @@ impl Person {
     }
 }
 
-fn connect(listener: &UnixListener) -> UnixStream {
+pub(super) fn connect(listener: &UnixListener) -> UnixStream {
     let mut ready = [PollFd::new(listener, PollFlags::IN)];
     let timeout = Timespec::try_from(TIMEOUT).unwrap();
     assert_eq!(poll(&mut ready, Some(&timeout)).unwrap(), 1);

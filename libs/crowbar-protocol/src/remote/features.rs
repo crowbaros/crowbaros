@@ -7,15 +7,17 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub enum Feature {
     Details,
     Commands,
+    History,
 }
 
 impl Feature {
-    pub const ALL: [Self; 2] = [Self::Details, Self::Commands];
+    pub const ALL: [Self; 3] = [Self::Details, Self::Commands, Self::History];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Details => "details",
             Self::Commands => "commands",
+            Self::History => "history",
         }
     }
 

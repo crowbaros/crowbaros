@@ -66,6 +66,10 @@ impl Side {
 
 pub(super) fn ask(socket: &mut FramedStream, request: Local, deadline: Instant) -> io::Result<Received> {
     socket.write_frame_before(&request, deadline)?;
+    answer(socket, deadline)
+}
+
+pub(super) fn answer(socket: &mut FramedStream, deadline: Instant) -> io::Result<Received> {
     Ok(lever::read_reply(
         socket,
         |peer| peer.read_frame_before(deadline),
@@ -76,5 +80,18 @@ pub(super) fn ask(socket: &mut FramedStream, request: Local, deadline: Instant) 
 pub(super) fn error(message: &str) -> Reply {
     Reply::Error {
         message: message.to_owned(),
+    }
+}
+
+pub(super) fn refusal(reply: Received) -> Reply {
+    match reply {
+        Received::Error {
+            code: lever::ErrorCode::MayRepeat,
+            message,
+            ..
+        } => Reply::ConfirmRetry { ask: message },
+        Received::Error { message, .. } | Received::ThreadRefused { message, .. } => Reply::Error { message },
+        Received::Closing { .. } => error("Waiting on desktop"),
+        _ => error("Lever could not complete this request."),
     }
 }

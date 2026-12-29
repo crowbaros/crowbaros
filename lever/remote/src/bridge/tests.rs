@@ -48,6 +48,7 @@ pub(super) fn scripted(lever: impl FnOnce(&mut UnixStream) + Send, client: impl 
                 json!({"reply":"list","threads":[
                     {"thread":"idle","unread":true},
                     {"thread":"old","archived":true,"turns":20,"subagents":4},
+                    {"thread":"copy","copy_id":"c","copy_path":"/copy","copy_source":"/project"},
                     {"thread":"a","working":true},{"thread":"b","working":true}
                 ]}),
             );
