@@ -662,6 +662,7 @@ echo '{"id":0,"result":{}}'
 read -r line
 read -r line
 case "$line" in *account/read*) ;; *) exit 1;; esac
+echo asked >> "$0.calls"
 while [ -e "$0.wait" ]; do sleep 0.01; done
 echo '{"id":1,"result":{"requiresOpenaiAuth":false,"account":null}}'
 cat >/dev/null
@@ -681,6 +682,23 @@ cat >/dev/null
         ..Default::default()
     };
     Rig::start(dir, settings, keyring, None)
+}
+
+#[test]
+fn rotating_a_secret_just_after_unlock_checks_the_account_once() {
+    let keyring = MemoryKeyring::locked();
+    keyring.seed("work", "API_KEY", "example");
+    let mut rig = codex_with_account(keyring, true);
+    assert_eq!(rig.settled()["state"], "locked");
+    let calls = rig.dir.0.join("codex.calls");
+    let count = || std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
+    let before = count();
+    rig.keyring.set_locked(false);
+    let rotate = json!({"op":"set-instance-secret","instance":"work","name":"API_KEY","value":"replacement"});
+    let saved = rig.ask(&rotate);
+    assert_eq!(saved["instance"]["state"], "checking-sign-in", "{saved}");
+    assert_eq!(rig.settled()["state"], "signed-in");
+    assert_eq!(count() - before, 1);
 }
 
 #[test]
