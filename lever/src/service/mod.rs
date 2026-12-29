@@ -1420,6 +1420,17 @@ impl Service {
         self.reply_later_all(cancelled_actions);
     }
 
+    fn prepare_private_message<'a>(
+        &self,
+        thread: &str,
+        mode: &str,
+        request: &'a decode::SendRequest,
+    ) -> Result<secrets::PrivateMessage<'a>, wire::RequestOutcome> {
+        self.turns
+            .secrets()
+            .prepare_message(thread, mode, &request.text, &request.secrets)
+    }
+
     fn change_secret_target(&mut self, thread: &str) {
         self.turns.change_secret_target(thread);
     }

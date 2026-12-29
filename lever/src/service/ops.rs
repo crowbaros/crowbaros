@@ -3587,17 +3587,6 @@ impl Service {
         })))
     }
 
-    pub(super) fn prepare_private_message<'a>(
-        &self,
-        thread: &str,
-        mode: &str,
-        request: &'a SendRequest,
-    ) -> Result<PrivateMessage<'a>, RequestOutcome> {
-        self.turns
-            .secrets()
-            .prepare_message(thread, mode, &request.text, &request.secrets)
-    }
-
     fn apply_send_target<'a>(
         &mut self,
         plan: SendPlan,
