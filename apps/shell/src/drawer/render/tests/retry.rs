@@ -873,6 +873,14 @@ fn usage_limit_only_an_independent_child_with_ordinary_access_can_choose_a_new_h
     }
     focus_button(drawer.win, "Continue in…");
     press_and_hold(drawer.win, "enter");
+    assert!(drawer.offers("First Model"), "{:?}", drawer.labels());
+    drawer.win.simulate_input("Second");
+    drawer.win.run_until_parked();
+    let labels = drawer.labels();
+    assert!(
+        labels.iter().any(|label| label.starts_with("Second Model")),
+        "{labels:?}"
+    );
     focus_button_matching(drawer.win, "Second Model", |label| label.starts_with("Second Model"));
     press_and_hold(drawer.win, "enter");
     assert!(drawer.offers("Move and retry"), "{:?}", drawer.labels());
