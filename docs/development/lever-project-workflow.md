@@ -105,3 +105,13 @@ plumbing. The project-capacity selector was unavailable in the validation
 checkout. The project gallery was unavailable because `sway`, `swaymsg`,
 `wtype` and `grim` were missing. No live Model cost or timing claim was
 measured, and no live-model bug was found or fixed in this run.
+
+On 2026-12-28 at revision `e4e0372e35`, a live Model run on synthetic projects
+read `chapter.md`, completed a follow-up checklist, created an independent
+thread, added, corrected and stopped goals, restarted Lever, resumed the first
+project, replayed a duplicate-key request without new work and returned to a
+separate manuscript project after restart. All observed replies and folder
+identities matched the requested destinations, and no live-model bug was found.
+Live drawer input and focus, the project gallery's themes and sizes, the
+project-capacity scenario, held assignment recovery and live cost or timing
+remain unmeasured. The final council review found no remaining blockers.

@@ -281,10 +281,10 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
         "draft_key":"g9-post-restart", "workspace":{"type":"root","folder":book.folder},
         "expected_mode":"ask-first", "text":"Confirm the changed chapter"
     });
-    assert_eq!(book.call_as(TERMINAL, &correction)["replayed"], true);
-    assert_eq!(book.call_as(DRAWER, &stop)["replayed"], true);
     let calls_before_receipts = book.harness.calls();
     let spawns_before_receipts = book.harness.spawns();
+    assert_eq!(book.call_as(TERMINAL, &correction)["replayed"], true);
+    assert_eq!(book.call_as(DRAWER, &stop)["replayed"], true);
     let first_receipt = book.call_as(TERMINAL, &first);
     assert_eq!(
         first_receipt,
