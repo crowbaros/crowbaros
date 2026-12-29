@@ -1,6 +1,6 @@
 use super::*;
 use proptest::prelude::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn write_size(bytes: usize, thought: bool) -> u64 {
     let store = store_in_temp("stream-size");
@@ -46,6 +46,64 @@ fn four_times_the_answer_or_thought_writes_about_four_times_the_wal() {
         );
         assert!(long < 8 * 1024 * 1024, "thought={thought} long={long}");
     }
+}
+
+#[test]
+fn reading_a_live_reply_and_thought_skips_the_parts_of_other_turns() {
+    let store = store_in_temp("stream-read");
+    for thread in ["first", "other"] {
+        begin_thread(&store, thread, "Tell me");
+        store.append_answer(thread, 1, "My ", 11).unwrap();
+        store.append_answer(thread, 1, thread, 12).unwrap();
+        store.append_thought(thread, 1, Some("plan"), "Think ", 13).unwrap();
+        store.append_thought(thread, 1, Some("plan"), thread, 14).unwrap();
+        store.save_text(None).unwrap();
+    }
+    let check = |db: &Connection| {
+        let mut read = db
+            .prepare(
+                "SELECT t.reply,h.body FROM live_turns t JOIN live_thoughts h USING(thread_id,turn_number)
+             WHERE t.thread_id=?1 AND t.turn_number=1",
+            )
+            .unwrap();
+        let words: (String, String) = read.query_row(["other"], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(words, ("My other".into(), "Think other".into()));
+        assert_eq!(read.get_status(rusqlite::StatementStatus::FullscanStep), 0);
+    };
+    check(&store.conn);
+    check(&connection::StoreConnection::reader(store.path()).unwrap());
+    discard(store);
+}
+
+#[test]
+fn new_pieces_do_not_postpone_a_save_and_only_the_last_short_batch_can_be_lost() {
+    let store = store_in_temp("stream-deadline");
+    begin_thread(&store, "t", "Tell me");
+    store.append_answer("t", 1, "One", 11).unwrap();
+    store.append_answer("t", 1, " two", 12).unwrap();
+    let remaining = store.text_wait().unwrap();
+    let latest = Instant::now() + remaining;
+    store.append_answer("t", 1, " three", 13).unwrap();
+    let now = Instant::now();
+    let wait = store.text_wait().unwrap();
+    if !wait.is_zero() && now + wait > latest {
+        let saved: String = store
+            .conn
+            .query_row("SELECT body FROM saved_text", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, " two");
+    }
+    let burst = "é".repeat(4096);
+    store.append_answer("t", 1, &burst, 14).unwrap();
+    assert_eq!(store.text_wait(), None);
+    store.append_answer("t", 1, " four", 15).unwrap();
+    let path = store.path().to_owned();
+    drop(store);
+    let store = Store::open(&path, 16).unwrap();
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.state, TurnState::Interrupted);
+    assert_eq!(turn.answer, format!("One two three{burst}"));
+    discard(store);
 }
 
 fn act(store: &Store, id: &str) -> (u64, u64) {
@@ -252,5 +310,29 @@ fn rolling_back_an_act_restores_the_pending_words_and_their_deadline() {
     let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
     assert_eq!(turn.answer, "Read it");
     assert_eq!(turn.acts.len(), 1);
+    discard(store);
+}
+
+#[test]
+fn a_full_batch_that_cannot_be_saved_stays_bounded_and_can_be_retried() {
+    let store = store_in_temp("stream-full");
+    begin_thread(&store, "t", "Tell me");
+    store.append_answer("t", 1, "One", 11).unwrap();
+    store
+        .conn
+        .execute_batch("CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    let batch = "é".repeat(4096);
+    assert!(store.append_answer("t", 1, &batch, 12).is_err());
+    assert!(store.append_answer("t", 1, &batch, 13).is_err());
+    assert_eq!(
+        store.get_thread("t").unwrap().unwrap().turns[0].answer.len(),
+        3 + batch.len()
+    );
+    store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+    store.append_answer("t", 1, " two", 14).unwrap();
+    store.finish_turn("t", 1, &TurnState::Done, None, 15).unwrap();
+    let turn = store.get_thread("t").unwrap().unwrap().turns.remove(0);
+    assert_eq!(turn.answer, format!("One{batch} two"));
     discard(store);
 }

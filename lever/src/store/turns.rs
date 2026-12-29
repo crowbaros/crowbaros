@@ -590,7 +590,7 @@ impl Store {
         let (id, first, begins_anew): (i64, bool, bool) = self
             .conn
             .prepare_cached(
-                "SELECT t.id, t.answer='', CASE WHEN t.answer<>'' AND EXISTS (
+                "SELECT t.id, octet_length(t.answer)=0, CASE WHEN octet_length(t.answer)>0 AND EXISTS (
                      SELECT 1 FROM acts a WHERE a.thread_id=t.thread_id AND a.turn_number=t.turn_number
                          AND a.at=t.reply_bytes
                      UNION ALL

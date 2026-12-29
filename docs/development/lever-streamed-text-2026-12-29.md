@@ -63,6 +63,14 @@ median gaps on the long replay were 5.13–5.14 ms before and 5.14–5.15 ms
 with batching. OpenCode's were 100.47 and 100.54 ms. These are delivery
 times at the socket. This check did not measure rendering in the drawer.
 
+For a separate check of thought storage, the scripted ACP harness sent
+the Codex answer trace as one continuous thought using
+`agent_thought_chunk`. This reused the measured sizes and timing without
+asking a Model to reason. For 8 KiB and 32 KiB, respectively, the WAL
+grew by 10,757,320 and 106,019,960 bytes on the base, and by 589,160
+and 2,496,720 bytes with batching. Every piece reached the socket in
+order and each run saved one thought of the expected size.
+
 The [store checks](../../lever/src/store/tests/streaming.rs) exercise
 both answers and thoughts with eight-byte pieces, requesting a save
 every ten pieces. They also cover mixed UTF-8 words and activity

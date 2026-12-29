@@ -77,7 +77,7 @@ fn the_drawers_stream_survives_done_stop_harness_exit_and_a_kill_after_the_save_
                      WHERE t.thread_id=?1 AND t.state='working'
                        AND (s.thought='' AND t.answer||s.body=?2 OR s.thought=?3 AND s.body='closely.')",
                     rusqlite::params![thread, text_of(&shown), shown[3]["thought"].as_str().unwrap()],
-                    |row| row.get::<_, usize>(0),
+                    |row| row.get::<_, i64>(0),
                 )
                 .unwrap()
                     == 2
