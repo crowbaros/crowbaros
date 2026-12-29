@@ -104,6 +104,7 @@ CONTRACT_READERS = {
 EMBEDDED_READERS = {
     b"DESIGN.md": ("crowbar-theme",),
     b"LICENSE": ("crowbar-theme",),
+    b"base/checks/portal_settings.json": ("crowbar-portal",),
     b"base/desktop/foot.ini": ("crowbar-theme",),
     b"base/desktop/ghostty/config": ("crowbar-theme",),
     b"base/desktop/ghostty/ghostty.conf": ("crowbar-theme",),
@@ -311,6 +312,7 @@ def transitive_dependents(seeds, rev_deps):
 
 
 LEVER_SHARES = 3
+TESTED_OUTSIDE_CRATES = {"crowbar-lever", "xtask"}
 DEPOT = "depot-ubuntu-24.04-8"
 GITHUB = "ubuntu-24.04"
 
@@ -335,6 +337,13 @@ def rust_legs(outputs):
         return []
     lever = [f"Lever {share} of {LEVER_SHARES}" for share in range(1, LEVER_SHARES + 1)]
     return ["Lint", "Crates", *([*lever, "Codex oldest", "Codex newest"] if "crowbar-lever" in packages else [])]
+
+
+def sandbox_only(outputs, event):
+    """Whether Crates runs its sandbox check alone, which needs no Rust: a pull request that
+    selects crates, all of them tested by other jobs. Main may add crates after a cache miss."""
+    packages = set(outputs["rust_packages"].split())
+    return event == "pull_request" and bool(packages) and packages <= TESTED_OUTSIDE_CRATES
 
 
 def interface_legs(outputs, event):
@@ -565,6 +574,7 @@ def main():
     repo_root = Path(os.environ.get("CLASSIFY_REPO", str(Path.cwd()))).resolve()
     outputs, logs = classify(repo_root, os.environ)
     outputs["rust_legs"] = json.dumps(rust_legs(outputs))
+    outputs["sandbox_only"] = "true" if sandbox_only(outputs, os.environ.get("EVENT")) else "false"
     interface = interface_legs(outputs, os.environ.get("EVENT"))
     outputs["interface_legs"] = json.dumps(with_runners(interface, os.environ))
     for line in logs:

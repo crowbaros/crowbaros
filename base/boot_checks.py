@@ -867,6 +867,12 @@ PORTAL_GTK_SETTINGS = "org.gnome.desktop.interface"
 PORTAL_GTK_KEYS = ["font-name", "monospace-font-name", "text-scaling-factor"]
 PORTAL_KEYS_IN_REPLY = ("grep -v ' variant ' | grep -o 'string \"[^\"]*\"' | cut -d'\"' -f2 "
                         "| grep -v '^org' | sort -u | tr '\\n' ' '")
+PORTAL_SETTINGS_IN_GUEST = (
+    f"echo \"namespaces $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
+    "array:string: | grep -o 'string \"org[^\"]*\"' | cut -d'\"' -f2 | sort -u | tr '\\n' ' ')\"; "
+    f"echo \"gtk-keys $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
+    f"array:string:{PORTAL_GTK_SETTINGS} | {PORTAL_KEYS_IN_REPLY})\"; "
+)
 
 
 def changes(schemes):
@@ -2755,10 +2761,7 @@ CHECKS = [
      "echo \"had $had\"; echo \"initial $i\"; echo \"dark $k\"; echo \"light $l\"; echo \"restored $r\"; "
      "echo \"signals $(grep -o 'variant *uint32 [0-9]*' \"$d/.portal-signals\" | awk '{print $NF}' | tr '\\n' ' ')\"; "
      "rm -f \"$d/.portal-signals\"; "
-     f"echo \"namespaces $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
-     "array:string: | grep -o 'string \"org[^\"]*\"' | cut -d'\"' -f2 | sort -u | tr '\\n' ' ')\"; "
-     f"echo \"gtk-keys $(dbus-send --session --print-reply {PORTAL} org.freedesktop.portal.Settings.ReadAll "
-     f"array:string:{PORTAL_GTK_SETTINGS} | {PORTAL_KEYS_IN_REPLY})\"; "
+     + PORTAL_SETTINGS_IN_GUEST +
      f"echo \"backend $(proc {PORTAL_BACKEND})\"; "
      "echo \"desktop $(tr '\\0' '\\n' < "
      "\"/proc/$(pgrep -u \"$(id -u)\" -x -f /usr/libexec/xdg-desktop-portal | head -n 1)/environ\" "
