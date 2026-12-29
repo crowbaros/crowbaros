@@ -12,7 +12,7 @@ pub(super) enum Setting {
     Choice,
 }
 
-fn label(value: &str) -> bool {
+pub(super) fn label(value: &str) -> bool {
     value.len() <= 48
         && value.starts_with(|c: char| c.is_ascii_lowercase())
         && value.split(['-', '_']).all(|part| {
@@ -26,14 +26,18 @@ fn label(value: &str) -> bool {
 
 impl Setting {
     pub(super) fn classify(key: &str, value: &str) -> Option<Self> {
-        if key.contains('-') || key.split('_').any(private_field) || super::private(value) {
+        if key.contains('-')
+            || private_field(key)
+            || key.split('_').any(|part| part.eq_ignore_ascii_case("private"))
+            || super::private(value)
+        {
             return None;
         }
         match key.rsplit('_').next()? {
             "TRANSPORT" if matches!(value, "stdio" | "http" | "sse" | "streamable-http") => Some(Self::Transport),
             "LEVEL"
                 if matches!(
-                    value,
+                    value.to_ascii_lowercase().as_str(),
                     "trace"
                         | "debug"
                         | "info"
@@ -55,7 +59,13 @@ impl Setting {
                 Some(Self::Toggle)
             }
             "NAME" if label(value) => Some(Self::Name),
-            "MODE" | "ENV" | "REGION" | "FORMAT" | "BY" | "FIELD" | "FLAG" if label(value) => Some(Self::Choice),
+            "PROTOCOL" if matches!(value, "http" | "https" | "stdio" | "sse" | "streamable-http") => Some(Self::Choice),
+            "USER" if value.eq_ignore_ascii_case("user") => Some(Self::Choice),
+            "MODE" | "ENV" | "REGION" | "FORMAT" | "BY" | "FIELD" | "FLAG" | "TOOLSET" | "TOOLSETS" | "BRANCH"
+                if label(value) =>
+            {
+                Some(Self::Choice)
+            }
             _ => None,
         }
     }

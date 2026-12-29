@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{private, private_field};
+use super::private;
 use std::path::Path;
 
 pub(super) struct Package<'a> {
@@ -19,7 +19,6 @@ fn label(name: &str) -> bool {
         && !name.contains("..")
         && !name.contains("private")
         && !private(name)
-        && !private_field(name)
 }
 
 fn numeric(version: &str) -> bool {

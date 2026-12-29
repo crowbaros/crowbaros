@@ -159,6 +159,14 @@ impl Definition {
             .iter()
             .map(|arg| literal(arg).map(str::to_owned))
             .collect::<Result<Vec<_>>>()?;
+        let program = literal(program)?;
+        if Path::new(program).file_name().is_some_and(|name| name == "docker")
+            && args
+                .iter()
+                .any(|arg| arg.starts_with("-e") || matches!(arg.split('=').next(), Some("--env" | "--env-file")))
+        {
+            return Err("This Docker command supplies environment variables. Check them and set it up manually.");
+        }
         if args
             .iter()
             .any(|arg| matches!(arg.as_str(), "-c" | "--command" | "-e" | "--eval"))
@@ -167,7 +175,7 @@ impl Definition {
         }
         Ok(Self {
             target: McpTarget::Command {
-                program: literal(program)?.to_owned(),
+                program: program.to_owned(),
                 args,
             },
             values: values(environment)?,

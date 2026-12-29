@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+mod credentials;
 mod launcher;
 mod setting;
 
 use super::{Result, Values};
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use credentials::{private_arguments, private_field};
 use crowbar_protocol::lever::{
     MAX_MCP_ARGUMENTS, MAX_MCP_SERVERS, MAX_MCP_VARIABLES, McpSetup, McpTarget, SharedMcpServer, check_base_url,
     is_valid_instance_id,
@@ -29,68 +31,12 @@ pub(super) fn private(text: &str) -> bool {
         })
 }
 
-fn private_field(field: &str) -> bool {
-    let normalized = field.to_ascii_lowercase().replace(['-', '_'], "");
-    let label = ["file", "value", "path", "env", "variable"]
-        .iter()
-        .find_map(|postfix| normalized.strip_suffix(postfix))
-        .unwrap_or(&normalized);
-    [
-        "authorization",
-        "auth",
-        "header",
-        "headers",
-        "cookie",
-        "password",
-        "passwd",
-        "pass",
-        "passphrase",
-        "pwd",
-        "secret",
-        "secrets",
-        "token",
-        "tokens",
-        "credential",
-        "credentials",
-        "pat",
-        "bearer",
-        "key",
-        "jwt",
-    ]
-    .iter()
-    .any(|ending| label.ends_with(ending))
+pub(super) fn toolset_header(key: &str, value: &str) -> bool {
+    key.eq_ignore_ascii_case("X-MCP-Toolsets") && !private(value) && setting::label(value)
 }
 
 pub(super) fn sensitive_variable(key: &str, value: &str) -> bool {
     Setting::classify(key, value).is_none()
-}
-
-fn private_argument(arg: &str) -> bool {
-    if arg == "--no-auth" {
-        return false;
-    }
-    let flag = arg.starts_with('-');
-    let mut words = arg.split(['=', ':', ' ']).peekable();
-    while let Some(word) = words.next() {
-        if (word.starts_with('-') || words.peek().is_some())
-            && !matches!(word, "--token-limit" | "--header-row")
-            && (private_field(word) || word.split(['-', '_']).any(private_field))
-        {
-            return true;
-        }
-    }
-    private(arg)
-        || arg.starts_with("-H")
-        || arg.split_once('=').is_some_and(|(_, value)| value.starts_with("-H"))
-        || arg.to_ascii_lowercase().contains("basic ")
-        || (flag && (arg.starts_with("-u") || arg.starts_with("--user=")) && arg.contains(':'))
-}
-
-fn private_arguments(args: &[String]) -> bool {
-    args.iter().any(|arg| private_argument(arg))
-        || args
-            .windows(2)
-            .any(|pair| matches!(pair[0].as_str(), "-u" | "--user") && pair[1].contains(':'))
 }
 
 fn private_path(path: &str) -> bool {

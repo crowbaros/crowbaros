@@ -280,6 +280,9 @@ fn shared_mcp_limit_flags_do_not_exempt_private_values_or_compound_credentials()
         "--max-tokens=dummy-private",
         "--no-auth=dummy-private",
         "--primary-key=dummy-private",
+        "--primary-key=sk-example_id",
+        "--vendorKeyHash=dummy-private",
+        "--vendorkey=dummy-private",
         "--auth-token-limit=100",
         "--header-row=dummy-private",
     ] {
