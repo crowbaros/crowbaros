@@ -39,7 +39,7 @@ impl Service {
         let now = super::wire::unix_now();
         let failure = TurnFailure {
             resets_at: resets_at.filter(|&at| {
-                cause == FailureCause::UsageLimit && at > now && at - now <= super::later::MAX_AHEAD_SECS
+                cause == FailureCause::UsageLimit && at > now && at - now <= crate::mcp::MAX_WAIT_AHEAD_SECS
             }),
             cause,
             offers_sign_in,

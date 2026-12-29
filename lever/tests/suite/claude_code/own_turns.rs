@@ -8,7 +8,7 @@ fn started(dir: &Path, steps: &Value, extra: &[&str]) -> (RunningLever, UnixStre
     configured(dir, &json!({"rules":[{"contains":"start","steps":steps}]}), extra)
 }
 
-fn configured(dir: &Path, script: &Value, extra: &[&str]) -> (RunningLever, UnixStream, String, u64) {
+pub(super) fn configured(dir: &Path, script: &Value, extra: &[&str]) -> (RunningLever, UnixStream, String, u64) {
     let script = common::write_script(dir, script);
     let config = dir.join("claude-cfg");
     write_stub_account(&config, "person@example.org");

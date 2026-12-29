@@ -3,7 +3,7 @@
 use super::super::waits::EventMatcher;
 use super::super::wire::{Broadcast, WAITS_SUBSCRIPTION, unix_now};
 use super::clock::{Calendar, Clock};
-use crate::mcp::MAX_WAIT_NOTE_BYTES;
+use crate::mcp::{MAX_WAIT_AHEAD_SECS as MAX_AHEAD_SECS, MAX_WAIT_NOTE_BYTES};
 use crate::store::{Store, WaitRecord};
 use crate::sys::{self, PidFd};
 use crowbar_protocol::lever::{Event as WireEvent, WaitWire};
@@ -22,8 +22,6 @@ pub(super) const MIN_TURN_GAP: Duration = Duration::from_secs(60);
 pub(super) const MAX_TURNS_PER_HOUR: usize = 12;
 /// Least time between two times of a schedule.
 pub(super) const MIN_EVERY_SECS: i64 = 5 * 60;
-/// Furthest ahead a wait on the clock may be set.
-pub(in crate::service) const MAX_AHEAD_SECS: i64 = 366 * 24 * 60 * 60;
 /// Most bytes of a filter (`app_id`, `title`).
 const MAX_FILTER_BYTES: usize = 256;
 /// How often Lever tries again to watch a thread's windows when it could not.

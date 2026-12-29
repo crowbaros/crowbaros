@@ -448,3 +448,51 @@ fn the_parent_hears_why_a_delegate_could_not_start_after_its_own_task_ended() {
     assert_eq!(task["error"], error.lines().next().unwrap());
     assert!(!task.to_string().contains("Private startup detail"));
 }
+
+#[test]
+fn usage_limit_repeated_claude_refusals_keep_only_the_same_sessions_unexpired_rejection() {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let [said, result] = api_error("Try later", &json!({"error":"rate_limit","api_error_status":429}));
+    let rejected = json!({"step":"session_event","message":{"type":"rate_limit_event",
+        "rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":at}}});
+    let allowed = json!({"step":"session_event","message":{"type":"rate_limit_event",
+        "rate_limit_info":{"status":"allowed"}}});
+    let rules = json!([
+        {"contains":"start","steps":[rejected,said,result]},
+        {"contains":"released","steps":[allowed,said,result]},
+        {"contains":"answered","steps":[{"step":"text","text":"Ready"}]},
+        {"contains":"refused","steps":[said,result]}
+    ]);
+    for change in ["none", "answered", "released", "model"] {
+        let dir = TempDir::new();
+        let (_lever, mut person, thread, turn) = own_turns::configured(&dir.0, &json!({"rules":rules}), &[]);
+        let initial = turn_events(&mut person, &thread, turn);
+        assert_eq!(initial.last().unwrap()["failure"]["resets_at"], at, "{initial:?}");
+        let send = |person: &mut UnixStream, text: &str| {
+            let (_, turn) = send_to(person, Some(&thread), None, text, &dir.0);
+            turn_events(person, &thread, turn).pop().unwrap()
+        };
+        match change {
+            "released" => assert_eq!(send(&mut person, change)["failure"]["cause"], "rate-limited"),
+            "answered" => assert_eq!(send(&mut person, change)["event"], "done"),
+            "model" => {
+                write_frame(&mut person, &json!({"op":"set-model","thread":thread,"model":"haiku"})).unwrap();
+                let chosen = read_until(&mut person, |f| f.get("reply").is_some());
+                assert_eq!(chosen["reply"], "model-set", "{chosen}");
+            }
+            _ => {}
+        }
+        let next = send(&mut person, "refused");
+        let (cause, reset) = if change == "none" {
+            ("usage-limit", json!(at))
+        } else {
+            ("rate-limited", Value::Null)
+        };
+        assert_eq!(next["failure"]["cause"], cause, "{change}: {next}");
+        assert_eq!(next["failure"]["resets_at"], reset, "{change}: {next}");
+    }
+}
