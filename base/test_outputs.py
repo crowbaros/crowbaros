@@ -257,18 +257,19 @@ class Release(Fixture):
         return done.stdout
 
     def test_a_profile_or_its_examples_mounted_from_elsewhere_is_kept_whole(self):
-        for number, name in enumerate(('debug', 'debug/examples')):
+        for name, stays in (('debug', []), ('debug/examples', ['examples'])):
             with self.subTest(name):
+                self.folder = self.root / 'external' / name.replace('/', ' ')
                 identifier = self.build()
-                inside, outside = self.folder / name, self.root / f'elsewhere {number}'
+                inside, outside = self.folder / name, self.root / f'elsewhere {len(stays)}'
                 shutil.copytree(inside, outside, symlinks=True)
                 before = sorted(path.relative_to(outside) for path in outside.rglob('*'))
                 kept = self.release_with_a_mount(identifier, outside, inside)
                 self.assertIn(f"('{name}', 'another folder is mounted in it')", kept)
                 self.assertEqual(sorted(path.relative_to(outside) for path in outside.rglob('*')), before)
                 self.assertEqual(list(self.folder.glob(outputs.TRASH + '*')), [])
-        outputs.release(self.records, identifier, remove=True)
-        self.assertEqual([path.name for path in self.folder.glob('debug/*')], ['examples'])
+                outputs.release(self.records, identifier, remove=True)
+                self.assertEqual([path.name for path in self.folder.glob('debug/*')], stays)
 
     def test_links_are_removed_and_never_followed(self):
         identifier = self.build()
