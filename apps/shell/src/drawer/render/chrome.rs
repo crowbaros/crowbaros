@@ -2772,7 +2772,14 @@ impl AgentSurface {
         let show_quote_pill = can_send && ordinary_message && !controller.staged_quotes.is_empty() && column >= 520.;
         let quote_label = if state.queues_follow_up() { "Queue" } else { "Send" };
         let send_label = check_label.or(show_quote_pill.then_some(quote_label));
-        let stop_room = match (stop_control.is_some(), with_children) {
+        let listed_stop = layout == ComposerLayout::Full
+            && !is_child
+            && controller
+                .menu
+                .as_ref()
+                .is_some_and(|menu| menu.items.iter().any(|item| item.id == "command:stop"));
+        let keep_stop_room = stop_control.is_some() || listed_stop;
+        let stop_room = match (keep_stop_room, with_children) {
             (true, true) => 84.,
             (true, false) => 36.,
             (false, _) => 0.,
@@ -2882,13 +2889,14 @@ impl AgentSurface {
             } else {
                 send_btn
             };
-            if let Some(stop_btn) = stop_control {
+            if keep_stop_room {
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(stop_btn)
+                    .when(listed_stop, |row| row.min_h(p.grow(style::CONTROL)))
+                    .children(stop_control)
                     .child(send_btn)
                     .into_any_element()
             } else {
