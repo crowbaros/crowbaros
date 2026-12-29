@@ -455,11 +455,16 @@ jobs:
 
       # GPUI links libxkbcommon-x11 at build time even on Wayland-only targets.
       - name: Install libraries
+        env:
+          SUITE: ${{ matrix.suite }}
         run: |
-          .github/workflows/apt_install.sh pkg-config patch \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libfontconfig-dev libfreetype-dev poppler-utils qpdf ffmpeg libvips-tools \
-            libheif-examples libheif-plugin-libde265 libheif-plugin-dav1d libjxl-tools libmpv2
+          packages=(pkg-config patch libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+                    libfontconfig-dev libfreetype-dev)
+          if [[ "$SUITE" == Viewer ]]; then
+            packages+=(poppler-utils qpdf ffmpeg libvips-tools
+                       libheif-examples libheif-plugin-libde265 libheif-plugin-dav1d libjxl-tools libmpv2)
+          fi
+          .github/workflows/apt_install.sh "${packages[@]}"
 
       - name: Use the linker defaults for Fontconfig
         id: fontconfig

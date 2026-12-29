@@ -5,6 +5,7 @@ job's step that gives the files its cached build was made from an old time."""
 from contextlib import chdir, redirect_stdout
 import hashlib
 import io
+import itertools
 import json
 import os
 import random
@@ -39,6 +40,18 @@ COMPOSITOR_WORKFLOW = WORKFLOW_DIR / 'compositor.yml'
 CLASSIFY = WORKFLOW_DIR / 'classify.py'
 VERIFY = WORKFLOW_DIR / 'verify.py'
 REPO_ROOT = WORKFLOW_DIR.parents[1]
+INTERFACE_LEGS = ['Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
+MEDIA_TOOLS = {
+    'poppler-utils': {'pdfinfo', 'pdftoppm', 'pdftocairo', 'pdftotext'},
+    'qpdf': {'qpdf'},
+    'ffmpeg': {'ffmpeg', 'ffprobe'},
+    'libvips-tools': {'vips', 'vipsheader'},
+    'libheif-examples': {'heif-dec', 'heif-convert'},
+    'libheif-plugin-libde265': {'heif-dec', 'heif-convert'},
+    'libheif-plugin-dav1d': {'heif-dec', 'heif-convert'},
+    'libjxl-tools': {'djxl'},
+    'libmpv2': {'libmpv.so.2'},
+}
 
 
 def step_script(name, workflow=WORKFLOW):
@@ -1072,11 +1085,41 @@ class Changes(unittest.TestCase):
                       "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
                       WORKFLOW.read_text())
 
-    def test_interface_installs_the_pdf_readers_for_viewer(self):
-        packages = step_script('Install libraries').split()
-        for name in ('poppler-utils', 'qpdf', 'ffmpeg', 'libheif-examples', 'libheif-plugin-libde265',
-                     'libheif-plugin-dav1d', 'libjxl-tools', 'libmpv2'):
-            self.assertIn(name, packages)
+    def interface_installs(self, leg):
+        """The Ubuntu packages the Interface job installs on a leg's runner."""
+        installer = self.repo / '.github/workflows/apt_install.sh'
+        installer.parent.mkdir(parents=True, exist_ok=True)
+        installer.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        installer.chmod(0o755)
+        return set(subprocess.check_output(['bash', '-e', '-c', step_script('Install libraries')], cwd=self.repo,
+                                           env=dict(self.env, SUITE=leg), text=True).splitlines())
+
+    def test_every_interface_leg_installs_what_gpui_links(self):
+        for leg in INTERFACE_LEGS:
+            with self.subTest(leg=leg):
+                self.assertLessEqual({'pkg-config', 'patch', 'libxkbcommon-dev', 'libxkbcommon-x11-dev', 'libwayland-dev',
+                                      'libfontconfig-dev', 'libfreetype-dev'}, self.interface_installs(leg))
+        step = WORKFLOW.read_text().split('- name: Install libraries\n', 1)[1].split('run: |', 1)[0]
+        self.assertIn('SUITE: ${{ matrix.suite }}\n', step)
+
+    def test_a_media_tool_is_installed_on_the_legs_whose_crates_start_it_and_no_other(self):
+        folders = {package: folder for folder, package in classify.load_workspace_graph(REPO_ROOT)[0].items()}
+        packages = re.search(r'INTERFACE_PACKAGES_ALL: "(.*)"', WORKFLOW.read_text())[1].split()
+        apart = {'crowbaros-shell': 'Shell', 'crowbaros-viewer': 'Viewer'}
+        names = re.compile(r'(?:\b(?:Command|Library)::new|\brun_\w+)\(\s*"(?:/usr/bin/)?([\w.-]+)"'
+                           r'|: &str = "([\w.-]+)"|\b(ffmpeg)::')
+        started = {leg: set() for leg in INTERFACE_LEGS}
+        for package in packages:
+            for path in (REPO_ROOT / folders[package]).rglob('*.rs'):
+                started[apart.get(package, 'Apps')].update(filter(None, itertools.chain(*names.findall(path.read_text()))))
+        installed = {leg: self.interface_installs(leg) for leg in INTERFACE_LEGS}
+        shared = set.intersection(*installed.values())
+        self.assertEqual(set().union(*installed.values()) - shared, set(MEDIA_TOOLS))
+        for package, programs in MEDIA_TOOLS.items():
+            with self.subTest(package=package):
+                users = {leg for leg in INTERFACE_LEGS if started[leg] & programs}
+                self.assertTrue(users)
+                self.assertEqual({leg for leg in INTERFACE_LEGS if package in installed[leg]}, users)
 
     def test_the_rust_job_installs_ffmpeg_before_it_tests_the_recorder(self):
         self.assertIn('ffmpeg', step_script('Install FFmpeg').split())
