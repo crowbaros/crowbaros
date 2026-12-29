@@ -123,7 +123,18 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     assert_eq!(dropped, [overlap_queued["queued"].clone()]);
     assert_eq!(book.call_as(TERMINAL, &overlap)["reply"], "error");
 
-    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    book.harness.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "ok-2".into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Stopped,
+        },
+    ]);
+    book.svc.on_harness_readable(&mut book.log);
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
     assert_eq!(repeat_wait(&mut book, &thread)["ok"], true);
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
@@ -133,6 +144,7 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
         8,
         json!({"kind":"stop","goal":ending["goal"],"expected_revision":1}),
     );
+    let calls_before_stop = book.harness.calls().len();
     let stopped = book.svc.handle_request(DRAWER, false, false, &stop, &mut book.log);
     let stopped_goal = stopped.reply.unwrap();
     assert_eq!(stopped_goal["goal"]["state"], "stopped", "{stopped_goal}");
@@ -151,9 +163,9 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
             (4, "Record the dependency after the references".into()),
         ]
     );
+    let calls_after_stop = book.harness.calls();
     assert!(
-        book.harness
-            .calls()
+        calls_after_stop[calls_before_stop..]
             .iter()
             .any(|call| matches!(call, RecordedCall::CancelSession { session_id } if session_id == "book"))
     );
@@ -287,8 +299,10 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
         json!({"reply":"draft-resolved","key":second["draft_key"],"thread":thread})
     );
     let dependency_receipt = book.call_as(TERMINAL, &dependency);
-    assert_eq!(dependency_receipt["thread"], thread, "{dependency_receipt}");
-    assert_eq!(dependency_receipt["key"], dependency["draft_key"]);
+    assert_eq!(
+        dependency_receipt,
+        json!({"reply":"draft-resolved","key":dependency["draft_key"],"thread":thread})
+    );
     let ordinary_receipt = book.call_as(DRAWER, &ordinary_request);
     assert_eq!(ordinary_receipt["code"], "refused", "{ordinary_receipt}");
     let ordinary_resolved = book.call(json!({"op":"resolve-draft","key":ordinary_request["draft_key"]}));
@@ -318,7 +332,8 @@ fn g9_cross_client_project_workflow_keeps_requests_goals_and_receipts_distinct_t
     let resumed = book.call_as(TERMINAL, &json!({"op":"resume","thread":thread}));
     assert_eq!(resumed["reply"], "resumed", "{resumed}");
     assert_eq!(resumed["turns"].as_array().unwrap().len(), 4);
-    assert_eq!(resumed["turns"][2]["state"], "stopped", "{resumed}");
+    assert_eq!(resumed["turns"][1]["state"], "stopped", "{resumed}");
+    assert_eq!(resumed["turns"][2]["state"], "done", "{resumed}");
     assert_eq!(resumed["turns"][3]["state"], "interrupted", "{resumed}");
     assert_eq!(resumed["cwd"], json!(book.folder), "{resumed}");
     let post_sent = book.call_as(TERMINAL, &post_restart);

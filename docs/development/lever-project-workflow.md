@@ -103,8 +103,8 @@ remain unknown.
 On 2026-12-28 at revision `e4e0372e35`, the fresh desktop routes for
 project-desktop, assignment-recovery and drafts passed with 60, 25 and 27
 checks. They used fixed scripted Models, so they verified the drawer, terminal,
-drafts, recovery and presentation plumbing. The project-capacity route was not
-included in that validation run. The project gallery was unavailable
+drafts, recovery and presentation plumbing. The project-capacity and drawer
+routes were not included in that validation run. The project gallery was unavailable
 because `sway`, `swaymsg`, `wtype` and `grim` were missing. No live Model cost or
 timing claim was measured, and no live-model bug was found or fixed in this
 scripted run.
