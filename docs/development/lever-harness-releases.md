@@ -26,6 +26,11 @@ it starts, each test and each second try included:
 - It cannot answer for Lever's tests. They report the tools a delegate was
   offered on a connection they open before the harness starts.
 
+Each job builds the `suite` test program, Lever's own programs and every
+example under `lever/examples`, which the tests start as stand-ins. It
+builds no other test program. If Cargo leaves one of these out, the
+result names it and no test runs.
+
 What it prints is shown in the job's log only after the runner is told to act
 on nothing in it.
 

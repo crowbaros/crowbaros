@@ -544,6 +544,48 @@ class RealTests(unittest.TestCase):
             offered = harnesses.run_tests(Path(folder), result)
         return [(failure['ability'], failure['detail']) for failure in result.failures], offered
 
+    def build(self, folder, programs, code=0):
+        """What `suite` gives when Cargo reports these programs, and Cargo's arguments."""
+        examples = folder / 'lever/examples'
+        (examples / 'one-stub').mkdir(parents=True, exist_ok=True)
+        (examples / 'one-stub.rs').touch()
+        (examples / 'other-stub.rs').touch()
+        lines = [{'reason': 'compiler-artifact', 'target': {'kind': ['lib'], 'name': 'crowbar_lever'},
+                  'executable': None}, {'reason': 'build-finished', 'success': not code}]
+        lines += [{'reason': 'compiler-artifact', 'target': {'kind': [kind], 'name': name},
+                   'executable': str(folder / name)} for kind, name in programs]
+        asked = []
+
+        def cargo(command, **_):
+            asked.append(command)
+            return subprocess.CompletedProcess(command, code, '\n'.join(map(json.dumps, lines)).encode())
+        with patch.object(harnesses, 'ROOT', folder), patch.object(subprocess, 'run', cargo):
+            return harnesses.suite(), asked[0]
+
+    def test_only_the_suite_and_the_programs_it_starts_are_built(self):
+        programs = [('test', 'suite'), ('bin', 'crowbar-lever'), ('bin', 'crowbar-tree-driver'),
+                    ('example', 'one-stub'), ('example', 'other-stub')]
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            for _, program in programs:
+                (folder / program).touch()
+            (suite, others), asked = self.build(folder, programs)
+            self.assertEqual(suite, str(folder / 'suite'))
+            self.assertEqual(others, [str(folder / program) for _, program in programs])
+            self.assertEqual(asked, [
+                'cargo', 'build', '--locked', '--all-features', '-p', 'crowbar-lever', '--profile', 'test',
+                '--examples', '--test', 'suite', '--message-format=json-render-diagnostics'])
+            for gone in ('suite', 'crowbar-lever', 'one-stub', 'other-stub'):
+                with self.subTest(gone=gone):
+                    with self.assertRaisesRegex(harnesses.Refused, f'tests run: {gone}[.]$'):
+                        self.build(folder, [program for program in programs if program[1] != gone])
+                    (folder / gone).unlink()
+                    with self.assertRaisesRegex(harnesses.Refused, f'tests run: {gone}[.]$'):
+                        self.build(folder, programs)
+                    (folder / gone).touch()
+            with self.assertRaisesRegex(harnesses.Refused, 'could not be built'):
+                self.build(folder, programs, code=101)
+
     def test_a_test_counts_as_failed_only_when_it_fails_twice_and_offered_tools_are_kept(self):
         listed = 'one::real_codex_reads: test\none::real_codex_writes: test\none::real_codex_waits: test\n\n'
         runs = []
