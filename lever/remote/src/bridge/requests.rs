@@ -3,7 +3,7 @@
 use super::{
     ClientRequest as Local, Reply as Received, Session, commands,
     delegation::{NO_THREAD, WAIT_ENDED},
-    diffs, history, io, lever, project, quotes,
+    details, diffs, history, io, lever, project, quotes,
     side::{error, refusal},
     wire,
 };
@@ -64,8 +64,8 @@ pub(super) fn send(
     primary: impl Fn(&str) -> Option<String>,
 ) -> Result<Local, &'static str> {
     let mut workspace = None;
-    let (thread, project, cwd, instance, model, effort, mode) = match target {
-        Target::Thread { thread } => (Some(thread), None, None, None, None, None, None),
+    let (thread, project, cwd, instance, model, effort, mode, switches) = match target {
+        Target::Thread { thread } => (Some(thread), None, None, None, None, None, None, None),
         Target::New {
             project,
             instance,
@@ -73,6 +73,7 @@ pub(super) fn send(
             effort,
             mode,
             place,
+            switches,
         } => {
             workspace = match (place, &project) {
                 (None, _) => None,
@@ -83,7 +84,16 @@ pub(super) fn send(
                 Some(id) => Some(primary(id).ok_or(GONE)?),
                 None => None,
             };
-            (None, project, cwd, Some(instance), Some(model), effort, Some(mode))
+            (
+                None,
+                project,
+                cwd,
+                Some(instance),
+                Some(model),
+                effort,
+                Some(mode),
+                switches,
+            )
         }
     };
     Ok(Local::Send {
@@ -105,7 +115,7 @@ pub(super) fn send(
         mode,
         model,
         effort,
-        switches: None,
+        switches,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -195,11 +205,19 @@ impl Session<'_> {
                 offset,
             } => read_text(thread, turn, source, offset),
             Request::Send {
-                target, text, quotes, ..
-            } => match send(target, text, &quotes, |id| self.projects.primary(id)) {
-                Ok(send) => send,
-                Err(refused) => return Ok(error(refused)),
-            },
+                mut target,
+                text,
+                quotes,
+                ..
+            } => {
+                if let Err(refused) = self.only_asked_switches(&mut target)? {
+                    return Ok(error(refused));
+                }
+                match send(target, text, &quotes, |id| self.projects.primary(id)) {
+                    Ok(send) => send,
+                    Err(refused) => return Ok(error(refused)),
+                }
+            }
             Request::Stop { thread, turn } => Local::Stop {
                 thread,
                 turn: Some(turn.0),
@@ -251,6 +269,7 @@ impl Session<'_> {
             },
             Request::SetEffort { thread, effort } => Local::SetEffort { thread, effort },
             Request::SetMode { thread, mode } => Local::SetMode { thread, mode },
+            Request::SetSwitch { thread, switch, on } => return self.set_switch(thread, switch, on),
             Request::Rename { thread, title } => Local::Rename { thread, title },
             Request::Archive { thread, .. } if self.closing.contains(&thread) => {
                 return Ok(error("Waiting on desktop"));
@@ -335,6 +354,63 @@ impl Session<'_> {
         })
     }
 
+    pub(super) fn only_asked_switches(&mut self, target: &mut Target) -> io::Result<Result<(), &'static str>> {
+        let Target::New {
+            project,
+            instance,
+            model,
+            place,
+            switches,
+            ..
+        } = target
+        else {
+            return Ok(Ok(()));
+        };
+        let Some(asked) = switches.take() else {
+            return Ok(Ok(()));
+        };
+        if !asked.keys().all(|id| details::known_switch(id)) {
+            return Ok(Err("This switch is unavailable."));
+        }
+        if !asked.values().any(|on| *on) {
+            return Ok(Ok(()));
+        }
+        if matches!(place, Some(Place::Copy { .. })) {
+            *switches = Some(asked);
+            return Ok(Ok(()));
+        }
+        self.check_status()?;
+        let none = lever::ProjectStart::default();
+        let project = project.as_deref().and_then(|id| self.projects.find(id));
+        let defaults = lever::StartDefaults {
+            project: project.map_or(&none, |project| &project.start),
+            settings: &self.status.new_thread,
+            last: &lever::LastPick::default(),
+            default_instance: self.status.default_instance.as_deref(),
+        };
+        *switches = Some(details::only_asked(asked, defaults, instance, model));
+        Ok(Ok(()))
+    }
+
+    fn set_switch(&mut self, thread: String, switch: String, on: bool) -> io::Result<Reply> {
+        if !details::known_switch(&switch) {
+            return Ok(error("This switch is unavailable."));
+        }
+        let ask = Local::SetSwitch {
+            thread: thread.clone(),
+            switch,
+            on,
+        };
+        Ok(match self.ask(ask)? {
+            Received::SwitchesSet { thread: id, switches } if id == thread => {
+                self.read_changed(&thread, |opened| opened.switches = Some(switches))?;
+                self.refresh.insert(thread);
+                Reply::Ok {}
+            }
+            reply => details::switch_refusal(reply),
+        })
+    }
+
     fn turns(&mut self, thread: String, before: Option<TurnId>) -> io::Result<Reply> {
         let ask = match before {
             Some(id) => Local::ReadTurns {
@@ -349,16 +425,15 @@ impl Session<'_> {
         let (turns, more, cursor) = match self.ask(ask)? {
             Received::Turns(page) if page.thread == thread => (page.turns, page.more, self.stream.cursor()),
             Received::Resumed(record) if record.thread == thread => {
+                self.read_changed(&thread, |opened| *opened = project::Opened::read(&record))?;
                 let cursor = self.recent(&thread, &record.turns, record.more)?;
                 (record.turns, record.more, cursor)
             }
             reply => return Ok(refusal(reply)),
         };
-        Ok(Reply::Turns {
-            cursor,
-            turns: turns.iter().map(|t| project::turn(&thread, t)).collect(),
-            more,
-        })
+        let mut turns: Vec<_> = turns.iter().map(|t| self.turn_record(&thread, t)).collect();
+        details::keep_retry(&mut turns, &self.stream.snapshot().turns);
+        Ok(Reply::Turns { cursor, turns, more })
     }
 
     fn waits(&mut self) -> io::Result<Reply> {

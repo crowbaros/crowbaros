@@ -91,13 +91,13 @@ fn files_and_quotes_reach_lever_as_one_message_and_leave_the_host_once_it_answer
 }
 
 #[test]
-fn a_first_message_takes_files_into_the_projects_folder_and_only_quotes_into_a_copy() {
+fn a_first_message_takes_its_switches_anywhere_but_files_only_into_the_projects_folder() {
     let host = start();
     let id = upload(&host.phone, "document", "notes.txt", b"notes");
     let first = |place: Value, uploads: &[&str]| {
         let mut request = message(uploads);
         request["target"] = json!({"type":"new","project":"p","instance":"h","model":"m","effort":null,
-            "mode":"ask","place":place});
+            "mode":"ask","place":place,"switches":{"fast":true}});
         request
     };
     let copy = json!({"type":"copy","id":"c","key":"0123456789abcdef0123456789abcdef"});
@@ -112,6 +112,7 @@ fn a_first_message_takes_files_into_the_projects_folder_and_only_quotes_into_a_c
     });
     assert_eq!(reply, json!({"type":"sent","thread":"new"}));
     assert_eq!(sent["workspace"]["type"], "root", "{sent}");
+    assert_eq!(sent["switches"], json!({"fast":true}));
     assert_eq!(sent["cwd"], "/project");
     assert_eq!(sent["documents"][0]["name"], "notes.txt");
     assert_eq!(sent["has_quotes"], true);
@@ -129,6 +130,8 @@ fn a_first_message_takes_files_into_the_projects_folder_and_only_quotes_into_a_c
         sent
     });
     assert_eq!(reply, json!({"type":"sent","thread":"apart"}));
+    assert_eq!(sent["switches"], json!({"fast":true}));
+    assert_eq!(sent["no_default_switches"], true);
     assert_eq!(sent["message"], "> First\n>\n> Second\n\nWhy?\n\n/compact");
     assert_eq!(sent["has_quotes"], true);
     host.person.quiet();

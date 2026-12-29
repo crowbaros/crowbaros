@@ -1087,6 +1087,16 @@ fn defaults_reach_new_threads_alone_and_a_project_goes_before_lever_settings() {
         let record = resume(&mut peer, launched["thread_id"].as_str().unwrap());
         assert_eq!(record["switches"]["ultracode"] == true, expected, "{record}");
     }
+    older["switches"] = json!({"fast":true});
+    older["no_default_switches"] = json!(true);
+    older["request_id"] = json!("alone");
+    let launched = ask_lever(&mut peer, older.clone());
+    assert_eq!(launched["switches"], json!({"fast":true}), "{launched}");
+    let defaults = json!({"instance":"claude-code","model":"quick","switches":{"ultracode":false}});
+    ask_lever(&mut peer, json!({"op":"set-new-thread","new_thread":defaults}));
+    let again = ask_lever(&mut peer, older);
+    assert_eq!(again["thread_id"], launched["thread_id"], "{again}");
+    ask_lever(&mut peer, json!({"op":"set-new-thread","new_thread":global}));
     in_project["expected_start"] = start;
     in_project["switches"] = json!({"fast":false});
     let (_, events) = say(&mut peer, &in_project);
@@ -1318,4 +1328,16 @@ fn a_codex_that_no_longer_changes_its_speed_loses_the_switch_and_runs_at_standar
     assert!(resume(&mut peer, &thread).get("switches").is_none());
     assert_eq!(switch(&mut peer, &thread, "fast", true)["code"], "invalid-switch");
     assert_eq!(next(&mut peer, &thread, "Which speed?"), "None");
+}
+
+#[test]
+fn the_status_for_paired_devices_marks_each_harness_as_the_status_for_the_drawer_does() {
+    let claude = Claude::new(json!({}));
+    let (_lever, mut peer) = claude.start();
+    let status = ask_lever(&mut peer, json!({"op":"status"}));
+    let remote = ask_lever(&mut peer, json!({"op":"remote-status"}));
+    assert_eq!(remote["harnesses"], status["harnesses"]);
+    assert_eq!(remote["harnesses"][0]["id"], "claude-code");
+    assert_eq!(remote["harnesses"][0]["kind"], "claude-code");
+    assert!(remote["harnesses"][0]["accent"].as_str().unwrap().starts_with('#'));
 }

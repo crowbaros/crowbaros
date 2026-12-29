@@ -110,10 +110,15 @@ The worker groups thought, command output and subagent text fragments
 for up to 250 ms. A turn ending triggers an immediate refresh. A write
 times out after ten seconds without progress.
 
-The worker refreshes pending prompts and desktop waits at least once a
-second while idle and rechecks the prompt before forwarding an answer.
+The worker refreshes pending prompts, desktop waits and the harness
+instances that are on at least once a second while idle. It rechecks the
+prompt before forwarding an answer.
 Only harness prompts and third-party secret requests have answer IDs.
 Show a desktop wait as **Waiting on desktop**.
+A thread's switches and suggestion come with its turns. The bridge knows
+them for each thread it has read since it connected, and Lever then reports
+every change. The `failure` in a turn's details holds Lever's own sentence
+for a cause it recognized, never the harness's raw error or an account.
 An image is named by its thread and turn, never by a path. A read must match
 a record there. Sent images are PNGs up to 2 MiB. Generated
 and viewed images use Lever's stored PNG previews.
@@ -237,7 +242,7 @@ temporary home, state and sockets. They fail when `CROWBAR_LEVER` or
 prepared, build both programs and run the tests with
 
 ```sh
-python3 base/capacity.py run -- cargo build --locked --all-features --profile test -p crowbar-lever --bin crowbar-lever --example crowbar-stub-harness && CROWBAR_LEVER=$PWD/target/debug/crowbar-lever CROWBAR_STUB_HARNESS=$PWD/target/debug/examples/crowbar-stub-harness python3 base/capacity.py run -- cargo test --locked -p crowbar-remote --lib real_lever -- --ignored
+python3 base/capacity.py run -- cargo build --locked --all-features --profile test -p crowbar-lever --bin crowbar-lever --example crowbar-stub-harness --example crowbar-stub-claude && CROWBAR_LEVER=$PWD/target/debug/crowbar-lever CROWBAR_STUB_HARNESS=$PWD/target/debug/examples/crowbar-stub-harness python3 base/capacity.py run -- cargo test --locked -p crowbar-remote --lib real_lever -- --ignored
 ```
 
 CI runs them when Lever, this service or the protocol they share changes.

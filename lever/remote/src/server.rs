@@ -203,7 +203,7 @@ impl Host {
             Ok((Outcome::Lever(request, caller), _)) => {
                 let bridge = self.bridge.clone();
                 let files = Arc::clone(&self.auth.uploads);
-                smol::unblock(move || match lever::answer(&files, &bridge, &caller.device, request) {
+                smol::unblock(move || match lever::answer(&files, &bridge, &caller.device, *request) {
                     Ok(mut reply) => {
                         reply.keep(caller.features);
                         Response::json(reply)

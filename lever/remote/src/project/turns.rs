@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{attachments::attachments, changes, images, local, wire};
+use super::{attachments::attachments, changes, details, images, local, wire};
 use wire::{Row, State, SubagentItem, TextSource};
 
 pub(crate) fn queued_state(state: &local::QueuedState) -> wire::QueuedState {
@@ -18,10 +18,10 @@ pub(crate) fn queued_state(state: &local::QueuedState) -> wire::QueuedState {
     }
 }
 
-pub(crate) fn turn(thread: &str, record: &local::TurnWire) -> wire::Turn {
+pub(crate) fn turn(id: &str, record: &local::TurnWire, thread: Option<&local::ThreadSummary>) -> wire::Turn {
     use local::TurnState;
     wire::Turn {
-        thread: thread.to_owned(),
+        thread: id.to_owned(),
         turn: wire::TurnId(record.turn),
         state: match record.state {
             TurnState::Working => State::Running,
@@ -48,6 +48,7 @@ pub(crate) fn turn(thread: &str, record: &local::TurnWire) -> wire::Turn {
         images: images::ids(record),
         changes: record.changes.map(changes),
         attachments: attachments(record.turn, &record.images, &record.documents),
+        details: Some(details::turn(record, thread)),
     }
 }
 
@@ -93,16 +94,22 @@ fn rows(turn: &local::TurnWire) -> Vec<Row> {
         });
     }
     for act in &turn.acts {
-        add(act.at, act.seq, &|at| Row::Work { at, work: work(act) });
+        add(act.at, act.seq, &|at| Row::Work {
+            at,
+            work: work(turn, act, None),
+        });
     }
     for child in &turn.subagents {
-        add(child.at, child.seq, &|at| child_row(at, child));
+        add(child.at, child.seq, &|at| child_row(turn, at, child));
+    }
+    for compaction in &turn.compactions {
+        add(compaction.at, compaction.seq, &|at| details::compaction(at, compaction));
     }
     rows.sort_by_key(|(key, _)| *key);
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
-fn work(act: &local::ActWire) -> wire::Work {
+fn work(turn: &local::TurnWire, act: &local::ActWire, subagent: Option<&str>) -> wire::Work {
     use local::ActState;
     wire::Work {
         id: act.id.clone(),
@@ -116,10 +123,11 @@ fn work(act: &local::ActWire) -> wire::Work {
         },
         preview: act.detail.clone().unwrap_or_default(),
         background: act.state == ActState::Background,
+        outcome: details::outcome(turn, &act.id, subagent),
     }
 }
 
-fn child_row(at: u32, child: &local::SubagentWire) -> Row {
+fn child_row(turn: &local::TurnWire, at: u32, child: &local::SubagentWire) -> Row {
     use local::SubagentState;
     let mut items = Vec::new();
     for message in &child.messages {
@@ -132,7 +140,8 @@ fn child_row(at: u32, child: &local::SubagentWire) -> Row {
         ));
     }
     for act in &child.acts {
-        items.push((act.seq, SubagentItem::Work { work: work(act) }));
+        let work = work(turn, act, Some(&child.id));
+        items.push((act.seq, SubagentItem::Work { work }));
     }
     items.sort_by_key(|(seq, _)| seq.unwrap_or(u64::MAX));
     Row::Subagent {

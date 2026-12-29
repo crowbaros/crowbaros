@@ -243,6 +243,14 @@ pub struct RemoteStatus {
     pub roots: Vec<String>,
     pub shares: Vec<String>,
     pub prompts: BTreeMap<String, Vec<RequestWire>>,
+    /// The harness instances that are on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<super::HarnessInfo>,
+    /// What a new thread starts with when a message leaves it out.
+    #[serde(default, skip_serializing_if = "NewThreadStart::is_empty")]
+    pub new_thread: NewThreadStart,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_instance: Option<String>,
 }
 
 /// Every client-to-Lever request frame.

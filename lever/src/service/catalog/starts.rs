@@ -85,6 +85,7 @@ impl Service {
             }
             _ => (None, false),
         };
+        let without_defaults = matches!(&request, StartRequest::Launch(launch) if launch.no_default_switches);
         let asked = match request {
             StartRequest::Send(wanted) => wanted.switches,
             StartRequest::Launch(LaunchThread { switches, .. }) => switches.as_ref(),
@@ -93,6 +94,7 @@ impl Service {
         let mut switches: Switches = defaults
             .switches(instance, selected)
             .into_iter()
+            .filter(|_| !without_defaults)
             .map(|(id, (on, _))| (id.to_owned(), on))
             .collect();
         if let Some(asked) = asked {

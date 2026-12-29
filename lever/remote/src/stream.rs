@@ -165,6 +165,7 @@ impl Stream {
 
 pub(crate) fn live(turn: &Turn) -> bool {
     turn.state == State::Running
+        || turn.details.as_ref().is_some_and(|details| details.retry.is_some())
         || turn.queued.iter().any(|item| {
             matches!(
                 item.state,
@@ -179,6 +180,7 @@ pub(crate) fn live(turn: &Turn) -> bool {
                         .iter()
                         .any(|item| matches!(item, SubagentItem::Work {work} if work.state == State::Running))
             }
+            Row::Compaction { state, .. } => *state == State::Running,
             Row::Thought { .. } | Row::Steer { .. } => false,
         })
 }

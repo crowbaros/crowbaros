@@ -9055,7 +9055,8 @@ message arrives, even after a restart. A cached offer cannot override
 tighter live access. Changing project preferences leaves the choices
 of an already launched thread intact. Only the person can choose `switches`. The person's
 client sets `has_quotes` when it composed `message` with quotes, so slash words
-in it are plain text.
+in it are plain text. With `no_default_switches` the thread starts with
+the switches that `switches` turns on and no default.
 A thread an Agent launches, or one launched without the field, starts with
 none on, whatever the defaults. Send `{}` to take the defaults.
 Project defaults without a harness apply to the default harness.

@@ -2,6 +2,8 @@
 
 mod diffs;
 
+mod details;
+
 use super::*;
 use crowbar_ipc::frames::{read_frame, state_version, write_frame};
 use crowbar_protocol::remote::Features;

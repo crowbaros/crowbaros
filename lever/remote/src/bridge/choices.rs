@@ -50,7 +50,7 @@ pub(super) fn choices(side: &Side, cwd: String, cursor: Cursor) -> io::Result<Re
             Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
             Err(e) => return Err(e),
         };
-        let mut instance = project::instance(&harness.id, &harness.name, &offer);
+        let mut instance = project::instance(&harness, &offer);
         let mut timed_out = false;
         for model in &mut instance.models {
             match ask(
@@ -104,13 +104,15 @@ mod tests {
     fn offer(peer: &mut UnixStream, id: &str) {
         let request = read_frame::<Value>(peer, DEFAULT_MAX_FRAME).unwrap();
         assert_eq!(request["instance"], id);
-        write_frame(peer, &json!({"reply":"models","instance":id,"models":[{"id":"m"}]})).unwrap();
-        assert_eq!(read_frame::<Value>(peer, DEFAULT_MAX_FRAME).unwrap()["op"], "efforts");
-        write_frame(
-            peer,
-            &json!({"reply":"efforts","instance":id,"model":"m","efforts":[{"id":"high"}]}),
-        )
-        .unwrap();
+        write_frame(peer, &json!({"reply":"models","instance":id,"models":[{"id":"m"},{"id":"n","switches":[]},{"id":"o","switches":[{"id":"fast","name":"Fast"}]}]})).unwrap();
+        for model in ["m", "n", "o"] {
+            assert_eq!(read_frame::<Value>(peer, DEFAULT_MAX_FRAME).unwrap()["op"], "efforts");
+            write_frame(
+                peer,
+                &json!({"reply":"efforts","instance":id,"model":model,"efforts":[{"id":"high"}]}),
+            )
+            .unwrap();
+        }
     }
 
     #[test]
@@ -128,7 +130,7 @@ mod tests {
                 write_frame(
                     &mut peer,
                     &json!({"reply":"status","version":"1","harnesses":[
-                        {"id":"one","name":"One"},{"id":"slow","name":"Slow"},{"id":"two","name":"Two"}
+                        {"id":"one","name":"One","kind":"codex","accent":"#123456"},{"id":"slow","name":"Slow"},{"id":"two","name":"Two"}
                     ]}),
                 )
                 .unwrap();
@@ -148,6 +150,14 @@ mod tests {
             let available: Vec<_> = instances.iter().map(|i| i.id.as_str()).collect();
             assert_eq!(available, ["one", "two"]);
             assert!(instances.iter().all(|i| i.models[0].efforts[0].id == "high"));
+            let [unread, none, fast] = &instances[0].models[..] else {
+                panic!("expected three models")
+            };
+            assert_eq!(unread.switches, None);
+            assert_eq!(none.switches, Some(vec![]));
+            assert_eq!(fast.switches.as_ref().unwrap()[0].label, "Fast");
+            assert_eq!(instances[0].mark.as_ref().unwrap().accent, "#123456");
+            assert_eq!(instances[1].mark, None);
         });
     }
 }

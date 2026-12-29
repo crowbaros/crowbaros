@@ -64,13 +64,52 @@ Each feature has a file of examples in the form of `lever.json`:
 
 | Feature | Adds |
 | --- | --- |
-| [`details`](details.json) | `details` on a thread: whether it is `finished`, and whether a Model is writing its title (`titling`) |
+| [`details`](details.json) | `details` on a thread and on a turn, `outcome` on work, `compaction` rows, and `mark` and `switches` on the choices. See [Details](#details) |
 | [`commands`](commands.json) | The [commands](#commands-and-single-stops) a harness offers, `commands_changed`, `background` on work, and requests to take back a message or a task and to stop one command or a group |
 | [`history`](history.json) | `history` on a thread: how many `turns` it has, whether it waits for its windows to close (`closing`), and the thread and turn it was forked from (`fork_of`). Its file also shows search, delete, a new title, finish, fork and retry |
 | [`delegation`](delegation.json) | `delegation` on a thread that another thread gave its work, `waits` in the snapshot, the `waits` and `task` events, and the requests under [Delegation and waits](#delegation-and-waits) |
 | [`diffs`](diffs.json) | The `read_diff` request and its `diff` reply. No v1 record changes |
 | [`attachments`](attachments.json) | `attachments` on a turn, a `steer` row and a queued message: the images and documents sent with it. The host also takes uploads and `quotes` on `send` |
 | [`projects`](projects.json) | `details` on a project (`icon`, `pinned`, `archived`), archived projects in the list, and the `notes_changed` and `project_run` events. See [Projects](#projects) |
+
+### Details
+
+On a thread, `details` holds:
+
+- `finished`, and `titling` while a Model writes the title.
+- `last_turn`, the state of the newest turn, or `running` while a subagent
+  still works. It is null before the first turn.
+- `harness`, the harness's name, and `mark`, its program and accent color.
+  Show a plain mark for a `kind` you do not know. `mark` is null when the
+  instance is off or removed.
+- `switches`, each switch of the thread by ID. Null means that the bridge has
+  not read them, which `turns` does. Never show null as off. A switch that is
+  absent has not been chosen and is off.
+- `suggestion`, a message the harness offers after the named turn. Put it in
+  the composer when the person picks it. It is never sent by itself.
+
+On a turn, `details` holds `started` and `ended` in Unix seconds, and after
+trouble `failure` and `retry`. Show the `reason` of a failure. A `cause` of
+`other` has none, so show the turn's `error`. `sign_in` means that the person
+has to sign in on the desktop. `resets_at` is when a usage limit ends. A
+`retry` says that the message can be sent again: ask the `warning` first when
+there is one, and show what the message `leaves_out`. `choose_model` says that
+the message can go to another harness or Model instead. An interrupted turn can
+have a `retry` without a `failure`. At most one turn of a thread has a `retry`.
+A report that comes after it can have a higher turn number. The turn arrives
+again without its `retry` when the offer ends.
+
+`outcome` on work is what became of the permission it asked for. It is absent
+when it asked for none, or while its newest request waits. A `compaction` row marks where the
+harness shortened the history it sends its Model.
+
+`switches` on a Model in the choices lists the ones it has. The field is absent
+until Lever has read them. Turn one on or off with `set_switch`, at
+`lever:operate`. Lever refuses it while the thread works. The new state arrives
+with the thread. Choosing another Model turns every switch off.
+
+A new thread starts with only the switches on that the target of `send` turns on
+in `switches`. The defaults for new threads on the desktop do not apply.
 
 Key client state by `machine.id`, a generated 128-bit value written as
 32 lowercase hexadecimal digits. The bridge persists it across restarts.
@@ -181,7 +220,7 @@ folder. Tell the person when the reply first comes: a repeated request
 finds the same fork, but `left_copy` goes by the source as it is then,
 which may have left its copy or be deleted.
 
-`retry` sends the message of the thread's newest turn again after it failed
+`retry` sends the message of the turn that carries the offer again after it failed
 or was interrupted. `confirm_retry` means nothing was sent, because work may
 happen twice. Show `ask` to the person and send the request with `repeat`
 only if they agree. To continue instead, `send` an ordinary message.

@@ -649,8 +649,12 @@ impl Service {
                 if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
                     return error_outcome(ErrorCode::Unauthorized, "Only the person can read pending requests.");
                 }
+                let mut status = self.remote_status();
+                status.harnesses = self.enabled_harness_infos();
+                status.new_thread = self.new_thread_start().clone();
+                status.default_instance = self.default_instance_id();
                 wire::RequestOutcome {
-                    reply: Some(crowbar_protocol::lever::Reply::RemoteStatus(self.remote_status()).into()),
+                    reply: Some(crowbar_protocol::lever::Reply::RemoteStatus(status).into()),
                     ..wire::RequestOutcome::default()
                 }
             }

@@ -27,14 +27,14 @@ fn only_the_threads_current_prompts_have_answer_ids() {
             "t2":[{"request":"foreign","answers":[{"answer":"once"}]}]
         }
     })).unwrap();
-    let item = thread(&summary, &status);
+    let item = thread(&summary, &status, None);
     assert!(item.archived && item.unread);
     assert_eq!(item.project.as_deref(), Some("p"));
     assert_eq!(item.desktop_waiting, [DesktopWait::RootAsk, DesktopWait::WindowShare]);
     assert!(matches!(&item.pending[..], [
         Prompt::Permission{id: p,answers,..}, Prompt::Questions{id: q,questions}, Prompt::Secret{id: s,fields,..}
     ] if p == "a" && q == "q" && s == "s" && answers[0].label == "Allow once" && questions[0].id == "one" && fields[0].name == "otp"));
-    let clear = thread(&summary, &local::RemoteStatus::default());
+    let clear = thread(&summary, &local::RemoteStatus::default(), None);
     assert!(clear.pending.is_empty() && clear.desktop_waiting.is_empty());
 }
 
@@ -74,7 +74,7 @@ fn folds_preserve_byte_positions_and_subagent_message_order() {
         "changes":{"files":2,"incomplete":false,"with_others":1}
     }))
     .unwrap();
-    let item = turn("thread", &record);
+    let item = turn("thread", &record, None);
     let [
         Row::Thought { at: 0, .. },
         Row::Work { at: 2, work },
@@ -105,7 +105,7 @@ fn only_a_recorded_attachment_can_trigger_a_read_and_previews_need_no_file_acces
             "model":"studio","source":{"harness":"demo"},"thumbnail_base64":PNG}}],
         "subagents":[{"subagent":"s","acts":[{"act":"b","viewed_images":[{"id":"viewed-demo","width":1,"height":1,"thumbnail_base64":PNG}]}]}]
     })).unwrap();
-    let ids = turn("t", &record).images;
+    let ids = turn("t", &record, None).images;
     assert_eq!(
         ids,
         ["4:sent:img-demo", "4:generated:image-demo", "4:viewed:viewed-demo"]
@@ -146,7 +146,7 @@ fn sent_files_appear_with_their_message_and_never_name_a_host_path() {
         "queued":[{"queued":"q","text":"","state":"queued","documents":[document("b.txt")]}]
     }))
     .unwrap();
-    let item = turn("t", &record);
+    let item = turn("t", &record, None);
     let picture = |image: &str| Attachment::Image {
         image: image.into(),
         name: Some("Desk".into()),

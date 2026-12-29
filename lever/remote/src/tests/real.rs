@@ -5,6 +5,7 @@
 mod attachments;
 mod commands;
 mod delegation;
+mod details;
 mod diffs;
 mod history;
 mod projects;
@@ -69,7 +70,24 @@ impl RealLever {
     /// `CROWBAR_LEVER` and `CROWBAR_STUB_HARNESS` name the two programs.
     /// Lever has no control group here, so a command that the script starts has to end by itself.
     pub(crate) fn start(script: impl FnOnce(&Path) -> Value) -> Self {
-        let (lever, stub) = (program("CROWBAR_LEVER"), program("CROWBAR_STUB_HARNESS"));
+        Self::with(HarnessKind::OpenCode, &program("CROWBAR_STUB_HARNESS"), script)
+    }
+
+    /// The same with the signed-in Claude Code stub, whose Models have switches.
+    /// `crowbar-stub-claude` is built beside `CROWBAR_STUB_HARNESS`.
+    pub(crate) fn start_claude(script: impl FnOnce(&Path) -> Value) -> Self {
+        let stub = program("CROWBAR_STUB_HARNESS").with_file_name("crowbar-stub-claude");
+        Self::with(HarnessKind::ClaudeCode, &stub, |dir| {
+            let account = dir.join("account");
+            fs::create_dir(&account).unwrap();
+            let signed_in = json!({"tokenSource":"oauth","email":"person@example.org","apiProvider":"firstParty"});
+            fs::write(account.join("account.json"), signed_in.to_string()).unwrap();
+            script(dir)
+        })
+    }
+
+    fn with(kind: HarnessKind, stub: &Path, script: impl FnOnce(&Path) -> Value) -> Self {
+        let lever = program("CROWBAR_LEVER");
         let dir = TempDir::new().unwrap();
         let [home, runtime, sockets] = ["home", "runtime", "sockets"].map(|name| dir.path().join(name));
         for folder in [&home, &runtime, &sockets] {
@@ -78,7 +96,11 @@ impl RealLever {
         }
         let [scripted, settings] = ["script.json", "lever.json"].map(|name| dir.path().join(name));
         fs::write(&scripted, script(dir.path()).to_string()).unwrap();
-        fs::write(&settings, json!({"instances":[instance(&stub, &scripted)]}).to_string()).unwrap();
+        fs::write(
+            &settings,
+            json!({"instances":instances(kind, stub, &scripted)}).to_string(),
+        )
+        .unwrap();
         let (state, person) = (dir.path().join("state"), sockets.join("person"));
         let uid = getuid().as_raw().to_string();
         let mut command = Command::new(lever);
@@ -165,16 +187,32 @@ impl RealLever {
     }
 }
 
-fn instance(stub: &Path, script: &Path) -> HarnessInstanceConfig {
+/// The stub, and Lever's own OpenCode only as something turned off.
+fn instances(kind: HarnessKind, stub: &Path, script: &Path) -> Vec<HarnessInstanceConfig> {
+    let mut instances = vec![instance(kind, stub, script)];
+    if kind != HarnessKind::OpenCode {
+        instances.push(HarnessInstanceConfig {
+            enabled: false,
+            ..instance(HarnessKind::OpenCode, stub, script)
+        });
+    }
+    instances
+}
+
+fn instance(kind: HarnessKind, stub: &Path, script: &Path) -> HarnessInstanceConfig {
     let path = |path: &Path| path.to_str().unwrap().to_owned();
+    let account = script.with_file_name("account");
     HarnessInstanceConfig {
-        id: OPENCODE_INSTANCE_ID.into(),
-        kind: HarnessKind::OpenCode,
+        id: match kind {
+            HarnessKind::OpenCode => OPENCODE_INSTANCE_ID.into(),
+            _ => "stub".into(),
+        },
+        kind,
         name: "Stub".into(),
         accent: String::new(),
         enabled: true,
         program: path(stub),
-        config_dir: None,
+        config_dir: account.exists().then(|| path(&account)),
         args: vec!["--script".into(), path(script)],
         env: Default::default(),
         sensitive_env: Vec::new(),

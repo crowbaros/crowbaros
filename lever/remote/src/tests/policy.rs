@@ -78,7 +78,7 @@ fn every_scope_combination_checks_each_v1_route_and_lever_operation_independentl
                 let Outcome::Lever(authorized, _) = result.unwrap() else {
                     panic!()
                 };
-                assert_eq!(authorized, decode(&body).unwrap());
+                assert_eq!(*authorized, decode(&body).unwrap());
             } else {
                 assert!(matches!(result, Err(Error::Forbidden)));
             }

@@ -315,7 +315,7 @@ pub(crate) fn launch_fields_present(input: &Value) -> bool {
     present(input) && input.get("workspace").is_none_or(present)
 }
 
-const PERSON_ONLY_LAUNCH_FIELDS: [&str; 1] = ["has_quotes"];
+const PERSON_ONLY_LAUNCH_FIELDS: [&str; 2] = ["has_quotes", "no_default_switches"];
 
 pub(crate) fn parse_launch(input: &Value) -> Option<crowbar_protocol::lever::LaunchThread> {
     if !launch_fields_present(input) {
@@ -2197,6 +2197,7 @@ mod tests {
             json!({"plain_talk":true,"mode":null}),
             json!({"plain_talk":true,"message":"Go","has_quotes":true}),
             json!({"plain_talk":true,"message":"Go","has_quotes":false}),
+            json!({"plain_talk":true,"message":"Go","no_default_switches":true}),
             json!({"plain_talk":true,"cwd":"/work/Book"}),
             json!({"project":"Book","workspace":{"type":"copy","start":null}}),
             json!({"project":"Book","workspace":{"type":"copy","base_ref":"HEAD","start_from_origin":true}}),

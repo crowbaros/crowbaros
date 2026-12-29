@@ -96,6 +96,9 @@ pub struct LaunchThread {
     /// the field is left out. Only the person can choose them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switches: Option<Switches>,
+    /// Start with the switches this names on and no others, whatever the defaults are.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_default_switches: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

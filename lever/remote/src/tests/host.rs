@@ -4,6 +4,7 @@ mod attachments;
 pub(crate) mod client;
 mod commands;
 mod delegation;
+mod details;
 mod diffs;
 mod history;
 pub(crate) mod person;
@@ -137,7 +138,8 @@ fn a_session_receives_only_the_features_it_negotiated() {
     let mut new = host.phone.subscribe(None);
     let (start, view) = new.snapshot();
     assert_eq!(start, before);
-    let details = json!({"finished":false,"titling":false});
+    let details = json!({"finished":false,"titling":false,"last_turn":null,"harness":null,"mark":null,
+        "switches":{},"suggestion":null});
     assert_eq!(view["threads"][0]["details"], details);
     assert_eq!(host.phone.lever(threads.clone())["threads"][0]["details"], details);
     let (same, view) = old.snapshot();

@@ -83,6 +83,7 @@ fn launch(target: Target, text: String, quotes: &[wire::Quote]) -> Result<Launch
         effort,
         mode,
         place: Some(Place::Copy { id, key }),
+        switches,
     } = target
     else {
         return Err(KEY);
@@ -102,6 +103,8 @@ fn launch(target: Target, text: String, quotes: &[wire::Quote]) -> Result<Launch
         model: Some(model),
         effort,
         mode: Some(mode),
+        no_default_switches: switches.is_some(),
+        switches,
         request_id: Some(key),
         ..Default::default()
     })
@@ -388,8 +391,12 @@ impl Projects {
         }
     }
 
+    pub(super) fn find(&self, id: &str) -> Option<&ProjectSummary> {
+        self.open.iter().find(|project| project.id == id)
+    }
+
     pub(super) fn primary(&self, id: &str) -> Option<String> {
-        self.open.iter().find(|p| p.id == id).map(|p| p.primary.clone())
+        self.find(id).map(|project| project.primary.clone())
     }
 
     pub(super) fn aside(&self, call: Call, pools: &Pools, cursor: Cursor) -> Option<Call> {
