@@ -12,6 +12,7 @@ use crate::log::Log;
 impl Service {
     pub(super) fn probe_ready(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = self.collect_instance_probes(log);
+        effects.extend(self.collect_instance_access(log));
         effects.extend(self.capabilities().collect(log));
         if !self.capabilities().provider_keys_busy() {
             self.finish_tool_lists(&mut effects.replies);

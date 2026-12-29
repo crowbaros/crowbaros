@@ -639,6 +639,11 @@ pub enum ClientRequest {
     UpdateInstance {
         instance: HarnessInstanceConfig,
     },
+    InstanceAccess {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<super::AccessChange>,
+    },
     InstanceRevision {
         instance: HarnessInstanceConfig,
     },
@@ -1088,6 +1093,7 @@ pub enum Reply {
     Instance {
         instance: HarnessInstanceStatus,
     },
+    InstanceAccess(super::InstanceAccess),
     InstanceRevision {
         revision: String,
     },

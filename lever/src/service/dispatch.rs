@@ -185,6 +185,12 @@ impl Service {
             }
         }
 
+        if op == "instance-access" && self.request_from_thread() {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can check or change harness access.",
+            );
+        }
         let capability_settings = capability_operation(op);
         if capability_settings && self.request_from_thread() {
             return error_outcome(
@@ -851,6 +857,7 @@ impl Service {
             ClientRequest::CheckInstances { id } => self.handle_check_instances(peer_id, is_person, id.as_deref()),
             ClientRequest::AddInstance { instance, secrets } => self.handle_add_instance(instance, secrets, log),
             ClientRequest::UpdateInstance { instance } => self.handle_update_instance(instance, None, log),
+            ClientRequest::InstanceAccess { id, change } => self.handle_instance_access(peer_id, id, change),
             ClientRequest::InstanceRevision { instance } => self.handle_instance_revision(&instance),
             ClientRequest::UpdateInstanceIfUnchanged { instance, revision } => {
                 self.handle_update_instance(instance, Some(&revision), log)
@@ -970,6 +977,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "cancel-capability"
         | "add-instance"
         | "update-instance"
+        | "instance-access"
         | "instance-revision"
         | "update-instance-if-unchanged"
         | "remove-instance"

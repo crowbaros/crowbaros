@@ -10,11 +10,11 @@ use crowbar_ipc::frames::{FrameError, FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
-    AgentHomeReply, AgentHomeRequest, CapabilitySettings, CapabilityStatus, ClientRequest, DelegationSettings,
-    EffortInfo, Event, Guidance, GuidanceTarget, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot,
-    ListProjects, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityStatus,
-    ProjectDelegation, ProjectInfo, ProjectSummary, ProviderConfig, Reply, SecretValue, ServerMessage, SetProjectStart,
-    StatusInfo, TitleModel, UpdateProject, read_reply,
+    AccessChange, AgentHomeReply, AgentHomeRequest, CapabilitySettings, CapabilityStatus, ClientRequest,
+    DelegationSettings, EffortInfo, Event, Guidance, GuidanceTarget, HarnessInstanceConfig, HarnessInstanceStatus,
+    InstanceAccess, InstancesSnapshot, ListProjects, NewThreadStart, Offer, ProjectCapabilityPolicy,
+    ProjectCapabilityQuery, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo, ProjectSummary, ProviderConfig,
+    Reply, SecretValue, ServerMessage, SetProjectStart, StatusInfo, TitleModel, UpdateProject, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -86,6 +86,7 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
         self.save_instance(instance, None)
     }
+    fn instance_access(&self, id: &str, change: Option<AccessChange>) -> Result<InstanceAccess, BackendError>;
     fn instance_revision(&self, instance: &HarnessInstanceConfig) -> Result<String, BackendError>;
     fn save_instance(
         &self,
@@ -528,6 +529,16 @@ impl LeverBackend for LiveLeverBackend {
             other => Err(BackendError::Transport(format!(
                 "Unexpected reply to add-instance: {other:?}"
             ))),
+        }
+    }
+
+    fn instance_access(&self, id: &str, change: Option<AccessChange>) -> Result<InstanceAccess, BackendError> {
+        match self.request(&ClientRequest::InstanceAccess {
+            id: id.to_owned(),
+            change,
+        })? {
+            Reply::InstanceAccess(access) => Ok(access),
+            _ => Err(BackendError::Transport("Couldn’t check access. Try again.".into())),
         }
     }
 

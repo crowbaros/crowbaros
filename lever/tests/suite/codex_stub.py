@@ -483,6 +483,18 @@ for line in sys.stdin:
         })
         done("")
         continue
+    elif method == "config/batchWrite":
+        (home / "batch").write_text(json.dumps(params))
+        if (home / "intervene").exists():
+            (home / "configured").write_text((home / "intervene").read_text())
+        version = hashlib.sha256((home / "configured").read_bytes()).hexdigest()
+        if params["expectedVersion"] != version:
+            send(id=i, error={"code": -32600, "data": {"config_write_error_code": "configVersionConflict"}})
+            continue
+        settings = json.loads((home / "configured").read_text())
+        settings.update({edit["keyPath"]: edit["value"] for edit in params["edits"]})
+        (home / "configured").write_text(json.dumps(settings))
+        result = {"status": "ok", "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}
     elif method == "config/read":
         full = (home / "full").exists() or params["cwd"] == "/var"
         tightened = (home / "read-only").exists()
@@ -532,6 +544,11 @@ for line in sys.stdin:
             if full:
                 settings.update({"sandbox_mode": "danger-full-access", "approval_policy": "never"})
             result["origins"] = {key: {"name": {"type": "user", "profile": None}} for key in settings}
+        if (home / "access-source").exists():
+            source = json.loads((home / "access-source").read_text())
+            result["origins"] = {key: {"name": source} for key in settings}
+            result["layers"] = [{"name": {"type": "user", "file": str(home / "config.toml")},
+                                 "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}]
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
         if is_limited:

@@ -2,6 +2,7 @@
 //! probing, last-pick persistence, and Lever's instance-management wire
 //! operations.
 
+mod access;
 mod ops;
 mod projects;
 mod providers;
@@ -79,8 +80,26 @@ pub(super) struct InstanceCoordinator {
     /// Cached per-instance continuation keys refreshed whenever settings load
     /// or change so hot-path ownership checks avoid filesystem syscalls.
     continuation_keys: HashMap<String, String>,
+    access: Option<access::Pending>,
     provider_keys: ProviderKeys,
     last_capabilities: Option<CapabilityStatus>,
+}
+
+fn start_worker<T: Send + 'static>(
+    wake: crate::sys::WakeSender,
+    action: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<std::sync::mpsc::Receiver<T>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("lever-instance".into())
+        .spawn(move || {
+            if let Ok(result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)) {
+                let _ = tx.send(result);
+            }
+            drop(tx);
+            wake.wake();
+        })?;
+    Ok(rx)
 }
 
 fn compute_continuation_keys(
@@ -190,6 +209,7 @@ impl InstanceCoordinator {
             dynamic_discovery,
             skills_sync: None,
             continuation_keys,
+            access: None,
             provider_keys,
             last_capabilities: None,
         }

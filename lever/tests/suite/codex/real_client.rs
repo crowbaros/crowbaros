@@ -1323,3 +1323,88 @@ fn real_codex_offers_every_ability_lever_uses() {
         assert!(!record.contains("Lever cannot use"), "{record}");
     }
 }
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = TempDir::new();
+    let (_model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let path = dir.0.join("real/config.toml");
+    let own = fs::read_to_string(&path).unwrap();
+    let original = format!(
+        "# keep this\napproval_policy = \"on-request\" # and this\nsandbox_mode = \"workspace-write\"\napprovals_reviewer = \"user\"\n{own}"
+    );
+    fs::write(&path, &original).unwrap();
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    let read = json!({"op":"instance-access","id":"real"});
+    let write = |choice: &str, settings: &Value| json!({"op":"instance-access","id":"real","change":{"choice":choice,"version":settings["version"]}});
+    let start = |peer: &mut UnixStream, thread: Option<&str>, expected: &str| {
+        let sent = call(
+            peer,
+            json!({"op":"send","thread":thread,"cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"hello"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let id = sent["thread"].as_str().unwrap();
+        let events = turn_events(peer, id, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(peer, id)["mode"], expected);
+        id.to_owned()
+    };
+    let initial = call(&mut peer, read.clone());
+    assert_eq!(initial["mode"], "workspace-write", "{initial}");
+    let changed = original.replace("on-request", "never");
+    fs::write(&path, &changed).unwrap();
+    let mut settings = call(&mut peer, write("auto", &initial));
+    assert_eq!(settings["conflict"], true, "{settings}");
+    assert_eq!(settings["mode"], "workspace-write+never");
+    assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    let mut existing = None;
+    for (choice, mode, sandbox, policy, reviewer) in [
+        (
+            "auto",
+            "workspace-write+automatic",
+            "workspace-write",
+            "on-request",
+            "auto_review",
+        ),
+        ("full-access", "unrestricted", "danger-full-access", "never", "user"),
+        ("ask-first", "workspace-write", "workspace-write", "on-request", "user"),
+    ] {
+        settings = call(&mut peer, write(choice, &settings));
+        assert_eq!(settings["conflict"], false, "{settings}");
+        assert_eq!(settings["mode"], mode, "{settings}");
+        let expected = format!(
+            "# keep this\napproval_policy = \"{policy}\" # and this\nsandbox_mode = \"{sandbox}\"\napprovals_reviewer = \"{reviewer}\"\n{own}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        let id = start(&mut peer, None, mode);
+        if choice == "full-access" {
+            existing = Some(id);
+        }
+    }
+    start(&mut peer, existing.as_deref(), "unrestricted");
+    let save = write("auto", &settings);
+    let mut refuses = |reason: &str| {
+        let response = call(&mut peer, save.clone());
+        assert_eq!(response["reply"], "error", "{response}");
+        assert!(response["message"].as_str().unwrap().contains(reason), "{response}");
+    };
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    refuses("read-only");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let kept = path.with_extension("saved");
+    fs::rename(&path, &kept).unwrap();
+    refuses("no config.toml");
+    assert!(!path.exists());
+    symlink(&kept, &path).unwrap();
+    refuses("symbolic link");
+    assert!(path.is_symlink());
+    assert_eq!(fs::read_to_string(&kept).unwrap(), original);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "invalid [").unwrap();
+    refuses("couldn’t read");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid [");
+}

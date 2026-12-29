@@ -1,4 +1,6 @@
 mod access;
+mod access_settings;
+pub(crate) use access_settings::instance_access;
 mod commands;
 mod copies;
 mod discovery;

@@ -104,6 +104,18 @@ pub(crate) fn unsupported_version(instance: &HarnessInstanceConfig, version: Opt
     })
 }
 
+pub(crate) fn instance_access(
+    config: &HarnessConfig,
+    cwd: &str,
+    change: Option<crowbar_protocol::lever::AccessChange>,
+    current: impl Fn() -> bool,
+) -> Result<(crowbar_protocol::lever::InstanceAccess, Option<String>), &'static str> {
+    match config.kind {
+        HarnessKind::Codex => codex::instance_access(config, cwd, change, current),
+        _ => Err("This harness doesn’t offer access settings."),
+    }
+}
+
 pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<bool> {
     match instance.kind {
         HarnessKind::Codex if version.and_then(crate::version::parse_semver) >= codex::HARNESS_SPEC.min_version => {

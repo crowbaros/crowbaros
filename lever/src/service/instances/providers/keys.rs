@@ -5,7 +5,7 @@ use crate::sys::WakeSender;
 use crowbar_protocol::lever::{ProviderConfig, ProviderKeyStatus, SecretValue};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 pub(super) enum Change {
     Store(SecretValue),
@@ -49,23 +49,6 @@ pub(in crate::service::instances) struct ProviderKeys {
     write: Option<Write>,
     stale: bool,
     waiting: Vec<u64>,
-}
-
-fn start<T: Send + 'static>(
-    wake: WakeSender,
-    action: impl FnOnce() -> T + Send + 'static,
-) -> std::io::Result<Receiver<T>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("lever-provider-keys".into())
-        .spawn(move || {
-            if let Ok(result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)) {
-                let _ = tx.send(result);
-            }
-            drop(tx);
-            wake.wake();
-        })?;
-    Ok(rx)
 }
 
 impl ProviderKeys {
@@ -169,14 +152,14 @@ impl ProviderKeys {
                     .ok_or_else(|| KeyringError::Failed("This Provider has no key name.".into()))?;
                 (
                     Stage::Stored,
-                    start(wake, move || keyring.set_provider_secret(&key, &value)),
+                    super::super::start_worker(wake, move || keyring.set_provider_secret(&key, &value)),
                 )
             }
             Change::CheckRemoval => {
                 let key = edit.before.provider(&id).and_then(ProviderKey::for_provider);
                 (
                     Stage::Checked,
-                    start(wake, move || {
+                    super::super::start_worker(wake, move || {
                         match key.map(|key| keyring.provider_secret_status(&key)) {
                             Some(SecretPresence::Locked(detail)) => Err(KeyringError::Locked(detail)),
                             _ => Ok(()),
@@ -186,7 +169,7 @@ impl ProviderKeys {
             }
             Change::Remove => (
                 Stage::Removed,
-                start(wake, move || keyring.remove_provider_secrets(&id)),
+                super::super::start_worker(wake, move || keyring.remove_provider_secrets(&id)),
             ),
         };
         let result = result.map_err(|_| KeyringError::Failed("Could not start the Provider keyring worker.".into()))?;
@@ -222,7 +205,7 @@ impl ProviderKeys {
             return;
         }
         let cleanup = self.cleanup.clone();
-        self.active = start(wake, move || {
+        self.active = super::super::start_worker(wake, move || {
             let mut probe = Probe::default();
             for id in cleanup {
                 if keyring.remove_provider_secrets(&id).is_ok() {

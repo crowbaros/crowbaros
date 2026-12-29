@@ -879,3 +879,67 @@ fn real_codex_delegate_on_another_instance_gets_modes_that_instance_does_not_lis
         a_delegate_keeps_the_mode_of_a_parent_on_another_instance(&dir.0, real_client::PLAIN_CALLS, giver, taker, mode);
     }
 }
+
+#[test]
+fn only_the_saved_instances_user_layer_can_change_and_codex_checks_its_version() {
+    use std::fs;
+    let dir = TempDir::new();
+    let home = dir.0.join("work");
+    fs::create_dir(&home).unwrap();
+    let path = home.join("config.toml");
+    fs::write(&path, "").unwrap();
+    fs::write(home.join("requirements"), "null").unwrap();
+    let original = json!({"approval_policy":"on-request","sandbox_mode":"workspace-write"});
+    fs::write(home.join("configured"), original.to_string()).unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("work", "Work", &home)]);
+    let mut peer = handshake(&lever.person);
+    let read = json!({"op":"instance-access","id":"work"});
+    let change =
+        |version: &Value| json!({"op":"instance-access","id":"work","change":{"choice":"auto","version":version}});
+    let origin = |source: Value| fs::write(home.join("access-source"), source.to_string()).unwrap();
+    origin(json!({"type":"user"}));
+    let offered = call(&mut peer, read.clone());
+    assert_eq!(offered["source"], "user", "{offered}");
+    assert!(offered["version"].is_string());
+    let request = change(&offered["version"]);
+    for (name, expected) in [
+        (json!({"type":"project"}), "project"),
+        (json!({"type":"user","profile":"work"}), "profile"),
+        (json!({"type":"system"}), "managed"),
+        (json!({"type":"sessionFlags"}), "managed"),
+    ] {
+        origin(name);
+        let protected = call(&mut peer, request.clone());
+        assert_eq!(protected["source"], expected, "{protected}");
+        assert_eq!(protected["conflict"], true);
+        assert!(protected["version"].is_null() && !home.join("batch").exists());
+    }
+    origin(json!({"type":"user"}));
+    fs::write(
+        home.join("requirements"),
+        r#"{"allowedSandboxModes":["workspace-write"]}"#,
+    )
+    .unwrap();
+    assert_eq!(call(&mut peer, request.clone())["source"], "managed");
+    assert!(!home.join("batch").exists());
+    fs::write(home.join("requirements"), "null").unwrap();
+    fs::write(home.join("intervene"), r#"{"sandbox_mode":"read-only"}"#).unwrap();
+    let conflict = call(&mut peer, request);
+    assert_eq!(conflict["conflict"], true, "{conflict}");
+    assert_eq!(conflict["mode"], "read-only");
+    fs::remove_file(home.join("intervene")).unwrap();
+    let saved = call(&mut peer, change(&conflict["version"]));
+    assert_eq!(saved["mode"], "workspace-write+automatic", "{saved}");
+    assert_eq!(saved["conflict"], false);
+    let batch: Value = serde_json::from_slice(&fs::read(home.join("batch")).unwrap()).unwrap();
+    assert_eq!(batch["filePath"], json!(path));
+    assert_eq!(
+        batch["edits"],
+        json!([
+            {"keyPath":"approval_policy","value":"on-request","mergeStrategy":"replace"},
+            {"keyPath":"sandbox_mode","value":"workspace-write","mergeStrategy":"replace"},
+            {"keyPath":"approvals_reviewer","value":"auto_review","mergeStrategy":"replace"}
+        ])
+    );
+    assert!(!dir.0.join("batch").exists());
+}

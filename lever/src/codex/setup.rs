@@ -125,7 +125,7 @@ pub(crate) fn plausible_account_key(store: &str, saved: &str) -> bool {
             .is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-fn configured_home(config: &HarnessConfig) -> PathBuf {
+pub(super) fn configured_home(config: &HarnessConfig) -> PathBuf {
     let set = config.env.iter().find(|(name, _)| name == CODEX_HOME_ENV);
     set.map_or_else(|| config.home_dir().join(".codex"), |(_, folder)| folder.into())
 }

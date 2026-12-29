@@ -2902,6 +2902,16 @@ impl Store {
             .map_err(|e| format!("could not read thread access: {e}"))
     }
 
+    pub(crate) fn keep_instance_access(&self, instance: &str, before: &str, after: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET baseline = ?3 WHERE baseline_instance = ?1 AND baseline = ?2",
+                params![instance, before, after],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not keep thread access: {e}"))
+    }
+
     pub(crate) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {
         self.conn
             .query_row(
