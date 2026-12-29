@@ -1283,7 +1283,7 @@ class Desktop(BuildFixture):
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros'
         entry = (guide / 'SKILL.md').read_text()
         self.assertNotIn('pull request', entry.split('---', 2)[1])
-        self.assertIn('pull request', next(line for line in entry.splitlines() if '(github.md)' in line))
+        self.assertIn('watch a pull request', next(line for line in entry.splitlines() if '(github.md)' in line))
         recipe = (guide / 'github.md').read_text()
         for term in ('gh pr view', 'process_exited', 'set_wait'):
             self.assertNotIn(term, entry)

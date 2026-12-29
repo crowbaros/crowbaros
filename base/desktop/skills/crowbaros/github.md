@@ -35,21 +35,20 @@ URL. `setsid` starts one background watcher. The pipe lets the shell
 return as soon as the watcher prints the first result and its own PID.
 
 ```sh
-setsid -f sh -c '
-  before=$(gh pr view "$@") || exit 1
-  printf "%s\npid=%s\n" "$before" "$$"
-  exec >/dev/null 2>&1
-  for i in $(seq 30); do
-    sleep 60 || exit 1
-    now=$(gh pr view "$@") || exit 1
-    [ "$now" = "$before" ] || exit 0
-  done
-  exit 8
-' watch https://github.com/OWNER/REPO/pull/123 \
+setsid -f sh -s -- https://github.com/OWNER/REPO/pull/123 \
   --json headRefOid,state,mergeable,statusCheckRollup,reviews,comments \
   --jq '{headRefOid,state,mergeable,review:.reviews[-1].id,comment:.comments[-1].id,
-         checks:([.statusCheckRollup[]? | [.name // .context,.status,.conclusion // .state]] | sort)}' \
-  </dev/null | cat
+         checks:([.statusCheckRollup[]? | [.name // .context,.status,.conclusion // .state]] | sort)}' <<'WATCH' | cat
+before=$(gh pr view "$@" </dev/null) || exit 1
+printf "%s\npid=%s\n" "$before" "$$"
+exec >/dev/null 2>&1
+for _ in $(seq 30); do
+  sleep 60 || exit 1
+  now=$(gh pr view "$@" </dev/null) || exit 1
+  [ "$now" = "$before" ] || exit 0
+done
+exit 8
+WATCH
 ```
 
 The watcher checks once a minute. If there's no PID, check the error.

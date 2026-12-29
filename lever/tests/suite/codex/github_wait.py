@@ -38,7 +38,7 @@ def step(style, body, said, tools):
     if "Watch pull request #42." not in body:
         return None, "ready"
     if not said:
-        if "setsid -f sh -c" in body:
+        if "gh pr view" in body:
             return None, "The request already contained the recipe."
         return shell("guide", "cat github.md")
     if len(said) == 1:
