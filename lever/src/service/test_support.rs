@@ -395,6 +395,11 @@ impl Service {
         self.harness_readable_for(key, log).into()
     }
 
+    /// As [`Service::frames_on_harness_writable_for`].
+    pub fn on_harness_writable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        self.harness_writable_for(key, log).into()
+    }
+
     /// Reads pending events from all running harnesses.
     pub fn on_harness_readable(&mut self, log: &mut Log) -> Effects {
         self.harness_readable(log).into()
