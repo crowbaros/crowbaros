@@ -222,6 +222,7 @@ fn no_refusal_of_any_request_names_a_path_from_the_root() {
     for (asked, request) in requests() {
         for (folder, named) in [
             ("/private/client files", None),
+            ("/fast", None),
             (own.to_str().unwrap(), Some("~/work/my stuff")),
         ] {
             let message = format!("Could not find {folder}. Check its location.");

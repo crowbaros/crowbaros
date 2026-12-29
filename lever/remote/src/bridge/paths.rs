@@ -2,15 +2,10 @@
 
 use std::{cmp::Reverse, path::Path};
 
-const COMMAND_HELP: [&str; 2] = ["Use /fast on or /fast off.", "Use /plan on or /plan off."];
-
 /// The message with folders in the home named from the home, or `plain` when it
 /// may name another path from the root. A path can hold spaces and quotes, so
 /// nothing tells where one ends, and the whole message goes.
 pub(super) fn from_home(message: &str, home: &Path, plain: &str) -> String {
-    if COMMAND_HELP.contains(&message) {
-        return message.to_owned();
-    }
     let real = home.canonicalize().unwrap_or_default();
     let mut homes: Vec<_> = [real.to_str(), home.to_str()]
         .into_iter()
@@ -25,14 +20,14 @@ pub(super) fn from_home(message: &str, home: &Path, plain: &str) -> String {
         shown.push_str(&rest[..at]);
         let path = &rest[at..];
         let below = homes.iter().find_map(|home| path.strip_prefix(home)?.strip_prefix('/'));
-        let kept = if let Some(below) = below {
-            shown.push_str("~/");
-            rest = below;
-            continue;
-        } else if web(&shown, path) {
+        let kept = if web(&shown, path) {
             2
         } else if relative(&shown) {
             1
+        } else if let Some(below) = below {
+            shown.push_str("~/");
+            rest = below;
+            continue;
         } else {
             return plain.to_owned();
         };
@@ -184,8 +179,14 @@ mod tests {
                 "Folder must be an absolute path or start with ~/.",
                 "Folder must be an absolute path or start with ~/.",
             ),
-            ("Use /fast on or /fast off.", "Use /fast on or /fast off."),
-            ("Use /plan on or /plan off.", "Use /plan on or /plan off."),
+            (
+                "Could not find /home/ann/old/home/ann/b.",
+                "Could not find ~/old/home/ann/b.",
+            ),
+            (
+                "See https://example.org/home/ann/b.",
+                "See https://example.org/home/ann/b.",
+            ),
             ("The folder is missing or was replaced. Check /fast disk.", PLAIN),
             ("Could not find /plan. Check its location.", PLAIN),
             ("Choose a folder other than /.", PLAIN),
