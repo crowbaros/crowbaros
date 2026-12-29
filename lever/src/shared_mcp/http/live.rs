@@ -23,6 +23,7 @@ struct Pending {
 struct Calls {
     tx: SyncSender<Event>,
     pending: HashMap<u64, Pending>,
+    questions: HashMap<Value, (u64, Value)>,
     next: u64,
     generation: u64,
     expired: bool,
@@ -46,13 +47,56 @@ fn listen(tx: SyncSender<Event>) -> Result<()> {
 }
 
 impl Calls {
-    fn start(&mut self, client: &mut Client, request: Value, output: &mut impl Write) -> Result<()> {
+    fn live(&self, serial: u64) -> bool {
+        !self.expired
+            && self
+                .pending
+                .get(&serial)
+                .is_some_and(|pending| !pending.cancelled && pending.generation == self.generation)
+    }
+
+    fn forward(&mut self, client: &Client, serial: u64, mut message: Value, output: &mut impl Write) -> Result<()> {
+        if !self.live(serial) {
+            return Ok(());
+        }
+        if let Some(id) = message.get_mut("id") {
+            if self.questions.len() >= 32 {
+                return self.dispatch(client, error(id, -32000, "Too many pending MCP questions."), output);
+            }
+            self.next += 1;
+            let public = Value::String(format!("lever-{}", self.next));
+            let original = std::mem::replace(id, public.clone());
+            self.questions.insert(public, (serial, original));
+        } else if message["method"] == "notifications/cancelled" {
+            let Some(id) = self.questions.iter().find_map(|(id, (source, original))| {
+                (*source == serial && *original == message["params"]["requestId"]).then(|| id.clone())
+            }) else {
+                return Ok(());
+            };
+            self.questions.remove(&id);
+            message["params"]["requestId"] = id;
+        }
+        send(output, &message)
+    }
+
+    fn start(&mut self, client: &mut Client, mut request: Value, output: &mut impl Write) -> Result<()> {
+        if request.get("method").is_none() {
+            let Some((serial, original)) = self.questions.remove(&request["id"]) else {
+                return Ok(());
+            };
+            if !self.live(serial) {
+                return Ok(());
+            }
+            request["id"] = original;
+            return self.dispatch(client, request, output);
+        }
         let method = request.get("method").and_then(Value::as_str);
         let id = request.get("id").filter(|_| method.is_some());
         match method {
             Some("server/discover") => return send(output, &error(&request["id"], -32601, "Use initialize.")),
             Some("initialize") => {
                 self.generation += 1;
+                self.questions.clear();
                 self.expired = false;
                 self.hello = None;
                 let reply = client.exchange(&request, Some(Instant::now() + CHECK_TIME), |message| {
@@ -75,11 +119,13 @@ impl Calls {
                 return Ok(());
             }
             Some("notifications/cancelled") => {
-                for pending in self.pending.values_mut() {
-                    if pending.id.as_ref() == request["params"].get("requestId") {
-                        pending.cancelled = true;
-                    }
-                }
+                let Some((serial, call)) = self.pending.iter_mut().find(|(_, call)| {
+                    call.generation == self.generation && call.id.as_ref() == Some(&request["params"]["requestId"])
+                }) else {
+                    return Ok(());
+                };
+                call.cancelled = true;
+                self.questions.retain(|_, (source, _)| source != serial);
             }
             _ => {}
         }
@@ -93,7 +139,13 @@ impl Calls {
             }
             self.expired = false;
             self.generation += 1;
+            self.questions.clear();
         }
+        self.dispatch(client, request, output)
+    }
+
+    fn dispatch(&mut self, client: &Client, request: Value, output: &mut impl Write) -> Result<()> {
+        let id = request.get("id").filter(|_| request.get("method").is_some());
         if self.pending.len() >= 32
             && let Some(id) = id
         {
@@ -130,8 +182,10 @@ impl Calls {
 
     fn finish(&mut self, serial: u64, result: Result<Value>, output: &mut impl Write) -> Result<()> {
         let pending = self.pending.remove(&serial).ok_or(PROTOCOL)?;
+        self.questions.retain(|_, (source, _)| *source != serial);
         if result == Err(EXPIRED) && pending.generation == self.generation {
             self.expired = true;
+            self.questions.clear();
         }
         if !pending.cancelled
             && let Some(id) = pending.id
@@ -165,6 +219,7 @@ impl Client {
         let mut calls = Calls {
             tx,
             pending: HashMap::new(),
+            questions: HashMap::new(),
             next: 0,
             generation: 0,
             expired: false,
@@ -191,15 +246,7 @@ impl Client {
                     Some(request) => calls.start(self, request, &mut output)?,
                     None => closed = Some(Instant::now() + Duration::from_secs(1)),
                 },
-                Event::Message(serial, message) => {
-                    if calls
-                        .pending
-                        .get(&serial)
-                        .is_some_and(|pending| !pending.cancelled && pending.generation == calls.generation)
-                    {
-                        send(&mut output, &message)?;
-                    }
-                }
+                Event::Message(serial, message) => calls.forward(self, serial, message, &mut output)?,
                 Event::Done(serial, answer) => calls.finish(serial, answer, &mut output)?,
             }
         }
