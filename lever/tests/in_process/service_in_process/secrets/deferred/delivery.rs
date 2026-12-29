@@ -395,6 +395,46 @@ fn a_cancelled_submission_is_erased_and_its_loss_reaches_only_the_next_prompt() 
 }
 
 #[test]
+fn after_a_confirmed_steer_the_same_form_can_collect_a_correction_with_a_fresh_key() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.fill(&event);
+    s.handle.push_event(HarnessEvent::SteerAnswered {
+        steer: s.steers()[0].0,
+        taken: Ok(()),
+    });
+    s.service.on_harness_readable(&mut s.log);
+    assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "provided");
+    s.call["arguments"]["clientRequestId"] = json!("correction");
+    let correction = s.ask();
+    assert_ne!(event["request"], correction["request"]);
+    assert_eq!(s.answer(&correction, Value::Null, "declined")["ok"], false);
+    assert_eq!(s.steers().len(), 1);
+}
+
+#[test]
+fn stopping_an_older_helper_cannot_cancel_a_newer_finished_turns_open_card() {
+    let mut s = Session::new("ask-first");
+    s.use_helper();
+    s.finish();
+    s.person_message(2);
+    s.call["meta_session"] = json!("main");
+    let event = s.ask();
+    s.service.age_confirmations_for_test(Duration::from_secs(201));
+    let out = s.service.on_wake(&mut s.log);
+    let reply = out.replies.iter().find(|r| r.peer_id == 2).unwrap();
+    assert_pending(&reply.message, &event);
+    s.service.on_peer_gone(2);
+    finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+    assert_eq!(s.resume()["turns"][1]["requests"][0]["secret"], event["secret"]);
+    assert_eq!(s.send(json!({"op":"stop","thread":s.thread,"turn":1}))["reply"], "ok");
+    s.wake();
+    let resumed = s.resume();
+    assert_eq!(resumed["turns"][1]["requests"][0]["secret"], event["secret"]);
+    assert_eq!(s.submit(&event, Value::Null)["reply"], "ok");
+}
+
+#[test]
 fn a_mode_change_cannot_settle_an_uncertain_steer_as_unsent() {
     for change_first in [true, false] {
         let mut s = Session::new("ask-first");
