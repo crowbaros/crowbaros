@@ -6,14 +6,16 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
     Details,
+    Commands,
 }
 
 impl Feature {
-    pub const ALL: [Self; 1] = [Self::Details];
+    pub const ALL: [Self; 2] = [Self::Details, Self::Commands];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Details => "details",
+            Self::Commands => "commands",
         }
     }
 

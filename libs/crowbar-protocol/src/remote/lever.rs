@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+mod commands;
 mod details;
 mod keep;
 
+pub use commands::{Command, CommandKind};
 pub use details::ThreadDetails;
 
 use super::{Cursor, Scope, Secret};
@@ -91,6 +93,28 @@ pub enum Request {
         thread: String,
         archived: bool,
     },
+    /// The commands of a thread or, before there is one, of a harness instance.
+    Commands {
+        thread: Option<String>,
+        instance: Option<String>,
+    },
+    Unqueue {
+        thread: String,
+        queued: String,
+    },
+    StopCommand {
+        thread: String,
+        work: String,
+    },
+    /// Take back a task that waits to start.
+    WithdrawTask {
+        thread: String,
+        task: String,
+    },
+    StopGroup {
+        thread: String,
+        group: String,
+    },
 }
 
 impl Request {
@@ -102,7 +126,8 @@ impl Request {
             | Self::Choices { .. }
             | Self::ReadText { .. }
             | Self::TurnChanges { .. }
-            | Self::ReadImage { .. } => Scope::LeverRead,
+            | Self::ReadImage { .. }
+            | Self::Commands { .. } => Scope::LeverRead,
             Self::Send { .. }
             | Self::Stop { .. }
             | Self::Answer { .. }
@@ -112,7 +137,11 @@ impl Request {
             | Self::SetEffort { .. }
             | Self::SetMode { .. }
             | Self::Rename { .. }
-            | Self::Archive { .. } => Scope::LeverOperate,
+            | Self::Archive { .. }
+            | Self::Unqueue { .. }
+            | Self::StopCommand { .. }
+            | Self::WithdrawTask { .. }
+            | Self::StopGroup { .. } => Scope::LeverOperate,
             Self::AnswerSecret { .. } => Scope::LeverSecrets,
         }
     }
@@ -223,6 +252,15 @@ pub enum Reply {
         mime_type: String,
         data_base64: String,
     },
+    Commands {
+        #[serde(deserialize_with = "super::object")]
+        cursor: Cursor,
+        #[serde(deserialize_with = "super::records")]
+        commands: Vec<Command>,
+        /// False while the harness has yet to say what it offers. The list can still hold a command of Lever's own.
+        known: bool,
+        more: bool,
+    },
 }
 
 /// Each update replaces its named record except for answer deltas, which append.
@@ -252,6 +290,10 @@ pub enum Event {
         turn: TurnId,
         #[serde(deserialize_with = "super::object")]
         summary: Changes,
+    },
+    /// The thread offers other commands than before. Ask for them again.
+    CommandsChanged {
+        thread: String,
     },
 }
 
@@ -440,6 +482,9 @@ pub struct Work {
     pub title: String,
     pub state: State,
     pub preview: String,
+    /// The command runs on beside the turn, so it can be stopped by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

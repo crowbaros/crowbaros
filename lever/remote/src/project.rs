@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+mod commands;
 mod images;
 mod turns;
 
 use crowbar_protocol::{lever as local, remote::lever as wire};
 
+pub(crate) use commands::commands;
 pub(crate) use images::{Image, image, image_reply, image_turn};
 pub(crate) use turns::{queued_state, turn};
 

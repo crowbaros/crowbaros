@@ -112,6 +112,7 @@ fn work(act: &local::ActWire) -> wire::Work {
             ActState::Other(_) => State::Interrupted,
         },
         preview: act.detail.clone().unwrap_or_default(),
+        background: act.state == ActState::Background,
     }
 }
 

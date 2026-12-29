@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod choices;
+mod commands;
 mod events;
 mod requests;
 mod side;
@@ -113,6 +114,7 @@ struct Session<'a> {
     refresh: BTreeSet<String>,
     deferred: BTreeMap<String, Instant>,
     closing: BTreeSet<String>,
+    offered: commands::Offered,
     next_status: Instant,
     deadline: Instant,
 }
@@ -136,6 +138,7 @@ impl<'a> Session<'a> {
             refresh: BTreeSet::new(),
             deferred: BTreeMap::new(),
             closing: BTreeSet::new(),
+            offered: commands::Offered::default(),
             next_status: Instant::now(),
             deadline,
         };

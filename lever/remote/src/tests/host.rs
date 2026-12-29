@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 pub(crate) mod client;
+mod commands;
 pub(crate) mod person;
 
 use super::*;

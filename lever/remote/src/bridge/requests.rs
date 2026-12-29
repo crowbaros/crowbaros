@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ClientRequest as Local, Reply as Received, Session, io, lever, project, side::error, wire};
+use super::{ClientRequest as Local, Reply as Received, Session, commands, io, lever, project, side::error, wire};
 use lever::{TAKE_BACK, TurnText};
 use wire::{Prompt, Reply, Request, SecretAnswer, Target, TextSource, TurnId};
 
@@ -216,6 +216,18 @@ impl Session<'_> {
                 thread,
                 archived: Some(archived),
             },
+            Request::Commands { thread, instance } => {
+                let Some(ask) = commands::ask(thread, instance) else {
+                    return Ok(error("Name a thread or a harness, not both."));
+                };
+                let received = self.ask(ask)?;
+                self.offered.told(&received);
+                return Ok(commands::reply(&received, self.stream.cursor()).unwrap_or_else(|| refusal(received)));
+            }
+            Request::Unqueue { thread, queued } => Local::Unqueue { thread, queued },
+            Request::StopCommand { thread, work } => Local::StopCommand { thread, act: work },
+            Request::WithdrawTask { thread, task } => Local::WithdrawTask { thread, task },
+            Request::StopGroup { thread, group } => Local::StopGroup { thread, group },
         };
         Ok(match self.ask(local)? {
             Received::Ok

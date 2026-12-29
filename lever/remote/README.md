@@ -113,6 +113,19 @@ Existing streams receive a resync in a new epoch. A lost reply can mean
 that Lever already acted. Check the new view before deciding whether to
 send the request again.
 
+## Commands and stops
+
+The worker passes [`commands`, `unqueue`, `stop_command`, `withdraw_task` and
+`stop_group`](../../libs/crowbar-protocol/fixtures/remote/v1/README.md#commands-and-single-stops)
+to Lever on its own connection, since Lever answers each at once. Lever's
+refusals reach the client as they are, except that a harness that is missing
+or too old is only called unavailable, which keeps its path on the machine.
+
+Lever sends a thread's whole command list each time its token count changes.
+The worker compares each list with the last and publishes `commands_changed`
+without the list only when the client would see other commands or another
+state of planning or speed.
+
 ## Calling the engine
 
 Open one `Auth` with an absolute path in the person's private state, the

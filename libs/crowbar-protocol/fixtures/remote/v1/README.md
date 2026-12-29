@@ -65,6 +65,7 @@ Each feature has a file of examples in the form of `lever.json`:
 | Feature | Adds |
 | --- | --- |
 | [`details`](details.json) | `details` on a thread: whether it is `finished`, and whether a Model is writing its title (`titling`) |
+| [`commands`](commands.json) | The [commands](#commands-and-single-stops) a harness offers, `commands_changed`, `background` on work, and requests to take back a message or a task and to stop one command or a group |
 
 Key client state by `machine.id`, a generated 128-bit value written as
 32 lowercase hexadecimal digits. The bridge persists it across restarts.
@@ -97,6 +98,45 @@ prompts accept answers. The bridge checks the prompt's type and thread.
 Desktop waits have no answer ID. Changes to pending prompts, unread state
 and desktop waits travel with the updated thread.
 
+## Commands and single stops
+
+Negotiate `commands` before you send any of these requests.
+
+`commands` lists what a thread's harness offers in the composer. Name a
+thread or, before there is one, an `instance`. With neither, Lever answers
+for its default harness. Send a command with `send`, as text: `$name` for a
+`skill` and `/name` for every other kind. A `slash` command takes any
+arguments. The other kinds with `/` must be the whole message: `compact`,
+`context` and `limits` alone, `planning` and `speed` also with `on` or `off`.
+The list leaves out names that Lever keeps for the desktop, and `more` says
+that it was cut at 1,024.
+
+With `known` false the harness has yet to answer. Ask again once a second
+for at most ten seconds, then show what the last reply listed. Asking can
+start the harness, so never ask without a limit. `commands_changed` names a thread whose list is
+out of date. It covers working threads and those read with `turns`. Counts of
+tokens and limits in a description change without it, and so do the commands
+of an instance, so ask when the menu opens. Drop a thread's list when its
+`instance` or `project` changes, and every list on a resync.
+
+| Request | ID | Takes |
+| --- | --- | --- |
+| `unqueue` | `id` in the turn's `queued` | A message whose state is `queued`. The turn goes on |
+| `stop_command` | `id` of a work item | Work with `background` true, in the turn or in a subagent. The turn and its other work go on |
+| `withdraw_task` | A task's ID | A task that waits to start. Tasks that need its result fail |
+| `stop_group` | A group's ID | A group of tasks with work left to end or a result still to return |
+
+`ok` to a stop means that Lever has asked. The work keeps `background` until
+it ends, so show it as stopping until its turn says otherwise. `unqueue` and
+`stop_command` answer `error` with a message when the target has already
+gone, ended or been asked to stop. Read the turn again rather than show a
+failure. `withdraw_task` and `stop_group` can answer `ok` again for a target
+that is already stopped, and repeating `stop_group` after an error is safe.
+
+A harness's own subagent has no stop of its own. Stop its background commands
+one at a time, or `stop` the turn. A task that has started is a thread, which
+`stop` takes by its own thread and turn.
+
 ## Reconnecting
 
 After upgrade send `subscribe` for a snapshot or `resume` with the last
@@ -111,4 +151,4 @@ view and cursor together. Never replay a mutation on reconnect.
 A projects event replaces the project list. A threads event replaces the
 listed records and removes the IDs in `removed`. A turn event replaces a
 single turn. An answer delta appends text, and a turn changes event replaces
-the change summary.
+the change summary. A `commands_changed` event changes no record.

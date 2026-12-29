@@ -232,6 +232,7 @@ pub(crate) fn apply(snapshot: &mut Snapshot, event: &Event) -> io::Result<()> {
                 target.changes = Some(*summary);
             }
         }
+        Event::CommandsChanged { .. } => {}
     }
     Ok(())
 }
