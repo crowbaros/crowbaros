@@ -1205,6 +1205,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
             "threads": []
         })))
         .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
     });
 
     let (tx, rx) = events::channel();
@@ -1319,6 +1320,7 @@ fn surface_client_stays_connected_when_resume_returns_storage_error() {
             "message": "database is locked"
         })))
         .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
     });
 
     let (tx, mut rx) = events::channel();
@@ -1442,6 +1444,8 @@ fn surface_client_recovers_when_resume_frame_exceeds_max_frame() {
                 .unwrap();
                 assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
                 peer.write_all(&((MAX_FRAME as u32) + 1).to_be_bytes()).unwrap();
+            } else {
+                assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
             }
         }
     });
@@ -1583,8 +1587,7 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
                 "message": "database is locked"
             })))
             .unwrap();
-            // Wait briefly so client emits Connected before disconnect.
-            std::thread::sleep(Duration::from_millis(80));
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
         }
         {
             let (mut peer, _) = listener.accept().unwrap();
@@ -1623,6 +1626,7 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
                 }]
             })))
             .unwrap();
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
         }
     });
 
@@ -2050,7 +2054,7 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
                 "message": "There is no thread t-deleted."
             })))
             .unwrap();
-            std::thread::sleep(Duration::from_millis(80));
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
         }
         {
             let (mut peer, _) = listener.accept().unwrap();
@@ -2067,6 +2071,7 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
                 "free_hosted_models": false
             })))
             .unwrap();
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
         }
     });
 
