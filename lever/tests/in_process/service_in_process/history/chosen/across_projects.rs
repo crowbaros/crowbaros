@@ -914,7 +914,7 @@ fn an_answer_cannot_approve_a_stale_search_before_the_next_wake() {
     for answer in ["once", "no"] {
         let mut h = History::start();
         let request = h.search_ask(json!({"search":"draft"}));
-        h.handle.set_session_model("Caller", "changed");
+        h.set(&h.caller, "model='changed'");
         let (reply, events) = h.answer(&request, answer, None);
         assert_eq!(reply["code"], "no-request", "{reply}");
         assert_eq!(events.len(), 1);
