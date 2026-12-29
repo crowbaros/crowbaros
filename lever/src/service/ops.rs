@@ -3255,7 +3255,10 @@ impl Service {
                 .transpose()
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
                 .flatten();
-            if self.catalog_needs_folder(&reserved) || matches!(queued_folder, Some(QueuedFolder::Checked(_))) {
+            if self.catalog_needs_folder(&reserved)
+                || matches!(queued_folder, Some(QueuedFolder::Checked(_)))
+                || retry_move && first_queued.is_some()
+            {
                 return Err(self.check_project_folders(
                     client.peer_id,
                     ProjectCheck::Destination {
