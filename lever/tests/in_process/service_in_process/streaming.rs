@@ -362,3 +362,21 @@ fn words_written_just_after_lever_finds_the_harness_running_are_read_before_it_i
     events.extend(svc.on_wake(&mut log).broadcasts);
     assert_eq!(words_and_ends(&events), ["Found ", "it.", "interrupted"]);
 }
+
+#[test]
+fn a_harness_that_starts_anew_during_the_read_after_a_failed_write_goes_on_with_the_turn() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"Look"}), &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "session", "ask-first");
+    handle.take_calls();
+    handle.close_input(&thread);
+    handle.restart_on_next_read(&thread);
+    let key = crowbar_lever::service::HarnessKey::Thread(thread.clone());
+    let events = svc.on_harness_writable_for(&key, &mut log).broadcasts;
+    assert_eq!(words_and_ends(&events), Vec::<&str>::new());
+    assert!(!handle.take_calls().contains(&RecordedCall::KilledTree));
+    let saved = svc.handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log);
+    assert_eq!(saved.reply.unwrap()["turns"][0]["state"], "working");
+}
