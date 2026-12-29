@@ -29,13 +29,20 @@ fn restart(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, usize) {
 fn usage_limit_reset_keeps_the_checked_folder_across_a_restart() {
     use crate::service_in_process::retry::{account_limit, at_reset, reset_passed};
 
-    for replace in [false, true] {
+    for (registered, replace, register_other) in [
+        (true, false, false),
+        (true, true, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let dir = TempDir::new();
         let book = TempDir::new();
         let chapter = TempDir(book.0.join("Chapter"));
         std::fs::create_dir(&chapter.0).unwrap();
         let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
-        register(&mut svc, &mut log, &book);
+        if registered {
+            register(&mut svc, &mut log, &book);
+        }
         let caller = Caller::start(&mut svc, &handle, &mut log, &chapter);
         read_neon(&mut svc, &handle, &mut log, &chapter);
         let thread = caller.thread;
@@ -50,6 +57,10 @@ fn usage_limit_reset_keeps_the_checked_folder_across_a_restart() {
         retry["retry"]["repeat"] = json!(true);
         let scheduled = send_reply(&mut svc, &mut log, &retry);
         assert_eq!(scheduled["reply"], "ok", "{scheduled}");
+        let other = TempDir::new();
+        if register_other {
+            register(&mut svc, &mut log, &other);
+        }
         drop(svc);
         drop(reset_passed(&dir));
         if replace {

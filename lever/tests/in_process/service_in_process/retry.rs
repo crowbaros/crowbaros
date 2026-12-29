@@ -1124,6 +1124,55 @@ fn usage_limit_reset_resends_the_same_message_once_after_restart_before_queued_w
 }
 
 #[test]
+fn a_new_reset_choice_after_stop_all_with_no_wait_runs_once_across_restart() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    let stopped = rig.ask(PERSON, &json!({"op":"stop-all"}));
+    assert!(stopped["stopped"].is_array(), "{stopped}");
+    let reply = rig.ask(PERSON, &at_reset(&thread, 1, at));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    drop(rig);
+    drop(reset_passed(&dir));
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+    assert_eq!(rig.prompts(), [(2, "Find the backup".to_owned())]);
+}
+
+#[test]
+fn a_person_can_choose_the_reset_again_after_canceling_a_stopped_retry() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    let send = at_reset(&thread, 1, at);
+    assert_eq!(rig.ask(PERSON, &send)["reply"], "ok");
+    assert_eq!(rig.ask(DRAWER, &json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let waits = json!({"op":"waits","thread":thread});
+    let wait = rig.ask(PERSON, &waits)["waits"][0].clone();
+    assert_eq!(wait["held"], "stop");
+    assert_eq!(
+        rig.ask(PERSON, &json!({"op":"end-wait","wait":wait["wait"]}))["reply"],
+        "ok"
+    );
+    let reply = rig.ask(DRAWER, &send);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let pending = rig.ask(PERSON, &waits)["waits"].as_array().unwrap().clone();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["next"], at);
+    assert!(pending[0]["held"].is_null());
+    assert!(rig.prompts().is_empty());
+}
+
+#[test]
 fn usage_limit_reset_wait_and_turn_commit_together_even_after_a_storage_failure() {
     let dir = TempDir::new();
     let mut rig = Rig::new(&dir);
