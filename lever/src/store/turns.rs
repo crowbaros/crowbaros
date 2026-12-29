@@ -1197,20 +1197,20 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT MAX(s) + 1 FROM ( \
-                     SELECT COALESCE(MAX(seq), 0) AS s FROM acts WHERE thread_id = ?1 \
+                     SELECT COALESCE(MAX(seq), 0) AS s FROM acts WHERE thread_id = ?1 AND seq > 0 \
                      UNION ALL \
-                     SELECT COALESCE(MAX(seq), 0) AS s FROM thoughts WHERE thread_id = ?1 \
+                     SELECT COALESCE(MAX(seq), 0) AS s FROM thoughts WHERE thread_id = ?1 AND seq > 0 \
                      UNION ALL \
-                     SELECT COALESCE(MAX(seq), 0) AS s FROM compactions WHERE thread_id = ?1 \
+                     SELECT COALESCE(MAX(seq), 0) AS s FROM compactions WHERE thread_id = ?1 AND seq > 0 \
                      UNION ALL \
-                     SELECT COALESCE(MAX(seq), 0) AS s FROM subagents WHERE thread_id = ?1 \
+                     SELECT COALESCE(MAX(seq), 0) AS s FROM subagents WHERE thread_id = ?1 AND seq > 0 \
                      UNION ALL \
                      SELECT COALESCE(MAX(t.seq), 0) AS s FROM tasks t \
                      JOIN task_groups g ON g.id = t.group_id WHERE g.parent_thread = ?1 \
                      UNION ALL \
-                     SELECT COALESCE(MAX(seq), 0) AS s FROM steers WHERE thread_id = ?1 \
+                     SELECT COALESCE(MAX(seq), 0) AS s FROM steers WHERE thread_id = ?1 AND seq > 0 \
                      UNION ALL \
-                     SELECT COALESCE(MAX(activity_seq), 0) AS s FROM notes WHERE thread_id = ?1 \
+                     SELECT COALESCE(MAX(activity_seq), 0) AS s FROM notes WHERE thread_id = ?1 AND activity_seq > 0 \
                  )",
                 params![thread_id],
                 |r| r.get(0),

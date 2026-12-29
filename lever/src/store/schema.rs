@@ -12,11 +12,12 @@ pub(super) fn file_name(version: u32, schema: &str) -> String {
     format!("lever-v{version}-{}.sqlite", &digest[..8])
 }
 
-fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
+fn create_missing(conn: &Connection) -> rusqlite::Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     if tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| r.get(0))? {
         tx.execute_batch(SCHEMA)?;
     }
+    tx.execute_batch(LOOKUPS)?;
     tx.commit()
 }
 
@@ -41,7 +42,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          PRAGMA busy_timeout = 5000;",
     )
     .map_err(failed)?;
-    create_if_empty(conn).map_err(failed)?;
+    create_missing(conn).map_err(failed)?;
     super::connection::text::prepare(conn).map_err(failed)?;
 
     conn.execute_batch(&format!(
@@ -625,6 +626,20 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     .map_err(failed)?;
     tx.commit().map_err(failed)
 }
+
+/// Indexes that only make reads faster. They are outside [`SCHEMA`], so adding
+/// one keeps the database's name and its history. An index whose definition
+/// changes needs a new name, and the one it replaces a `DROP INDEX IF EXISTS`.
+pub(super) const LOOKUPS: &str = "
+CREATE INDEX IF NOT EXISTS acts_by_call ON acts(thread_id, harness_call_id, seq);
+CREATE INDEX IF NOT EXISTS acts_by_seq ON acts(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS thoughts_by_seq ON thoughts(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS compactions_by_seq ON compactions(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS subagents_by_seq ON subagents(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS steers_by_seq ON steers(thread_id, seq) WHERE seq > 0;
+CREATE INDEX IF NOT EXISTS notes_by_seq ON notes(thread_id, activity_seq) WHERE activity_seq > 0;
+CREATE INDEX IF NOT EXISTS threads_by_session ON threads(harness_session_id);
+";
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE meta (

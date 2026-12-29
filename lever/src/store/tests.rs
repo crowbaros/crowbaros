@@ -9,6 +9,7 @@ mod generated_images;
 mod goals;
 mod launches;
 mod limits;
+mod lookups;
 mod nested;
 mod notes;
 mod order;
@@ -2867,6 +2868,7 @@ fn a_store_holds_the_schema_and_nothing_else_when_it_is_made_and_when_it_is_open
     };
     let written = Connection::open_in_memory().unwrap();
     written.execute_batch(schema::SCHEMA).unwrap();
+    written.execute_batch(schema::LOOKUPS).unwrap();
     let whole = schema(&written);
     let made = store_in_temp("made");
     assert_eq!(schema(&made.conn), whole);
