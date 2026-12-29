@@ -623,6 +623,36 @@ fn usage_limit_choices_fit_and_take_the_keyboard_with_large_text_in_a_narrow_dra
 }
 
 #[gpui::test]
+fn usage_limit_a_declined_goal_omits_only_the_timed_choice(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    let at = crate::agent::types::unix_now() + 3600;
+    limited(&mut drawer, Some(at), false);
+    let mut limit = cause("usage-limit");
+    limit["resets_at"] = json!(at);
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"parent","instance":"work","cwd":"/books",
+        "mode":"workspace-write+automatic","turns":[failed(1, limit, json!({"reset_hold":"declined"}))]}),
+    );
+    available(&mut drawer, "claude", "Example");
+    assert!(
+        drawer.offers("Retry") && drawer.offers("Continue in Claude Code"),
+        "{:?}",
+        drawer.labels()
+    );
+    assert!(
+        !drawer.labels().iter().any(|label| label.starts_with("Continue at ")),
+        "{:?}",
+        drawer.labels()
+    );
+    assert!(
+        drawer.shows("You declined a request. Review the remaining work before sending a new message."),
+        "{:?}",
+        drawer.labels()
+    );
+    assert!(drawer.retries().is_empty());
+}
+
+#[gpui::test]
 fn usage_limit_a_running_session_job_hides_only_the_switch_until_it_ends(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 320.);
     let at = crate::agent::types::unix_now() + 3600;

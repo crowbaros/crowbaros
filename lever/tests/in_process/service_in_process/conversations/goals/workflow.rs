@@ -867,6 +867,9 @@ fn check_goal_retry(case: GoalRetry) {
             "{scheduled}"
         );
         assert_eq!(book.call(waits)["waits"], json!([]));
+        let history = book.call_as(TERMINAL, &json!({"op":"resume","thread":thread}));
+        assert_eq!(history["turns"][1]["retry"]["reset_hold"], "declined", "{history}");
+        assert_eq!(history["turns"][1]["failure"]["resets_at"], at);
         return;
     }
     assert_eq!(scheduled["reply"], "ok", "{scheduled}");

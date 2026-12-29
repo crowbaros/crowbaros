@@ -7289,6 +7289,42 @@ fn usage_limit_in_the_terminal_keeps_delegation_checks_on_an_ordinary_retry() {
 }
 
 #[test]
+fn usage_limit_the_terminal_explains_a_declined_goal_before_any_timed_confirmation() {
+    let at = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 3600;
+    let lab = Lab::empty();
+    let record = limit_record(
+        Some(at),
+        json!({"ask":"Retry may repeat that work.","reset_hold":"declined"}),
+    );
+    let (mut client, mut lever) = resume_record(&lab, record.clone());
+    no_session_job(&mut lever);
+    limit_harnesses(&mut lever, true);
+    client.wait_for_err("crowbar-agent retry t-1 --harness target");
+    assert!(!client.err.lock().unwrap().contains("--at-reset"));
+    writeln!(client.child.stdin.as_mut().unwrap(), "/retry --at-reset").unwrap();
+    assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
+    write_framed(&mut lever, &record);
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let text = client.err.lock().unwrap();
+    assert!(
+        text.contains("It resets at") && text.contains("Send it again with"),
+        "{text}"
+    );
+    assert!(!text.contains("Type yes to confirm"), "{text}");
+    assert_eq!(
+        text.matches("You declined a request. Review the remaining work before sending a new message.")
+            .count(),
+        2,
+        "{text}"
+    );
+}
+
+#[test]
 fn usage_limit_the_terminal_keeps_a_session_job_on_its_harness() {
     let at = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
