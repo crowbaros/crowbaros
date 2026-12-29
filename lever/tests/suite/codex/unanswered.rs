@@ -748,6 +748,7 @@ enum FolderCheck {
     Project,
     ImageRule,
     CheckedQueue,
+    MixedQueue,
 }
 
 #[test]
@@ -763,6 +764,11 @@ fn usage_limit_root_move_with_an_image_rule_and_no_registered_project() {
 #[test]
 fn usage_limit_root_move_with_a_checked_queue_after_the_image_rule_is_removed() {
     move_at_root(FolderCheck::CheckedQueue);
+}
+
+#[test]
+fn usage_limit_root_move_preserves_a_checked_message_behind_an_unchecked_one() {
+    move_at_root(FolderCheck::MixedQueue);
 }
 
 fn refused_at_root(peer: &mut UnixStream, dir: &Path, check: FolderCheck) -> String {
@@ -781,7 +787,7 @@ fn refused_at_root(peer: &mut UnixStream, dir: &Path, check: FolderCheck) -> Str
         assert_eq!(saved["project_capabilities"], rules, "{saved}");
         assert_eq!(call(peer, json!({"op":"projects"}))["projects"], json!([]));
     }
-    let queued = matches!(check, FolderCheck::CheckedQueue);
+    let queued = matches!(check, FolderCheck::CheckedQueue | FolderCheck::MixedQueue);
     if queued {
         std::fs::write(dir.join("hold-error"), "").unwrap();
     }
@@ -793,6 +799,10 @@ fn refused_at_root(peer: &mut UnixStream, dir: &Path, check: FolderCheck) -> Str
     let thread = sent["thread"].as_str().unwrap();
     if queued {
         crate::common::wait_until("the first prompt", || dir.join("turn-started").exists());
+        if matches!(check, FolderCheck::MixedQueue) {
+            let first = call(peer, json!({"op":"send","thread":thread,"text":"First question"}));
+            assert_eq!(first["reply"], "queued", "{first}");
+        }
         let next = call(peer, json!({"op":"send","thread":thread,"text":"Next question"}));
         assert_eq!(next["reply"], "queued", "{next}");
         std::fs::write(dir.join("release"), "").unwrap();
@@ -824,8 +834,16 @@ fn move_at_root(check: FolderCheck) {
     let lever = start_with_instances(&dir.0, vec![second]);
     let mut peer = handshake(&lever.person);
     crate::claude_code::wait_for_instance_state(&mut peer, "second", "signed-in");
+    let mixed = matches!(check, FolderCheck::MixedQueue);
     let thread = refused_at_root(&mut peer, &dir.0, check);
     let thread = thread.as_str();
+    if mixed {
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
+        assert_eq!(db.execute(
+            "UPDATE meta SET value='null' WHERE key='queued_folder:' || (SELECT id FROM queued WHERE thread_id=?1 ORDER BY seq LIMIT 1)",
+            [thread],
+        ).unwrap(), 1);
+    }
     let original = resume(&mut peer, thread);
     let models = call(&mut peer, json!({"op":"models","instance":"second","cwd":"/"}));
     assert_eq!(models["reply"], "models", "{models}");
@@ -840,6 +858,12 @@ fn move_at_root(check: FolderCheck) {
     assert_eq!(record["cwd"], "/");
     assert_eq!(record["instance"], "second");
     assert_eq!(record["turns"][1]["message"], "refused by the Model");
+    if mixed {
+        crate::common::wait_until("both queued questions after the move", || {
+            let turns = &resume(&mut peer, thread)["turns"];
+            turns[2]["message"] == "First question" && turns[3]["message"] == "Next question"
+        });
+    }
     let prompts = super::side::prompts(&account);
     assert_eq!(
         prompts
