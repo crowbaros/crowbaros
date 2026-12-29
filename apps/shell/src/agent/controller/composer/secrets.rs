@@ -19,6 +19,27 @@ impl AttachedSecrets {
         self.values.values().any(|value| text.contains(value.as_str()))
     }
 
+    pub(in crate::agent::controller) fn undo_private_edit(&self, previous: &str, edit: &str) -> Option<String> {
+        let value = self
+            .values
+            .values()
+            .map(SecretValue::as_str)
+            .filter(|value| edit.contains(value))
+            .max_by_key(|value| value.len())?;
+        let (before, after) = edit.split_once(value)?;
+        if previous
+            .strip_prefix(before)
+            .and_then(|tail| tail.strip_suffix(after))
+            .is_some_and(|prefix| value.starts_with(prefix))
+        {
+            let restored = [before, after].concat();
+            if !self.contains_value(&restored) {
+                return Some(restored);
+            }
+        }
+        Some(previous.to_owned())
+    }
+
     pub(in crate::agent::controller) fn check(
         &self,
         key: &str,
@@ -157,6 +178,24 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        #[test]
+        fn completing_a_value_removes_its_typed_prefix_and_keeps_the_surrounding_text(
+            before in "[a-zé ]{0,14}",
+            after in "[a-zé ]{0,14}",
+            value in "[A-ZΛ]{2,24}",
+        ) {
+            let mut state = AttachedSecrets::default();
+            state.stage("draft:1".into(), [("Example".into(), SecretValue::new(&value))].into());
+            let edit = format!("{before}{value}{after}");
+            let public = format!("{before}{after}");
+            for (i, _) in value.char_indices() {
+                let previous = format!("{before}{}{after}", &value[..i]);
+                prop_assert!(state.undo_private_edit(&public, &previous).is_none());
+                let restored = state.undo_private_edit(&previous, &edit);
+                prop_assert_eq!(restored.as_ref(), Some(&public));
+            }
+        }
+
         #[test]
         fn a_late_receipt_keeps_each_unsent_value_once_under_a_distinct_name(
             name in "[A-Z][A-Z0-9_]{0,63}",

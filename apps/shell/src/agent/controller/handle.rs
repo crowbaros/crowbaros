@@ -1816,13 +1816,11 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
-            AgentIntent::DraftChanged(text) => {
-                if !self.accept_draft_text(&text, &mut effects) {
-                    return effects;
-                }
+            AgentIntent::DraftChanged(mut text) => {
+                let accepted = self.filter_draft_text(&mut text, &mut effects);
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
                 let text_changed = text != self.composer.current_draft;
-                if text_changed && !self.inserting_text() {
+                if accepted && text_changed && !self.inserting_text() {
                     self.clear_input_notice();
                 }
                 if let Some(pq) = &mut self.asks.pending_question {

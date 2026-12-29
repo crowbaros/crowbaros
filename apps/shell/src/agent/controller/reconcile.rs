@@ -10,21 +10,24 @@ impl AgentController {
         Ok(())
     }
 
-    pub(super) fn accept_draft_text(&mut self, text: &str, effects: &mut Vec<AgentEffect>) -> bool {
-        let Err(message) = self.check_public_text(text) else {
+    pub(crate) fn undo_private_edit(&self, previous: &str, edit: &str) -> Option<String> {
+        self.composer.secrets.undo_private_edit(previous, edit)
+    }
+
+    pub(super) fn filter_draft_text(&mut self, text: &mut String, effects: &mut Vec<AgentEffect>) -> bool {
+        let Some(public) = self.undo_private_edit(self.current_draft(), text) else {
             return true;
         };
-        self.composer.notices.text = Some(message.into());
-        effects.push(AgentEffect::SetComposerText(self.current_draft().to_owned()));
+        *text = public;
+        self.composer.notices.text = Some("Keep the secret value out of the message.".into());
+        effects.push(AgentEffect::SetComposerText(text.clone()));
         effects.push(AgentEffect::NotifyDrawer);
         false
     }
 
     pub(super) fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
-        let text = text.into();
-        if !self.accept_draft_text(&text, effects) {
-            return;
-        }
+        let mut text = text.into();
+        self.filter_draft_text(&mut text, effects);
         self.composer.current_draft.clone_from(&text);
         self.slash_menu.forget_dismissal_unless_for(&text);
         self.composer.sync_current_text(&self.state, &text);

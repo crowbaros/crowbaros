@@ -375,8 +375,9 @@ impl Composer {
     fn after_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(guard) = &mut self.comment_guard {
             if let Some(model) = guard.model.upgrade()
-                && model.read(cx).agent.check_public_text(self.state.text()).is_err()
+                && let Some(public) = model.read(cx).agent.undo_private_edit(&guard.public, self.state.text())
             {
+                guard.public = public;
                 self.state.set_text(&guard.public);
                 guard.notice = Some("Keep the secret out of the comment.");
             } else {
