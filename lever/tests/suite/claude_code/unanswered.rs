@@ -91,7 +91,15 @@ fn usage_limit_claude_keeps_a_recurring_job_in_the_session_that_reached_its_limi
     assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
     assert_eq!(end["failure"]["resets_at"], at);
     assert!(end["retry"].is_object(), "{end}");
-    assert_eq!(call(&mut peer, waits)["waits"], scheduled);
+    assert_eq!(call(&mut peer, waits.clone())["waits"], scheduled);
+    let request = json!({"op":"send","thread":thread,"retry":{"turn":turn,"at":at}});
+    let reply = call(&mut peer, request);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let listed = call(&mut peer, waits);
+    let jobs = listed["waits"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2, "{listed}");
+    assert!(jobs.contains(&scheduled[0]), "{listed}");
+    assert!(jobs.iter().any(|wait| wait["retry_turn"] == turn && wait["next"] == at));
 }
 
 #[test]

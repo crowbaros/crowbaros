@@ -1098,6 +1098,47 @@ pub(super) fn make_retry_due(db: &rusqlite::Connection) {
 }
 
 #[test]
+fn usage_limit_an_ordinary_wait_supersedes_the_reset_and_can_choose_its_own() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let thread = rig.thread.clone();
+    let at = unix_now() + 3600;
+    rig.fail(1, account_limit(Some(at)));
+    assert_eq!(rig.ask(DRAWER, &at_reset(&thread, 1, at))["reply"], "ok");
+    let waits = json!({"op":"waits","thread":thread});
+    let first = rig.ask(PERSON, &waits)["waits"][0].clone();
+    drop(rig);
+    saved_wait(&dir, &thread, unix_now() - 1);
+    let mut rig = Rig::reopen(&dir, &thread);
+    let wake = rig.wake();
+    assert_eq!(rig.turns()[1]["origin"], "wait");
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "watch", "full-access");
+    let message = rig.prompts().pop().unwrap().1;
+    assert!(message.starts_with("Check the backup."));
+    let next = at + 3600;
+    let end = rig.fail(2, account_limit(Some(next)));
+    assert!(end["retry"].is_object(), "{end}");
+    let reply = rig.ask(PERSON, &at_reset(&thread, 2, next));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert!(wake.broadcasts.iter().any(|event| {
+        event.message["event"] == "wait"
+            && event.message["state"] == "ended"
+            && event.message["why"] == "superseded"
+            && event.message["wait"]["id"] == first["id"]
+    }));
+    let listed = rig.ask(PERSON, &waits);
+    assert_eq!(listed["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["waits"][0]["retry_turn"], 2);
+    drop(rig);
+    drop(reset_passed(&dir));
+    let mut rig = Rig::reopen(&dir, &thread);
+    rig.wake();
+    drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "again", "full-access");
+    assert_eq!(rig.prompts(), [(3, message)]);
+    assert_eq!(rig.ask(PERSON, &waits)["waits"], json!([]));
+}
+
+#[test]
 fn usage_limit_reset_resends_the_same_message_once_after_restart_before_queued_work() {
     let dir = TempDir::new();
     let mut rig = Rig::sending(
