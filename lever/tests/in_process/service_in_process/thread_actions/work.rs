@@ -422,6 +422,8 @@ fn usage_limit_a_retry_after_stop_gets_new_delegates_reports_and_leaves_old_grou
     pair.harness.set_process(&thread, pair.peer);
     (pair.auth, pair.token) = mcp_credentials(&pair.harness, &thread);
     assert!(work.prompt_in(&thread, 2).unwrap().contains("Index"));
+    let targets = person(&mut work.pair, &json!({"op":"delegate-targets","thread":thread}));
+    assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
     let call = give(&work.pair, "two", None);
     let child = accepted(&work.pair.response(&call));
     assert_ne!(child, old);
