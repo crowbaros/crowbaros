@@ -25,6 +25,7 @@ import time
 if (here := str(Path(__file__).resolve().parent)) not in sys.path:
     sys.path.insert(0, here)
 
+import outputs
 import scratch
 
 HERE = Path(__file__).resolve().parent
@@ -560,7 +561,8 @@ def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=
         try:
             env = {**space.environment(), **extra}
             for words in commands:
-                status = _finish(_start(words, env, space, mask), signals)
+                with outputs.hold(words):
+                    status = _finish(_start(words, env, space, mask), signals)
                 if status:
                     return status
             return 0

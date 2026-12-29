@@ -4923,6 +4923,43 @@ the owner is killed it stays. Build output stays in Cargo's target directory.
 `--scratch GIB` changes the space asked for, which is 2 GiB for tests. Tests that
 need a memory mount make or name their own, so they run as before.
 
+#### Releasing build outputs
+
+A Cargo command started through `capacity.py` marks the target and
+intermediate folders it creates, wherever Cargo's settings put them, with the
+checkout that made them. [`base/outputs.py`](../base/outputs.py) lists them
+and releases the ones you name, so a finished worktree need not leave its
+builds behind:
+
+```sh
+python3 base/outputs.py list
+python3 base/outputs.py release <ID>...            # says what would go
+python3 base/outputs.py release <ID>... --remove   # removes it
+```
+
+- **Marked.** A folder is marked only while it is new or empty. One that
+  already held a build stays unmarked and is never released. `cargo clean`
+  removes the mark, and the next recorded build makes a new one. GitHub's
+  runners and `CROWBAR_OUTPUTS=off` record nothing. Neither does a build
+  started without `capacity.py`, nor the Base build in its container.
+- **Kept.** An output stays when a build, Cargo or another program is using it,
+  its checkout holds a reservation, a second checkout has used it through
+  `capacity.py`, its mark or folder is not the recorded one, or a link is in
+  its path. These checks run under the lock a recorded build takes, and the
+  search for running programs is repeated once the files are set aside. If it
+  finds one, the files go back. Programs of another user and the few that
+  hide their files from their own user cannot be seen.
+- **Removed.** Cargo's own folders, its locks, the files its dependency lists
+  name, and the workspace's programs. Everything else in the folder stays and is
+  named, `doc` and test records in `tmp` included. Put nothing of your own inside
+  `deps`, `build`, `incremental` or `.fingerprint`. They go whole, unless they
+  hold a checkout, another marked output, another user's file or a mount.
+- **Stopped partway.** Release the same ID again to finish.
+
+The size shown counts each file once. On a filesystem that shares extents
+between copies, less may come back. Nothing is chosen by size or age, and a
+missing checkout is only reported.
+
 `knots --prune` and `fields --prune` rewrite a list with the rows it has that
 the code still gives.
 
