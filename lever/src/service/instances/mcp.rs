@@ -152,6 +152,9 @@ impl InstanceCoordinator {
             },
             _ => None,
         };
+        if matches!(operation, McpOperation::Check(_)) {
+            self.mcp_refresh.request();
+        }
         let cache = self.mcp_cache();
         let keys = self.keyring();
         let Ok(result) = start_worker(wake.clone(), move || {
@@ -242,7 +245,7 @@ impl InstanceCoordinator {
                             Err(_) => error_reply(ErrorCode::KeyringError, failure),
                         };
                         if let Some(server) = saved {
-                            cache.retain(&current);
+                            cache.retain(&current, &std::sync::atomic::AtomicBool::new(false));
                             let _ = cache.check(&server, keys.as_ref());
                         }
                         Ok(Answer::Reply(reply))

@@ -826,8 +826,9 @@ a thread starts the server when the Agent first calls one of its tools.
 Turn on **Start with each session** if the server needs to run as soon
 as the harness starts.
 
-Choose **Save server**. Lever connects separately to list tools when
-you save or import an enabled server and to keep that list up to date.
+Choose **Save server**. For an enabled server that starts on demand,
+Lever connects separately to list tools when you save or import it and
+to keep the list up to date.
 If tools are missing, choose **Check**. It connects and counts the tools
 without calling one, even when sharing is off. It also refreshes the
 keyring status. The switch beside the name

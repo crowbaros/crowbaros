@@ -218,12 +218,15 @@ starts the program or connects to the endpoint, sends `initialize`,
 within ten seconds. It calls no tool. It reports a count or a diagnostic
 without server output. **Check** also works on a disabled server.
 
-Saving an enabled server makes a separate connection to list its tools.
+Saving an enabled server that starts on demand makes a separate
+connection to list its tools.
 The setup stays saved even if discovery fails. Use **Check** to see why.
 Enabling a server, confirming an import, reloading changed settings and
-unlocking the desktop also request a refresh. Lever checks enabled
-entries once a minute and discovers the tools again if a list is missing,
-24 hours old or the program changed. For a command it checks the resolved
+unlocking the desktop also request a refresh. Once a minute Lever checks
+which on-demand servers need a list. It asks for one if the list is
+missing, 24 hours old or the program changed. After a failed connection
+or listing, it waits a day before trying that setup and program again.
+Saving the server or choosing **Check** tries immediately. For a command it checks the resolved
 executable and an absolute file in the first argument. Changes inside
 a package or at a remote address can require **Check**.
 
@@ -234,7 +237,10 @@ refresh fails, Lever can still show the last good list for that setup.
 With no list it directs the Agent to **Check** in Settings.
 
 The default adapter answers initialization, pings and tool listings
-without starting the server in the thread. It advertises tools only.
+without starting the server in the thread. It gives the harness the
+saved server instructions and advertises tools only. An open adapter
+keeps its list and the values it read at startup until the session ends.
+If the keyring was locked, a tool call tries to read the values again.
 The first tool call starts a separate server for the thread and checks
 the live list. Calls can wait up to ten seconds for startup. A missing
 tool gives an error. Lever refreshes the list on
@@ -245,8 +251,8 @@ the [four-client startup measurements](../docs/development/lever-shared-mcp-star
 
 Select **Start with each session** (`start_with_session: true` in the
 setup) for a server that needs to run as soon as the harness starts
-or advertise other capabilities. Leaving the field out starts the
-server on demand.
+or advertise other capabilities. Lever skips automatic discovery for
+these servers. Leaving the field out starts the server on demand.
 
 The program, arguments, address and variable names are public. Put
 credentials only in the separate value fields. Both Save and Import

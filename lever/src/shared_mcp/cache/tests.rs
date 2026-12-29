@@ -185,7 +185,7 @@ fn shared_mcp_only_discovery_needs_the_keyring_and_neither_lists_nor_probes_star
     assert_ne!(name(&replacement), name(&server));
     assert!(cache.load(&replacement).is_err());
     let running = cache.session(&server, &Values::new());
-    cache.retain(std::slice::from_ref(&replacement));
+    cache.retain(std::slice::from_ref(&replacement), &AtomicBool::new(false));
     assert!(!file.exists());
     assert_eq!(running.save(&Tools::default()), Err(WRITE_FAILED));
     assert!(!file.exists());
@@ -214,7 +214,7 @@ fn shared_mcp_cancelling_a_refresh_during_a_keyring_read_skips_startup_and_publi
             std::thread::sleep(Duration::from_millis(5));
         }
         cancelled.store(true, Ordering::Release);
-        cache.retain(&[]);
+        cache.retain(&[], &AtomicBool::new(false));
         release.send(()).unwrap();
     });
     assert!(!source.with_extension("starts").exists());
@@ -343,18 +343,24 @@ fn shared_mcp_a_list_already_offered_survives_removal_for_that_adapter_only() {
     let keys = MemoryKeyring::unlocked();
     let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
     assert_eq!(cache.check(&server, keys.as_ref()), Ok(1));
+    cache.clone().retain(&[], &AtomicBool::new(true));
+    assert_eq!(cache.load(&server).unwrap().len(), 1);
     let mut live = cache.session(&server, &Values::new());
     let mut waiting = session::Waiting::default();
     let mut init = Vec::new();
     crate::shared_mcp::send(&mut init, &crate::shared_mcp::initialize()).unwrap();
-    waiting.wait(&server, &mut live, &mut Cursor::new(init), &mut Vec::new()).unwrap();
-    cache.retain(&[]);
+    waiting
+        .wait(&server, &mut live, &mut Cursor::new(init), &mut Vec::new())
+        .unwrap();
+    cache.retain(&[], &AtomicBool::new(false));
     assert!(cache.load(&server).is_err());
     let mut output = Vec::new();
     let mut input = Vec::new();
     crate::shared_mcp::send(&mut input, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
-    waiting.wait(&server, &mut live, &mut Cursor::new(input), &mut output).unwrap();
+    waiting
+        .wait(&server, &mut live, &mut Cursor::new(input), &mut output)
+        .unwrap();
     let reply: Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(reply["result"]["tools"][0]["name"],"read");
-    assert_eq!(live.save(&live.load().unwrap()),Err(WRITE_FAILED));
+    assert_eq!(reply["result"]["tools"][0]["name"], "read");
+    assert_eq!(live.save(&live.load().unwrap()), Err(WRITE_FAILED));
 }

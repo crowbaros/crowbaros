@@ -2287,18 +2287,23 @@ or action permissions. Setup and launch leave the harness's own MCP list
 to the harness. The existing adapter checks on permission rules still
 apply.
 
-Lever discovers the tools of an enabled server independently of threads.
-It keeps the checked definitions beside the settings in a private
-directory, one file per server setup and keyring revision. A worker
-refreshes missing lists, lists older than a day and lists whose program
-changed. A new setup has its own list. Removing the old file also stops
-a running session from publishing to it again.
+Lever discovers tools independently of threads for enabled servers that
+start on demand. It keeps checked definitions and masked instructions
+beside the settings in a private directory, one file per server setup
+and keyring revision. A worker refreshes missing lists, lists older
+than a day and lists whose program changed. A failed probe suppresses
+automatic retries for the same setup and program for a day. Save and
+Check can try sooner. Workers serialize changes to the cache directory
+and check for cancellation before publishing. Removing the old file
+also stops a running session from publishing to it again.
 
 For each registration the harness launches `crowbar-lever mcp-server`.
-By default this adapter answers discovery from the saved tools. On the
-first tool call it reads the keyring, starts the command or connects
-over Streamable HTTP and checks the live list before forwarding the
-call. A changed list reaches the harness and the saved copy. A missing
+The adapter reads the registration’s keyring values at startup. It keeps
+those values and the offered tools in memory so a settings edit leaves an
+open session usable. If the read failed, the adapter can still answer
+discovery and tries the keyring again on a call. By default it starts the
+command or connects over Streamable HTTP on the first tool call, checking
+the live list before forwarding the call. A changed list reaches the harness and the saved copy. A missing
 tool fails the call. Lever never retries a call to refresh the list.
 **Start with each session** connects at launch for servers that need
 their full initialization exchange with the harness.

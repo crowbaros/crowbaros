@@ -33,7 +33,12 @@ pub(super) const UNAVAILABLE: &str =
 #[derive(Clone, Default)]
 pub(crate) struct ToolCache {
     path: Option<PathBuf>,
-    failures: Arc<Mutex<HashMap<String, Failure>>>,
+    updates: Arc<Mutex<Updates>>,
+}
+
+#[derive(Default)]
+struct Updates {
+    failures: HashMap<String, Failure>,
 }
 
 struct Failure {
@@ -188,6 +193,10 @@ impl ToolCache {
         let deadline = Instant::now() + CHECK_TIME;
         let publish = self.path.is_some() && server.setup.enabled && !server.setup.start_with_session;
         if publish {
+            let _guard = self.updates.lock().map_err(|_| WRITE_FAILED)?;
+            if cancelled.load(Ordering::Acquire) {
+                return Err(super::TIMEOUT);
+            }
             self.reserve(server)?;
         }
         let values = secrets::read(server, keys)?;
@@ -196,23 +205,22 @@ impl ToolCache {
             return Err(super::TIMEOUT);
         }
         let result = discover(server, &values, deadline);
-        if publish && !cancelled.load(Ordering::Acquire) {
+        if publish {
             let file = name(server)?;
-            if let Ok(mut failures) = self.failures.lock() {
-                if result.is_err() {
-                    failures.insert(
+            let mut updates = self.updates.lock().map_err(|_| WRITE_FAILED)?;
+            if !cancelled.load(Ordering::Acquire) {
+                if let Ok(tools) = &result {
+                    updates.failures.remove(&file);
+                    session.save(tools)?;
+                } else {
+                    updates.failures.insert(
                         file,
                         Failure {
-                            program: session.program.clone(),
+                            program: session.program,
                             when: Instant::now(),
                         },
                     );
-                } else {
-                    failures.remove(&file);
                 }
-            }
-            if let Ok(tools) = &result {
-                session.save(tools)?;
             }
         }
         result.map(|tools| tools.len())
@@ -239,8 +247,9 @@ impl ToolCache {
         }
         let program = stamp(server, &values);
         if let Ok(file) = name(server)
-            && let Ok(failures) = self.failures.lock()
-            && failures
+            && let Ok(updates) = self.updates.lock()
+            && updates
+                .failures
                 .get(&file)
                 .is_some_and(|f| f.program == program && f.when.elapsed() < AGE)
         {
@@ -249,16 +258,18 @@ impl ToolCache {
         let _ = self.discover_if_current(server, keys, cancelled);
     }
 
-    pub(crate) fn retain(&self, servers: &[SharedMcpServer]) {
+    pub(crate) fn retain(&self, servers: &[SharedMcpServer], cancelled: &AtomicBool) {
+        let Ok(mut updates) = self.updates.lock() else { return };
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
         let Some(dir) = self.dir(false) else { return };
         let files: HashSet<_> = servers
             .iter()
             .filter(|s| s.setup.enabled && !s.setup.start_with_session)
             .filter_map(|s| name(s).ok())
             .collect();
-        if let Ok(mut failures) = self.failures.lock() {
-            failures.retain(|name, _| files.contains(name));
-        }
+        updates.failures.retain(|name, _| files.contains(name));
         runtime_dir::sweep_regular_files_at(dir.as_fd(), sys::current_uid(), |file| {
             file.strip_suffix(b".json")
                 .is_some_and(|s| s.len() == 64 && s.iter().all(u8::is_ascii_hexdigit))
