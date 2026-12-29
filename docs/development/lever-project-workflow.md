@@ -83,7 +83,7 @@ input, observed result and any state that could not be reached.
 
 ## Scripted validation record
 
-On 2026-12-28, revision `9c2e80bb81` was tested against base
+On 2026-12-28, revision `c65c4accb7` was tested against base
 `cf04e440a1`. The in-process workflow command above passed once and then five
 repeated runs. The held assignment-result workflow passed once and then five
 repeated runs. The terminal project suite passed 44 tests. The scripted run
@@ -93,10 +93,8 @@ manual harness switches, two interrupted project turns, one rejected
 misdirected answer and no unverified completions. No live provider answered
 these scripted turns.
 
-The dependency case uses queue order as its deterministic stand-in. The
-independent-thread workload observed zero manual harness switches, two
-interrupted project turns, one rejected misdirected answer and no unverified
-completions. A same-workload baseline was not measured, so differences in
+The dependency case uses queue order as its deterministic stand-in. A same-
+workload independent-thread baseline was not measured, so differences in
 manual switches, interruptions, misplaced requests or unverified completions
 remain unknown.
 
@@ -105,8 +103,8 @@ remain unknown.
 On 2026-12-28 at revision `e4e0372e35`, the fresh desktop routes for
 project-desktop, assignment-recovery and drafts passed with 60, 25 and 27
 checks. They used fixed scripted Models, so they verified the drawer, terminal,
-drafts, recovery and presentation plumbing. The project-capacity selector was
-unavailable in that validation checkout. The project gallery was unavailable
+drafts, recovery and presentation plumbing. The project-capacity route was not
+included in that validation run. The project gallery was unavailable
 because `sway`, `swaymsg`, `wtype` and `grim` were missing. No live Model cost or
 timing claim was measured, and no live-model bug was found or fixed in this
 scripted run.
