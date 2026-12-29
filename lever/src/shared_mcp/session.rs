@@ -163,26 +163,20 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
     {
         let mut generation = 0;
         loop {
-            let hello = opening.hello.clone();
-            let mut listed = opening.listed;
             match launch(&mut self.list.cache) {
-                Ok((guard, connect)) => match self.open(opening, generation, output, connect)? {
+                Ok((guard, connect)) => match self.open(&mut opening, generation, output, connect)? {
                     Attempt::Connected(client) => return Ok(Some((guard, client))),
                     Attempt::Closed => return Ok(None),
                     Attempt::Retry => {}
                 },
                 Err(reason) => send(output, &error(&opening.first["id"], -32000, reason))?,
             }
-            let Some(first) = self.next_call(&mut listed, output)? else {
+            let Some(first) = self.next_call(&mut opening.listed, output)? else {
                 return Ok(None);
             };
             generation += 1;
-            opening = Opening {
-                hello,
-                first,
-                listed,
-                deadline: Instant::now() + CHECK_TIME,
-            };
+            opening.first = first;
+            opening.deadline = Instant::now() + CHECK_TIME;
         }
     }
 
@@ -202,18 +196,14 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
 
     fn open(
         &mut self,
-        opening: Opening,
+        opening: &mut Opening,
         generation: u64,
         output: &mut impl Write,
         connect: impl FnOnce(Value, Instant) -> Result<(C, Tools)> + Send + 'static,
     ) -> Result<Attempt<C>> {
-        let Opening {
-            hello,
-            first,
-            deadline,
-            mut listed,
-        } = opening;
-        self.queued.push_back(first);
+        let hello = opening.hello.clone();
+        let deadline = opening.deadline;
+        self.queued.push_back(opening.first.take());
         let tx = self.tx.clone();
         std::thread::Builder::new()
             .spawn(move || {
@@ -232,7 +222,7 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
                         if self.queued.is_empty() {
                             return Ok(Attempt::Retry);
                         }
-                    } else if let Some(call) = standby(&mut self.list.cache, request, &mut listed, output)? {
+                    } else if let Some(call) = standby(&mut self.list.cache, request, &mut opening.listed, output)? {
                         if self.queued.len() >= STARTING_LIMIT {
                             send(output, &error(&call["id"], -32000, TOO_MANY))?;
                         } else {
@@ -242,7 +232,7 @@ impl<T: Send + 'static, C: Send + 'static> Inbox<T, C> {
                 }
                 Ok(Event::Ready(id, _)) if id != generation => continue,
                 Ok(Event::Ready(_, Ok((client, tools)))) => {
-                    let changed = match listed {
+                    let changed = match opening.listed {
                         Some(old) => old != tools.fingerprint()?,
                         None => false,
                     };
@@ -333,6 +323,10 @@ impl LiveList {
         self.running.is_some()
     }
 
+    pub(super) fn has_waiters(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     pub(super) fn expire(&mut self, reason: &'static str, output: &mut impl Write) -> Result<()> {
         self.pending = None;
         self.finish(Err(reason), output)
@@ -351,7 +345,7 @@ impl LiveList {
                 }
             }
             Err(reason) => {
-                if self.freshness != Freshness::Announced || !self.waiting.is_empty() {
+                if self.freshness != Freshness::Announced {
                     self.freshness = Freshness::Stale;
                     if reported && self.waiting.is_empty() {
                         send(output, &json!({"jsonrpc":"2.0", "method":tools::CHANGED}))?;
@@ -379,6 +373,7 @@ impl LiveList {
                 if self.waiting.len() == STARTING_LIMIT {
                     error(id, -32000, TOO_MANY)
                 } else {
+                    self.freshness = Freshness::Stale;
                     self.waiting.push(id.clone());
                     if self.running.is_none() {
                         self.schedule(false);
@@ -460,7 +455,13 @@ mod tests {
     }
 
     #[test]
-    fn shared_mcp_refresh_announces_a_confirmed_change_after_the_harness_relist_failed() {
+    fn shared_mcp_refresh_announces_a_confirmed_change_after_an_unanswered_relist() {
+        for cancel in [false, true] {
+            unanswered_relist(cancel);
+        }
+    }
+
+    fn unanswered_relist(cancel: bool) {
         let mut list = inbox().list;
         let mut output = Vec::new();
         list.update(Tools::default(), false, &mut output).unwrap();
@@ -472,16 +473,23 @@ mod tests {
 
         let request = json!({"jsonrpc":"2.0","method":"tools/list","id":"list"});
         assert!(list.handled(&request, &mut output).unwrap() && list.begin());
-        list.finish(Err(TIMEOUT), &mut output).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&output).unwrap(),
-            error(&request["id"], -32000, TIMEOUT)
-        );
-        output.clear();
+        if cancel {
+            let cancellation =
+                json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"list"}});
+            assert!(list.handled(&cancellation, &mut output).unwrap());
+            assert!(output.is_empty());
+        } else {
+            list.finish(Err(TIMEOUT), &mut output).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output).unwrap(),
+                error(&request["id"], -32000, TIMEOUT)
+            );
+            output.clear();
+            assert!(list.schedule(true) && list.begin());
+        }
 
         let renewed = json!([{"name":"renewed","inputSchema":{"type":"object"}}]);
         let tools = serde_json::from_value(json!({"definitions":renewed})).unwrap();
-        assert!(list.schedule(true) && list.begin());
         list.finish(Ok(tools), &mut output).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), notice);
         output.clear();
@@ -505,7 +513,7 @@ mod tests {
         }
         let (finish, gate) = sync_channel::<()>(0);
         let ready = inbox
-            .open(opening(), 0, &mut output, move |_, _| {
+            .open(&mut opening(), 0, &mut output, move |_, _| {
                 let _ = gate.recv_timeout(Duration::from_secs(5));
                 Ok(((), Tools::default()))
             })

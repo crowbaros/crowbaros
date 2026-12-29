@@ -275,15 +275,22 @@ def command_case():
             assert "error" in start()
             send(2, "tools/call", name="read")
             wait_for("starts")
+            send("list", "tools/list")
+            assert "error" in receive()
+            saved.write_text(json.dumps({
+                "setup": saved.name, "program": "", "checked": {"secs_since_epoch": 1, "nanos_since_epoch": 0},
+                "tools": {"definitions": [tool("earlier")]}
+            }))
+            send("updated", "tools/list")
+            assert receive()["result"]["tools"] == [tool("earlier")]
             send(None, "notifications/cancelled", requestId=2)
             send(3, "ping")
             assert receive()["id"] == 3
-            send("list", "tools/list")
-            assert "error" in receive()
             assert not Path("seen").exists()
             assert not Path("/proc", Path("starts").read_text().strip()).exists()
             Path("slow").unlink()
             send(42, "tools/call", name="read")
+            assert receive() == changed()
             wait_for("holding")
             send(None, "notifications/cancelled", requestId=42)
             send(43, "tools/call", name="read")

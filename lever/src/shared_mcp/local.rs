@@ -228,7 +228,7 @@ fn relay(
             Event::Ready(..) => continue,
             Event::Server(result) => match result? {
                 Some(message) => message,
-                None if requests.pending.is_empty() => return Ok(()),
+                None if requests.pending.is_empty() && !inbox.list.has_waiters() => return Ok(()),
                 None => return Err(FAILED),
             },
         };
@@ -307,11 +307,18 @@ pub(super) fn serve(
         launch()?
     };
     let input = forward(wire, &inbox)?;
+    run(&mut inbox, &input, &values, &mut stdout)
+}
+
+fn run(inbox: &mut Mail, input: &SyncSender<Value>, values: &Values, output: &mut impl std::io::Write) -> Result<()> {
     let mut requests = Requests::default();
-    let result = relay(&mut inbox, &input, &values, &mut requests, &mut stdout);
+    let result = relay(inbox, input, values, &mut requests, output);
     if let Err(reason) = result {
+        if inbox.list.has_waiters() {
+            inbox.list.expire(reason, output)?;
+        }
         for id in requests.pending.keys() {
-            send(&mut stdout, &error(id, -32000, reason))?;
+            send(output, &error(id, -32000, reason))?;
         }
     }
     result
@@ -390,12 +397,10 @@ pub(super) fn check(program: &str, args: &[String], values: &Values, deadline: I
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared_mcp::{ToolCache, Tools, session::LiveList};
     use serde_json::json;
 
-    #[test]
-    fn shared_mcp_a_late_refresh_reply_neither_ends_nor_repeats_an_unrelated_tool_call() {
-        use crate::shared_mcp::{ToolCache, Tools, session::LiveList};
-
+    fn live_inbox() -> Mail {
         let server = serde_json::from_value(json!({
             "id":"0123456789ab","revision":"1".repeat(32),
             "setup":{"name":"books","enabled":true,"target":{"transport":"command","program":"books"}}
@@ -409,8 +414,41 @@ mod tests {
             queued: Default::default(),
             list: LiveList::new(ToolCache::default().session(&server, &values)),
         };
+        inbox.list.update(Tools::default(), false, &mut Vec::new()).unwrap();
+        inbox
+    }
+
+    #[test]
+    fn shared_mcp_refresh_answers_waiting_lists_if_the_command_exits_or_fails() {
+        for (event, reason) in [(Ok(None), FAILED), (Err(PROTOCOL), PROTOCOL)] {
+            let mut inbox = live_inbox();
+            let mut output = Vec::new();
+            assert!(inbox.list.schedule(false) && inbox.list.begin());
+            inbox.list.finish(Err(TIMEOUT), &mut output).unwrap();
+            for id in [1, 2] {
+                let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/list"});
+                inbox.tx.send(Event::Input(Ok(Some(request)))).unwrap();
+            }
+            inbox.tx.send(Event::Server(event)).unwrap();
+            let (writer, reader) = sync_channel(8);
+            assert_eq!(run(&mut inbox, &writer, &Values::new(), &mut output), Err(reason));
+            assert_eq!(reader.try_recv().unwrap()["method"], "tools/list");
+            let replies = output
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                replies,
+                [error(&json!(1), -32000, reason), error(&json!(2), -32000, reason)]
+            );
+        }
+    }
+
+    #[test]
+    fn shared_mcp_a_late_refresh_reply_neither_ends_nor_repeats_an_unrelated_tool_call() {
+        let mut inbox = live_inbox();
+        let values = Values::new();
         let mut output = Vec::new();
-        inbox.list.update(Tools::default(), false, &mut output).unwrap();
         assert!(inbox.list.schedule(false));
         assert!(inbox.list.begin());
         let (writer, reader) = sync_channel(8);
