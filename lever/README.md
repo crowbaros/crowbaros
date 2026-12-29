@@ -9258,8 +9258,9 @@ Only one can go in a request.
 - **Continue in another harness.** Choose a signed-in instance and a
   Model it offers for this working folder with the same access. Auto
   needs Auto on both the harness and the Model. Ask about repeated work
-  first, then tell the person that the destination gets a shortened
-  history and uses its own plan. After confirmation, send `retry.move_to`
+  first, then explain that the destination uses its own plan. It resumes
+  the same session when the two instances share it. Otherwise it gets a
+  shortened history. After confirmation, send `retry.move_to`
   with the chosen `instance` and `model` and the source thread's `cwd` and
   `mode`. Lever checks the choices again and uses the usual
   [thread move](#moving-a-parent) to send the message once. A requested

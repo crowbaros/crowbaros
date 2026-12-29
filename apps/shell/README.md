@@ -2522,10 +2522,11 @@ exercise the choices and verify which prompts reach the harness.
   several, **Continue in…** opens the Model picker with just those
   choices. If none qualify, the button stays out. After any question
   about repeating work, **Review move** or **Choose a harness** lets
-  you check the destination and Model. The drawer explains that the
-  harness gets a shortened history and uses its own plan. **Move and
-  retry** sends the unanswered message there once. A delegate stays
-  on its harness so the parent can follow its work.
+  you check the destination and Model. The destination uses its own
+  plan and resumes the session if the two instances share it. Otherwise
+  it gets a shortened history. **Move and retry** sends the unanswered
+  message there once. A delegate stays on its harness so the parent
+  can follow its work.
   Tab reaches these choices. Enter or Space selects one. A question
   takes focus first. Tab reaches its answer and Escape backs out.
   While Lever cannot be reached, work pauses on screen and a waiting

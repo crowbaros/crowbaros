@@ -1014,7 +1014,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `retry THREAD --harness ID` with a signed-in instance that offers the
   same access in this folder. Add `--model M` to choose its Model.
   The client asks about repeated work first, then asks you to confirm
-  the destination, its shortened history and its own plan. A delegate
+  the destination. It uses its own plan and resumes the session if the
+  two instances share it. Otherwise it gets a shortened history. A delegate
   stays on its harness so the parent can follow the work. In line-at-a-time
   mode, use `/retry --at-reset` or `/retry --harness ID [--model M]`.
 - **A thread starts with its first message**, in the terminal's current working

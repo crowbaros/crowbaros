@@ -568,6 +568,7 @@ fn usage_limit_choices_fit_and_take_the_keyboard_with_large_text_in_a_narrow_dra
     for (id, label) in [
         ("retry:1", "Retry"),
         ("retry-in:1", "Continue in Claude Code"),
+        ("choose-model:1", "Choose model"),
         ("retry-at:1", timed.as_str()),
     ] {
         assert!(drawer.offers(label), "{label} {:?}", drawer.labels());
@@ -726,7 +727,7 @@ fn usage_limit_move_asks_about_repeating_work_before_disclosure_then_sends_once(
     drawer.win.simulate_keystrokes("tab");
     drawer.win.run_until_parked();
     press_and_hold(drawer.win, "enter");
-    let question = "Move this thread to Claude Code and retry with Example? Claude Code gets a shortened history and uses its own plan.";
+    let question = "Move this thread to Claude Code and retry with Example? Claude Code uses its own plan. It resumes a shared session or gets a shortened history.";
     assert!(drawer.shows(question), "{:?}", drawer.labels());
     assert!(drawer.retries().is_empty());
     drawer.win.simulate_keystrokes("escape");
@@ -774,12 +775,9 @@ fn usage_limit_filtered_model_picker_never_moves_on_browse_or_search(cx: &mut Te
     focus_button_matching(drawer.win, "Second Model", |label| label.starts_with("Second Model"));
     press_and_hold(drawer.win, "enter");
     assert!(!drawer.view.read_with(drawer.win, |v, _| v.picker_open));
-    assert!(
-        drawer
-            .labels()
-            .iter()
-            .any(|label| label.contains("Other account gets a shortened history"))
-    );
+    assert!(drawer.labels().iter().any(|label| {
+        label.contains("Other account uses its own plan. It resumes a shared session or gets a shortened history.")
+    }));
     assert!(drawer.retries().is_empty());
     drawer.hear(&instances(&[
         ("work", "codex", "Codex", "signed-in"),

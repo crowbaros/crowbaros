@@ -113,6 +113,11 @@ pub struct RetryMove {
     pub mode: String,
 }
 
+/// What the person needs to know before confirming a move and retry.
+pub fn retry_move_notice(destination: &str) -> String {
+    format!("{destination} uses its own plan. It resumes a shared session or gets a shortened history.")
+}
+
 impl super::HarnessInstanceStatus {
     /// The same access on a signed-in destination, subject to its offer in this folder.
     pub fn retry_mode<'a>(&self, source: &'a str) -> Option<&'a str> {

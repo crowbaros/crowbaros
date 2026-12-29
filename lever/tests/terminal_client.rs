@@ -1353,7 +1353,9 @@ fn usage_limit_in_the_terminal_asks_about_work_before_a_move_and_only_sends_afte
         assert!(!client.err.lock().unwrap().contains("shortened history"));
         writeln!(input, "{}", if repeat { "yes" } else { "no" }).unwrap();
         if repeat {
-            client.wait_for_err("Claude Code (target) gets a shortened history and uses its own plan.");
+            client.wait_for_err(
+                "Claude Code (target) uses its own plan. It resumes a shared session or gets a shortened history.",
+            );
             client.wait_for_err("and retry with reader? Type yes to confirm: ");
             writeln!(input, "{}", if confirm { "yes" } else { "no" }).unwrap();
         }

@@ -165,7 +165,7 @@ pub(super) fn retry_in(
         }
         if let Some(target) = &destination {
             let name = plain(&target.name);
-            eprintln!("{name} gets a shortened history and uses its own plan.");
+            eprintln!("{}", crowbar_protocol::lever::retry_move_notice(&name));
             let question = format!("Move to {name} and retry with {}?", plain(&target.choice.model));
             if let Some(ended) = crate::commands::confirm(lever, &question, None)? {
                 return Ok(ended);

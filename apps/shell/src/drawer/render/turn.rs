@@ -791,9 +791,8 @@ impl AgentSurface {
                         |instance| rows::instance_name(instance, state.instances()),
                     );
                 let model = state.model_label_for(Some(&target.instance), &target.model);
-                format!(
-                    "Move this thread to {name} and retry with {model}? {name} gets a shortened history and uses its own plan."
-                )
+                let notice = crowbar_protocol::lever::retry_move_notice(&name);
+                format!("Move this thread to {name} and retry with {model}? {notice}")
             } else {
                 "The destination changed. Cancel and choose a harness again.".into()
             };
@@ -889,7 +888,8 @@ impl AgentSurface {
                     actions =
                         actions.child(self.failure_action(ThreadAction::RetryChoice(number, choice), label, p, cx));
                 }
-            } else if turn.delegate.is_none() && !state.mode_locked() {
+            }
+            if turn.delegate.is_none() && !state.mode_locked() {
                 actions = actions.child(self.failure_button(
                     format!("choose-model:{number}"),
                     "Choose model",
