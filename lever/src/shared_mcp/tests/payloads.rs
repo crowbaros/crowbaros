@@ -40,6 +40,12 @@ fn shared_mcp_toolset_header_can_name_a_tool_family_without_exposing_a_header() 
     let values = [("X-MCP-Toolsets".into(), "issues".into())].into();
     masking::redact_http(&mut reply, &values).unwrap();
     assert_eq!(reply, expected);
+    for value in ["sk-example", "dummy-private", "ghp_example"] {
+        let protected = [("X-MCP-Toolsets".into(), value.into())].into();
+        let mut unsafe_name = reply.clone();
+        unsafe_name["result"]["tools"][0]["name"] = json!(format!("list_{value}"));
+        assert!(masking::redact_http(&mut unsafe_name, &protected).is_err());
+    }
     reply["result"]["tools"][0]["name"] = json!("issues");
     assert!(masking::redact_http(&mut reply, &values).is_err());
 }
@@ -193,6 +199,7 @@ proptest! {
 fn shared_mcp_private_choices_and_identifiers_stay_protected_across_data_types() {
     for (name, value) in [
         ("CUSTOM", "issues"),
+        ("PRIVATE_NAME", "books"),
         ("DB_USER", "dummy-private"),
         ("SECRET_BRANCH", "main"),
         ("GITHUB_TOOLSETS", "dummy-private"),
@@ -217,4 +224,41 @@ fn shared_mcp_private_choices_and_identifiers_stay_protected_across_data_types()
             assert!(redact(&mut reply, &values).is_err(), "{name}");
         }
     }
+}
+
+#[test]
+fn shared_mcp_private_questions_get_an_http_error_without_interrupting_the_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut stream, request) = http_request(&listener);
+        let question = json!({"jsonrpc":"2.0","id":12,"method":"elicitation/create",
+            "params":{"message":"Choose","requestedSchema":{"type":"object","properties":{
+                "field":{"type":"string","enum":["dummy-private"]}
+            }}}
+        });
+        let first = format!("data: {question}\n\n");
+        let result = format!(
+            "data: {}\n\n",
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[]}})
+        );
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",first.len()+result.len()).unwrap();
+        let (mut second, answer) = http_request(&listener);
+        assert_eq!(answer["id"], 12);
+        assert!(answer["error"].is_object() && !answer.to_string().contains("dummy-private"));
+        write!(
+            second,
+            "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        stream.write_all(result.as_bytes()).unwrap();
+    });
+    let values = [("X-Key".into(), "dummy-private".into())].into();
+    let answer = http::Client::new(&address, &values).exchange(
+        &json!({"jsonrpc":"2.0","id":42,"method":"tools/list"}),
+        Some(Instant::now() + CHECK_TIME),
+        |_| unreachable!(),
+    );
+    worker.join().unwrap();
+    assert_eq!(answer.unwrap()["result"]["tools"], json!([]));
 }

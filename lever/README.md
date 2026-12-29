@@ -228,19 +228,27 @@ JSON or event streams. A remote endpoint requires HTTPS. A local
 loopback endpoint can use HTTP.
 
 Check and live sessions apply the same rules to server replies. Lever
-discards standard error and masks saved values in returned text. A
-recognized setting such as `LOG_LEVEL=info` matches a whole word. It
-can still appear in a tool name, a schema choice or a structured field.
-Headers, paths and values without a recognized setting keep the stricter
-rule. A private folder stays hidden even in a longer file path. Values
-shorter than four bytes match as whole words.
+discards standard error and masks saved values in prose. A recognized
+setting such as `LOG_LEVEL=INFO` matches a whole word. It can still
+appear in a tool name, a schema choice or a structured result. Lever
+preserves those choices and switches such as `DEBUG=1` in JSON text.
 
-A private value in a tool name, schema identifier or resource address
-can make a reply unsafe to forward. Lever reports an error for that call
-and keeps the command running. It also refuses a result if masking two
-fields would give them the same name. Reserve standard output for MCP.
-Malformed output stops the command and reports the failure to waiting
-callers.
+Lever treats unknown values, paths and HTTP headers as private. It
+masks a folder even inside a longer file path. In text, values shorter
+than four bytes match as whole words. A simple toolset name from
+`X-MCP-Toolsets` can be part of a tool name such as `list_issues`.
+The header stays private in setup and returned data. Lever leaves
+binary content intact or refuses the result if it cannot check it
+safely. It checks the base64 text and the decoded bytes for private
+values. Even a short private value can match by chance.
+
+Lever drops a private schema default. A private value in a required
+identifier, choice or resource address can make a reply unsafe to
+forward. Lever reports an error for that call and keeps the command
+running. It also refuses a result if masking two fields would give them
+the same name. An unsafe question gets an error back to the server.
+Reserve standard output for MCP. Malformed output stops the command
+and reports the failure to waiting callers.
 
 Over HTTP, Lever accepts JSON or server-sent events. It answers pings
 while a request is pending. It forwards questions about roots, sampling
@@ -256,7 +264,8 @@ Check what happened before deciding whether to try again.
 Only use servers you trust. A server can use a value outside Lever or
 encode it in a form Lever cannot recognize. Keep credentials out of
 arguments and URL paths. Lever refuses recognizable credentials there,
-including common password, token and key flags. It cannot tell every
+including common password, token and key flags in names such as
+`--password-hash` or `--sessionKeyData`. It cannot tell every
 unlabelled credential from an ordinary argument. It also refuses to copy
 a saved value into public settings unless the use is clear, such as
 `MCP_TRANSPORT=stdio` with `--transport=stdio`, a matching log level
@@ -295,8 +304,10 @@ identifies the harness, instance and source. It shows the program and
 can identify a package and version for `npx`, `bunx` or `uvx`, a Docker
 image, a Node or Python script name, or an HTTP address with simple
 path components. It shows some option names and hides their values,
-script directories and opaque path components. Entries that still look
-alike get an entry number. Check the original before sharing. No server
+script directories and opaque path components. Unknown option names
+also stay hidden. Entries that still look alike get an entry number.
+Set up Docker commands that supply environment variables manually.
+Check the original before sharing. No server
 runs as part of import. Adding a server by hand, refreshing the list and
 starting a thread never request an import.
 

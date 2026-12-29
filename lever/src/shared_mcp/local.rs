@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, check_exchange, error, read_message, redact, send,
-    server_answer,
+    FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, check_exchange, error, masking::server_request,
+    read_message, redact, send, server_answer,
 };
 use crate::sys::{self, WorkerChild};
 use serde_json::Value;
@@ -59,21 +59,27 @@ struct Requests {
 
 type Waiting = Arc<Mutex<Requests>>;
 
-fn checked_reply(mut message: Value, values: &Values) -> Result<Option<Value>> {
-    let method = message.get("method").is_some();
-    let id = message.get("id").cloned();
+fn checked_reply(
+    mut message: Value,
+    values: &Values,
+    reject: impl FnOnce(&Value) -> Result<()>,
+) -> Result<Option<Value>> {
+    if message.get("method").is_some() {
+        return server_request(message, values, false, reject);
+    }
+    let id = message.get("id").cloned().ok_or(PROTOCOL)?;
     match redact(&mut message, values) {
         Ok(()) => Ok(Some(message)),
         Err(PROTOCOL) => Err(PROTOCOL),
-        Err(reason) => match (method, id) {
-            (false, Some(id)) => Ok(Some(error(&id, -32000, reason))),
-            (true, None) => Ok(None),
-            _ => Err(reason),
-        },
+        Err(reason) => Ok(Some(error(&id, -32000, reason))),
     }
 }
 
-fn forward(mut input: ChildStdin, waiting: Waiting) -> Result<()> {
+fn to_command(input: &Mutex<ChildStdin>, message: &Value) -> Result<()> {
+    send(&mut *input.lock().map_err(|_| FAILED)?, message)
+}
+
+fn forward(input: Arc<Mutex<ChildStdin>>, waiting: Waiting) -> Result<()> {
     let mut stdin = std::io::stdin().lock();
     while let Some(message) = read_message(&mut stdin)? {
         if message.get("method").is_some()
@@ -93,7 +99,7 @@ fn forward(mut input: ChildStdin, waiting: Waiting) -> Result<()> {
                 ids.cancelled.insert(id);
             }
         }
-        send(&mut input, &message)?;
+        to_command(&input, &message)?;
     }
     Ok(())
 }
@@ -102,7 +108,8 @@ pub(super) fn serve(program: &str, args: &[String], values: &Values) -> Result<(
     let mut cmd = command(program, args, values);
     cmd.stdin(Stdio::piped());
     let (mut process, mut output) = start(cmd)?;
-    let input = process.child().stdin.take().ok_or(FAILED)?;
+    let input = Arc::new(Mutex::new(process.child().stdin.take().ok_or(FAILED)?));
+    let feedback = Arc::downgrade(&input);
     let waiting = Waiting::default();
     let requests = waiting.clone();
     std::thread::Builder::new()
@@ -111,7 +118,10 @@ pub(super) fn serve(program: &str, args: &[String], values: &Values) -> Result<(
     let mut stdout = std::io::stdout().lock();
     let issue = loop {
         let reply = match read_message(&mut output) {
-            Ok(Some(message)) => match checked_reply(message, values) {
+            Ok(Some(message)) => match checked_reply(message, values, |reply| {
+                let input = feedback.upgrade().ok_or(FAILED)?;
+                to_command(&input, reply)
+            }) {
                 Ok(Some(reply)) => reply,
                 Ok(None) => continue,
                 Err(reason) => break reason,
@@ -172,16 +182,18 @@ fn response(
             Err(_) => return Err(FAILED),
             Ok(_) => {
                 let mut message: Value = serde_json::from_slice(&bytes).map_err(|_| PROTOCOL)?;
-                redact(&mut message, values)?;
                 if message.get("method").is_none() {
+                    redact(&mut message, values)?;
                     return if message.get("id") == Some(id) {
                         Ok(message)
                     } else {
                         Err(PROTOCOL)
                     };
                 }
-                if message.get("id").is_some() {
-                    send(input, &server_answer(&message))?;
+                if let Some(request) = server_request(message, values, false, |reply| send(input, reply))?
+                    && request.get("id").is_some()
+                {
+                    send(input, &server_answer(&request))?;
                 }
                 bytes.clear();
             }
@@ -211,15 +223,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn shared_mcp_declines_an_unsafe_form_without_closing_the_command() {
+        let values = [("KEY".into(), "dummy-private".into())].into();
+        let question = json!({"jsonrpc":"2.0","id":"ask","method":"elicitation/create","params":{
+             "message":"Choose","requestedSchema":{"type":"object","properties":{"answer":{"enum":["dummy-private"]}}}
+        }});
+        let mut answer = Value::Null;
+        assert_eq!(
+            checked_reply(question, &values, |reply| {
+                answer = reply.clone();
+                Ok(())
+            }),
+            Ok(None)
+        );
+        assert_eq!(answer["id"], "ask");
+        assert!(answer["error"].is_object() && !answer.to_string().contains("dummy-private"));
+        let next = json!({"jsonrpc":"2.0","id":"next","method":"roots/list"});
+        assert_eq!(checked_reply(next.clone(), &values, |_| unreachable!()), Ok(Some(next)));
+    }
+
+    #[test]
     fn shared_mcp_private_resource_addresses_fail_only_the_affected_call() {
         let values = [("ROOT".into(), "/srv/library".into())].into();
         for result in [
             json!({"content":[{"type":"resource_link","name":"books","uri":"file:///srv/library/books"}]}),
             json!({"resources":[{"name":"books","uri":"file:///srv/library/books"}]}),
         ] {
-            let response = checked_reply(json!({"jsonrpc":"2.0","id":3,"result":result}), &values)
-                .unwrap()
-                .unwrap();
+            let response = checked_reply(
+                json!({"jsonrpc":"2.0","id":3,"result":result}),
+                &values,
+                |_| unreachable!(),
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(response["id"], 3);
             assert!(
                 response["error"]["message"]
@@ -230,7 +266,10 @@ mod tests {
             assert!(!response.to_string().contains("/srv/library"));
         }
         let next = json!({"jsonrpc":"2.0","id":4,"result":{"tools":[]}});
-        assert_eq!(checked_reply(next.clone(), &values), Ok(Some(next)));
-        assert_eq!(checked_reply(json!({"id":5}), &values), Err(PROTOCOL));
+        assert_eq!(checked_reply(next.clone(), &values, |_| unreachable!()), Ok(Some(next)));
+        assert_eq!(
+            checked_reply(json!({"id":5}), &values, |_| unreachable!()),
+            Err(PROTOCOL)
+        );
     }
 }

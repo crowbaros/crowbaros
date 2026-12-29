@@ -2,7 +2,11 @@
 
 mod live;
 
-use super::{FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values, masking::redact_http, server_answer};
+use super::{
+    FAILED, MAX_MESSAGE, PROTOCOL, Result, TIMEOUT, Values,
+    masking::{redact_http, server_request},
+    server_answer,
+};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read};
 use std::sync::Arc;
@@ -162,8 +166,13 @@ impl Client {
                     .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
             });
         let mut value = if stream {
-            response_event(response.body_mut().as_reader(), id, |mut message| {
-                redact_http(&mut message, &self.endpoint.values)?;
+            response_event(response.body_mut().as_reader(), id, |message| {
+                let Some(message) = server_request(message, &self.endpoint.values, true, |reply| {
+                    self.post(reply, deadline).map(|_| ())
+                })?
+                else {
+                    return Ok(());
+                };
                 if message.get("id").is_some() && !self.supports(&message) {
                     self.post(&server_answer(&message), deadline)?;
                     return Ok(());
