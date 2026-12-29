@@ -10666,7 +10666,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `lever-v<version>-<fingerprint>.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): [Lever's database](#which-databases-lever-opens), holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
-  (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`,
+  (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`, `text_parts`,
   `compactions`, `requests`,
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
   `subagents`, `subagent_messages`, and `subagent_acts`, `generated_images`,
@@ -10708,6 +10708,21 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `running` (mode `0600`): holds Lever's PID while running and is removed on a
   clean stop. If present at the next start, Lever logs a `restart` entry naming
   the previous PID and marks any still-working turns and subagents `interrupted`.
+
+### How much of a streamed reply survives a restart
+
+The drawer receives each piece of an answer or thought as it comes.
+Reopening the thread shows those words too. Lever saves the first piece
+right away, then gathers up to about 50 ms of text at a time. More words
+do not push that deadline back. A batch that reaches 8 KiB is saved early.
+Lever saves the words so far before an act, a question, a Stop or the end
+of a turn, including when the harness exits.
+
+If Lever itself is killed, the last unsaved batch can be lost. With the
+event loop running and the database accepting writes, that is at most
+about 50 ms of text. Lever appends each saved batch to `text_parts` and
+joins the pieces once when the turn ends. On restart it does the same for
+an interrupted turn. See the [measurements for four harnesses](../docs/development/lever-streamed-text-2026-12-29.md).
 
 ### Which databases Lever opens
 
