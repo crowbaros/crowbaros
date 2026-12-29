@@ -144,7 +144,7 @@ requests! {
     }
     CancelCopy { Some("cancel-project-copy") => { project: "p".into(), key: KEY.into() } }
     RunAction {
-        Some("list-projects") => { project: "p".into(), action: "a".into(), revision: "r".into(), copy: None },
+        Some("run-project-script") => { project: "p".into(), action: "a".into(), revision: "r".into(), copy: None },
         Some("project-copies") => {
             project: "p".into(), action: "a".into(), revision: "r".into(), copy: Some("c".into())
         },
