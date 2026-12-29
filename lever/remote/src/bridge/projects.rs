@@ -4,9 +4,9 @@ mod folders;
 mod jobs;
 
 use super::{
-    Call, ClientRequest as Local, Pools, Reply as Received, project, quotes,
+    Call, ClientRequest as Local, Pools, Reply as Received, paths, project, quotes,
     requests::{GONE, send},
-    side::{Side, ask, error},
+    side::{Side, ask, error, refusal},
     wire::{self, Place, Reply, Request, Target},
 };
 use crowbar_ipc::frames::FramedStream;
@@ -31,6 +31,7 @@ const RUNS: usize = 64;
 const RUNNING: &str = "This action is already running.";
 const KEY: &str = "Expected a key of 32 hexadecimal digits.";
 const HIDDEN: &str = "Lever could not complete this request. Check the project on the desktop.";
+const HIDDEN_ELSEWHERE: &str = "Lever could not complete this request. Check Lever on the desktop.";
 
 struct Lookup {
     home: PathBuf,
@@ -38,37 +39,20 @@ struct Lookup {
     runs: Vec<wire::Run>,
 }
 
-/// Lever's message with folders named from the home, or a plain one when it
-/// names a folder elsewhere on the machine.
-fn redact(message: &str, home: &Path) -> String {
-    let real = home.canonicalize().unwrap_or_default();
-    let mut text = message.to_owned();
-    for home in [real.to_str(), home.to_str()]
-        .into_iter()
-        .flatten()
-        .filter(|home| home.len() > 1)
-    {
-        text = text.replace(&format!("{home}/"), "~/");
-    }
-    let mut before = ' ';
-    let absolute = text.char_indices().any(|(at, c)| {
-        let rest = &text[at..];
-        let web = rest.starts_with("//") && ["http:", "https:"].iter().any(|kind| text[..at].ends_with(kind));
-        let starts = c == '/' && !web && !(before.is_alphanumeric() || "~._-/".contains(before));
-        before = c;
-        starts && rest[1..].starts_with(|next: char| !next.is_whitespace())
-    });
-    if absolute { HIDDEN.to_owned() } else { text }
-}
-
-pub(super) fn refused(reply: Received, home: &Path) -> Reply {
-    match reply {
-        Received::Error { message, .. } | Received::ThreadRefused { message, .. } => Reply::Error {
-            message: redact(&message, home),
-        },
-        Received::Closing { .. } => error("Waiting on desktop"),
-        _ => error("Lever could not complete this request."),
-    }
+/// What to say in place of a message that names a path from the root.
+pub(super) fn hidden(request: &Request) -> &'static str {
+    let project = slow(request)
+        || matches!(
+            request,
+            Request::Send { .. }
+                | Request::PreviewProjectArchive { .. }
+                | Request::ArchiveProject { .. }
+                | Request::RestoreProject { .. }
+                | Request::RemoveProject { .. }
+                | Request::CancelCopy { .. }
+                | Request::StopAction { .. }
+        );
+    if project { HIDDEN } else { HIDDEN_ELSEWHERE }
 }
 
 fn valid_key(key: &str) -> bool {
@@ -129,7 +113,7 @@ fn start_info(side: &Side, view: Lookup, project: String) -> io::Result<Reply> {
             }),
             setup: folder.setup,
         },
-        other => refused(other, &view.home),
+        other => refusal(other),
     })
 }
 
@@ -148,11 +132,11 @@ fn copies(side: &Side, view: Lookup, project: String, before: Option<String>) ->
                 .collect(),
             before,
         },
-        other => refused(other, &view.home),
+        other => refusal(other),
     })
 }
 
-fn info(socket: &mut FramedStream, side: &Side, home: &Path, project: &str) -> io::Result<Result<ProjectInfo, Reply>> {
+fn info(socket: &mut FramedStream, side: &Side, project: &str) -> io::Result<Result<ProjectInfo, Reply>> {
     let mut cursor = None;
     loop {
         let request = Local::ListProjects(ListProjects {
@@ -163,7 +147,7 @@ fn info(socket: &mut FramedStream, side: &Side, home: &Path, project: &str) -> i
         });
         let page = match ask(socket, request, side.deadline)? {
             Received::ProjectList(page) => page,
-            other => return Ok(Err(refused(other, home))),
+            other => return Ok(Err(refusal(other))),
         };
         if let Some(info) = page.projects.into_iter().find(|info| info.id == project) {
             return Ok(Ok(info));
@@ -176,9 +160,9 @@ fn info(socket: &mut FramedStream, side: &Side, home: &Path, project: &str) -> i
 }
 
 fn actions(side: &Side, view: Lookup, project: &str) -> io::Result<Reply> {
-    let info = match info(&mut side.connect(side.deadline)?, side, &view.home, project)? {
+    let info = match info(&mut side.connect(side.deadline)?, side, project)? {
         Ok(info) => info,
-        Err(refusal) => return Ok(refusal),
+        Err(refused) => return Ok(refused),
     };
     let saved = |run: &wire::Run| info.scripts.iter().any(|script| script.id == run.action);
     let runs = view
@@ -212,7 +196,7 @@ fn notes(
     });
     let found = match ask(&mut side.connect(side.deadline)?, request, side.deadline)? {
         Received::ProjectNotes(found) => found,
-        other => return Ok(refused(other, &view.home)),
+        other => return Ok(refusal(other)),
     };
     let from = match before {
         None => 0,
@@ -233,14 +217,14 @@ fn notes(
     })
 }
 
-fn change(side: &Side, view: &Lookup, request: Local) -> io::Result<Reply> {
+fn change(side: &Side, request: Local) -> io::Result<Reply> {
     Ok(match ask(&mut side.connect(side.deadline)?, request, side.deadline)? {
         Received::ProjectSaved { project: Some(project) } | Received::ProjectUpdated { project, .. } => {
             Reply::ProjectSaved { project }
         }
         Received::Sent { thread, .. } => Reply::Sent { thread },
         Received::ProjectMade { .. } | Received::ProjectSaved { .. } | Received::Ok => Reply::Ok {},
-        other => refused(other, &view.home),
+        other => refusal(other),
     })
 }
 
@@ -273,8 +257,8 @@ fn lookup(side: &Side, view: Lookup, request: Request) -> io::Result<Reply> {
         _ => Err("Lever could not complete this request."),
     };
     match opening {
-        Ok(local) => change(side, &view, local),
-        Err(refusal) => Ok(error(refusal)),
+        Ok(local) => change(side, local),
+        Err(refused) => Ok(error(refused)),
     }
 }
 
@@ -417,7 +401,7 @@ impl Projects {
         match request.clone() {
             Request::PrepareCopy { project, key, start } => {
                 if valid_key(&key) {
-                    pools.jobs.prepare(call, view, &project, &key, start);
+                    pools.jobs.prepare(call, &project, &key, start);
                 } else {
                     let _ = call.result.send(error(KEY));
                 }
@@ -432,7 +416,7 @@ impl Projects {
                 quotes,
                 ..
             } => match send(target, text, &quotes, |id| self.primary(id)) {
-                Ok(request) => pools.projects.start(call, move |side| change(&side, &view, request)),
+                Ok(request) => pools.projects.start(call, move |side| change(&side, request)),
                 Err(refused) => {
                     let _ = call.result.send(error(refused));
                 }
@@ -440,7 +424,7 @@ impl Projects {
             Request::Send {
                 target, text, quotes, ..
             } => match launch(target, text, &quotes) {
-                Ok(request) => pools.jobs.launch(call, view, request),
+                Ok(request) => pools.jobs.launch(call, request),
                 Err(refused) => {
                     let _ = call.result.send(error(refused));
                 }
@@ -466,7 +450,7 @@ impl Projects {
                         copy_path: copy,
                         setup: false,
                     };
-                    pools.jobs.run(call, view, run);
+                    pools.jobs.run(call, run);
                 }
             }
             request => {
@@ -527,7 +511,7 @@ impl Projects {
                 revision: preview.revision.clone(),
                 scope: project::archive_scope(*preview),
             },
-            other => refused(other, &self.home),
+            other => refusal(other),
         }
     }
 
@@ -550,7 +534,10 @@ impl Projects {
 
     /// Whether the run says something new. Output arrives with its end alone.
     pub(super) fn run(&mut self, run: &ProjectScriptRun) -> Option<wire::Run> {
-        let diagnostic = run.diagnostic.as_deref().map(|text| redact(text, &self.home));
+        let diagnostic = run
+            .diagnostic
+            .as_deref()
+            .map(|text| paths::from_home(text, &self.home, HIDDEN));
         let run = project::run(run, self.copy_of(run), diagnostic);
         if self
             .runs

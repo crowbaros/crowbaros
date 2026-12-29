@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crate::{bridge::TIMEOUT, stream::Stream};
+use crate::bridge::TIMEOUT;
 use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, VERSION_1, read_frame, state_version, write_frame};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -19,12 +19,7 @@ fn request(jobs: &Jobs, wait: Duration) -> mpsc::Receiver<Reply> {
         result,
         files: None,
     };
-    let view = Lookup {
-        home: "/home/ann".into(),
-        cursor: Stream::new().unwrap().cursor(),
-        runs: Vec::new(),
-    };
-    jobs.prepare(call, view, "p", "key", wire::CopyStart::Current {});
+    jobs.prepare(call, "p", "key", wire::CopyStart::Current {});
     receive
 }
 
@@ -48,7 +43,7 @@ fn a_copy_that_fails_after_its_answer_tells_the_next_request_once() {
     let mut peer = accept();
     assert_eq!(answer(first), Reply::Preparing {});
     assert_eq!(answer(request(&jobs, TIMEOUT)), Reply::Preparing {});
-    let failure = json!({"reply":"error","message":"The copy in /home/ann/copies/c took too long."});
+    let failure = json!({"reply":"error","message":"The copy took too long."});
     write_frame(&mut peer, &failure).unwrap();
     let until = Instant::now() + TIMEOUT;
     let told = loop {
@@ -57,7 +52,7 @@ fn a_copy_that_fails_after_its_answer_tells_the_next_request_once() {
             reply => break reply,
         }
     };
-    assert_eq!(told, error("The copy in ~/copies/c took too long."));
+    assert_eq!(told, error("The copy took too long."));
     let again = request(&jobs, TIMEOUT);
     write_frame(
         &mut accept(),
@@ -138,22 +133,6 @@ proptest! {
         projects.listed(Vec::new(), Vec::new());
         prop_assert!(projects.runs.iter().all(|run| !run.status.finished()));
         prop_assert_eq!(projects.runs.len(), wanted(false).len());
-    }
-
-    #[test]
-    fn a_message_never_names_a_folder_from_the_root(
-        words in prop::collection::vec(("([a-z]{0,3}[:=,;(<{“'\\[])?", prop::sample::select(vec![
-            "", "/home/ann/art", "/home/anna/x", "/etc/passwd", "/tmp", "file:///etc/x", "~/art", "and/or", "https://example.org/a"
-        ])), 0..6)
-    ) {
-        let text = words.iter().map(|(before, path)| format!("{before}{path}")).collect::<Vec<_>>().join(" ");
-        let shown = redact(&text, Path::new("/home/ann"));
-        for folder in ["/home", "/etc", "/tmp"] {
-            prop_assert!(!shown.contains(folder), "{}", shown);
-        }
-        if words.iter().all(|(before, path)| before.is_empty() && !path.starts_with(['/', 'f'])) {
-            prop_assert_eq!(shown, text);
-        }
     }
 }
 

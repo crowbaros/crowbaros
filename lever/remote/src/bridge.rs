@@ -8,6 +8,7 @@ mod details;
 mod diffs;
 mod events;
 mod history;
+mod paths;
 mod projects;
 mod quotes;
 mod requests;
@@ -51,6 +52,7 @@ struct Call {
 struct Inbox {
     sender: mpsc::SyncSender<Call>,
     wake: UnixStream,
+    home: PathBuf,
 }
 
 #[derive(Clone)]
@@ -72,7 +74,8 @@ impl Bridge {
     fn call(&self, request: wire::Request, files: Option<Claim>) -> io::Result<wire::Reply> {
         let deadline = Instant::now() + TIMEOUT;
         let (result, receive) = mpsc::channel();
-        {
+        let hidden = projects::hidden(&request);
+        let home = {
             let mut inbox = self.0.lock().map_err(|_| disconnected())?;
             let inbox = inbox.as_mut().ok_or_else(disconnected)?;
             inbox
@@ -85,10 +88,17 @@ impl Bridge {
                 })
                 .map_err(|_| disconnected())?;
             inbox.wake.write_all(&[1])?;
-        }
-        receive
+            inbox.home.clone()
+        };
+        let reply = receive
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| disconnected())
+            .map_err(|_| disconnected())?;
+        Ok(match reply {
+            wire::Reply::Error { message } => wire::Reply::Error {
+                message: paths::from_home(&message, &home, hidden),
+            },
+            reply => reply,
+        })
     }
 }
 
@@ -209,7 +219,8 @@ impl<'a> Session<'a> {
             let current = inbox.upgrade().ok_or_else(disconnected)?;
             let mut slot = current.lock().map_err(|_| disconnected())?;
             self.activate()?;
-            *slot = Some(Inbox { sender, wake });
+            let home = self.projects.home().to_owned();
+            *slot = Some(Inbox { sender, wake, home });
         }
         loop {
             self.deadline = Instant::now() + TIMEOUT;
@@ -310,7 +321,6 @@ impl Session<'_> {
                     let _ = call.result.send(side::error(FILES_IN_A_COPY));
                     return Ok(None);
                 }
-                let home = self.projects.home().to_owned();
                 match requests::send(target.clone(), text.clone(), quotes, |id| self.projects.primary(id)) {
                     Ok(send) => {
                         let Some(files) = call.files.take() else {
@@ -318,7 +328,7 @@ impl Session<'_> {
                         };
                         pools
                             .sends
-                            .start(call, move |side| attachments::send(&side, send, files, &home));
+                            .start(call, move |side| attachments::send(&side, send, files));
                     }
                     Err(refused) => {
                         drop(call.files.take());

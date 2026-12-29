@@ -140,7 +140,8 @@ files go once Lever replies. Without a reply Lever may still read them, so
 they stay until they expire, ten minutes after they were last used, also
 across a restart. Files that no message has claimed go with a revoked
 device. Cleanup removes only files with names the host generates, and only
-in this folder. A path in Lever's refusal never reaches the phone.
+in this folder. When Lever's refusal names this folder, the phone gets a
+plain message instead.
 
 ### Projects and folders
 
@@ -151,8 +152,7 @@ under the same rules. The path starts at the home that Lever reports. The
 bridge opens the folder, reads back where that led and refuses one outside
 the home or below a hidden folder. Lever gets that resolved path. To open a
 project it also gets the folder's identity, so a folder swapped in between
-is refused. Replies name folders from the home. Lever's message about a
-folder elsewhere is replaced by a plain one.
+is refused. Replies name folders from the home.
 
 Up to four project requests use connections of their own. Listing, opening
 and creating folders has two more, so a network folder that never answers
@@ -168,13 +168,21 @@ Existing streams receive a resync in a new epoch. A lost reply can mean
 that Lever already acted. Check the new view before deciding whether to
 send the request again.
 
+### Paths in refusals
+
+Every `error` reply that can hold Lever's words passes `Bridge::call`, which
+names folders in the home from the home. When a message may name any other
+path from the root, a plain message replaces all of it, since nothing marks
+where a path with spaces or quotes ends. Relative paths, web addresses and
+commands such as `/fast` stay. A message with a command and any other slash
+after it is replaced too.
+
 ## Commands and stops
 
 The worker passes [`commands`, `unqueue`, `stop_command`, `withdraw_task` and
 `stop_group`](../../libs/crowbar-protocol/fixtures/remote/v1/README.md#commands-and-single-stops)
-to Lever on its own connection, since Lever answers each at once. Lever's
-refusals reach the client as they are, except that a harness that is missing
-or too old is only called unavailable, which keeps its path on the machine.
+to Lever on its own connection, since Lever answers each at once. A harness
+that is missing or too old is only called unavailable.
 
 Lever sends a thread's whole command list each time its token count changes.
 The worker compares each list with the last and publishes `commands_changed`

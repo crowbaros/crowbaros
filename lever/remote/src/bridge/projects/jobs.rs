@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Lookup, copy, info, refused};
+use super::{copy, info};
 use crate::bridge::{
     Call, ClientRequest as Local, Reply as Received,
-    side::{self, Side, ask, error},
+    side::{self, Side, ask, error, refusal},
     wire::{self, Reply},
 };
 use crowbar_ipc::frames::{FrameError, FramedStream};
@@ -132,7 +132,7 @@ fn start(project: &str, start: wire::CopyStart, key: &str) -> CreateProjectCopy 
     }
 }
 
-fn made(reply: Received, home: &Path) -> Reply {
+fn made(reply: Received) -> Reply {
     match reply {
         Received::ProjectCopy { copy: made } => Reply::Copy {
             copy: copy(&made, None),
@@ -144,7 +144,7 @@ fn made(reply: Received, home: &Path) -> Reply {
             code: ErrorCode::Working,
             ..
         } => Reply::Preparing {},
-        other => refused(other, home),
+        other => refusal(other),
     }
 }
 
@@ -152,7 +152,7 @@ fn message(socket: &mut FramedStream, until: Instant) -> Result<ServerMessage, F
     socket.read_frame_before(until)
 }
 
-fn finish(side: &Side, home: &Path, request: &Local, hold: &Hold, result: &mpsc::Sender<Reply>) -> io::Result<()> {
+fn finish(side: &Side, request: &Local, hold: &Hold, result: &mpsc::Sender<Reply>) -> io::Result<()> {
     let ended = (|| {
         let mut socket = side.connect(side.deadline)?;
         socket.write_frame_before(request, side.deadline)?;
@@ -172,7 +172,7 @@ fn finish(side: &Side, home: &Path, request: &Local, hold: &Hold, result: &mpsc:
     })();
     match ended {
         Ok(reply) => {
-            let reply = made(reply, home);
+            let reply = made(reply);
             hold.end(match &reply {
                 Reply::Error { message } => Some(message),
                 _ => None,
@@ -187,13 +187,7 @@ fn finish(side: &Side, home: &Path, request: &Local, hold: &Hold, result: &mpsc:
     }
 }
 
-fn copy_path(
-    socket: &mut FramedStream,
-    side: &Side,
-    view: &Lookup,
-    project: &str,
-    id: String,
-) -> io::Result<Result<String, Reply>> {
+fn copy_path(socket: &mut FramedStream, side: &Side, project: &str, id: String) -> io::Result<Result<String, Reply>> {
     let request = Local::ProjectCopies(ProjectCopies {
         project: project.to_owned(),
         before: None,
@@ -205,38 +199,37 @@ fn copy_path(
             .find(|status| status.copy.id == id)
             .map(|status| status.copy.working.path)
             .ok_or_else(|| error("This copy is unavailable.")),
-        other => Err(refused(other, &view.home)),
+        other => Err(refusal(other)),
     })
 }
 
 fn action_folder(
     socket: &mut FramedStream,
     side: &Side,
-    view: &Lookup,
     request: &RunProjectScript,
 ) -> io::Result<Result<String, Reply>> {
-    let folder = info(socket, side, &view.home, &request.project)?.map(|info| {
+    let folder = info(socket, side, &request.project)?.map(|info| {
         let action = info.scripts.into_iter().find(|script| script.id == request.script_id)?;
         Some(action.folder.unwrap_or(info.path))
     });
     let folder = match folder {
         Ok(folder) => folder,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(refused) => return Ok(Err(refused)),
     };
     Ok(folder.ok_or_else(|| error("This action is unavailable. Read the actions again.")))
 }
 
-fn run(side: &Side, view: &Lookup, mut request: RunProjectScript, result: &mpsc::Sender<Reply>) -> io::Result<()> {
+fn run(side: &Side, mut request: RunProjectScript, result: &mpsc::Sender<Reply>) -> io::Result<()> {
     let mut socket = side.connect(side.deadline)?;
     let copy = request.copy_path.take();
     let place = match copy.clone() {
-        Some(id) => copy_path(&mut socket, side, view, &request.project, id)?,
-        None => action_folder(&mut socket, side, view, &request)?,
+        Some(id) => copy_path(&mut socket, side, &request.project, id)?,
+        None => action_folder(&mut socket, side, &request)?,
     };
     let folder = match place {
         Ok(folder) => folder,
-        Err(refusal) => {
-            let _ = result.send(refusal);
+        Err(refused) => {
+            let _ = result.send(refused);
             return Ok(());
         }
     };
@@ -266,7 +259,7 @@ fn run(side: &Side, view: &Lookup, mut request: RunProjectScript, result: &mpsc:
                 if !started {
                     let _ = result.send(match reply {
                         Received::ProjectScript(run) => Reply::Run { run: run.run_id },
-                        other => refused(other, &view.home),
+                        other => refusal(other),
                     });
                 }
                 return Ok(());
@@ -292,18 +285,18 @@ impl Jobs {
         }
     }
 
-    pub(super) fn prepare(&self, call: Call, view: Lookup, project: &str, key: &str, from: wire::CopyStart) {
+    pub(super) fn prepare(&self, call: Call, project: &str, key: &str, from: wire::CopyStart) {
         let request = Local::CreateProjectCopy(start(project, from, key));
-        self.finish(call, view, (project.to_owned(), key.to_owned()), request);
+        self.finish(call, (project.to_owned(), key.to_owned()), request);
     }
 
-    pub(super) fn launch(&self, call: Call, view: Lookup, request: LaunchThread) {
+    pub(super) fn launch(&self, call: Call, request: LaunchThread) {
         let key = format!("launch {}", request.request_id.as_deref().unwrap_or_default());
         let project = request.project.clone().unwrap_or_default();
-        self.finish(call, view, (project, key), Local::LaunchThread(request));
+        self.finish(call, (project, key), Local::LaunchThread(request));
     }
 
-    fn finish(&self, call: Call, view: Lookup, key: Key, request: Local) {
+    fn finish(&self, call: Call, key: Key, request: Local) {
         let hold = match self.held.begin(key) {
             Ok(hold) => hold,
             Err(failure) => {
@@ -314,11 +307,11 @@ impl Jobs {
             }
         };
         self.pool.hold(call, move |side, result| {
-            let _ = finish(&side, &view.home, &request, &hold, &result);
+            let _ = finish(&side, &request, &hold, &result);
         });
     }
 
-    pub(super) fn run(&self, call: Call, view: Lookup, request: RunProjectScript) {
+    pub(super) fn run(&self, call: Call, request: RunProjectScript) {
         let place = request.copy_path.as_deref().unwrap_or_default();
         let key = format!("action {} {place}", request.script_id);
         let Ok(hold) = self.held.begin((request.project.clone(), key)) else {
@@ -327,7 +320,7 @@ impl Jobs {
         };
         self.pool.hold(call, move |side, result| {
             let _hold = hold;
-            let _ = run(&side, &view, request, &result);
+            let _ = run(&side, request, &result);
         });
     }
 }

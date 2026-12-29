@@ -178,10 +178,13 @@ pub(super) fn connect(listener: &UnixListener) -> UnixStream {
     let timeout = Timespec::try_from(TIMEOUT).unwrap();
     assert_eq!(poll(&mut ready, Some(&timeout)).unwrap(), 1);
     let (mut reader, _) = listener.accept().unwrap();
-    reader.set_read_timeout(Some(TIMEOUT)).unwrap();
-    state_version(&mut reader, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
-
+    greet(&mut reader);
     reader
+}
+
+pub(super) fn greet(reader: &mut UnixStream) {
+    reader.set_read_timeout(Some(TIMEOUT)).unwrap();
+    state_version(reader, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
 }
 
 pub(super) fn hold_models(listener: &UnixListener) -> UnixStream {
