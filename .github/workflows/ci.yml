@@ -45,6 +45,7 @@ jobs:
       interface_packages: ${{ steps.classify.outputs.interface_packages }}
       interface_legs: ${{ steps.classify.outputs.interface_legs }}
       rust_legs: ${{ steps.classify.outputs.rust_legs }}
+      sandbox_only: ${{ steps.classify.outputs.sandbox_only }}
       saved_appearance: ${{ steps.classify.outputs.saved_appearance }}
       spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}
       compositor: ${{ steps.classify.outputs.compositor }}
@@ -237,6 +238,7 @@ jobs:
     env:
       CROWBAR_HOST_BUS_TESTS: "1"
       CROWBAR_ISOLATION_TESTS: "1"
+      SANDBOX_ONLY: ${{ matrix.suite == 'Crates' && needs.changes.outputs.sandbox_only == 'true' }}
       RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-cli crowbar-fs crowbar-helpers crowbar-identity crowbar-ipc crowbar-launcher crowbar-lever crowbar-markup crowbar-notify crowbar-person crowbar-portal crowbar-protocol crowbar-recorder crowbar-remote crowbar-spelling crowbar-theme crowbar-transfer crowbar-transfer-service crowbar-vendor-apps crowbar-vendor-updates crowbar-zone-suggestions xtask"
     steps:
       - name: Checkout
@@ -248,6 +250,7 @@ jobs:
 
       - name: Install Rust
         id: rustc
+        if: env.SANDBOX_ONLY != 'true'
         env:
           LOCK: ${{ hashFiles('Cargo.lock') }}
           MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}
@@ -259,6 +262,7 @@ jobs:
 
       - name: Restore Cargo cache
         id: cache
+        if: env.SANDBOX_ONLY != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -274,9 +278,11 @@ jobs:
 
       # Root Cargo.toml patches gpui-pre to third_party/gpui/gpui-source, which Cargo requires on disk for any workspace build.
       - name: Prepare GPUI
+        if: env.SANDBOX_ONLY != 'true'
         run: python3 third_party/gpui/packaging/prepare-gpui.py
 
       - name: Align file times with cached build
+        if: env.SANDBOX_ONLY != 'true'
         run: |
           old=@946684800
           if [ ! -d target ]; then
@@ -342,7 +348,7 @@ jobs:
           .github/workflows/apt_install.sh ffmpeg
 
       - name: Install nextest
-        if: matrix.suite == 'Crates'
+        if: matrix.suite == 'Crates' && env.SANDBOX_ONLY != 'true'
         run: |
           archive="$RUNNER_TEMP/nextest.tar.gz"
           curl -fsSL --retry 3 https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz -o "$archive"
