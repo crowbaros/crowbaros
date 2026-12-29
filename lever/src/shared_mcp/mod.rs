@@ -103,9 +103,9 @@ fn check_exchange(exchange: impl FnMut(Value, &mut bool) -> Result<Value>) -> Re
 }
 
 fn start_exchange(hello: Value, mut exchange: impl FnMut(Value, &mut bool) -> Result<Value>) -> Result<Tools> {
-    let mut pages = tools::Pages::default();
+    let mut changed_during_setup = false;
     let id = hello["id"].clone();
-    let hello = exchange(hello, &mut pages.changed)?;
+    let hello = exchange(hello, &mut changed_during_setup)?;
     if hello["jsonrpc"] != "2.0" || hello["id"] != id || !hello["result"]["protocolVersion"].is_string() {
         return Err("The server refused MCP initialization. Check its setup and credentials.");
     }
@@ -114,9 +114,9 @@ fn start_exchange(hello: Value, mut exchange: impl FnMut(Value, &mut bool) -> Re
     }
     exchange(
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-        &mut pages.changed,
+        &mut changed_during_setup,
     )?;
-    let mut tools = pages.list(exchange)?;
+    let mut tools = tools::Pages::default().list(exchange)?;
     tools.instructions = hello["result"]["instructions"].as_str().map(str::to_owned);
     Ok(tools)
 }
