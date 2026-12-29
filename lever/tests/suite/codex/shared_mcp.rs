@@ -150,7 +150,10 @@ fn shared_mcp_stop_and_archive_end_only_the_selected_threads_server() {
     assert_eq!(call(&mut person, json!({"op":"stop","thread":one}))["reply"], "ok");
     wait_for_shared_exit(first);
     assert!(crate::common::alive(second));
-    assert_eq!(call(&mut person, json!({"op":"archive","thread":two}))["reply"], "archived");
+    assert_eq!(
+        call(&mut person, json!({"op":"archive","thread":two}))["reply"],
+        "archived"
+    );
     wait_for_shared_exit(second);
 }
 
