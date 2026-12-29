@@ -192,7 +192,6 @@ proptest! {
                 prop_assert!(start || old == new);
             }
         }
-        prop_assert!(matches!(strip_base64_images_from_patch(&after), Cow::Borrowed(_)));
     }
 }
 
@@ -340,4 +339,30 @@ fn a_picture_in_one_version_says_nothing_about_the_other() {
             format!(" magic: /9j/\n{after}")
         );
     }
+}
+
+#[test]
+fn a_wrapped_picture_in_the_url_alphabet_is_replaced() {
+    let row = "aB3-_xY9".repeat(9);
+    assert_eq!(
+        strip_base64_images_from_patch(&format!("+iVBORw0KGgo{}\n+{row}\n+{row}\n", &row[11..])),
+        format!("+{PNG}\n").repeat(3)
+    );
+}
+
+#[test]
+fn a_mention_beside_a_path_or_another_start_is_told_apart() {
+    for next in [
+        "stripBase64ImagesFromPatch(text);",
+        "SomeLongCamelCaseIdentifier;",
+        "SOMEVERYLONGCONFIGKEYNAME=value",
+    ] {
+        let patch = format!("+// check /9j/path/to/some/fixture\n+{next}\n");
+        assert_eq!(strip_base64_images_from_patch(&patch), patch);
+    }
+    let rows = format!("+{}\n", "A".repeat(64)).repeat(2);
+    assert_eq!(
+        strip_base64_images_from_patch(&format!("+iVBORw0KGgo/9j/\n{rows}")),
+        format!("+iVBORw0KGgo/9j/\n+{PNG}\n+{PNG}\n")
+    );
 }

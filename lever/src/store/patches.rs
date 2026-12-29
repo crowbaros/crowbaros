@@ -61,14 +61,20 @@ fn picture_run(content: &str, start: usize) -> (usize, usize) {
     (end, count)
 }
 
+fn mixed(run: &str) -> bool {
+    run.contains(|c: char| c.is_ascii_uppercase())
+        && run.contains(|c: char| c.is_ascii_lowercase())
+        && run.contains(|c: char| c.is_ascii_digit())
+}
+
 /// How far a line goes on with a picture from the line before, and its base64
-/// characters. Words joined by `-` or `_` and escaped line feeds are no part of
-/// a wrapped picture.
+/// characters. Escaped line feeds are no part of a wrapped picture. A run with
+/// `-` or `_` is one only when it mixes both cases and digits, unlike a name.
 fn opening_run(content: &str) -> (usize, usize) {
     let (end, count) = picture_run(content, 0);
     let run = &content[..end];
     if run.contains(|c: char| c.is_ascii_alphanumeric() || c == '/')
-        && !run.contains(['-', '_'])
+        && (!run.contains(['-', '_']) || mixed(run))
         && !run.replace("\\/", "").contains('\\')
         && !IMAGE_BASE64_MAGICS.iter().any(|(magic, ..)| run.starts_with(magic))
     {
@@ -106,7 +112,10 @@ fn follow(lines: &[Line<'_>], next: usize, count: usize, other: &str) -> Wrapped
         let rest = &line.content[end..];
         let closed = (wrapped.total + length).is_multiple_of(4)
             && (rest.starts_with(['"', '\'', '`', ')', '<']) || rest.starts_with("\\\""));
-        if length < width || !(rest.is_empty() || closed) {
+        if !(rest.is_empty() || closed) {
+            break;
+        }
+        if length < width {
             wrapped.tail = length;
             break;
         }
@@ -145,7 +154,7 @@ pub(crate) fn strip_base64_images_from_patch(patch: &str) -> Cow<'_, str> {
             out.push_str(placeholder);
             cursor = end;
         }
-        while let Some((rel, magic, prefix, placeholder)) = find_next_image_magic(&content[cursor..]) {
+        while let Some((rel, _, prefix, placeholder)) = find_next_image_magic(&content[cursor..]) {
             let start = cursor + rel;
             let (end, count) = picture_run(content, start);
             let before = &content[cursor..start];
@@ -175,9 +184,8 @@ pub(crate) fn strip_base64_images_from_patch(patch: &str) -> Cow<'_, str> {
                 replaced = true;
                 cursor = end;
             } else {
-                let past = if end < content.len() { end } else { start + magic.len() };
-                out.push_str(&content[cursor..past]);
-                cursor = past;
+                out.push_str(&content[cursor..end]);
+                cursor = end;
             }
         }
         out.push_str(&content[cursor..]);
