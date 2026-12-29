@@ -6,7 +6,7 @@ use super::super::sides;
 use super::super::wire::{ReplyFrame, RequestOutcome, default_cwd, error_outcome};
 use super::ordinary::Giving;
 use super::{CatalogDirectory, LIMITED_ACCESS, Service, ThreadMeta, factory, storage};
-use crate::project::{Folder, ProjectError};
+use crate::project::{ProjectError, StartFolders};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState,
     ProjectDelegation, ReadOnlyTarget, Reply,
@@ -219,7 +219,7 @@ impl Service {
         parent: Option<&ThreadMeta>,
         cwd: &str,
         limits: Option<&[&ProjectDelegation]>,
-        folders: Option<&[Folder]>,
+        folders: Option<&StartFolders>,
     ) -> RequestOutcome {
         let directory = CatalogDirectory {
             cwd: Some(cwd),
@@ -481,7 +481,7 @@ impl Service {
         let instance = &inst.id;
         let dir = self.models_dir(instance, directory.cwd);
         let catalog = self
-            .matching_model_catalog(instance, &dir, directory.folders)
+            .matching_model_catalog(instance, &dir, directory.projects())
             .filter(|_| !self.any_free_models_stale_for(instance) && !self.models_refresh_pending(instance));
         match state.for_work(inst.kind) {
             InstanceState::Off => return Err(DelegateStatus::Off),

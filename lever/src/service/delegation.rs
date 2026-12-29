@@ -549,7 +549,7 @@ impl Service {
             harness_name: self
                 .instance_config(&source.instance)
                 .map_or_default(|instance| instance.name.clone()),
-            catalog_folder: directory.folders.map(FolderFingerprint::checked),
+            catalog_folder: directory.fingerprint(),
             mode,
         })
     }
@@ -825,7 +825,7 @@ impl Service {
                         })
                     }) =>
             {
-                Some(folders.projects())
+                Some(folders)
             }
             None if copy_matches
                 && self
@@ -903,9 +903,8 @@ impl Service {
             None
         };
         let directory = self.delegate_directory(owner, &session.cwd, result)?;
-        if session.cwd != default_cwd()
-            && self.session_catalog_folder(child) != directory.folders.map(FolderFingerprint::checked)
-        {
+        let saved = self.session_catalog_folder(child);
+        if (saved.is_some() || session.cwd != default_cwd()) && saved != directory.fingerprint() {
             return Err(refused("The read-only session is no longer in the checked folder."));
         }
         self.limited_choice(

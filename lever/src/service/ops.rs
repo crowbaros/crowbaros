@@ -2107,7 +2107,7 @@ impl Service {
                 instance.as_deref(),
                 CatalogDirectory {
                     cwd: cwd.as_deref(),
-                    folders,
+                    folders: checked,
                 },
                 refresh,
                 log,
@@ -2117,7 +2117,7 @@ impl Service {
                 instance.as_deref().or(project_start.instance.as_deref()),
                 CatalogDirectory {
                     cwd: cwd.as_deref(),
-                    folders,
+                    folders: checked,
                 },
                 &model,
                 log,

@@ -361,7 +361,7 @@ impl Service {
         if !unread.is_empty() {
             return Err(NoRecovery::Unread(ModelReads::new(
                 &parent.cwd,
-                directory.folders,
+                directory.projects(),
                 unread,
             )));
         }
@@ -374,7 +374,7 @@ impl Service {
             project_limit: self.assignment_limit(plan.project.as_deref()),
             plan,
             names,
-            catalog: directory.folders.map(FolderFingerprint::checked),
+            catalog: directory.fingerprint(),
         })
     }
 }

@@ -516,7 +516,7 @@ impl Service {
             let why = waiting.task.copy.as_ref().and_then(|copy| copy.why.clone());
             let admitted = Some(CopyAdmission {
                 owner: waiting.project.as_deref(),
-                checked: planning.directory.folders.unwrap_or_default(),
+                checked: planning.directory.projects().unwrap_or_default(),
                 root: waiting.copy_root.as_ref(),
             });
             let Some(StartCopy {
@@ -559,7 +559,7 @@ impl Service {
                 Refusal::Request(outcome) => outcome.into(),
             })?);
         }
-        let catalog = planning.directory.folders.map(FolderFingerprint::checked);
+        let catalog = planning.directory.fingerprint();
         Ok(PlannedStart { waiting, plan, catalog })
     }
 

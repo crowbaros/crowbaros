@@ -484,7 +484,7 @@ impl Service {
         }
         let count = starting(requester, request, &proposed)?;
         self.require_room(&request.thread, Some(request), count)?;
-        let catalog = planning.directory.folders.map(FolderFingerprint::checked);
+        let catalog = planning.directory.fingerprint();
         if let Some((original, expected)) = &mut check.targets {
             if original == folder && !targets.is_subset(expected) {
                 expected.extend(targets);

@@ -388,7 +388,7 @@ fn side_refuses_stale_choices_extra_authority_and_non_surface_launches() {
     assert_eq!(resume(&mut drawer, &child)["turns"].as_array().unwrap().len(), 1);
 }
 
-fn side_at_home(dir: &Path) -> (RunningLever, UnixStream, String) {
+fn start_home_side(dir: &Path, question: &str) -> (RunningLever, UnixStream, String) {
     let home = dir.join("lever-home");
     let project = dir.join("Book");
     std::fs::create_dir(&home).unwrap();
@@ -402,11 +402,16 @@ fn side_at_home(dir: &Path) -> (RunningLever, UnixStream, String) {
     );
     assert_eq!(saved["reply"], "capability-status", "{saved}");
     let mut drawer = handshake(&lever.surface);
-    let mut ask = request(&parent, 1, "Why?");
+    let mut ask = request(&parent, 1, question);
     ask["source"]["cwd"] = json!(home);
     let sent = call(&mut drawer, ask);
     assert_eq!(sent["reply"], "sent", "{sent}");
     let child = sent["thread"].as_str().unwrap().to_owned();
+    (lever, drawer, child)
+}
+
+fn side_at_home(dir: &Path) -> (RunningLever, UnixStream, String) {
+    let (lever, mut drawer, child) = start_home_side(dir, "Why?");
     let events = turn_events(&mut drawer, &child, 1);
     assert_eq!(text_of(&events), "answered", "{events:?}");
     (lever, drawer, child)
@@ -419,6 +424,18 @@ fn a_home_side_accepts_a_follow_up_with_an_image_rule_in_another_folder() {
     let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":"Follow up"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     assert_eq!(text_of(&turn_events(&mut drawer, &child, 2)), "answered");
+}
+
+#[test]
+fn a_home_side_delivers_the_queued_follow_up_in_the_same_folder() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, child) = start_home_side(&dir.0, "until released");
+    let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":"Follow up"}));
+    assert_eq!(sent["reply"], "queued", "{sent}");
+    std::fs::write(dir.0.join(format!("release-{child}")), "").unwrap();
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 2)), "answered");
+    let record = resume(&mut drawer, &child);
+    assert_eq!(record["turns"][1]["message"], "Follow up", "{record}");
 }
 
 #[test]

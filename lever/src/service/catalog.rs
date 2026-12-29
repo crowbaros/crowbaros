@@ -30,7 +30,7 @@ use crate::harness::{
     Switches, TypedSwitch,
 };
 use crate::log::Log;
-use crate::project::{Folder, FolderFingerprint};
+use crate::project::{Folder, FolderFingerprint, StartFolders};
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, HarnessInstanceConfig, InstanceState,
@@ -119,7 +119,17 @@ type Efforts = HashMap<String, Vec<EffortOption>>;
 #[derive(Clone, Copy)]
 pub(super) struct CatalogDirectory<'a> {
     pub(super) cwd: Option<&'a str>,
-    pub(super) folders: Option<&'a [Folder]>,
+    pub(super) folders: Option<&'a StartFolders>,
+}
+
+impl<'a> CatalogDirectory<'a> {
+    pub(super) fn projects(self) -> Option<&'a [Folder]> {
+        self.folders.map(StartFolders::projects)
+    }
+
+    pub(super) fn fingerprint(self) -> Option<FolderFingerprint> {
+        self.folders.map(StartFolders::fingerprint)
+    }
 }
 
 pub(super) enum CatalogSource<'a> {
@@ -965,7 +975,8 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let instance_id = inst.id.clone();
-        let CatalogDirectory { cwd, folders } = destination;
+        let folders = destination.projects();
+        let cwd = destination.cwd;
         let dir = self.models_dir(&instance_id, cwd);
 
         if self.any_free_models_stale_for(&instance_id) {
@@ -1085,7 +1096,7 @@ impl Service {
             _ => false,
         };
         let dir = self.models_dir(instance_id, directory.cwd);
-        let target = match self.matching_model_catalog(instance_id, &dir, directory.folders) {
+        let target = match self.matching_model_catalog(instance_id, &dir, directory.projects()) {
             None => Probe::models(dir),
             Some(catalog)
                 if catalog.models.iter().any(|offered| offered.id == model)
@@ -1098,7 +1109,7 @@ impl Service {
         answers.then(|| UnreadOffer {
             instance: instance_id.to_owned(),
             target,
-            folders: directory.folders.map(<[_]>::to_vec),
+            folders: directory.projects().map(<[_]>::to_vec),
         })
     }
 
@@ -1188,7 +1199,8 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        let CatalogDirectory { cwd, folders } = destination;
+        let folders = destination.projects();
+        let cwd = destination.cwd;
         let dir = self.models_dir(&instance_id, cwd);
         let cached = self
             .catalog
