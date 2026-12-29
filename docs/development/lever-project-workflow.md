@@ -112,8 +112,9 @@ thread, added, corrected and stopped goals, restarted Lever, resumed the first
 project, replayed a duplicate-key request without new work and returned to a
 separate manuscript project after restart. All observed replies and folder
 identities matched the requested destinations, and no live-model bug was found.
-A later live drawer check opened a synthetic project folder and returned the
-exact `DRAWER_OK` response from its manuscript without editing the file. The
-project gallery's themes and sizes, the project-capacity scenario, held
-assignment recovery and live cost or timing remain unmeasured. The final council
-review found no remaining blockers.
+A later live drawer input check opened a synthetic project folder and returned
+the exact `DRAWER_OK` response from `chapter.md` without editing the file.
+Drawer focus retention during incoming updates, the project gallery's themes
+and sizes, the project-capacity scenario, held assignment recovery and live
+cost or timing remain unmeasured. The final council review found no remaining
+blockers.
