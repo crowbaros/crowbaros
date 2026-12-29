@@ -111,6 +111,9 @@ def run(names, run_scenario):
             save()
             try:
                 row['result'] = 'failed' if run_scenario(row['scenario'], shared) else 'passed'
+            except StaleBuild:
+                row['result'] = 'failed'
+                raise
             finally:
                 row['run'] = str(shared.guest.work) if shared.guest else None
             if shared.guest.running():

@@ -1559,9 +1559,9 @@ until the guest has been stopped and the results are written.
 
 The build is pinned to the revision, every uncommitted change, the build
 options and the image file. The batch checks them before each scenario and
-again once its guest has its copy. When one differs, the batch stops and the
-remaining scenarios are not run. Another Base build in the same checkout
-replaces the image, so it stops the batch too.
+again when the guest has its copy, just before it boots. When one differs, the
+batch stops and the remaining scenarios are not run. Another Base build in the
+same checkout replaces the image, so it stops the batch too.
 
 `batch.json`, in the batch's directory under `.lab/void-desktop-batches/`,
 gives the build, each scenario's result and its run directory. Each run's
@@ -1590,7 +1590,9 @@ lab/void/disks.py unhold RUN...
 `void-desktop-checks/20260101T120000-abcd1234`. There is no way to release all
 of them at once. A release deletes `disk.raw` and nothing else, so the record,
 firmware, logs, results and captures stay readable. Releasing it again does
-nothing.
+nothing. A release that was killed partway can leave the disk as
+`disk.raw.releasing`. The list still shows that run, and a second release
+finishes the job.
 
 A disk goes only when all of this holds, checked under the lock a starting
 guest takes:

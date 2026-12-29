@@ -1,8 +1,11 @@
 """Releasing a finished run's disk: only a verified, unused, named disk goes."""
 from contextlib import redirect_stdout
+import errno
+import fcntl
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import unittest
@@ -115,6 +118,7 @@ class Release(DiskFixture):
                 patch.object(self.base, 'run') as booted, self.assertRaisesRegex(RuntimeError, 'run.lock'):
             vm.start()
         booted.assert_not_called()
+        self.assertIsNone(vm.lock)
         self.assertTrue(vm.disk.exists())
 
     def test_a_process_the_pid_file_names_keeps_the_disk(self):
@@ -148,12 +152,111 @@ class Release(DiskFixture):
         self.assert_kept(vm, 'on hold')
         self.assertEqual(self.cli('hold', self.name(vm))[0], 0)
 
+    def test_an_error_for_one_run_keeps_it_and_the_next_still_goes(self):
+        first, second = self.finished(), self.finished()
+        before, unlink, failed = self.files(), os.unlink, []
+
+        def fail_once(*arguments, **options):
+            if not failed:
+                failed.append(arguments)
+                raise PermissionError(errno.EPERM, 'Operation not permitted')
+            unlink(*arguments, **options)
+
+        with patch.object(disks.os, 'unlink', fail_once):
+            code, said = self.cli('release', '--delete', self.name(first), self.name(second))
+        self.assertEqual(code, 1, said)
+        self.assertIn(f'{self.name(first)}: kept, [Errno 1] Operation not permitted', said)
+        self.assertIn(f'{self.name(second)}: deleted its disk', said)
+        del before[str(second.disk.relative_to(self.root))]
+        self.assertEqual(self.files(), before)
+
+    def test_a_hold_that_cannot_be_removed_does_not_stop_the_next_unhold(self):
+        first, second = self.finished(), self.finished()
+        (first.work / disks.HOLD).mkdir()
+        self.assertEqual(self.cli('hold', self.name(second))[0], 0)
+        code, said = self.cli('unhold', self.name(first), self.name(second))
+        self.assertEqual(code, 1, said)
+        self.assertIn(f'{self.name(first)}: kept, ', said)
+        self.assertIn(f'{self.name(second)}: no longer on hold', said)
+
     def test_free_space_is_measured_and_is_not_the_apparent_size(self):
         vm = self.finished()
         with patch.object(disks, 'free_space', side_effect=[5 << 30, (5 << 30) + (1 << 28)]):
             said = self.cli('release', '--delete', self.name(vm))[1]
         self.assertIn('1.00 GiB apparent, 0.00 GiB allocated', said)
         self.assertIn('Free space changed by +0.25 GiB', said)
+
+
+class StoppedRelease(DiskFixture):
+    def stopped(self):
+        """A finished run whose release was killed between its rename and its unlink."""
+        vm = self.finished()
+        code = ('import os, signal, sys; from pathlib import Path; import guest, disks; '
+                'guest.ROOT = Path(sys.argv[1]); guest.void_base.BASE_DISK = Path(sys.argv[2]); '
+                'disks.os.unlink = lambda *a, **k: os.kill(os.getpid(), signal.SIGKILL); '
+                'disks.main(["release", "--delete", sys.argv[3]])')
+        child = subprocess.run([sys.executable, '-c', code, self.root, self.base.BASE_DISK, self.name(vm)],
+                               cwd=os.path.dirname(disks.__file__), capture_output=True)
+        self.assertEqual(child.returncode, -signal.SIGKILL, child.stderr)
+        self.assertFalse(vm.disk.exists())
+        aside, = vm.work.glob('disk.raw.*')
+        return vm, aside
+
+    def test_a_release_that_was_killed_is_listed_and_a_second_one_finishes_it(self):
+        vm, aside = self.stopped()
+        before = self.files()
+        self.assertIn(f'can go  {self.name(vm)}', self.cli()[1])
+        self.assertEqual(self.cli('release', self.name(vm))[0], 0)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.cli('release', '--delete', self.name(vm))[0], 0)
+        del before[str(aside.relative_to(self.root))]
+        self.assertEqual(self.files(), before)
+
+    def test_what_a_killed_release_left_goes_only_after_the_same_checks(self):
+        def hold(vm, aside):
+            (vm.work / disks.HOLD).touch()
+
+        def second_name(vm, aside):
+            os.link(aside, self.root / 'elsewhere.raw')
+
+        def replaced(vm, aside):
+            spare = aside.with_name('spare')
+            spare.write_bytes(b'the person put this here')
+            spare.replace(aside)
+
+        def another_disk(vm, aside):
+            vm.disk.write_bytes(b'the person put this here')
+
+        def in_use(vm, aside):
+            self.process(aside, 'rb')
+
+        for change, reason in ((hold, 'on hold'), (second_name, 'another name'), (another_disk, 'both'),
+                               (replaced, 'does not say this run made'), (in_use, 'has its disk open')):
+            with self.subTest(change=change.__name__):
+                vm, aside = self.stopped()
+                change(vm, aside)
+                self.assert_kept(vm, reason)
+                self.assertIn(f'kept    {self.name(vm)}: ', self.cli()[1])
+
+    def test_what_takes_its_place_after_the_claim_stays_where_it_is(self):
+        def replace(aside):
+            spare = aside.with_name('spare')
+            spare.write_bytes(b'the person put this here')
+            spare.replace(aside)
+
+        for swap in (replace, os.unlink):
+            with self.subTest(swap=swap.__name__):
+                (vm, aside), after = self.stopped(), []
+
+                def free_space(_):
+                    swap(aside)
+                    after.append(self.files())
+                    return 0
+
+                with patch.object(disks, 'free_space', free_space):
+                    code, said = self.cli('release', '--delete', self.name(vm))
+                self.assertEqual((code, self.files()), (1, after[0]))
+                self.assertIn('its disk was replaced', said)
 
 
 class ReplacedDuringRelease(DiskFixture):
@@ -204,6 +307,13 @@ class ReplacedDuringRelease(DiskFixture):
                 self.assertEqual((code, self.files()), (1, after[0]))
                 self.assertIn('its disk was replaced', said)
 
+    def test_a_file_that_has_the_name_a_release_uses_survives(self):
+        vm = self.finished()
+        other = vm.disk.with_name(disks.ASIDE)
+        with patch.object(disks, 'free_space', side_effect=lambda _: other.write_bytes(b'the person put this here')):
+            code, said = self.cli('release', '--delete', self.name(vm))
+        self.assertEqual((code, vm.disk.exists(), other.read_bytes()), (1, True, b'the person put this here'), said)
+
     def test_two_files_put_there_in_turn_both_survive(self):
         vm, samestat = self.finished(), os.path.samestat
 
@@ -239,6 +349,24 @@ class Ownership(DiskFixture):
                 vm = self.finished()
                 self.change(vm, **facts)
                 self.assert_kept(vm, 'its record')
+
+    def test_the_record_is_read_once_the_lock_is_held(self):
+        flock = fcntl.flock
+
+        def locked(vm, **facts):
+            def lock(*arguments):
+                flock(*arguments)
+                self.change(vm, **facts)
+            return patch.object(disks.fcntl, 'flock', lock)
+
+        vm = self.finished()
+        with locked(vm, workspace=str(self.root)):
+            code, said = self.cli('release', '--delete', self.name(vm))
+        self.assertEqual((code, vm.disk.exists()), (1, True), said)
+        self.assertIn('another folder', said)
+        with locked(vm, workspace=str(vm.work)):
+            code, said = self.cli('release', '--delete', self.name(vm))
+        self.assertEqual((code, vm.disk.exists()), (0, False), said)
 
     def test_a_malformed_or_missing_record_keeps_the_disk(self):
         for text in ('', '{', '[]', 'null', '[' * 60000, ' ' * (disks.SMALL_FILE + 1), '\udcff'):

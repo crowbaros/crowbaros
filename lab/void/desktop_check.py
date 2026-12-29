@@ -447,15 +447,16 @@ def run_check(build, scenario, shared=None):
         else:
             session.log(guest.NOT_EVIDENCE)
         built = shared.programs if shared else guest.build_base(build_log, build=build)
-        vm.start()
         if shared:
-            shared.check()
+            vm.start(before_boot=shared.check)
+        else:
+            vm.start()
         vm.wait_ssh()
         scenario(session, built)
     except BaseException as error:
         # Catch BaseException (including Ctrl-C) so an aborted run records failure and keeps its disk.
         terminated = incomplete(session, error)
-        if not isinstance(error, Exception):
+        if isinstance(error, batch.StaleBuild) or not isinstance(error, Exception):
             raise
     finally:
         try:

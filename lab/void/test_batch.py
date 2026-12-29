@@ -205,13 +205,40 @@ class Batches(test_guest.GuestFixture):
                 self.assertEqual([row[0] for row in self.booted], ['editor'])
                 subprocess.run(['rm', '-r', self.root / '.lab/void-desktop-batches'], check=True)
 
-    def test_an_image_replaced_while_a_guest_copies_it_fails_that_scenario(self):
-        self.on_boot = self.replace_image
-        code = self.main('--only', 'editor,portal', editor=self.scenario('editor'), portal=self.scenario('portal'))
-        self.assertEqual((code, self.results(), self.booted), (1, ['failed', 'not run'], []))
-        self.assert_guests_stopped(1)
-        rows = json.loads((Path(self.summary()['scenarios'][0]['run']) / 'results.json').read_text())
-        self.assertIn('the image', rows[0]['detail'])
+    def test_a_change_while_a_scenario_waits_or_copies_the_image_boots_nothing_and_stops_the_batch(self):
+        def edit():
+            (self.root / 'tracked').write_text('two\n')
+
+        def on_call(number, target, name, change):
+            real, calls = getattr(target, name), []
+
+            def call(*arguments, **options):
+                calls.append(name)
+                if len(calls) == number:
+                    change()
+                return real(*arguments, **options)
+            return patch.object(target, name, call)
+
+        for number, results in ((1, ['failed', 'not run']), (2, ['passed', 'failed'])):
+            for target, name in ((guest.capacity, 'reserve'), (guest.base_vm, 'prepare_disk')):
+                for change, reason in ((self.replace_image, 'the image'), (edit, 'the dirty state')):
+                    with self.subTest(scenario=number, during=name, reason=reason):
+                        self.git('reset', '-q', '--hard')
+                        self.guests.clear()
+                        with on_call(number, target, name, change), \
+                                patch.object(desktop_session.DesktopSession, 'diagnostics') as diagnostics:
+                            code = self.main('--only', 'editor,portal', editor=self.scenario('editor'),
+                                             portal=self.scenario('portal'))
+                        self.assertEqual((code, self.results()), (1, results))
+                        self.assert_guests_stopped(number - 1)
+                        self.assertEqual(diagnostics.call_count, number - 1)
+                        summary = self.summary()
+                        self.assertIn(reason, summary['stopped'])
+                        run = Path(summary['scenarios'][number - 1]['run'])
+                        self.assertIn(reason, json.loads((run / 'results.json').read_text())[0]['detail'])
+                        with disks.claim(str(run.relative_to(self.root / '.lab'))):
+                            pass
+                        subprocess.run(['rm', '-r', self.root / '.lab/void-desktop-batches'], check=True)
 
     def test_an_edit_during_the_build_boots_nothing(self):
         self.on_build = lambda: (self.root / 'tracked').write_text('two\n')

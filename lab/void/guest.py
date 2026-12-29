@@ -314,8 +314,9 @@ class Guest:
     def running(self):
         return base_vm.pid_running(self.pidfile)
 
-    def start(self):
-        """Boot this run's own grown copy of Base's image through UEFI."""
+    def start(self, before_boot=lambda: None):
+        """Boot this run's own grown copy of Base's image through UEFI. `before_boot`
+        is called once the copy is made, and nothing boots when it raises."""
         self._make_sockets_folder()
         try:
             self._take_lock()
@@ -324,6 +325,7 @@ class Guest:
             self.space = capacity.reserve("guest", place=void_base.ROOT)
             self._make_disk()
             base_vm.prepare_disk(void_base.BASE_DISK, self.disk, self.nvram, void_base.CFG)
+            before_boot()
             self._boot()
             if self.pidfile.exists():
                 self.space.follow(int(self.pidfile.read_text()))
@@ -343,6 +345,7 @@ class Guest:
                 return fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 if time.monotonic() > deadline:
+                    self.close()
                     raise RuntimeError(f"Another program holds {self.work / LOCK_NAME}") from None
                 time.sleep(0.05)
 

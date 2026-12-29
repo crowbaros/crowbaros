@@ -21,7 +21,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import signal
 import stat
 import subprocess
@@ -35,6 +34,7 @@ import guest
 FOLDERS = ('void-desktop-checks', 'void-compositor-checks', 'void-claude-checks', 'void-launch-timing')
 RUN = re.compile(rf'({"|".join(FOLDERS)})/([0-9]{{8}}T[0-9]{{6}}-[a-z0-9_]{{8}})')
 HOLD = 'disk.hold'
+ASIDE = f'{guest.DISK_NAME}.releasing'
 SMALL_FILE = 1 << 16
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -53,6 +53,7 @@ class Claim:
     """A finished run whose lock is held and whose disk was verified."""
     name: str
     folder: int
+    entry: str
     disk: int
     size: int
     allocated: int
@@ -82,26 +83,28 @@ def claim(name, held_ok=False):
             folder = reach(part, FOLDER, folder, part)
         if os.fstat(folder).st_uid != os.getuid():
             raise Kept('another user owns the run')
-        record = read_record(folder, reach)
-        if record.get('workspace') != str(guest.ROOT / '.lab' / name):
-            raise Kept('its record is for another folder')
-        if record.get('image') != str(guest.void_base.BASE_DISK):
-            raise Kept('its record names another image')
-        if _entry(folder, guest.DISK_NAME) is None:
-            raise Gone('it has no disk')
+        find_disk(folder)
         lock = reach(guest.LOCK_NAME, os.O_RDWR | os.O_NOFOLLOW, folder, guest.LOCK_NAME)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Kept('the run or its guest is still going') from None
+        entry = find_disk(folder)
+        record = read_record(folder, reach)
+        if record.get('workspace') != str(guest.ROOT / '.lab' / name):
+            raise Kept('its record is for another folder')
+        if record.get('image') != str(guest.void_base.BASE_DISK):
+            raise Kept('its record names another image')
         if not held_ok and _entry(folder, HOLD) is not None:
             raise Kept('it is on hold')
         check_guest_is_gone(folder, reach)
-        disk = reach(guest.DISK_NAME, FILE, folder, guest.DISK_NAME)
+        disk = reach(entry, FILE, folder, entry)
         info = os.fstat(disk)
         check_ownership(info, os.fstat(folder), record)
         check_unused(disk)
-        yield Claim(name, folder, disk, info.st_size, info.st_blocks * 512)
+        yield Claim(name, folder, entry, disk, info.st_size, info.st_blocks * 512)
+    except OSError as error:
+        raise Kept(str(error)) from error
     finally:
         for descriptor in reversed(opened):
             os.close(descriptor)
@@ -112,6 +115,16 @@ def _entry(folder, name):
         return os.stat(name, dir_fd=folder, follow_symlinks=False)
     except FileNotFoundError:
         return None
+
+
+def find_disk(folder):
+    """The name of the run's disk, which is ASIDE when a release of it was stopped."""
+    found = [name for name in (guest.DISK_NAME, ASIDE) if _entry(folder, name) is not None]
+    if not found:
+        raise Gone('it has no disk')
+    if len(found) > 1:
+        raise Kept(f'it has both {guest.DISK_NAME} and {ASIDE}')
+    return found[0]
 
 
 def _read(folder, name, reach):
@@ -194,35 +207,40 @@ def sizes(claimed):
 
 
 def delete(claimed):
-    """Delete the claimed disk and no other file. It first gets a name nobody
-    else knows, so a file put in its place since the claim is found and put back."""
-    folder, aside = claimed.folder, f'{guest.DISK_NAME}.{secrets.token_hex(8)}'
+    """Delete the claimed disk and no other file. It first gets the name ASIDE,
+    so a file put in its place since the claim is found and put back."""
+    folder, moved = claimed.folder, claimed.entry != ASIDE
+    if moved:
+        if _entry(folder, ASIDE) is not None:
+            raise Kept(f'{ASIDE} is another file')
+        try:
+            os.rename(claimed.entry, ASIDE, src_dir_fd=folder, dst_dir_fd=folder)
+        except FileNotFoundError:
+            raise Kept('its disk was replaced') from None
     try:
-        os.rename(guest.DISK_NAME, aside, src_dir_fd=folder, dst_dir_fd=folder)
-    except FileNotFoundError:
-        raise Kept('its disk was replaced') from None
-    try:
-        if not os.path.samestat(os.fstat(claimed.disk), _entry(folder, aside)):
+        there = _entry(folder, ASIDE)
+        if there is None or not os.path.samestat(os.fstat(claimed.disk), there):
             raise Kept('its disk was replaced')
-        os.unlink(aside, dir_fd=folder)
+        os.unlink(ASIDE, dir_fd=folder)
     except BaseException:
-        put_back(folder, aside)
+        if moved:
+            put_back(folder)
         raise
 
 
-def put_back(folder, aside):
-    """Give `aside` the disk's name again, unless another file has taken it."""
-    moved = _entry(folder, aside)
+def put_back(folder):
+    """Give ASIDE the disk's name again, unless another file has taken it."""
+    moved = _entry(folder, ASIDE)
     if moved is None:
         return
     try:
         if stat.S_ISDIR(moved.st_mode):
-            os.rename(aside, guest.DISK_NAME, src_dir_fd=folder, dst_dir_fd=folder)
+            os.rename(ASIDE, guest.DISK_NAME, src_dir_fd=folder, dst_dir_fd=folder)
         else:
-            os.link(aside, guest.DISK_NAME, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
-            os.unlink(aside, dir_fd=folder)
+            os.link(ASIDE, guest.DISK_NAME, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+            os.unlink(ASIDE, dir_fd=folder)
     except OSError as error:
-        raise Kept(f'its disk was replaced, and the file found there is now {aside}: {error.strerror}') from None
+        raise Kept(f'the file found at {guest.DISK_NAME} is now {ASIDE} and could not be put back: {error.strerror}') from None
 
 
 def release(name, really=False):
