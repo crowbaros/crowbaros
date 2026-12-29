@@ -147,7 +147,7 @@ impl Store {
             let mut records = rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("could not read pending helpers: {e}"))?;
             for (_, turn, record) in &mut records {
                 if let Some(next) = owner.filter(|next| next != turn) {
-                    let at = self.turn_answer_bytes(thread, next)?;
+                    let at = self.save_answer_position(thread, next)?;
                     self.conn.execute(
                         "UPDATE subagents SET turn_number=?1,at=?2 WHERE id=?3",
                         params![next as i64, at as i64, record.id],
@@ -281,7 +281,7 @@ impl Store {
             )
         } else {
             let seq = self.next_activity_seq(patch.thread_id)?;
-            let at = self.turn_answer_bytes(patch.thread_id, patch.turn_number)?;
+            let at = self.save_answer_position(patch.thread_id, patch.turn_number)?;
             let id = format!("sub-{}", sys::random_hex(6));
             let title = patch.title.map(str::trim).filter(|s| !s.is_empty()).map_or_else(
                 || "Subagent".to_string(),
@@ -527,6 +527,7 @@ impl Store {
         patch: &SubagentActPatch<'_>,
         now: i64,
     ) -> Result<ActRecord, String> {
+        self.save_text(Some(patch.thread_id))?;
         let existing: Option<ExistingSubagentAct> = self
             .conn
             .query_row(

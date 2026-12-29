@@ -1,20 +1,31 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::collections::BTreeSet;
 use std::ops::Deref;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+
+pub(super) mod text;
 
 pub(super) struct StoreConnection {
     db: Connection,
+    text: text::Batches,
     request_ends: PendingEnds,
     desktop_ends: PendingEnds,
 }
 
 impl StoreConnection {
+    pub(super) fn reader(path: &Path) -> rusqlite::Result<Connection> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        text::prepare(&db)?;
+        Ok(db)
+    }
+
     pub(super) fn new(db: Connection) -> Result<Self, String> {
         let request_ends = PendingEnds::register(&db, "request_ended")?;
         let desktop_ends = PendingEnds::register(&db, "desktop_ask_ended")?;
         Ok(Self {
             db,
+            text: text::Batches::default(),
             request_ends,
             desktop_ends,
         })

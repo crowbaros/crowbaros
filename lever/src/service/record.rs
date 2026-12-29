@@ -45,8 +45,8 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
-    QueuedState, RequestLink, RequestState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskReport, TaskSummary,
-    TurnFailure, TurnOrigin, TurnState,
+    QueuedState, RequestLink, RequestState, ShareRequestState, SubagentState, TaskChild, TaskHistory, TaskParent,
+    TaskReport, TaskSummary, TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1009,6 +1009,10 @@ impl<'a> Recorded<'a> {
             .path()
             .parent()
             .map(|parent| parent.join(folder).join(thread))
+    }
+
+    pub(super) fn text_wait(&self) -> Option<Duration> {
+        self.store.text_wait()
     }
 
     /// How long until Lever tries again to save an end the store did not
@@ -2658,6 +2662,18 @@ impl<'a> Recorder<'a> {
         self.journal.mark_incomplete(thread_id, turn);
     }
 
+    pub(super) fn save_due_text(&self, log: &mut Log) {
+        if let Some(err) = self.store.save_due_text() {
+            store_failed(log, &err);
+        }
+    }
+
+    pub(super) fn save_text(&self, thread: &str, log: &mut Log) {
+        if let Err(err) = self.store.save_text(Some(thread)) {
+            store_failed(log, &err);
+        }
+    }
+
     /// Tries again to save each end the store did not take.
     pub(super) fn save_endings(&mut self) {
         self.journal.flush(self.store);
@@ -2780,6 +2796,12 @@ impl<'a> Recorder<'a> {
                 .map(|(project, thread)| super::wire::goals_changed(project, thread)),
         );
         for broadcast in broadcasts {
+            if let EventFrame::Event(event) = &broadcast.message
+                && let WireEvent::ShareRequest { thread, request, .. } = event.as_ref()
+                && request.state == ShareRequestState::Waiting
+            {
+                self.save_text(thread, log);
+            }
             if let EventFrame::Event(event) = &broadcast.message
                 && let WireEvent::Task { thread, task } = event.as_ref()
             {

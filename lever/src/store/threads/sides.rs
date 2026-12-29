@@ -515,8 +515,8 @@ impl Store {
             "SELECT turn_number,state,CASE WHEN sent_input IS NULL AND (origin IS NULL OR (origin='launch' AND sender IS NOT NULL))
                         THEN substr(message,1,?3) ELSE '' END,
                     CASE WHEN EXISTS(SELECT 1 FROM goal_note_readers WHERE id=turns.id)
-                         THEN '' ELSE substr(answer,-?3) END,sender
-             FROM turns WHERE thread_id=?1 AND turn_number<=?2 AND NOT import_pending
+                         THEN '' ELSE substr(reply,-?3) END,sender
+             FROM live_turns turns WHERE thread_id=?1 AND turn_number<=?2 AND NOT import_pending
              ORDER BY turn_number DESC LIMIT 32",
         )?;
         let mut steers = self.conn.prepare(
