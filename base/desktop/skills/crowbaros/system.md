@@ -78,7 +78,10 @@ If `status` is `pending`, the card is still open. Finish your turn and do
 not ask again while the card is open. It lasts up to an hour from when
 you asked. Lever will tell this thread when the person answers, in a
 working turn or a new one. Use the `file` or `files` under `input` for that
-request. If Lever says the card closed without input, stop that work.
+request. If a retry returns `submitted`, wait for Lever to deliver the
+input. If Lever says the card closed without input, stop that work.
+An `uncertain` result means Lever could not confirm delivery. Check what
+finished before asking the person how to proceed. Never retry automatically.
 
 Read the file through the command's standard input with `< "$file"`.
 Keep tracing off. Never print the value, put it in a command line, or

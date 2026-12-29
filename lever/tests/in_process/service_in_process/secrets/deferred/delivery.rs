@@ -13,6 +13,10 @@ impl Session {
         let context = self.person_message(turn);
         assert!(context.contains(event["request"].as_str().unwrap()));
         assert!(context.contains(&format!(r#""outcome":"{reason}""#)));
+        if reason == "uncertain" {
+            assert!(context.contains("could not be confirmed"));
+            assert!(context.contains("Do not retry it automatically"));
+        }
         assert!(!context.contains("/secrets/") && !context.contains(SAMPLE));
         finish_turn(&mut self.service, &self.handle, &mut self.log, &self.thread, turn);
         let again = self.person_message(turn + 1);
@@ -25,6 +29,21 @@ impl Session {
         self.handle.close_input(&self.thread);
         self.service.on_wake(&mut self.log);
         self.wake();
+    }
+
+    fn establish_session(&mut self, id: &str) {
+        drive_harness_start(&mut self.service, &mut self.log, &self.thread);
+        self.handle.set_session_mode(id, "ask-first");
+        self.handle.push_event(HarnessEvent::Initialized);
+        self.service.on_harness_readable(&mut self.log);
+        self.handle.push_event(HarnessEvent::SessionReady {
+            thread_id: self.thread.clone(),
+            session_id: id.into(),
+            afresh: false,
+            catalog: None,
+            current_model: Some("example/first".into()),
+        });
+        self.service.on_harness_readable(&mut self.log);
     }
 
     fn use_helper(&mut self) {
@@ -123,7 +142,12 @@ fn a_retry_of_submitted_input_gets_status_and_never_a_second_delivery() {
         let event = s.deferred();
         s.handle.set_decline_steer(!steer);
         s.fill(&event);
-        for peer in [4, 5] {
+        for peer in [4, 5, 6] {
+            if peer == 5 {
+                s.call["arguments"]["reason"] = json!("Try again");
+            } else if peer == 6 {
+                s.call["arguments"].as_object_mut().unwrap().remove("clientRequestId");
+            }
             let again = s.service.handle_request(peer, false, true, &s.call, &mut s.log);
             assert!(again.broadcasts.is_empty());
             let reply = again.reply.unwrap();
@@ -139,7 +163,13 @@ fn a_retry_of_submitted_input_gets_status_and_never_a_second_delivery() {
                 steer: s.steers()[0].0,
                 taken: Ok(()),
             });
-            s.service.on_harness_readable(&mut s.log);
+            let effects = s.service.on_harness_readable(&mut s.log);
+            assert!(
+                effects
+                    .broadcasts
+                    .iter()
+                    .any(|b| b.message["request"] == event["request"] && b.message["answer"] == "provided")
+            );
         }
         s.finish();
         s.wake();
@@ -150,6 +180,27 @@ fn a_retry_of_submitted_input_gets_status_and_never_a_second_delivery() {
         }
         s.check_request_storage();
     }
+}
+
+#[test]
+fn the_same_form_in_a_later_turn_receives_status_while_the_answer_waits_for_delivery() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.finish();
+    s.person_message(2);
+    s.handle.set_decline_steer(true);
+    s.fill(&event);
+    s.call["arguments"]["clientRequestId"] = json!("another-key");
+    let again = s.service.handle_request(4, false, true, &s.call, &mut s.log);
+    assert!(again.broadcasts.is_empty());
+    let reply = again.reply.unwrap();
+    assert_eq!(reply["ok"], true);
+    assert!(!reply.to_string().contains("/secrets/"));
+    let data: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(data["status"], "submitted");
+    assert_eq!(data["request"], event["request"]);
+    finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+    s.follow_up(&event, 3);
 }
 
 #[test]
@@ -177,6 +228,19 @@ fn an_interrupted_live_call_is_reported_once() {
 }
 
 #[test]
+fn a_live_bridge_that_disconnects_before_the_deadline_leaves_a_reason() {
+    let mut s = Session::new("ask-first");
+    let event = s.ask();
+    s.service.on_peer_gone(2);
+    s.wake();
+    let card = &s.resume()["turns"][0]["requests"][0];
+    assert_eq!(card["answer"], "interrupted");
+    assert!(card.get("secret").is_none());
+    s.finish();
+    s.later_result(&event, 2, "interrupted");
+}
+
+#[test]
 fn a_deferred_card_survives_interruption_and_starts_one_follow_up() {
     let mut s = Session::new("ask-first");
     let event = s.deferred();
@@ -194,20 +258,27 @@ fn learning_the_model_when_a_session_opens_preserves_private_input() {
     let event = s.deferred();
     s.interrupt();
     s.fill(&event);
-    drive_harness_start(&mut s.service, &mut s.log, &s.thread);
-    s.handle.set_session_mode("main", "ask-first");
-    s.handle.push_event(HarnessEvent::Initialized);
-    s.service.on_harness_readable(&mut s.log);
-    s.handle.push_event(HarnessEvent::SessionReady {
-        thread_id: s.thread.clone(),
-        session_id: "main".into(),
-        afresh: false,
-        catalog: None,
-        current_model: Some("example/first".into()),
-    });
-    s.service.on_harness_readable(&mut s.log);
+    s.establish_session("main");
     assert!(s.only_file().exists());
     s.follow_up(&event, 2);
+}
+
+#[test]
+fn a_new_session_cannot_receive_input_submitted_for_the_previous_one() {
+    let mut s = Session::new("ask-first");
+    let event = s.deferred();
+    s.interrupt();
+    s.fill(&event);
+    let path = s.only_file();
+    let reader = File::open(&path).unwrap();
+    s.establish_session("replacement");
+    s.wake();
+    assert_erased(&path, reader);
+    assert!(s.steers().is_empty());
+    assert!(!s.handle.calls().iter().any(|call| matches!(call,
+        RecordedCall::SendPrompt {context: Some(context), ..} if context.contains("/secrets/"))));
+    assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "session_changed");
+    s.later_result(&event, 3, "session_changed");
 }
 
 #[test]
@@ -272,21 +343,36 @@ fn a_cancelled_submission_is_erased_and_its_loss_reaches_only_the_next_prompt() 
 
 #[test]
 fn an_uncertain_steer_is_reported_once_even_across_a_restart() {
-    for restart in [false, true] {
+    for action in ["uncertain", "restart", "shutdown", "harness exit"] {
         let mut s = Session::new("ask-first");
         let event = s.deferred();
         s.fill(&event);
         let steer = s.steers()[0].0;
-        if restart {
-            drop(s.service);
+        let path = s.only_file();
+        let reader = File::open(&path).unwrap();
+        if matches!(action, "restart" | "shutdown") {
+            if action == "restart" {
+                drop(s.service);
+            } else {
+                s.service.shutdown(&mut s.log).unwrap();
+            }
             (s.service, s.handle, s.log, _) = build_service(&s.dir, full_capabilities(), None);
             s.service.set_secret_runtime_dir_for_test(s.runtime.0.clone());
+        } else if action == "harness exit" {
+            s.interrupt();
         } else {
             s.handle.push_event(HarnessEvent::SteerUncertain { steer });
             s.service.on_harness_readable(&mut s.log);
+            let retry = s.service.handle_request(4, false, true, &s.call, &mut s.log);
+            assert!(retry.broadcasts.is_empty());
+            let reply = retry.reply.unwrap();
+            assert_eq!(reply["ok"], false);
+            assert!(reply["text"].as_str().unwrap().contains("could not confirm"));
+            assert!(!reply.to_string().contains("/secrets/"));
             s.finish();
         }
         s.wake();
+        assert_erased(&path, reader);
         assert_eq!(s.resume()["turns"].as_array().unwrap().len(), 1);
         s.later_result(&event, 2, "uncertain");
     }

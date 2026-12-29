@@ -4702,6 +4702,12 @@ fn end_private_request(stream: &mut UnixStream, answer: &str) {
 
 #[test]
 fn private_terminal_waits_for_the_late_answer_to_reach_a_follow_up() {
+    for (end, delivered) in [("done", true), ("interrupted", true), ("done", false)] {
+        private_terminal_delivery(end, delivered);
+    }
+}
+
+fn private_terminal_delivery(end: &str, delivered: bool) {
     let lab = Lab::empty();
     let socket = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir_all(&socket).unwrap();
@@ -4730,7 +4736,7 @@ fn private_terminal_waits_for_the_late_answer_to_reach_a_follow_up() {
     write_framed(&mut stream, &card);
     let mut shown = Vec::new();
     screen_until(&mut keys, &mut shown, "Password (hidden): ");
-    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    write_framed(&mut stream, &json!({"event":end,"thread":"t-1","turn":1}));
     keys.write_all(b"example-hidden-input\n").unwrap();
     let submitted = read_framed(&mut stream);
     assert_eq!(submitted["op"], "answer-secret");
@@ -4741,6 +4747,18 @@ fn private_terminal_waits_for_the_late_answer_to_reach_a_follow_up() {
     card["state"] = json!("answered");
     card["answer"] = json!("submitted");
     write_framed(&mut stream, &card);
+    screen_until(&mut keys, &mut shown, "Submitted");
+    if !delivered {
+        card["state"] = json!("withdrawn");
+        card["answer"] = json!("undelivered");
+        write_framed(&mut stream, &card);
+        screen_until(&mut keys, &mut shown, "Couldn’t deliver input");
+        drop(stream);
+        let ran = child.wait_with_output().unwrap();
+        assert!(ran.status.success());
+        assert!(!String::from_utf8_lossy(&shown).contains("example-hidden-input"));
+        return;
+    }
     write_framed(
         &mut stream,
         &json!({"event":"message","origin":"private-input","thread":"t-1","turn":2,
@@ -4748,6 +4766,7 @@ fn private_terminal_waits_for_the_late_answer_to_reach_a_follow_up() {
     );
     card["answer"] = json!("provided");
     write_framed(&mut stream, &card);
+    screen_until(&mut keys, &mut shown, "Provided");
     write_framed(
         &mut stream,
         &json!({"event":"text","thread":"t-1","turn":2,"text":"Connected."}),
@@ -4756,7 +4775,7 @@ fn private_terminal_waits_for_the_late_answer_to_reach_a_follow_up() {
     drop(stream);
     let ran = child.wait_with_output().unwrap();
     let out = String::from_utf8_lossy(&ran.stdout);
-    assert!(ran.status.success());
+    assert_eq!(ran.status.success(), end == "done");
     assert!(out.contains("Connected."), "{out}");
     assert!(!out.contains("example-hidden-input"));
     assert!(!String::from_utf8_lossy(&shown).contains("example-hidden-input"));

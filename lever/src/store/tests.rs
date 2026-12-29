@@ -1435,6 +1435,66 @@ fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
 }
 
 #[test]
+fn private_delivery_records_only_one_final_outcome_even_if_recovery_runs_again() {
+    let store = store_in_temp("private-delivery");
+    let thread = "t-sign-in";
+    let turn = begin_thread(&store, thread, "Sign in");
+    let request = NewRequest {
+        thread_id: thread,
+        turn_number: turn,
+        act: None,
+        subagent: None,
+        kind: crate::mcp::TOOL_REQUEST_SECRET,
+        title: "Device code",
+        detail: None,
+        path: None,
+        answers: &[],
+        questions: &[],
+    };
+    for (steps, reason) in [
+        (&[][..], Some("restarted")),
+        (&["delivering"], Some("uncertain")),
+        (&["delivering", "submitted"], Some("restarted")),
+        (&["delivering", "submitted", "delivering", "provided"], None),
+        (&["undelivered"], Some("undelivered")),
+        (&["delivering", "uncertain"], Some("uncertain")),
+    ] {
+        let id = store.insert_request(&request, 11).unwrap().id;
+        assert!(store.private_delivery(&id, "provided").unwrap().is_none());
+        store
+            .end_request(&id, &RequestState::Answered, Some("submitted"), &BTreeMap::new(), 12)
+            .unwrap()
+            .unwrap();
+        assert!(store.private_delivery(&id, "provided").unwrap().is_none());
+        for answer in steps {
+            assert!(store.private_outcomes(thread).unwrap().is_none());
+            let (_, _, receipt) = store.private_delivery(&id, answer).unwrap().unwrap();
+            assert_eq!(receipt.answer.as_deref(), Some(*answer));
+            assert!(receipt.secret.is_none());
+            if *answer == "delivering" {
+                assert!(store.private_delivery(&id, "delivering").unwrap().is_none());
+            }
+        }
+        store.withdraw_all_waiting().unwrap();
+        store.withdraw_all_waiting().unwrap();
+        assert!(store.private_delivery(&id, "delivering").unwrap().is_none());
+        let outcome = store.private_outcomes(thread).unwrap();
+        if let Some(reason) = reason {
+            let record: serde_json::Value = serde_json::from_str(&outcome.unwrap()).unwrap();
+            assert_eq!(
+                record,
+                serde_json::json!([{"request":id, "turn":turn,
+                "label":"Device code", "outcome":reason}])
+            );
+        } else {
+            assert!(outcome.is_none());
+        }
+        store.clear_private_outcomes(thread).unwrap();
+        assert!(store.private_outcomes(thread).unwrap().is_none());
+    }
+}
+
+#[test]
 fn a_turn_reference_requires_a_recorded_turn() {
     let store = store_in_temp("turn-reference");
     let turn = begin_thread(&store, "parent", "Parent");

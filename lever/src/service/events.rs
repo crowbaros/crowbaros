@@ -4,6 +4,7 @@
 
 use super::catalog::{CatalogSource, ProbeAnswer};
 use super::compaction::shows_usage;
+use super::secrets::InputReply;
 use super::slots::Held;
 use super::turns::TurnDispatch;
 use super::wire::{
@@ -186,11 +187,12 @@ impl Service {
             }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => {
-                if self
-                    .secret_files()
-                    .input_steer_answered(steer, taken.is_err())
-                    .is_some()
-                {
+                let reply = if taken.is_ok() {
+                    InputReply::Taken
+                } else {
+                    InputReply::Refused
+                };
+                if self.secret_files().input_steer_answered(steer, reply).is_some() {
                     return Effects::default();
                 }
                 if let Some(notice) = self.turns.take_notice(steer) {
@@ -199,7 +201,7 @@ impl Service {
                 self.steer_answered(steer, taken, std::time::Instant::now(), log)
             }
             HarnessEvent::SteerUncertain { steer } => {
-                if let Some(origin) = self.secret_files().input_steer_answered(steer, false) {
+                if let Some(origin) = self.secret_files().input_steer_answered(steer, InputReply::Uncertain) {
                     return Effects {
                         broadcasts: self.uncertain_input(&origin, log),
                         ..Effects::default()
@@ -1162,7 +1164,7 @@ impl Service {
                     {
                         self.note_provider_models_seen(inst_id, true, log);
                     }
-                    match self.save_model(thread_id, model) {
+                    match self.save_model(thread_id, model, true) {
                         (changes, Ok(())) => effects.broadcasts.extend(changes),
                         (_, Err(err)) => store_failed(log, &err),
                     }
@@ -1336,7 +1338,7 @@ impl Service {
             }
         }
         effects.extend(self.context_model_changed(thread_id));
-        let (changes, saved) = self.save_model(thread_id, model);
+        let (changes, saved) = self.save_model(thread_id, model, false);
         if let Err(err) = saved {
             store_failed(log, &err);
             if let Some(t) = turn {
@@ -1520,7 +1522,7 @@ impl Service {
         if !self.settling(thread_id) && moving.is_none() {
             let mut model_changed = false;
             if let Some(model) = current_model {
-                let (changes, saved) = self.save_model(thread_id, &model);
+                let (changes, saved) = self.save_model(thread_id, &model, false);
                 model_changed = changes.is_some();
                 match saved {
                     Ok(()) => effects.broadcasts.extend(changes),

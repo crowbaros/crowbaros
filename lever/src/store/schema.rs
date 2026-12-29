@@ -22,8 +22,10 @@ fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
 
 pub(super) fn withdraw_all_waiting(conn: &Connection) -> Result<(), String> {
     conn.execute(
-        "UPDATE requests SET state='withdrawn',answer=CASE WHEN kind=?1 THEN 'restarted' ELSE answer END
-         WHERE state='waiting' AND id NOT IN (SELECT request_id FROM held_access)",
+        "UPDATE requests SET state='withdrawn',answer=CASE
+             WHEN kind<>?1 THEN answer WHEN answer='delivering' THEN 'uncertain' ELSE 'restarted' END
+         WHERE (state='waiting' AND id NOT IN (SELECT request_id FROM held_access))
+            OR (kind=?1 AND state='answered' AND answer IN ('submitted','delivering'))",
         [crate::mcp::TOOL_REQUEST_SECRET],
     )
     .map(drop)
@@ -53,7 +55,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              DELETE FROM meta WHERE key IN ('unreviewed_delegates:'||OLD.id, 'received_unreviewed:'||OLD.id);
          END;
          CREATE TEMP TRIGGER closed_private_request AFTER UPDATE OF state ON main.requests
-         WHEN OLD.kind='{1}' AND OLD.state='waiting' AND NEW.state<>'waiting' AND NEW.answer<>'provided'
+         WHEN OLD.kind='{1}' AND (OLD.state='waiting' OR OLD.answer IN ('submitted','delivering'))
+           AND NEW.state<>'waiting' AND NEW.answer NOT IN ('submitted','delivering','provided')
          BEGIN
              INSERT INTO meta(key,value) VALUES('private_outcomes:'||NEW.thread_id, json_array(NEW.id))
              ON CONFLICT(key) DO UPDATE SET value=json_insert(value,'$[#]',NEW.id);

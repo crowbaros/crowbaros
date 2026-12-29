@@ -1404,11 +1404,21 @@ impl Service {
     /// Saves the Model a thread's session is at. Gives the change for who
     /// watches the thread, when the record had another, and whether the
     /// store took it.
-    pub(super) fn save_model(&mut self, thread_id: &str, model: &str) -> (Option<Broadcast>, Result<(), String>) {
+    pub(super) fn save_model(
+        &mut self,
+        thread_id: &str,
+        model: &str,
+        session_ready: bool,
+    ) -> (Option<Broadcast>, Result<(), String>) {
+        let first = session_ready && matches!(self.recorded().meta(thread_id), Ok(Some(meta)) if meta.model.is_none());
         let changes = self.model_changes(thread_id, model);
         let saved = self.store.set_thread_model(thread_id, model, unix_now());
         if changes.is_some() && saved.is_ok() {
-            self.retire_secret_files(thread_id);
+            if first {
+                self.learn_private_model(thread_id, model);
+            } else {
+                self.retire_secret_files(thread_id, "model_changed");
+            }
         }
         (changes, saved)
     }
@@ -2305,7 +2315,7 @@ impl Service {
             Err(outcome) => return outcome,
         }
 
-        let (changes, saved) = self.save_model(thread_id, model);
+        let (changes, saved) = self.save_model(thread_id, model, false);
         let mut broadcasts: Vec<Broadcast> = changes.into_iter().collect();
         if let Err(err) = saved {
             store_failed(log, &err);

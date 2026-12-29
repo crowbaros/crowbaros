@@ -183,6 +183,14 @@ impl Service {
         self.in_harness_batch = Some(Default::default());
         let mut only_words = true;
         for ev in events {
+            let recipient_may_change = matches!(
+                ev,
+                HarnessEvent::SessionReady { .. }
+                    | HarnessEvent::ModelSet { .. }
+                    | HarnessEvent::ModeSet { .. }
+                    | HarnessEvent::AccessChanged { .. }
+                    | HarnessEvent::CatalogUpdated { .. }
+            );
             only_words &= matches!(
                 ev,
                 HarnessEvent::TextChunk { .. } | HarnessEvent::SubagentMessage { .. }
@@ -193,6 +201,11 @@ impl Service {
                     break;
                 }
                 other => effects.extend(self.apply_harness_event(key, other, log)),
+            }
+            if recipient_may_change && let Some(thread) = key.thread_id() {
+                effects
+                    .broadcasts
+                    .extend(self.check_private_recipients(Some(thread), log));
             }
             let kill_why = self.harnesses.take_kill_wanted(key);
             if let Some(why) = kill_why {
@@ -256,6 +269,7 @@ impl Service {
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.drain_queues(&[], log));
         effects.broadcasts.extend(self.keep_sides_within_parents(log));
+        effects.broadcasts.extend(self.private_receipts(log));
         self.tell_threads_above(&mut effects.broadcasts, log);
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());

@@ -221,6 +221,7 @@ impl Service {
         }
         self.peers.request_sender = None;
         self.peers.request_process = None;
+        outcome.broadcasts.extend(self.check_private_recipients(None, log));
         outcome.broadcasts.extend(self.keep_sides_within_parents(log));
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
         if outcome.broadcasts.iter().any(|broadcast| {
@@ -230,6 +231,7 @@ impl Service {
         }
         outcome.broadcasts.extend(self.drain_queues(&[], log));
         outcome.broadcasts.extend(self.send_held_prompts(log));
+        outcome.broadcasts.extend(self.private_receipts(log));
         self.tell_threads_above(&mut outcome.broadcasts, log);
         self.refresh_idle_timers();
         outcome.broadcasts.extend(self.activity_changed());

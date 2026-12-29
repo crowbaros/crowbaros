@@ -1,13 +1,13 @@
 use super::{
     Broadcast, CheckedStarts, ErrorCode, Log, ReplyFrame, SendOrigin, SendRequest, Service, StartFolder, TurnOrigin,
-    instance_unavailable,
+    instance_unavailable, store_failed,
 };
 use crate::harness::PromptAttachments;
 use crate::service::secrets::{Origin, PendingInput};
 use crate::service::thread_access;
 
 impl Service {
-    fn same_input_goal(&self, thread: &str, source: u64, turn: u64) -> bool {
+    pub(in crate::service) fn same_input_goal(&self, thread: &str, source: u64, turn: u64) -> bool {
         source == turn
             || matches!(
                 (self.recorded().integration_turn(thread, source), self.recorded().integration_turn(thread, turn)),
@@ -21,15 +21,40 @@ impl Service {
         turn: u64,
         request: &str,
     ) -> Option<String> {
-        let (origin, recipient, context) = self.secret_files().take_input(request)?;
+        let (origin, recipient, context) = self.secret_files().input_context(request)?;
         (origin.thread == thread
-            && self.private_recipient_matches(&origin, &recipient)
+            && self.private_recipient_change(&origin, &recipient).is_none()
             && self.same_input_goal(thread, origin.turn, turn)
             && thread_access::writable_turn(self, thread, turn).is_some())
         .then_some(context)
     }
 
-    fn steer_private_input(&mut self, input: &PendingInput) {
+    pub(in crate::service) fn begin_private_delivery(&mut self, request: &str, log: &mut Log) -> bool {
+        match self.record().private_delivery(request, "delivering") {
+            Ok(record) => record.is_some(),
+            Err(error) => {
+                store_failed(log, &error);
+                false
+            }
+        }
+    }
+
+    pub(in crate::service) fn private_receipts(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        for (request, outcome) in self.secret_files().take_receipts() {
+            match self.record().private_delivery(&request, outcome) {
+                Ok(Some(event)) if outcome != "submitted" => events.push(event),
+                Ok(_) => {}
+                Err(error) => {
+                    store_failed(log, &error);
+                    self.secret_files().retry_receipt(request, outcome);
+                }
+            }
+        }
+        events
+    }
+
+    fn steer_private_input(&mut self, input: &PendingInput, log: &mut Log) {
         let thread = &input.origin.thread;
         let Some((turn, session)) = self.steerable_prompt(thread) else {
             return;
@@ -43,7 +68,8 @@ impl Service {
             return;
         }
         let steer = self.next_notice_number();
-        if let Some(context) = self.secret_files().steer_input(&input.request, steer)
+        if self.begin_private_delivery(&input.request, log)
+            && let Some(context) = self.secret_files().steer_input(&input.request, steer)
             && let Some(harness) = self.thread_harness_mut(thread)
         {
             let empty = PromptAttachments {
@@ -66,7 +92,7 @@ impl Service {
     }
 
     fn undelivered_input(&mut self, input: &PendingInput, log: &mut Log) -> Vec<Broadcast> {
-        self.secret_files().take_input(&input.request);
+        self.secret_files().finish_input(&input.request, "undelivered");
         self.record().note(
             &input.origin.thread,
             input.origin.turn,
@@ -81,13 +107,16 @@ impl Service {
         let mut events = Vec::new();
         for input in self.secret_files().pending_inputs() {
             let thread = &input.origin.thread;
-            if !self.private_recipient_matches(&input.origin, &input.recipient) {
-                events.extend(self.undelivered_input(&input, log));
+            if let Some(why) = self.private_recipient_change(&input.origin, &input.recipient) {
+                self.secret_files().finish_input(&input.request, why);
+                continue;
+            }
+            if self.session_change_pending(thread) {
                 continue;
             }
             if !self.ready_for_machine_turn(thread) {
                 if input.can_steer {
-                    self.steer_private_input(&input);
+                    self.steer_private_input(&input, log);
                 }
                 continue;
             }

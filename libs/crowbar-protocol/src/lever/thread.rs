@@ -1650,6 +1650,12 @@ pub struct RequestWire {
 }
 
 impl RequestWire {
+    pub fn awaiting_private_delivery(&self) -> bool {
+        self.kind == super::TOOL_REQUEST_SECRET
+            && self.state == RequestState::Answered
+            && matches!(self.answer.as_deref(), Some("submitted" | "delivering"))
+    }
+
     pub fn secret_receipt(&self) -> &'static str {
         SecretRequest::receipt(self.answer.as_deref())
     }
@@ -1658,6 +1664,7 @@ impl RequestWire {
 impl SecretRequest {
     pub fn receipt(answer: Option<&str>) -> &'static str {
         match answer {
+            Some("submitted" | "delivering") => "Submitted",
             Some("provided") => "Provided",
             Some("timed_out") => "Timed out",
             Some("declined") => "Declined",
@@ -1666,6 +1673,13 @@ impl SecretRequest {
             Some("deleted") => "Deleted",
             Some("restarted") => "Lever restarted",
             Some("access_changed") => "Access changed",
+            Some("model_changed") => "Model changed",
+            Some("session_changed") => "Session changed",
+            Some("folder_changed") => "Folder changed",
+            Some("goal_changed") => "Goal changed",
+            Some("interrupted") => "Interrupted",
+            Some("uncertain") => "Delivery unconfirmed",
+            Some("undelivered") => "Couldn’t deliver input",
             Some("unavailable") => "Couldn’t save input",
             _ => "Withdrawn",
         }

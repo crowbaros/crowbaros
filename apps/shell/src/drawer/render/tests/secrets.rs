@@ -317,6 +317,48 @@ fn an_open_private_card_on_an_interrupted_turn_still_accepts_an_answer(cx: &mut 
 }
 
 #[gpui::test]
+fn interruption_keeps_the_private_field_only_until_lever_withdraws_it(cx: &mut TestAppContext) {
+    let (view, win) = single(cx);
+    let fields = inputs(&view, win);
+    click_drawer_control(&view, win, "secret-field:ask:0");
+    win.simulate_input("unfinished-fixture");
+    super::projects::deliver(&view, win, json!({"event":"interrupted","thread":"parent","turn":1}));
+    assert_focus(win, "Passphrase");
+    assert_disabled(win, false);
+    super::projects::deliver(
+        &view,
+        win,
+        json!({"event":"request","thread":"parent","turn":1,"request":"ask","kind":"request_secret",
+            "title":"Example sign-in","state":"withdrawn","answer":"restarted"}),
+    );
+    assert_cleared(win, &fields);
+    assert!(!super::projects::has(win, Role::Button, "Submit"));
+    assert!(super::projects::has(
+        win,
+        Role::Group,
+        "Example sign-in · Lever restarted"
+    ));
+    win.simulate_keystrokes("enter");
+    frame(win);
+    assert_sending(&view, win, None);
+}
+
+#[gpui::test]
+fn an_interrupted_turn_without_a_private_form_has_no_answer_controls(cx: &mut TestAppContext) {
+    let (view, win) = single(cx);
+    super::projects::deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","working":false,
+        "turns":[{"turn":1,"state":"interrupted","message":"Connect","requests":[
+            {"request":"ask","kind":"request_secret","title":"Example sign-in","state":"waiting"}
+        ]}]}),
+    );
+    assert!(!super::projects::has(win, Role::Button, "Submit"));
+    view.read_with(win, |v, cx| assert!(v.model.read(cx).agent.pending_ask().is_none()));
+}
+
+#[gpui::test]
 fn revisiting_the_visible_private_request_preserves_input_only_for_the_same_form(cx: &mut TestAppContext) {
     use super::projects::deliver;
 
@@ -409,6 +451,8 @@ fn a_private_request_from_a_native_helper_names_it_and_uses_the_same_submit_butt
 #[gpui::test]
 fn private_answers_from_other_clients_and_timeouts_leave_only_the_label_and_outcome(cx: &mut TestAppContext) {
     for (state, answer, status) in [
+        ("answered", "submitted", "Submitted"),
+        ("answered", "delivering", "Submitted"),
         ("answered", "provided", "Provided"),
         ("answered", "declined", "Declined"),
         ("withdrawn", "timed_out", "Timed out"),
@@ -417,6 +461,13 @@ fn private_answers_from_other_clients_and_timeouts_leave_only_the_label_and_outc
         ("withdrawn", "deleted", "Deleted"),
         ("withdrawn", "restarted", "Lever restarted"),
         ("withdrawn", "access_changed", "Access changed"),
+        ("withdrawn", "model_changed", "Model changed"),
+        ("withdrawn", "session_changed", "Session changed"),
+        ("withdrawn", "folder_changed", "Folder changed"),
+        ("withdrawn", "goal_changed", "Goal changed"),
+        ("withdrawn", "interrupted", "Interrupted"),
+        ("withdrawn", "uncertain", "Delivery unconfirmed"),
+        ("withdrawn", "undelivered", "Couldn’t deliver input"),
         ("withdrawn", "unavailable", "Couldn’t save input"),
     ] {
         let (view, win) = single(cx);

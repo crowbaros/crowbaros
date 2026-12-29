@@ -2966,6 +2966,7 @@ fn opencode_gets_a_pending_result_then_one_private_follow_up_after_the_tool_exit
     assert_eq!(events.last().unwrap()["event"], "done");
     let pending: Value = serde_json::from_str(&text_of(&events)).unwrap();
     assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["label"], "Device code");
     let card = &resume(&mut person, &thread)["turns"][0]["requests"][0];
     assert_eq!(card["state"], "waiting");
     assert_eq!(card["request"], pending["request"]);
@@ -2983,6 +2984,7 @@ fn opencode_gets_a_pending_result_then_one_private_follow_up_after_the_tool_exit
     let history = resume(&mut person, &thread);
     assert_eq!(history["turns"].as_array().unwrap().len(), 2);
     assert_eq!(history["turns"][1]["origin"], "private-input");
+    assert_eq!(history["turns"][0]["requests"][0]["answer"], "provided");
     for public in [history, Value::Array(follow_up)] {
         let text = public.to_string();
         assert!(!text.contains(sample) && !text.contains("crowbar-lever/secrets/"));

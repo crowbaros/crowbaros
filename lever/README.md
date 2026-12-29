@@ -10459,15 +10459,22 @@ in a resumed thread. The person's messages omit it.
   A [private request](../docs/architecture.md#external-credentials)
   (`request_secret`) carries `secret.expires_at` in Unix seconds while
   waiting. The card lasts up to one hour. The tool waits 180 seconds by
-  default, at most 200 seconds, then returns `status` `pending`, `request`
-  and `expires_at`. The same request ID or the same form in that thread
-  returns the open card without extending it. A late answer goes to the
-  working turn when possible, otherwise to one follow-up turn. The harness
-  gets the paths in `input.file` or `input.files`. The receipt carries only
-  `provided` or `declined` when answered, or the reason when withdrawn
-  (`timed_out`, `stopped`, `archived`, `deleted`, `restarted`, `access_changed`
-  or `unavailable`). Lever includes outstanding closure reasons in the
-  thread's next prompt.
+  default, at most 200 seconds, then returns `status` `pending`, `request`,
+  `label` and `expires_at`. The same form in that thread and goal returns
+  the open card without extending it. A `clientRequestId` identifies one
+  form per caller and turn. A late answer goes to the working turn when
+  possible, otherwise to one follow-up turn. The harness gets the paths
+  in `input.file` or `input.files`. A retry gets `status` `submitted`.
+
+  An answered card can show `submitted` or `delivering` until the handoff.
+  Keep watching for the follow-up or a final receipt. `provided` confirms
+  delivery and `declined` records a refusal. A withdrawn card names the
+  reason in `answer` (`timed_out`, `stopped`, `archived`, `deleted`,
+  `restarted`, `interrupted`, `access_changed`, `model_changed`,
+  `session_changed`, `folder_changed`, `goal_changed`, `unavailable`,
+  `undelivered` or `uncertain`). Lever includes outstanding closure reasons
+  once in the thread's next prompt. An interrupted turn can still have
+  an open card with a `secret` descriptor.
 
   ```json
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}

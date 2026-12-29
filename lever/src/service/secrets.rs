@@ -20,6 +20,7 @@ use std::time::Duration;
 
 const MIN_REDACT_BYTES: usize = 6;
 const TTL: Duration = Duration::from_secs(SECRET_FILE_TTL_SECONDS);
+pub(super) const KEY_CONFLICT: &str = "This request ID belongs to a different prompt.";
 
 pub(super) fn can_record_scope(text: &str) -> bool {
     !crate::store::contains_base64_png_payload(text) && crate::fulcrum::strip_share_fences(text) == text
@@ -58,14 +59,26 @@ impl Recipient {
         }
     }
 
-    pub(super) fn matches(&self, meta: &ThreadMeta) -> bool {
-        !meta.has_pending_move()
-            && !meta.needs_handoff
-            && self.instance == meta.harness_instance
-            && self.session == meta.harness_session_id
-            && self.model == meta.model
-            && self.cwd == meta.cwd
-            && self.mode == meta.mode
+    pub(super) fn learn_model(&mut self, model: &str) {
+        self.model.get_or_insert_with(|| model.to_owned());
+    }
+
+    pub(super) fn changed(&self, meta: &ThreadMeta) -> Option<&'static str> {
+        if meta.has_pending_move()
+            || meta.needs_handoff
+            || self.instance != meta.harness_instance
+            || self.session != meta.harness_session_id
+        {
+            Some("session_changed")
+        } else if self.cwd != meta.cwd {
+            Some("folder_changed")
+        } else if self.model != meta.model {
+            Some("model_changed")
+        } else if self.mode != meta.mode {
+            Some("access_changed")
+        } else {
+            None
+        }
     }
 }
 
@@ -75,6 +88,18 @@ enum Route {
     Steering(u64),
     AfterTurn,
     Starting,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum InputReply {
+    Taken,
+    Refused,
+    Uncertain,
+}
+
+enum Retry {
+    Immediate(Result<String, &'static str>),
+    Submitted(String),
 }
 
 struct FollowUp {
@@ -179,13 +204,14 @@ struct Delivery {
     expires: Duration,
     files: Vec<PrivateFile>,
     patterns: Vec<Secret>,
-    retry: Option<(Prompt, Result<String, &'static str>)>,
+    retry: Option<(Prompt, Retry)>,
     follow_up: Option<FollowUp>,
 }
 
 #[derive(Default)]
 pub(super) struct Secrets {
     active: Vec<Delivery>,
+    receipts: BTreeMap<String, &'static str>,
     #[cfg(any(test, feature = "test-support"))]
     runtime: Option<PathBuf>,
 }
@@ -214,12 +240,18 @@ impl Secrets {
     }
 
     pub(super) fn stop_turn(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        self.retire(thread, turn, "stopped");
+    }
+
+    pub(super) fn retire(&mut self, thread: Option<&str>, turn: Option<u64>, reason: &'static str) {
         for entry in &mut self.active {
             if thread.is_none_or(|thread| entry.origin.thread == thread)
                 && turn.is_none_or(|turn| entry.origin.turn == turn)
             {
                 entry.files.clear();
-                entry.follow_up = None;
+                if let Some(input) = entry.follow_up.take() {
+                    self.receipts.insert(input.request, reason);
+                }
                 entry.retry = None;
             }
         }
@@ -236,16 +268,24 @@ impl Secrets {
 
     pub(super) fn end_turn(&mut self, thread: &str, turn: u64) {
         self.active.retain_mut(|entry| {
-            if entry.origin.thread == thread && entry.origin.turn == turn {
+            if entry.origin.thread == thread && entry.origin.turn == turn && entry.follow_up.is_none() {
                 entry.retry = None;
-                return entry.follow_up.is_some() || !entry.files.is_empty() || !entry.patterns.is_empty();
+                return !entry.files.is_empty() || !entry.patterns.is_empty();
             }
             true
         });
     }
 
     pub(super) fn expire(&mut self, now: Duration) {
-        self.active.retain(|entry| entry.expires > now);
+        self.active.retain_mut(|entry| {
+            if entry.expires > now {
+                return true;
+            }
+            if let Some(input) = entry.follow_up.take() {
+                self.receipts.insert(input.request, "timed_out");
+            }
+            false
+        });
     }
 
     pub(super) fn next_expiry(&self) -> Option<Duration> {
@@ -257,17 +297,36 @@ impl Secrets {
     }
 
     pub(super) fn retry(&self, origin: &Origin, prompt: &Prompt) -> Option<Result<String, &'static str>> {
-        prompt.key.as_ref()?;
-        let (prior, result) = self
+        let mut prior = self
             .active
             .iter()
             .filter(|entry| entry.origin == *origin)
-            .filter_map(|entry| entry.retry.as_ref())
-            .find(|(previous, _)| previous.key == prompt.key)?;
-        Some(if prior == prompt {
-            result.clone()
-        } else {
-            Err("This request ID belongs to a different prompt.")
+            .filter_map(|entry| entry.retry.as_ref());
+        if prompt.key.is_some()
+            && let Some((previous, result)) = prior.clone().find(|(previous, _)| previous.key == prompt.key)
+        {
+            return Some(match result {
+                Retry::Immediate(reply) if previous == prompt => reply.clone(),
+                Retry::Submitted(status) if previous.same_form(prompt) => Ok(status.clone()),
+                _ => Err(KEY_CONFLICT),
+            });
+        }
+        prior.find_map(|(previous, result)| match result {
+            Retry::Submitted(status) if previous.same_form(prompt) => Some(Ok(status.clone())),
+            _ => None,
+        })
+    }
+
+    pub(super) fn submitted(&self, thread: &str, prompt: &Prompt, same_goal: impl Fn(u64) -> bool) -> Option<String> {
+        self.active.iter().find_map(|entry| {
+            let (previous, Retry::Submitted(status)) = entry.retry.as_ref()? else {
+                return None;
+            };
+            (entry.follow_up.is_some()
+                && entry.origin.thread == thread
+                && previous.same_form(prompt)
+                && same_goal(entry.origin.turn))
+            .then(|| status.clone())
         })
     }
 
@@ -278,7 +337,7 @@ impl Secrets {
                 expires: boottime().saturating_add(TTL),
                 files: Vec::new(),
                 patterns: Vec::new(),
-                retry: Some((prompt, Err(message))),
+                retry: Some((prompt, Retry::Immediate(Err(message)))),
                 follow_up: None,
             });
         }
@@ -348,13 +407,23 @@ impl Secrets {
             }
         });
         let result = result.to_string();
+        let retry = if let Some(input) = &follow_up {
+            let status = json!({"status":"submitted", "request":input.request, "label":prompt.label,
+                "message":"The person submitted this request. Lever handles delivery. Do not ask again."});
+            Some((prompt.clone(), Retry::Submitted(status.to_string())))
+        } else {
+            prompt
+                .key
+                .as_ref()
+                .map(|_| (prompt.clone(), Retry::Immediate(Ok(result.clone()))))
+        };
         self.active.push(Delivery {
             origin: origin.clone(),
             expires: boottime().saturating_add(TTL),
             files,
             patterns,
             follow_up,
-            retry: prompt.key.as_ref().map(|_| (prompt.clone(), Ok(result.clone()))),
+            retry,
         });
         Ok(result)
     }
@@ -380,6 +449,23 @@ impl Secrets {
             .any(|entry| entry.origin.thread == thread && entry.follow_up.is_some())
     }
 
+    pub(super) fn recipients(&self) -> impl Iterator<Item = (&str, &Origin, &Recipient)> {
+        self.active.iter().filter_map(|entry| {
+            let input = entry.follow_up.as_ref()?;
+            Some((input.request.as_str(), &entry.origin, &input.recipient))
+        })
+    }
+
+    pub(super) fn learn_model(&mut self, thread: &str, model: &str) {
+        for entry in &mut self.active {
+            if entry.origin.thread == thread
+                && let Some(input) = &mut entry.follow_up
+            {
+                input.recipient.learn_model(model);
+            }
+        }
+    }
+
     fn delivery(&mut self, request: &str) -> Option<&mut Delivery> {
         self.active
             .iter_mut()
@@ -392,10 +478,36 @@ impl Secrets {
         }
     }
 
-    pub(super) fn take_input(&mut self, request: &str) -> Option<(Origin, Recipient, String)> {
+    pub(super) fn input_context(&mut self, request: &str) -> Option<(Origin, Recipient, String)> {
         let entry = self.delivery(request)?;
-        let input = entry.follow_up.take()?;
-        (entry.expires > boottime()).then(|| (entry.origin.clone(), input.recipient, input.context))
+        let input = entry.follow_up.as_ref()?;
+        (entry.expires > boottime() && !matches!(input.route, Route::Steering(_)))
+            .then(|| (entry.origin.clone(), input.recipient.clone(), input.context.clone()))
+    }
+
+    pub(super) fn finish_input(&mut self, request: &str, outcome: &'static str) {
+        if let Some(entry) = self.delivery(request) {
+            entry.follow_up = None;
+            if outcome != "provided" {
+                entry.files.clear();
+                if outcome == "uncertain"
+                    && let Some((_, retry)) = entry.retry.as_mut()
+                {
+                    *retry = Retry::Immediate(Err("Lever could not confirm delivery. Do not retry automatically."));
+                } else {
+                    entry.retry = None;
+                }
+            }
+            self.receipts.insert(request.to_owned(), outcome);
+        }
+    }
+
+    pub(super) fn take_receipts(&mut self) -> BTreeMap<String, &'static str> {
+        std::mem::take(&mut self.receipts)
+    }
+
+    pub(super) fn retry_receipt(&mut self, request: String, outcome: &'static str) {
+        self.receipts.insert(request, outcome);
     }
 
     pub(super) fn steer_input(&mut self, request: &str, steer: u64) -> Option<String> {
@@ -408,31 +520,40 @@ impl Secrets {
         Some(input.context.clone())
     }
 
-    pub(super) fn input_steer_answered(&mut self, steer: u64, retry: bool) -> Option<Origin> {
+    pub(super) fn input_steer_answered(&mut self, steer: u64, reply: InputReply) -> Option<Origin> {
         let entry = self.active.iter_mut().find(|entry| {
             entry
                 .follow_up
                 .as_ref()
                 .is_some_and(|input| input.route == Route::Steering(steer))
         })?;
-        if retry {
-            entry.follow_up.as_mut()?.route = Route::AfterTurn;
-        } else {
-            entry.follow_up = None;
+        let origin = entry.origin.clone();
+        let input = entry.follow_up.as_mut()?;
+        let request = input.request.clone();
+        match reply {
+            InputReply::Refused => {
+                input.route = Route::AfterTurn;
+                self.receipts.insert(request, "submitted");
+            }
+            InputReply::Taken => self.finish_input(&request, "provided"),
+            InputReply::Uncertain => self.finish_input(&request, "uncertain"),
         }
-        Some(entry.origin.clone())
+        Some(origin)
     }
 
     pub(super) fn unanswered_inputs(&mut self, thread: &str) -> Vec<Origin> {
-        self.active
-            .iter_mut()
+        let steers: Vec<_> = self
+            .active
+            .iter()
             .filter(|entry| entry.origin.thread == thread)
-            .filter_map(|entry| {
-                entry
-                    .follow_up
-                    .take_if(|input| matches!(input.route, Route::Steering(_)))?;
-                Some(entry.origin.clone())
+            .filter_map(|entry| match entry.follow_up.as_ref()?.route {
+                Route::Steering(steer) => Some(steer),
+                _ => None,
             })
+            .collect();
+        steers
+            .into_iter()
+            .filter_map(|steer| self.input_steer_answered(steer, InputReply::Uncertain))
             .collect()
     }
 

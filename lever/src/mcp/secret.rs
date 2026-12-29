@@ -13,7 +13,7 @@ pub(super) fn definition() -> Value {
     let hint = json!({"type": "string", "maxLength": 256});
     json!({
         "name": TOOL_REQUEST_SECRET,
-        "description": "Ask privately for an external credential, passphrase, pairing code or token. Keep values out of chat and arguments. For local CrowbarOS root use run_as_root or run_as_root_in_order, never request the local password. Returns {file} or {files: {name: path}}. Read via stdin without printing. Other programs on this account can read the files for up to 24 hours. If status is pending, the card stays open for up to an hour. Finish this turn and do not ask again while it is open. Lever will tell this thread when the input arrives.",
+        "description": "Ask privately for an external credential, passphrase, pairing code or token. Keep values out of chat and arguments. For local CrowbarOS root use run_as_root or run_as_root_in_order, never request the local password. Returns {file} or {files: {name: path}}. Read via stdin without printing. Other programs on this account can read the files for up to 24 hours. If status is pending, the card stays open for up to an hour. Finish this turn and do not ask again while it is open. Submitted means the person answered. Lever will tell this thread when the input arrives.",
         "inputSchema": {
             "type": "object",
             "required": ["label", "reason"],
@@ -73,6 +73,10 @@ fn valid(text: &str, max: usize) -> bool {
 }
 
 impl Prompt {
+    pub(crate) fn same_form(&self, other: &Self) -> bool {
+        self.label == other.label && self.url == other.url && self.fields == other.fields
+    }
+
     pub(crate) fn parse(value: &Value) -> Result<Self, &'static str> {
         let invalid = "Give a label, a reason and up to eight distinct fields. Omit unused arguments and any values.";
         let args = Arguments::deserialize(value).map_err(|_| invalid)?;

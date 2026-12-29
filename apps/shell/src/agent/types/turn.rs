@@ -2469,9 +2469,7 @@ pub(crate) fn format_act_detail(raw: &str) -> String {
 
 /// A request waits as long as Lever says it does, after its turn ended too:
 /// a harness may ask after a turn, and the request waits on it all the same.
-/// Only one in a turn the drawer saw interrupted, as when Lever went away,
-/// is shown as withdrawn, with no answer controls: Lever withdraws what a
-/// harness asked when it ends.
+/// On an interrupted turn only a private form still held by Lever can wait.
 pub(crate) fn request_view(turn_state: &TurnState, request: &Request) -> RequestView {
     match request.state {
         RequestState::Answered => RequestView::Answered(
@@ -2481,7 +2479,11 @@ pub(crate) fn request_view(turn_state: &TurnState, request: &Request) -> Request
                 .map_or_else(|| "Answered".into(), |a| request.answer_name(a)),
         ),
         RequestState::Withdrawn => RequestView::Withdrawn,
-        RequestState::Waiting if matches!(turn_state, TurnState::Interrupted) => RequestView::Withdrawn,
+        RequestState::Waiting
+            if matches!(turn_state, TurnState::Interrupted) && !(request.private() && request.secret.is_some()) =>
+        {
+            RequestView::Withdrawn
+        }
         RequestState::Waiting => match &request.sending {
             Some(answer) => RequestView::Sending(request.answer_name(answer)),
             None => RequestView::Waiting,

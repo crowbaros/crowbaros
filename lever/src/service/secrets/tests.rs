@@ -197,8 +197,9 @@ fn only_the_first_matching_steer_reply_can_release_one_follow_up_even_with_no_fi
     let runtime = Runtime::new();
     let mut prompt = prompt();
     prompt.fields[0].optional = true;
-    for retry in [true, false] {
-        for repeated in [true, false] {
+    let replies = [InputReply::Refused, InputReply::Taken, InputReply::Uncertain];
+    for reply in replies {
+        for repeated in replies {
             let mut secrets = runtime.secrets();
             let origin = origin("t-1");
             let recipient = Recipient {
@@ -218,18 +219,25 @@ fn only_the_first_matching_steer_reply_can_release_one_follow_up_even_with_no_fi
             assert!(secrets.steer_input("r-1", 6).is_none());
             assert!(secrets.input_steer_answered(6, repeated).is_none());
             assert!(secrets.pending_inputs().is_empty());
-            assert!(secrets.input_steer_answered(5, retry).is_some());
+            assert!(secrets.input_steer_answered(5, reply).is_some());
             assert!(secrets.input_steer_answered(5, repeated).is_none());
             assert!(secrets.steer_input("r-1", 7).is_none());
-            if retry {
+            if matches!(reply, InputReply::Refused) {
                 let pending = secrets.pending_inputs();
                 assert_eq!(pending.len(), 1);
                 assert!(!pending[0].can_steer);
                 secrets.start_input("r-1");
-                assert_eq!(secrets.take_input("r-1").unwrap().2, context);
+                assert_eq!(secrets.input_context("r-1").unwrap().2, context);
+                secrets.finish_input("r-1", "provided");
             }
             assert!(secrets.pending_inputs().is_empty());
-            assert!(secrets.take_input("r-1").is_none());
+            assert!(secrets.input_context("r-1").is_none());
+            let expected = if matches!(reply, InputReply::Uncertain) {
+                "uncertain"
+            } else {
+                "provided"
+            };
+            assert_eq!(secrets.take_receipts()["r-1"], expected);
         }
     }
 }

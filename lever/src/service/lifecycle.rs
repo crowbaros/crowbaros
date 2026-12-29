@@ -296,6 +296,7 @@ impl Service {
             || self.thread_busy(thread)
             || self.turns.has_work_beside_a_turn(thread)
             || self.turns.has_session_request(thread)
+            || self.turns.secrets().awaiting_input_delivery(thread)
             || self.terminal_reads.has_work_for_thread(thread)
             || self.captures.has_work_for_thread(thread)
             || self.waits.has_work_for_thread(thread)

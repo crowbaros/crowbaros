@@ -1420,8 +1420,8 @@ impl Service {
         self.reply_later_all(cancelled_actions);
     }
 
-    fn retire_secret_files(&mut self, thread: &str) {
-        self.turns.retire_secret_files(thread);
+    fn retire_secret_files(&mut self, thread: &str, reason: &'static str) {
+        self.turns.retire_secret_files(thread, reason);
     }
 
     fn forget_stopped_secrets(&mut self) {

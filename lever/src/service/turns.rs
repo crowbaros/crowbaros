@@ -551,8 +551,8 @@ impl TurnTracker {
         self.pending_notices.retain(|notice| notice.thread != thread);
     }
 
-    pub(super) fn retire_secret_files(&mut self, thread: &str) {
-        self.secrets.stop(Some(thread));
+    pub(super) fn retire_secret_files(&mut self, thread: &str, reason: &'static str) {
+        self.secrets.retire(Some(thread), None, reason);
         self.forget_stopped_secrets();
     }
 
@@ -848,7 +848,7 @@ impl TurnTracker {
         self.child_thought_bytes.remove(thread_id);
         let mut active = self.working_turns.remove(thread_id);
         if let Some(request) = active.as_ref().and_then(|turn| turn.private_input.as_deref()) {
-            self.secrets.take_input(request);
+            self.secrets.finish_input(request, "undelivered");
         }
         if let Some(waiting) = active.as_mut().and_then(|turn| turn.take_waiting_prompt(None)) {
             if matches!(waiting.dispatch, TurnDispatch::PromptInFlight { .. }) {
@@ -2561,7 +2561,8 @@ impl Service {
     ) -> Vec<Broadcast> {
         // Withdraw matching requests unconditionally since harnesses can emit requests after turn end.
         let pending = requested_turn.and_then(|_| self.turns.pending_helpers.get(thread_id).cloned());
-        let mut broadcasts = self.close_private_requests(thread_id, requested_turn, "stopped", log);
+        let private_turn = if current { None } else { requested_turn };
+        let mut broadcasts = self.close_private_requests(thread_id, private_turn, "stopped", log);
         broadcasts.extend(self.withdraw_requests(
             |w| {
                 w.thread_id == thread_id
@@ -2593,7 +2594,7 @@ impl Service {
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
         if current {
-            self.turns.retire_secret_files(thread_id);
+            self.retire_secret_files(thread_id, "stopped");
             self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
         } else {
             self.secret_files().stop_turn(Some(thread_id), requested_turn);
@@ -3869,8 +3870,11 @@ impl Service {
             .turns
             .working_turn(thread_id)
             .and_then(|active| active.private_input.clone());
-        let private_context = if let Some(id) = private_input {
-            let Some(context) = self.private_input_prompt(thread_id, turn, &id) else {
+        let mut receipts = self.check_private_recipients(Some(thread_id), log);
+        receipts.extend(self.private_receipts(log));
+        self.defer_broadcasts(receipts);
+        let private_context = if let Some(id) = private_input.as_deref() {
+            let Some(context) = self.private_input_prompt(thread_id, turn, id) else {
                 return self.fail_turn(
                     thread_id,
                     turn,
@@ -3935,6 +3939,16 @@ impl Service {
         {
             return self.fail_turn(thread_id, turn, error, log);
         }
+        if let Some(request) = private_input.as_deref()
+            && !self.begin_private_delivery(request, log)
+        {
+            return self.fail_turn(
+                thread_id,
+                turn,
+                "Lever couldn’t record delivery of the private input.",
+                log,
+            );
+        }
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);
         self.begin_process_tracking(thread_id, turn);
@@ -3956,6 +3970,9 @@ impl Service {
             );
             if let Some(request) = background {
                 harness.begin_background_request(request);
+            }
+            if let Some(request) = private_input {
+                self.secret_files().finish_input(&request, "provided");
             }
             if private_outcomes.is_some() {
                 self.record().clear_private_outcomes(thread_id, log);
@@ -4505,7 +4522,12 @@ impl Service {
                     }
                 }
             }
-            broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, None, log));
+            let reason = self
+                .turns
+                .waiting_request(&id)
+                .filter(|waiting| waiting.record.kind == crate::mcp::TOOL_REQUEST_SECRET)
+                .map(|_| "interrupted");
+            broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, reason, log));
         }
         broadcasts
     }

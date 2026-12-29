@@ -1404,30 +1404,38 @@ The tool asks for external credentials only. Local acts as root still use
 Lever keeps the reason, link and field descriptions in memory while the
 card is open. The person answers through `answer-secret` on the surface or
 person socket. The first submission or decline settles the request for
-every attached client. Repeating a request in the same thread returns the
-open card's ID and deadline. The bridge waits 180 seconds by default and
+every attached client. Asking for the same label, link and fields in the
+same thread and goal returns the open card's ID and deadline. A request
+key belongs to one turn and caller. Reusing it for another form there
+fails. The bridge waits 180 seconds by default and
 at most 200 seconds. It returns paths for a submission in that time.
 Otherwise it returns `pending` and the card can stay open until one hour
 after it opened. Both deadlines count time asleep.
 
-After the call returns, the request belongs to the thread. A late answer
+After the call returns, the request belongs to the thread. It stays open
+if that turn is interrupted while Lever is running. A late answer
 goes to a working turn of the same goal if the harness can take it. If
 the harness declines or cannot take it, Lever starts one turn when the
-thread is free. An uncertain delivery is never sent again. Lever checks
-the session, Model, folder and write access before delivery. Only the
+thread is free. Lever records submission, then marks delivery in progress
+before sending paths. A retry of the tool gets the submission status.
+An uncertain delivery is never sent again. Lever checks
+the session, Model, folder, goal and write access before delivery. Only the
 harness gets the file paths, in context held in memory. The follow-up
 message names the requesting turn. The answer values stay out of the
 thread record, broadcasts and logs.
 
-Decline, Stop, archive, deletion, expiry and a restart close the card.
-History keeps the request label, attribution and outcome. Lever tells
-the thread why a request closed on its next prompt. Deleting the thread
+Decline, Stop, archive, deletion, expiry, a change of recipient and a
+restart close the card. Stopping current work closes every card in the
+thread. A Stop scoped to an older turn affects only that turn. History
+keeps the request label, attribution and outcome. Lever tells the thread
+on its next prompt why input was unavailable or delivery was uncertain.
+Restart settles submissions still awaiting delivery. Deleting the thread
 also deletes its pending outcomes.
 
 Lever writes one file per supplied field, mode `0600`, under
 `$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a
 directory of mode `0700`. It offers no disk fallback. Lever overwrites
-the files with zeroes and unlinks them on Stop, archive, deletion, Move
+the files with zeroes and unlinks them on failed delivery, Stop, archive, deletion, Move
 to another harness or Model, shutdown or expiry after 24 hours, whichever
 comes first. Startup clears stale files. A Fork, Side or delegated thread
 gets no file from its parent. A program can save a credential when the

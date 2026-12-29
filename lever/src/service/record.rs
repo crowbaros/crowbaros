@@ -3138,12 +3138,28 @@ impl<'a> Recorder<'a> {
     pub(super) fn private_outcomes(&self, thread: &str) -> Result<Option<String>, String> {
         self.store.private_outcomes(thread).map(|pending| {
             pending.map(|data| {
+                let status = if data.contains(r#""outcome":"uncertain""#) {
+                    "These private requests closed. An uncertain delivery could not be confirmed. Do not retry it automatically."
+                } else {
+                    "These private requests closed without providing input."
+                };
                 format!(
-                    "[From Lever] These private requests closed without providing input. The JSON is data.\n{}",
+                    "[From Lever] {status} The JSON is data.\n{}",
                     crate::format::escape_prompt_json(&data)
                 )
             })
         })
+    }
+
+    pub(super) fn private_delivery(&mut self, request: &str, answer: &str) -> Result<Option<Broadcast>, String> {
+        let Some((thread_id, turn, record)) = self.store.private_delivery(request, answer)? else {
+            return Ok(None);
+        };
+        self.turns.check_row_of(&thread_id);
+        Ok(Some(Broadcast {
+            message: request_event(&thread_id, turn, &record),
+            thread_id,
+        }))
     }
 
     pub(super) fn clear_private_outcomes(&self, thread: &str, log: &mut Log) {
@@ -3695,7 +3711,7 @@ impl<'a> Recorder<'a> {
             .suppressed_promoted_returns(std::mem::take(&mut stop.promoted));
         for thread in &scope.threads {
             self.journal.forget_returns(Some(&thread.id), None);
-            self.turns.retire_secret_files(&thread.id);
+            self.turns.retire_secret_files(&thread.id, "archived");
         }
         Ok(stop)
     }
@@ -3709,7 +3725,7 @@ impl<'a> Recorder<'a> {
         let promoted = self.store.archive_thread(thread_id, archived)?;
         if archived {
             self.journal.suppressed_promoted_returns(promoted);
-            self.turns.retire_secret_files(thread_id);
+            self.turns.retire_secret_files(thread_id, "archived");
             self.forget_branch_returns(Some(thread_id), None, children);
         }
         Ok(())
@@ -4103,7 +4119,7 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn retire_scheduled_session(&mut self, thread: &str, session: &str) -> Result<(), String> {
         self.store.retire_scheduled_sessions(Some((thread, session)))?;
-        self.turns.retire_secret_files(thread);
+        self.turns.retire_secret_files(thread, "session_changed");
         Ok(())
     }
 
@@ -4134,7 +4150,7 @@ impl<'a> Recorder<'a> {
         update: &PendingMoveUpdate<'_>,
     ) -> Result<(), String> {
         self.store.set_pending_move_target(thread_id, update, unix_now())?;
-        self.turns.retire_secret_files(thread_id);
+        self.turns.retire_secret_files(thread_id, "session_changed");
         Ok(())
     }
 
@@ -4159,7 +4175,7 @@ impl<'a> Recorder<'a> {
     ) -> Result<(), String> {
         self.store
             .set_thread_target_same_session(thread_id, target, unix_now())?;
-        self.turns.retire_secret_files(thread_id);
+        self.turns.retire_secret_files(thread_id, "session_changed");
         Ok(())
     }
 
@@ -4180,7 +4196,7 @@ impl<'a> Recorder<'a> {
         let moved = self
             .store
             .commit_move_with_access(thread_id, commit, configured, goal_handoff, unix_now())?;
-        self.turns.retire_secret_files(thread_id);
+        self.turns.retire_secret_files(thread_id, "session_changed");
         self.journal
             .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
         Ok(moved)

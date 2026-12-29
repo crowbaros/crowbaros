@@ -1,4 +1,4 @@
-use super::super::secrets::{DeliveryError, Origin, Recipient, boottime};
+use super::super::secrets::{DeliveryError, KEY_CONFLICT, Origin, Recipient, boottime};
 use super::super::turns::RequestTarget;
 use super::super::wire::{ReplyFrame, error_outcome_for_request, ok_reply, unix_now};
 use super::super::{requests, thread_access};
@@ -30,17 +30,10 @@ impl PendingSecret {
         json!({
             "status": "pending",
             "request": self.id,
+            "label": self.prompt.label,
             "expires_at": self.expires_at,
             "message": "The private request is still open. Finish this turn and do not ask again while it is open. Lever will tell this thread when the person provides the input."
         }).to_string()
-    }
-
-    fn matches(&self, thread: &str, prompt: &Prompt) -> bool {
-        self.origin.thread == thread
-            && (self.prompt.key.is_some() && self.prompt.key == prompt.key
-                || self.prompt.label == prompt.label
-                    && self.prompt.url == prompt.url
-                    && self.prompt.fields == prompt.fields)
     }
 }
 
@@ -68,6 +61,25 @@ impl Service {
                 _ => None,
             })
             .chain(self.mcp.deferred_secrets.values().map(Box::as_ref))
+    }
+
+    pub(in crate::service) fn learn_private_model(&mut self, thread: &str, model: &str) {
+        for confirmation in self.mcp.confirmations.values_mut() {
+            if let Confirmation::Secret(held) = confirmation
+                && held.origin.thread == thread
+            {
+                held.recipient.learn_model(model);
+            }
+        }
+        for held in self
+            .mcp
+            .deferred_secrets
+            .values_mut()
+            .filter(|held| held.origin.thread == thread)
+        {
+            held.recipient.learn_model(model);
+        }
+        self.secret_files().learn_model(thread, model);
     }
 
     fn private_request(&self, request: &str) -> Option<(Option<u64>, &PendingSecret)> {
@@ -135,8 +147,22 @@ impl Service {
         self.secret_files().expire(now);
         let expired = self.expire_private_requests(now, log);
         self.defer_broadcasts(expired);
-        if let Some(prior) = self.secret_files().retry(&origin, &prompt) {
+        let stale = self.check_private_recipients(Some(&origin.thread), log);
+        self.defer_broadcasts(stale);
+        if prompt.key.is_some()
+            && self
+                .pending_secrets()
+                .any(|held| held.origin == origin && held.prompt.key == prompt.key && !held.prompt.same_form(&prompt))
+        {
+            return immediate(Err(KEY_CONFLICT));
+        }
+        if let Some(prior) = self.turns.secrets().retry(&origin, &prompt) {
             return immediate(prior);
+        }
+        if let Some(status) = self.turns.secrets().submitted(&origin.thread, &prompt, |source| {
+            self.same_input_goal(&origin.thread, source, turn)
+        }) {
+            return immediate(Ok(status));
         }
         if self.mcp.confirmations.contains_key(&peer) || self.pending_thread_calls().any(|other| other == peer) {
             return immediate(Err("This request is already waiting."));
@@ -144,10 +170,11 @@ impl Service {
         if !requests::public_scope(self.secret_files(), &origin.thread, call.arguments) {
             return immediate(Err("Use public labels and instructions without private data."));
         }
-        if let Some(held) = self
-            .pending_secrets()
-            .find(|held| held.matches(&origin.thread, &prompt))
-        {
+        if let Some(held) = self.pending_secrets().find(|held| {
+            held.origin.thread == origin.thread
+                && held.prompt.same_form(&prompt)
+                && self.same_input_goal(&origin.thread, held.origin.turn, turn)
+        }) {
             return immediate(Ok(held.open()));
         }
         let Ok(Some(meta)) = self.recorded().meta(&origin.thread) else {
@@ -263,48 +290,109 @@ impl Service {
             return Vec::new();
         };
         let (state, answer) = match result {
+            Ok(_) if peer.is_none() => (RequestState::Answered, "submitted"),
             Ok(_) => (RequestState::Answered, "provided"),
             Err("declined") => (RequestState::Answered, "declined"),
             Err(why) => (RequestState::Withdrawn, why),
         };
+        let held = match peer {
+            Some(peer) => match self.mcp.confirmations.remove(&peer) {
+                Some(Confirmation::Secret(held)) => Some(held),
+                _ => None,
+            },
+            None => self.mcp.deferred_secrets.remove(request),
+        };
+        let reply = result.map_err(|why| match why {
+            "declined" => "The person declined the request.",
+            "timed_out" => "The private request expired.",
+            "access_changed" | "model_changed" | "session_changed" | "folder_changed" | "goal_changed" => RESTRICTED,
+            "unavailable" => UNAVAILABLE,
+            "archived" => "The thread was archived.",
+            "deleted" => "The thread was deleted.",
+            _ => "The request was stopped.",
+        });
+        if let Some(held) = held
+            && let Err(message) = reply
+            && matches!(answer, "declined" | "timed_out" | "unavailable")
+            && self
+                .recorded()
+                .history_turn(&held.origin.thread, &held.session, held.origin.subagent.is_some())
+                == Some((held.origin.turn, held.origin.subagent.clone()))
+        {
+            self.secret_files().refuse(held.origin, held.prompt, message);
+        }
         if let Some(peer) = peer {
-            let Some(Confirmation::Secret(held)) = self.mcp.confirmations.remove(&peer) else {
-                return Vec::new();
-            };
-            let reply = result.map_err(|why| match why {
-                "declined" => "The person declined the request.",
-                "timed_out" => "The private request expired.",
-                "access_changed" => RESTRICTED,
-                "unavailable" => UNAVAILABLE,
-                "archived" => "The thread was archived.",
-                _ => "The request was stopped.",
-            });
-            if let Err(message) = reply {
-                self.secret_files().refuse(held.origin, held.prompt, message);
-            }
             self.reply_later(PeerReply {
                 peer_id: peer,
                 subscribe: None,
                 message: bridge_reply(reply),
             });
-        } else {
-            self.mcp.deferred_secrets.remove(request);
         }
         self.record().request_ended(request, state, Some(answer), log)
     }
 
-    pub(in crate::service) fn private_recipient_matches(&self, origin: &Origin, recipient: &Recipient) -> bool {
+    pub(in crate::service) fn private_recipient_change(
+        &self,
+        origin: &Origin,
+        recipient: &Recipient,
+    ) -> Option<&'static str> {
         let thread = &origin.thread;
         let record = self.recorded();
-        !self.machine_turns_stopped(thread)
-            && !self.restricted_bridge(thread)
-            && !record.being_deleted(thread)
-            && record.archived(thread) == Ok(false)
-            && matches!(
-                record.goal_turn(thread, origin.turn),
-                Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
-            )
-            && matches!(record.meta(thread), Ok(Some(meta)) if recipient.matches(&meta) && thread_access::writable_mode(&meta.mode))
+        if record.being_deleted(thread) {
+            return Some("deleted");
+        }
+        match record.archived(thread) {
+            Ok(true) => return Some("archived"),
+            Err(_) => return Some("unavailable"),
+            Ok(false) => {}
+        }
+        if self.machine_turns_stopped(thread) {
+            return Some("stopped");
+        }
+        match record.goal_turn(thread, origin.turn) {
+            Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped) => {}
+            Ok(crate::store::GoalTurn::Closed) => return Some("goal_changed"),
+            Err(_) => return Some("unavailable"),
+        }
+        let Ok(Some(meta)) = record.meta(thread) else {
+            return Some("unavailable");
+        };
+        recipient.changed(&meta).or_else(|| {
+            (self.restricted_bridge(thread) || !thread_access::writable_mode(&meta.mode)).then_some("access_changed")
+        })
+    }
+
+    pub(in crate::service) fn check_private_recipients(
+        &mut self,
+        thread: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let in_scope = |origin: &Origin| thread.is_none_or(|id| origin.thread == id);
+        let stale: Vec<_> = self
+            .pending_secrets()
+            .filter(|held| in_scope(&held.origin))
+            .filter_map(|held| {
+                self.private_recipient_change(&held.origin, &held.recipient)
+                    .map(|why| (held.id.clone(), why))
+            })
+            .collect();
+        let invalid: Vec<_> = self
+            .turns
+            .secrets()
+            .recipients()
+            .filter(|(_, origin, _)| in_scope(origin))
+            .filter_map(|(id, origin, recipient)| {
+                self.private_recipient_change(origin, recipient)
+                    .map(|why| (id.to_owned(), why))
+            })
+            .collect();
+        for (id, why) in invalid {
+            self.secret_files().finish_input(&id, why);
+        }
+        stale
+            .into_iter()
+            .flat_map(|(id, why)| self.finish_secret(&id, Err(why), log))
+            .collect()
     }
 
     pub(in crate::service) fn handle_secret_answer(
@@ -339,17 +427,17 @@ impl Service {
             };
             let origin = held.origin.clone();
             let prompt = held.prompt.clone();
-            let current = if peer.is_some() {
-                self.recorded()
-                    .history_turn(thread, &held.session, origin.subagent.is_some())
-                    == Some((origin.turn, origin.subagent.clone()))
-                    && thread_access::writable_turn(self, thread, origin.turn).is_some()
-            } else {
-                self.private_recipient_matches(&origin, &held.recipient) && !self.session_change_pending(thread)
-            };
-            if !current {
+            let stale = self.private_recipient_change(&origin, &held.recipient);
+            if stale.is_some()
+                || peer.is_some()
+                    && (self
+                        .recorded()
+                        .history_turn(thread, &held.session, origin.subagent.is_some())
+                        != Some((origin.turn, origin.subagent.clone()))
+                        || thread_access::writable_turn(self, thread, origin.turn).is_none())
+            {
                 return RequestOutcome {
-                    broadcasts: self.finish_secret(request, Err("access_changed"), log),
+                    broadcasts: self.finish_secret(request, Err(stale.unwrap_or("interrupted")), log),
                     ..missing()
                 };
             }

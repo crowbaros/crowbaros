@@ -7,6 +7,7 @@ pub(super) fn assert_pending(reply: &Value, event: &Value) {
     let answer: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(answer["status"], "pending");
     assert_eq!(answer["request"], event["request"]);
+    assert_eq!(answer["label"], event["title"]);
     assert_eq!(answer["expires_at"], event["secret"]["expires_at"]);
     assert!(answer["message"].as_str().unwrap().contains("do not ask again"));
     assert!(answer.get("file").is_none());
@@ -53,7 +54,21 @@ impl Session {
     }
 
     fn fill(&mut self, event: &Value) {
-        assert_eq!(self.submit(event, json!({"secret": SAMPLE}))["reply"], "ok");
+        let message =
+            json!({"op":"answer-secret","thread":self.thread,"request":event["request"],"values":{"secret":SAMPLE}});
+        let accepted = self.service.handle_request(1, true, false, &message, &mut self.log);
+        assert_eq!(accepted.reply.unwrap()["reply"], "ok");
+        let receipt = &accepted
+            .broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "request")
+            .unwrap()
+            .message;
+        assert_eq!(receipt["answer"], "submitted");
+        assert_eq!(receipt["request"], event["request"]);
+        assert!(receipt.get("secret").is_none());
+        assert_private(receipt);
+        assert!(!receipt.to_string().contains("/secrets/"));
         assert_eq!(self.submit(event, json!({"secret": SAMPLE}))["code"], "no-request");
         assert!(self.service.take_peer_replies().is_empty());
         for _ in 0..3 {
@@ -478,8 +493,11 @@ fn a_late_answer_cannot_go_to_a_different_model() {
     s.service.on_harness_readable(&mut s.log);
     assert!(s.resume()["turns"][0]["requests"][0].get("secret").is_none());
     assert_eq!(s.submit(&event, json!({"secret": SAMPLE}))["code"], "no-request");
-    assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "access_changed");
+    assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "model_changed");
     assert!(!s.runtime.0.join("crowbar-lever/secrets").exists());
+    assert!(s.person_message(2).contains(r#""outcome":"model_changed""#));
+    let fresh = s.ask();
+    assert_ne!(fresh["request"], event["request"]);
 }
 
 #[test]
