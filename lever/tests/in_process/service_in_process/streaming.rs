@@ -189,3 +189,54 @@ fn a_blocked_stream_logs_once_until_it_recovers_and_can_report_a_new_failure() {
         .unwrap();
     assert_eq!(saved, "Here we go");
 }
+
+#[test]
+fn a_refused_full_batch_still_reaches_the_drawer_and_can_finish_complete() {
+    let full = "é".repeat(4096);
+    for thought in [false, true] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+        let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"Look"}), &mut log);
+        let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "session", "ask-first");
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON text_parts BEGIN SELECT RAISE(ABORT,'full'); END;")
+            .unwrap();
+        handle.push_events(["Start", &full].map(|text| {
+            if thought {
+                HarnessEvent::ThoughtChunk {
+                    thread_id: thread.clone(),
+                    harness_thought_id: Some("idea".into()),
+                    text: text.into(),
+                }
+            } else {
+                HarnessEvent::TextChunk {
+                    thread_id: thread.clone(),
+                    text: text.into(),
+                }
+            }
+        }));
+        let shown = svc.on_harness_readable(&mut log).broadcasts;
+        let event = if thought { "thought" } else { "text" };
+        assert!(
+            shown
+                .iter()
+                .any(|b| b.message["event"] == event && b.message["text"] == full)
+        );
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+        handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        let end = svc.on_harness_readable(&mut log).broadcasts;
+        assert!(end.iter().any(|b| b.message["event"] == "done"));
+        let (state, incomplete, text): (String, bool, String) = db.query_row(
+            "SELECT t.state,t.incomplete,coalesce(h.text,t.answer) FROM turns t LEFT JOIN thoughts h USING(thread_id,turn_number)",
+            [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+        ).unwrap();
+        assert_eq!(state, "done");
+        assert!(!incomplete);
+        assert_eq!(text, format!("Start{full}"));
+    }
+}

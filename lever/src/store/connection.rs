@@ -1,16 +1,14 @@
 use rusqlite::{Connection, OpenFlags};
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
 pub(super) mod text;
 
 pub(super) struct StoreConnection {
     db: Connection,
-    text_deadline: Cell<Option<Instant>>,
+    text: text::Batches,
     request_ends: PendingEnds,
     desktop_ends: PendingEnds,
 }
@@ -27,7 +25,7 @@ impl StoreConnection {
         let desktop_ends = PendingEnds::register(&db, "desktop_ask_ended")?;
         Ok(Self {
             db,
-            text_deadline: Cell::new(None),
+            text: text::Batches::default(),
             request_ends,
             desktop_ends,
         })

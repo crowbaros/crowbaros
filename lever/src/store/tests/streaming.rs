@@ -323,7 +323,8 @@ fn a_full_batch_that_cannot_be_saved_stays_bounded_and_can_be_retried() {
         .execute_batch("CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts BEGIN SELECT RAISE(ABORT,'full'); END;")
         .unwrap();
     let batch = "é".repeat(4096);
-    assert!(store.append_answer("t", 1, &batch, 12).is_err());
+    store.append_answer("t", 1, &batch, 12).unwrap();
+    assert!(store.save_due_text().unwrap().contains("full"));
     assert!(store.append_answer("t", 1, &batch, 13).is_err());
     assert_eq!(
         store.get_thread("t").unwrap().unwrap().turns[0].answer.len(),
@@ -382,7 +383,8 @@ fn a_failed_save_for_one_stream_keeps_the_others_on_their_deadline() {
              BEGIN SELECT RAISE(ABORT,'full'); END;",
         )
         .unwrap();
-    assert!(store.append_answer("full", 1, &"x".repeat(8192), 12).is_err());
+    store.append_answer("full", 1, &"x".repeat(8192), 12).unwrap();
+    assert!(store.save_due_text().unwrap().contains("full"));
     store.append_answer("small", 1, " it.", 13).unwrap();
     assert!(store.save_text(None).is_err());
     assert!(store.text_wait().is_some());
@@ -435,6 +437,19 @@ fn a_blocked_stream_retries_slowly_without_delaying_new_words_elsewhere() {
     assert!(store.text_wait().unwrap() + started.elapsed() >= Duration::from_millis(250));
     store.append_answer("small", 1, " aloud", 13).unwrap();
     assert!(store.text_wait().unwrap() <= Duration::from_millis(50));
+    std::thread::sleep(store.text_wait().unwrap());
+    assert!(store.save_due_text().is_none());
+    let saved: String = store
+        .conn
+        .query_row(
+            "SELECT s.body FROM saved_text s JOIN turns t ON t.id=s.turn_id WHERE t.thread_id='small'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(saved, " aloud");
+    store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+    store.save_text(None).unwrap();
     discard(store);
 }
 
@@ -463,5 +478,33 @@ fn late_pieces_keep_byte_positions_breaks_and_thread_updates_atomic() {
     assert_eq!(saved.turns[0].answer, "Café\n\n東京");
     assert_eq!(act(&store, "late").0, saved.turns[0].answer.len() as u64);
     assert_eq!(store.text_wait(), None);
+    discard(store);
+}
+
+#[test]
+fn a_piece_larger_than_the_batch_limit_is_saved_whole_or_not_kept_in_memory() {
+    let store = store_in_temp("stream-oversized");
+    begin_thread(&store, "t", "Tell me");
+    store.append_answer("t", 1, "One", 11).unwrap();
+    store.append_answer("t", 1, " two", 12).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE INSERT ON text_parts WHEN octet_length(NEW.text)>8192
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let large = "日".repeat(2731);
+    assert!(store.append_answer("t", 1, &large, 13).is_err());
+    assert_eq!(store.text_wait(), None);
+    assert_eq!(store.get_thread("t").unwrap().unwrap().turns[0].answer, "One two");
+    store.conn.execute_batch("DROP TRIGGER refuse").unwrap();
+    store.append_answer("t", 1, &large, 14).unwrap();
+    assert_eq!(store.text_wait(), None);
+    store.finish_turn("t", 1, &TurnState::Done, None, 15).unwrap();
+    assert_eq!(
+        store.get_thread("t").unwrap().unwrap().turns[0].answer,
+        format!("One two{large}")
+    );
     discard(store);
 }

@@ -2309,7 +2309,6 @@ impl Service {
     /// Ends a turn the harness began as done: it went quiet, or the person's
     /// message takes it over.
     pub(super) fn end_harness_turn(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
-        self.record().save_text(thread_id, log);
         let mut broadcasts = self.withdraw_waiting_shares(
             |w| w.thread_id == thread_id && w.turn == turn,
             "The turn ended before the share request was answered.",

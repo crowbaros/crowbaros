@@ -1,9 +1,43 @@
 use super::StoreConnection;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 const SAVE_AFTER: Duration = Duration::from_millis(50);
-const BATCH_BYTES: i64 = 8 * 1024;
+const RETRY_AFTER: Duration = Duration::from_millis(250);
+const BATCH_BYTES: usize = 8 * 1024;
+
+#[derive(Default)]
+pub(super) struct Batches {
+    pending: RefCell<Vec<Batch>>,
+    warning: Cell<Option<String>>,
+}
+
+struct Batch {
+    thread: String,
+    turn: i64,
+    thought: String,
+    deadline: Instant,
+    blocked: bool,
+}
+
+enum Save<'a> {
+    Due(Instant),
+    All,
+    Thread(&'a str),
+    Stream(i64, &'a str),
+}
+
+impl Save<'_> {
+    fn includes(&self, batch: &Batch) -> bool {
+        match self {
+            Self::Due(now) => batch.deadline <= *now,
+            Self::All => true,
+            Self::Thread(thread) => *thread == batch.thread,
+            Self::Stream(turn, thought) => *turn == batch.turn && *thought == batch.thought,
+        }
+    }
+}
 
 pub(in crate::store) fn prepare(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -48,76 +82,127 @@ fn failed(e: rusqlite::Error) -> String {
 
 impl StoreConnection {
     pub(in crate::store) fn text_wait(&self) -> Option<Duration> {
-        self.text_deadline
-            .get()
+        self.text
+            .pending
+            .borrow()
+            .iter()
+            .map(|batch| batch.deadline)
+            .min()
             .map(|at| at.saturating_duration_since(Instant::now()))
     }
 
-    pub(in crate::store) fn gather_text(&self, turn: i64, thought: &str, text: &str, now: i64) -> Result<(), String> {
+    pub(in crate::store) fn retrying_text(&self, thread: &str) -> bool {
+        self.text
+            .pending
+            .borrow()
+            .iter()
+            .any(|batch| batch.thread == thread && batch.blocked)
+    }
+
+    pub(in crate::store) fn gather_text(
+        &self,
+        thread: &str,
+        turn: i64,
+        thought: &str,
+        text: &str,
+        now: i64,
+    ) -> Result<(), String> {
         if text.is_empty() {
             return Ok(());
         }
-        if self.text_wait() == Some(Duration::ZERO) {
-            self.save_text(None)?;
-        }
+        self.save_ready();
         let at = Instant::now();
         let mut insert = self
             .db
             .prepare_cached(
                 "INSERT INTO pending_text(turn_id,thought,text,updated_at) VALUES(?1,?2,?3,?4)
                  ON CONFLICT(turn_id,thought) DO UPDATE SET text=text||excluded.text,updated_at=excluded.updated_at
-                 WHERE octet_length(text)<?5 RETURNING octet_length(text)",
+                 WHERE octet_length(text)+octet_length(excluded.text)<=?5 RETURNING octet_length(text)",
             )
             .map_err(failed)?;
         let mut append = || {
-            insert.query_row(params![turn, thought, text, now, BATCH_BYTES], |row| {
+            insert.query_row(params![turn, thought, text, now, BATCH_BYTES as i64], |row| {
                 row.get::<_, i64>(0)
             })
         };
+        let stream = Save::Stream(turn, thought);
+        if text.len() > BATCH_BYTES {
+            self.save(&stream)?;
+            let tx = self.db.unchecked_transaction().map_err(failed)?;
+            append().map_err(failed)?;
+            self.write_batch(turn, thought)?;
+            return tx.commit().map_err(failed);
+        }
         let bytes = match append().optional().map_err(failed)? {
             Some(bytes) => bytes,
             None => {
-                self.save_text(None)?;
+                self.save(&stream)?;
                 append().map_err(failed)?
             }
-        };
-        if self.text_deadline.get().is_none() {
-            self.text_deadline.set(Some(at + SAVE_AFTER));
+        } as usize;
+        if bytes == text.len() {
+            let mut pending = self.text.pending.borrow_mut();
+            pending.retain(|batch| !stream.includes(batch));
+            pending.push(Batch {
+                thread: thread.into(),
+                turn,
+                thought: thought.into(),
+                deadline: at + SAVE_AFTER,
+                blocked: false,
+            });
         }
-        if bytes >= BATCH_BYTES {
-            self.save_text(None)?;
+        if bytes == BATCH_BYTES {
+            for batch in self.text.pending.borrow_mut().iter_mut() {
+                if stream.includes(batch) && !batch.blocked {
+                    batch.deadline = at;
+                }
+            }
+            self.save_ready();
         }
         Ok(())
     }
 
-    pub(in crate::store) fn save_text(&self, thread: Option<&str>) -> Result<(), String> {
-        if self.text_deadline.get().is_none() {
-            return Ok(());
-        }
-        let saved = self
-            .db
-            .prepare_cached(
-                "DELETE FROM pending_text WHERE ?1 IS NULL OR EXISTS(
-                    SELECT 1 FROM turns WHERE id=pending_text.turn_id AND thread_id=?1)",
-            )
-            .and_then(|mut statement| statement.execute([thread]));
-        if let Err(err) = saved {
-            if thread.is_none() {
-                self.text_deadline.set(Some(Instant::now() + SAVE_AFTER));
+    fn write_batch(&self, turn: i64, thought: &str) -> Result<(), String> {
+        self.db
+            .prepare_cached("DELETE FROM pending_text WHERE turn_id=?1 AND thought=?2")
+            .and_then(|mut delete| delete.execute(params![turn, thought]))
+            .map(drop)
+            .map_err(failed)
+    }
+
+    fn save(&self, which: &Save<'_>) -> Result<(), String> {
+        let mut failure = None;
+        self.text.pending.borrow_mut().retain_mut(|batch| {
+            if !which.includes(batch) {
+                return true;
             }
-            return Err(failed(err));
+            match self.write_batch(batch.turn, &batch.thought) {
+                Ok(()) => !self.db.is_autocommit(),
+                Err(error) => {
+                    if !batch.blocked || !matches!(which, Save::Due(_)) {
+                        failure.get_or_insert(error);
+                    }
+                    batch.blocked = true;
+                    batch.deadline = Instant::now() + RETRY_AFTER;
+                    true
+                }
+            }
+        });
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn save_ready(&self) {
+        if let Err(error) = self.save(&Save::Due(Instant::now())) {
+            self.text.warning.set(Some(error));
         }
-        if self.db.is_autocommit()
-            && (thread.is_none()
-                || self
-                    .db
-                    .query_row("SELECT NOT EXISTS(SELECT 1 FROM pending_text)", [], |row| {
-                        row.get::<_, bool>(0)
-                    })
-                    .map_err(failed)?)
-        {
-            self.text_deadline.set(None);
-        }
-        Ok(())
+    }
+
+    pub(in crate::store) fn save_due_text(&self) -> Option<String> {
+        self.save_ready();
+        self.text.warning.take()
+    }
+
+    pub(in crate::store) fn save_text(&self, thread: Option<&str>) -> Result<(), String> {
+        self.save(&thread.map_or(Save::All, Save::Thread))
     }
 }

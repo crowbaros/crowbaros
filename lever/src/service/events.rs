@@ -2302,7 +2302,6 @@ impl Service {
         if !matches!(outcome, TurnOutcome::Done) || self.recorded().stop_stands(thread_id) {
             self.cancel_compaction(&key);
         }
-        self.record().save_text(thread_id, log);
         let taken = self.turns.take_working_turn(thread_id);
         let unsaved = taken.as_ref().is_some_and(|active| active.unsaved);
         let move_handoff_pending = taken

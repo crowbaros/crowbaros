@@ -621,9 +621,10 @@ impl Store {
                 self.touch_thread(thread_id, now)
             })?;
         } else if lead.is_empty() {
-            self.conn.gather_text(id, "", &safe_chunk, now)?;
+            self.conn.gather_text(thread_id, id, "", &safe_chunk, now)?;
         } else {
-            self.conn.gather_text(id, "", &format!("{lead}{safe_chunk}"), now)?;
+            self.conn
+                .gather_text(thread_id, id, "", &format!("{lead}{safe_chunk}"), now)?;
         }
         Ok(lead)
     }
@@ -1191,7 +1192,7 @@ impl Store {
                 .map_err(|e| format!("could not query thought: {e}"))?
         {
             if working {
-                self.conn.gather_text(turn_id, &id, &safe_chunk, now)?;
+                self.conn.gather_text(thread_id, turn_id, &id, &safe_chunk, now)?;
             } else {
                 self.all_or_none("append thought", || {
                     self.conn
