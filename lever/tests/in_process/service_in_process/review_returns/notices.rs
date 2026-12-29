@@ -1338,6 +1338,8 @@ fn every_order_of_endings_notices_reads_and_turns_brings_each_result_exactly_onc
     });
 }
 
+type Fault<'a> = &'a dyn Fn(&mut Scene);
+
 #[test]
 fn a_replay_fails_when_a_report_is_missing_or_comes_twice() {
     let report = |scene: &Scene| {
@@ -1346,7 +1348,7 @@ fn a_replay_fails_when_a_report_is_missing_or_comes_twice() {
     };
     let missing = |scene: &mut Scene| drop(scene.messages.remove(report(scene)));
     let twice = |scene: &mut Scene| scene.messages.push(scene.messages[report(scene)].clone());
-    let faults: [(&dyn Fn(&mut Scene), &str); 3] = [(&|_| {}, ""), (&missing, "left: 0"), (&twice, "left: 2")];
+    let faults: [(Fault<'_>, &str); 3] = [(&|_| {}, ""), (&missing, "left: 0"), (&twice, "left: 2")];
     for (fault, expected) in faults {
         let trace = Trace {
             report: "each",
