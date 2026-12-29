@@ -143,7 +143,13 @@ class Model(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
         self.server.websockets.append(self.connection)
-        while head := self.rfile.read(2):
+        while True:
+            try:
+                head = self.rfile.read(2)
+            except ConnectionResetError:
+                return
+            if not head:
+                return
             if len(head) != 2 or not head[0] & 128 or not head[1] & 128:
                 raise RuntimeError("expected a complete, masked WebSocket frame")
             opcode = head[0] & 15

@@ -1,12 +1,23 @@
 import itertools
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import network_timing as lab
 
 
 class NetworkTiming(unittest.TestCase):
+    def test_a_reset_between_websocket_messages_closes_only_that_connection(self):
+        handler = Mock()
+        handler.headers = {"Upgrade": "websocket", "Sec-WebSocket-Key": "example"}
+        handler.rfile.read.side_effect = ConnectionResetError
+        lab.Model.do_GET(handler)
+        handler.rfile.read.assert_called_once_with(2)
+        handler.rfile.read.side_effect = None
+        handler.rfile.read.return_value = b"\x81"
+        with self.assertRaises(RuntimeError):
+            lab.Model.do_GET(handler)
+
     def test_no_link_or_route_command_before_both_namespaces_exist(self):
         for outcomes in ([PermissionError], [None, PermissionError]):
             with self.subTest(outcomes=outcomes), patch.object(os, "CLONE_NEWNET", 1, create=True), \
