@@ -1426,7 +1426,12 @@ Lever refuses a send if its text, names or shared clipboard or selection
 repeat an attached value. Stopping a send that awaits a history read or
 a capture discards its values immediately.
 A steered message and a queued message keep the same paths through
-delivery. Taking back the queue entry removes its files.
+delivery. Taking back the queue entry removes its files. A change of
+Model or harness retires delivered files. A message still waiting for
+its turn or session keeps its own files until dispatch. Lever checks
+the effective access and that the paths still name the files it created.
+If the files are gone, the person must attach the values again in a new
+message. Retry cannot replay a private attachment.
 
 Lever writes one file per supplied field, mode `0600`, under
 `$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a

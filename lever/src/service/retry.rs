@@ -141,6 +141,9 @@ impl Recorded<'_> {
         let Some((offer, turn)) = self.offered_retry(&record, retry.turn).zip(record.turns.pop()) else {
             return refused("The thread's newest message cannot be sent again.");
         };
+        if super::secrets::attached_file(thread, &turn.message) {
+            return refused("Add the secret again and send a new message.");
+        }
         let checking = self.comparing_turn(thread, retry.turn).then(|| STILL_CHECKING.into());
         match offer.ask.or(checking) {
             Some(ask) if !retry.repeat => Err(error_outcome(ErrorCode::MayRepeat, &ask)),

@@ -1,3 +1,5 @@
+mod lifetime;
+
 use super::*;
 
 const KEY: &str = "EXAMPLE_KEY";

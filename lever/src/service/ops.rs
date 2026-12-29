@@ -888,6 +888,12 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
+        if !self.turns.secrets().queued_ready(thread_id, &queued.id, &queued.text) {
+            self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
+            let note = super::secrets::REENTER;
+            broadcasts.extend(self.record().note(thread_id, behind, note, note, true, log));
+            return;
+        }
         match self.recorded().queued_goal_access_changed(thread_id, &queued.id) {
             Ok(false) => {}
             Ok(true) => {
@@ -2217,6 +2223,17 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
+        if !request.secrets.is_empty()
+            && request
+                .resolved_delegate
+                .as_ref()
+                .is_some_and(|delegate| delegate.access.limited())
+        {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Remove the secret before sending to a read-only delegate.",
+            );
+        }
         if let Err(outcome) = self.check_conversation(request, client.from_surface) {
             return outcome;
         }
@@ -4030,12 +4047,15 @@ impl Service {
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;
         let request = prepared.request;
-        let message = self.turns.secrets().prepare_message(
-            &target.thread_id,
-            prepared.access.as_deref().unwrap_or(&target.mode),
-            &request.text,
-            &request.secrets,
-        )?;
+        let mode = if target.mode == CONFIGURED_ACCESS {
+            prepared.access.as_deref().unwrap_or(CONFIGURED_ACCESS)
+        } else {
+            &target.mode
+        };
+        let message = self
+            .turns
+            .secrets()
+            .prepare_message(&target.thread_id, mode, &request.text, &request.secrets)?;
         let dir = self.recorded().attachments_dir(&target.thread_id);
         let files = match TurnFiles::save(dir.as_deref(), &prepared) {
             Ok(files) => files,
@@ -5145,7 +5165,7 @@ impl Service {
 
         self.secret_files().accept_message(&mut message, turn, None);
         if let Some(id) = &request.queued_id {
-            self.secret_files().delivered(id, turn);
+            self.secret_files().start_queued(id, turn);
         }
 
         if let Some(alias) = attached.pending_alias

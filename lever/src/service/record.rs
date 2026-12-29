@@ -4105,7 +4105,7 @@ impl<'a> Recorder<'a> {
         update: &PendingMoveUpdate<'_>,
     ) -> Result<(), String> {
         self.store.set_pending_move_target(thread_id, update, unix_now())?;
-        self.turns.retire_secret_files(thread_id);
+        self.turns.change_secret_target(thread_id);
         Ok(())
     }
 
@@ -4130,7 +4130,7 @@ impl<'a> Recorder<'a> {
     ) -> Result<(), String> {
         self.store
             .set_thread_target_same_session(thread_id, target, unix_now())?;
-        self.turns.retire_secret_files(thread_id);
+        self.turns.change_secret_target(thread_id);
         Ok(())
     }
 
@@ -4151,7 +4151,7 @@ impl<'a> Recorder<'a> {
         let moved = self
             .store
             .commit_move_with_access(thread_id, commit, configured, goal_handoff, unix_now())?;
-        self.turns.retire_secret_files(thread_id);
+        self.turns.change_secret_target(thread_id);
         self.journal
             .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
         Ok(moved)
@@ -4451,9 +4451,11 @@ impl<'a> Recorder<'a> {
         after_turn: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        let raw_json = self.turns.secrets().redact(thread_id, raw_json);
+        let plain_text = self.turns.secrets().redact(thread_id, plain_text);
         let note = match self
             .store
-            .insert_note(thread_id, turn, raw_json, plain_text, after_turn, unix_now())
+            .insert_note(thread_id, turn, &raw_json, &plain_text, after_turn, unix_now())
         {
             Ok(note) => note,
             Err(err) => {

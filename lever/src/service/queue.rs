@@ -629,6 +629,7 @@ impl Service {
             self.discard_delivery(&queued.id);
         }
         if let Err(err) = self.record().settle_steer(&thread_id, &queued, &to) {
+            self.secret_files().settle_steer(&queued.id, false);
             self.discard_delivery(&queued.id);
             self.record().could_not_save(&thread_id, &err, log);
             queued.state = QueuedState::Uncertain;
@@ -641,6 +642,8 @@ impl Service {
             return effects;
         }
         let is_archived = self.recorded().archived(&thread_id).unwrap_or(true);
+        self.secret_files()
+            .settle_steer(&queued.id, to == QueuedState::Queued && !is_archived);
         if to == QueuedState::Queued
             && !is_archived
             && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty())

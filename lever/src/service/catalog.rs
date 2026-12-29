@@ -1408,7 +1408,7 @@ impl Service {
         let changes = self.model_changes(thread_id, model);
         let saved = self.store.set_thread_model(thread_id, model, unix_now());
         if changes.is_some() && saved.is_ok() {
-            self.retire_secret_files(thread_id);
+            self.change_secret_target(thread_id);
         }
         (changes, saved)
     }

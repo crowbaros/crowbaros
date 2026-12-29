@@ -1924,3 +1924,18 @@ fn delegate_refusal(retry: bool) {
         1
     );
 }
+
+#[test]
+fn private_attachment_cannot_be_given_to_a_limited_delegate() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _, thread, _) = setup_delegate_environment(&dir);
+    let runtime = TempDir::mounted();
+    std::fs::set_permissions(&runtime.0, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    svc.set_secret_runtime_dir_for_test(runtime.0.clone());
+    let message = json!({"op":"send","thread":thread,"text":"Review","secrets":{"KEY":"dummy-example"},
+        "delegate":{"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}});
+    let answer = svc.handle_request(1, true, false, &message, &mut log).reply.unwrap();
+    assert_eq!(answer["code"], "refused");
+    assert!(answer["message"].as_str().unwrap().contains("secret"));
+    assert_eq!(std::fs::read_dir(&runtime.0).unwrap().count(), 0);
+}

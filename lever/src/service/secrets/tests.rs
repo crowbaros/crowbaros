@@ -222,3 +222,78 @@ fn every_utf8_chunk_boundary_preserves_public_text_and_hides_the_longest_active_
     secrets.clear(Some("t-1"));
     assert_eq!(stream.flush(&secrets, "t-1"), "[redacted]");
 }
+
+#[test]
+fn private_attachment_names_exclude_values_and_filenames_on_other_threads() {
+    let runtime = Runtime::new();
+    let mut secrets = runtime.secrets();
+    let path = provide(&mut secrets, "t-first", "other-example");
+    for name in ["other-example", path.file_name().unwrap().to_str().unwrap()] {
+        let values = BTreeMap::from([(name.to_owned(), SecretValue::new("next-example"))]);
+        assert!(secrets.prepare_message("t-second", "ask-first", "", &values).is_err());
+    }
+    assert!(path.is_file());
+}
+
+#[test]
+fn a_queued_secret_is_bound_to_one_record_and_must_still_be_live_at_dispatch() {
+    for end in ["expiry", "stop", "replace", "failed", "read-only"] {
+        let runtime = Runtime::new();
+        let mut secrets = runtime.secrets();
+        let values = BTreeMap::from([("Service".into(), SecretValue::new("example-value"))]);
+        let mut message = secrets
+            .prepare_message("t-1", "ask-first", "Check", &values)
+            .ok()
+            .unwrap();
+        let text = message.text.to_string();
+        let path = PathBuf::from(text.lines().last().unwrap());
+        let reader = File::open(&path).unwrap();
+        secrets.accept_message(&mut message, 0, Some("q-1"));
+        let expiry = secrets.active[0].expires;
+        secrets.change_target("t-1");
+        assert!(secrets.queued_ready("t-1", "q-1", &text));
+        assert!(!secrets.queued_ready("t-1", "q-2", &text));
+        assert!(!secrets.queued_ready("t-1", "q-1", "Check"));
+        assert!(!secrets.queued_ready("t-1", "q-1", &format!("{text}-changed")));
+        secrets.start_queued("q-1", 2);
+        secrets.change_target("t-1");
+        secrets.discard_queued("q-1");
+        assert!(secrets.prompt_ready("t-1", 2, &text, "workspace-write").is_ok());
+        assert!(secrets.prompt_ready("t-1", 3, &text, "workspace-write").is_err());
+        match end {
+            "expiry" => secrets.expire(expiry),
+            "stop" => secrets.stop(Some("t-1")),
+            "replace" => {
+                fs::remove_file(&path).unwrap();
+                fs::write(&path, "replacement").unwrap();
+            }
+            "failed" => secrets.end_turn("t-1", 2),
+            _ => {}
+        }
+        let mode = if end == "read-only" {
+            "read-only"
+        } else {
+            "workspace-write"
+        };
+        assert!(secrets.prompt_ready("t-1", 2, &text, mode).is_err());
+        secrets.end_turn("t-1", 2);
+        if end == "replace" {
+            assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+            fs::remove_file(&path).unwrap();
+        }
+        erased(&path, reader, "example-value".len());
+    }
+}
+
+#[test]
+fn only_the_private_file_footer_of_this_thread_requires_a_live_delivery() {
+    let file = format!("/run/example/crowbar-lever/secrets/t-one/secret-{}", "a".repeat(32));
+    let attached = format!("Review\n\nService (private file)\n{file}");
+    assert!(attached_file("t-one", &attached));
+    assert!(!attached_file("t-other", &attached));
+    assert!(!attached_file("t-one", "Discuss Service (private file)"));
+    assert!(!attached_file("t-one", &file));
+    assert!(!attached_file("t-one", &format!("{attached}\nAn example")));
+    assert!(!attached_file("t-one", &attached.replace("/secrets/", "/other/")));
+    assert!(!attached_file("t-one", &attached.replace("secret-", "report-")));
+}

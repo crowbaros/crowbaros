@@ -9033,13 +9033,18 @@ Request:
   credential values of at most 8192 bytes each. A name starts with a
   letter, number or underscore and can also include spaces, dots and
   hyphens. Names are at most 64 bytes. Only the person can attach them,
-  and the thread must allow edits. Lever refuses a message that repeats
-  a value in its public names, text or attached clipboard or selection.
+  and the thread must allow edits. A read-only delegate cannot receive
+  secrets. Lever refuses a message that repeats a value in its public
+  names, text or attached clipboard or selection. A name cannot include
+  an active private file name or a value Lever redacts in another thread.
   The client writes the request as a private frame. Lever creates one
   private file per value in memory. Only public names and paths accompany
   the message in the record, queue, events and harness prompt. A failed
   write or taking a message back removes the files. Repeating a settled
   conversation key cannot replace a value. Use a fresh message for that.
+  If a queued file is gone, Lever drops the message and records a note
+  asking for the secret again. A retry of a message with an attached
+  secret returns `refused`. Supply the value in a new message.
   The files have the same [lifetime and redaction limits](../docs/architecture.md#external-credentials)
   as answers to `request_secret`.
 - `retry`: `{"turn":3}` sends [the message of an unanswered
