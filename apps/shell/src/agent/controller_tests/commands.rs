@@ -97,6 +97,7 @@ fn inline_secret_opens_the_form_only_on_selection_and_keeps_the_surrounding_word
     let at = row(&ctrl, "command:secret");
     let effects = ctrl.handle_intent(AgentIntent::ClickMenuRow(at));
     assert!(effects.contains(&AgentEffect::OpenSecretForm));
+    assert!(!effects.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert_eq!(ctrl.current_draft(), "Read  here");
     assert_eq!(ctrl.draft_caret(), Some("Read ".len()));
     assert!(!ctrl.state().sending());

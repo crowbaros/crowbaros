@@ -1942,7 +1942,10 @@ impl AgentController {
                 if let Some(menu) = self.menu() {
                     self.take(&menu, &mut effects);
                 }
-                if !effects.iter().any(|e| matches!(e, AgentEffect::Focus(_))) {
+                if !effects
+                    .iter()
+                    .any(|e| matches!(e, AgentEffect::Focus(_) | AgentEffect::OpenSecretForm))
+                {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 }
             }

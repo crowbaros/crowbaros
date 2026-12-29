@@ -99,6 +99,27 @@ fn both_entry_points_open_the_same_masked_form_and_leave_a_keyboard_removable_ch
 }
 
 #[gpui::test]
+fn clicking_an_inline_secret_suggestion_focuses_the_public_name(cx: &mut TestAppContext) {
+    cx.update(crowbar_ui::bind_text_input_keys);
+    let (view, win) = composer(cx, 0);
+    win.simulate_input("/sec here");
+    win.simulate_keystrokes("left left left left left");
+    frame(win);
+    click_drawer_control(&view, win, "command:secret");
+    focused(win, "Public name");
+    win.simulate_input("Example");
+    win.simulate_keystrokes("enter");
+    focused(win, "Secret value");
+    win.simulate_keystrokes("escape");
+    frame(win);
+    win.update(|w, cx| {
+        let input = view.read(cx).input.read(cx);
+        assert_eq!(input.text(), "Review  here");
+        assert!(input.focus_handle(cx).is_focused(w));
+    });
+}
+
+#[gpui::test]
 fn a_short_form_keeps_cancel_and_add_in_reach_and_escape_clears_both_fields(cx: &mut TestAppContext) {
     cx.update(crowbar_ui::bind_text_input_keys);
     for (width, height) in [(320., 320.), (360., 480.), (427., 720.)] {

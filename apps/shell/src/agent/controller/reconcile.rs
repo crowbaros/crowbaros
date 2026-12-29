@@ -39,6 +39,20 @@ impl AgentController {
                 .cloned()
                 .unwrap_or_default();
         }
+        self.write_composer_text(text, effects);
+    }
+
+    pub(super) fn complete_text(&mut self, text: String, effects: &mut Vec<AgentEffect>) -> bool {
+        if let Err(message) = self.check_public_text(&text) {
+            self.composer.notices.text = Some(message.into());
+            effects.push(AgentEffect::NotifyDrawer);
+            return false;
+        }
+        self.write_composer_text(text, effects);
+        true
+    }
+
+    fn write_composer_text(&mut self, text: String, effects: &mut Vec<AgentEffect>) {
         self.composer.replace_draft(&text);
         self.slash_menu.forget_dismissal_unless_for(&text);
         self.composer.sync_current_text(&self.state, &text);
@@ -53,15 +67,21 @@ impl AgentController {
         }
     }
 
-    pub(super) fn replace_command(&mut self, range: Range<usize>, insert: &str, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn replace_command(
+        &mut self,
+        range: Range<usize>,
+        insert: &str,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
         let mut draft = self.composer.current_draft.clone();
         let caret = range.start + insert.len();
         draft.replace_range(range, insert);
-        self.set_composer_text(draft.as_str(), effects);
-        if self.composer.current_draft == draft {
-            self.slash_menu.input_changed();
-            self.composer.caret = Some(caret);
+        if !self.complete_text(draft, effects) {
+            return false;
         }
+        self.slash_menu.input_changed();
+        self.composer.caret = Some(caret);
+        true
     }
 
     pub(super) fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {

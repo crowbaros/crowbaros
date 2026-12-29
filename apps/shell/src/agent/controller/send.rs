@@ -21,7 +21,9 @@ impl CommandSource {
         match self {
             Self::Picker => {}
             Self::Standalone => controller.set_composer_text("", effects),
-            Self::Inline(range) => controller.replace_command(range.clone(), "", effects),
+            Self::Inline(range) => {
+                controller.replace_command(range.clone(), "", effects);
+            }
         }
     }
 }
@@ -69,21 +71,23 @@ impl AgentController {
                                 slash::resolve(&format!("{}{suffix}", text.trim_end()), &self.state),
                                 Resolve::Run(_)
                             ));
-                    if choice {
-                        self.slash_menu
-                            .start_choice(&self.composer.current_draft, range.clone(), &text);
-                    }
                     let insert = if choice || range.end == self.composer.current_draft.len() {
                         &text
                     } else {
                         text.trim_end()
                     };
-                    self.replace_command(range, insert, effects);
-                    if !choice && text != "$" {
+                    let start = range.start;
+                    if !self.replace_command(range, insert, effects) {
+                        return;
+                    }
+                    if choice {
+                        self.slash_menu
+                            .start_choice(&self.composer.current_draft, start..start + insert.len(), &text);
+                    } else if text != "$" {
                         self.slash_menu.dismiss_for(self.composer.current_draft.clone());
                     }
-                } else {
-                    self.set_composer_text(text, effects);
+                } else if !self.complete_text(text, effects) {
+                    return;
                 }
                 self.reconcile_ui(effects);
                 effects.push(AgentEffect::NotifyDrawer);
@@ -436,7 +440,9 @@ impl AgentController {
             Resolve::Send => self.send(effects),
             Resolve::Run(run) => self.run(run, CommandSource::Standalone, effects),
             Resolve::Fill(text) => {
-                self.set_composer_text(text, effects);
+                if !self.complete_text(text, effects) {
+                    return;
+                }
                 self.reconcile_ui(effects);
                 effects.push(AgentEffect::NotifyDrawer);
             }

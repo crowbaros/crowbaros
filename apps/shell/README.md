@@ -1008,8 +1008,8 @@ exercise the choices and verify which prompts reach the harness.
   list, each marked with the harness's name and described in the harness's
   words (`commands`). Picking `/review` in `Please /rev before lunch` leaves
   `Please /review before lunch` ready to edit or send. The harness receives
-  the whole message, including whitespace and arguments. Quotes, files
-  and a selected delegate stay staged for another message. If you paste
+  the whole message, including whitespace and arguments. Quotes, files,
+  secrets and a selected delegate stay staged for another message. If you paste
   a possible command into a reopened thread with something attached, the
   drawer checks the thread’s commands before sending. It waits for a
   pending check, even if typing opened the list first. Editing the draft
@@ -1019,9 +1019,9 @@ exercise the choices and verify which prompts reach the harness.
   message's history in place.
   When a thread reopens, the harness's general list may lack a command
   offered only in that project. Until the session lists it, a mention in
-  prose can send the quotes and files with the message. To keep them
-  staged, start a single-line message with the command or pick it once
-  it appears.
+  prose can send the quotes, files and attached secrets with the message.
+  To keep them staged, start a single-line message with the command or
+  pick it once it appears.
   Use whitespace around a command in prose. Paths like `/tmp/foo`, URLs,
   `//comment`, `a/b` and unlisted names in sentences stay ordinary text.
 - When the harness offers skills, type `$` at the start of a word to
