@@ -481,7 +481,7 @@ impl Service {
         let instance = &inst.id;
         let dir = self.models_dir(instance, directory.cwd);
         let catalog = self
-            .matching_model_catalog(instance, &dir, directory.projects())
+            .matching_model_catalog(instance, &dir, directory.session())
             .filter(|_| !self.any_free_models_stale_for(instance) && !self.models_refresh_pending(instance));
         match state.for_work(inst.kind) {
             InstanceState::Off => return Err(DelegateStatus::Off),

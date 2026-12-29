@@ -361,7 +361,7 @@ impl Service {
         if !unread.is_empty() {
             return Err(NoRecovery::Unread(ModelReads::new(
                 &parent.cwd,
-                directory.projects(),
+                directory.session(),
                 unread,
             )));
         }

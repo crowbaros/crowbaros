@@ -857,8 +857,8 @@ impl ProjectResult {
         Some(&self.checked_folders()?.session)
     }
 
-    pub(in super::super) fn into_project_folders(self) -> Option<Vec<Folder>> {
-        self.destination?.ok().map(StartFolders::into_projects)
+    pub(in super::super) fn into_checked_folders(self) -> Option<StartFolders> {
+        self.destination?.ok()
     }
 
     pub(in super::super) fn matches(&self) -> Option<&[bool]> {

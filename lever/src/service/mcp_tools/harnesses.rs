@@ -111,7 +111,11 @@ impl Service {
         RequestOutcome::default()
     }
 
-    pub(in super::super) fn checked_catalog_folder(&mut self, peer: u64, folders: Option<Vec<crate::project::Folder>>) {
+    pub(in super::super) fn checked_catalog_folder(
+        &mut self,
+        peer: u64,
+        folders: Option<crate::project::StartFolders>,
+    ) {
         if let Some(lookup) = self.mcp.lookups.get_mut(&peer) {
             lookup.search.checked_folder(folders);
         }

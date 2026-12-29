@@ -333,12 +333,12 @@ impl Service {
                 }
                 ProjectCheck::Catalog { .. } => {
                     if let Some(peer) = peer_id {
-                        self.checked_catalog_folder(peer, result.into_project_folders());
+                        self.checked_catalog_folder(peer, result.into_checked_folders());
                     }
                     continue;
                 }
                 ProjectCheck::Probe { instance, check, .. } => {
-                    let answer = self.finish_probe_check(&instance, check, result.into_project_folders());
+                    let answer = self.finish_probe_check(&instance, check, result.into_checked_folders());
                     effects.extend(self.apply_probe_answer(&HarnessKey::Probe(instance), answer, log));
                     continue;
                 }

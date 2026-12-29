@@ -127,6 +127,10 @@ impl<'a> CatalogDirectory<'a> {
         self.folders.map(StartFolders::projects)
     }
 
+    pub(super) fn session(self) -> Option<&'a [Folder]> {
+        self.folders.map(|folders| folders.session.as_slice())
+    }
+
     pub(super) fn fingerprint(self) -> Option<FolderFingerprint> {
         self.folders.map(StartFolders::fingerprint)
     }
@@ -975,7 +979,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let instance_id = inst.id.clone();
-        let folders = destination.projects();
+        let folders = destination.session();
         let cwd = destination.cwd;
         let dir = self.models_dir(&instance_id, cwd);
 
@@ -1096,7 +1100,7 @@ impl Service {
             _ => false,
         };
         let dir = self.models_dir(instance_id, directory.cwd);
-        let target = match self.matching_model_catalog(instance_id, &dir, directory.projects()) {
+        let target = match self.matching_model_catalog(instance_id, &dir, directory.session()) {
             None => Probe::models(dir),
             Some(catalog)
                 if catalog.models.iter().any(|offered| offered.id == model)
@@ -1109,7 +1113,7 @@ impl Service {
         answers.then(|| UnreadOffer {
             instance: instance_id.to_owned(),
             target,
-            folders: directory.projects().map(<[_]>::to_vec),
+            folders: directory.session().map(<[_]>::to_vec),
         })
     }
 
@@ -1199,7 +1203,7 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        let folders = destination.projects();
+        let folders = destination.session();
         let cwd = destination.cwd;
         let dir = self.models_dir(&instance_id, cwd);
         let cached = self
