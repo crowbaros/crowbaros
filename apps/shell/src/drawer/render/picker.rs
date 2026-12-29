@@ -588,7 +588,8 @@ fn picker_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<Ag
     let activate = move |this: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>| {
         if matches!(
             intent,
-            AgentIntent::Pick(Run::Settings) | AgentIntent::Action(ThreadAction::OpenSettings { .. })
+            AgentIntent::Pick(Run::Settings | Run::RememberMode(_))
+                | AgentIntent::Action(ThreadAction::OpenSettings { .. })
         ) {
             this.close_picker(false, w, cx);
         }

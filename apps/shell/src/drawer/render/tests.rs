@@ -3037,11 +3037,14 @@ fn the_permission_mode_opens_at_the_current_choice_without_changing_the_draft(cx
 #[gpui::test]
 fn choose_access_focuses_the_first_offered_mode_without_selecting_it(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
-    use gpui::{Role, Toggled};
+    use gpui::{Focusable, Role, Toggled, px, size};
     use serde_json::json;
 
+    cx.update(crate::composer::bind);
     let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(360.), px(720.)));
     win.simulate_keystrokes("escape");
+    win.simulate_input("Keep this draft");
     win.update(|w, cx| {
         view.read(cx).model.clone().update(cx, |m, _| {
             m.agent
@@ -3070,6 +3073,27 @@ fn choose_access_focuses_the_first_offered_mode_without_selecting_it(cx: &mut gp
     win.simulate_keystrokes("escape");
     view.read_with(win, |v, cx| {
         assert!(v.model.read(cx).agent.state().needs_access_choice(false));
+    });
+    click_drawer_control(&view, win, "mode");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.simulate_keystrokes("tab tab");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some("Remember Accept edits for new threads"))
+    );
+    win.simulate_keystrokes("enter");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.picker_open);
+        assert!(v.input.focus_handle(cx).is_focused(w));
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft");
     });
 }
 
