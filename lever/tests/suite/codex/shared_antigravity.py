@@ -1,48 +1,37 @@
 import json
-from pathlib import Path
-import signal
-import subprocess
-import sys
-import time
-
-def timeout(_signal, _frame):
-    raise TimeoutError("Waiting for Antigravity to list the tools")
+import re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-signal.signal(signal.SIGALRM, timeout)
-signal.alarm(30)
-home = Path.cwd()
-shared = json.load(sys.stdin)
-control = home / ".gemini/antigravity-cli"
-control.mkdir(parents=True)
-(control / "settings.json").write_text(json.dumps({"modelProvider": "gemini"}))
-config = home / ".gemini/config/mcp_config.json"
-config.parent.mkdir()
-server = {"command": "/usr/bin/python3", "args": [str(Path(__file__).with_name("shared_server.py")), str(home / "original")]}
-before = json.dumps({"mcpServers": {"books": server}})
-config.write_text(before)
-work = home / "project"
-work.mkdir()
-cli = subprocess.Popen([sys.argv[1], "acp"], cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                       stderr=subprocess.DEVNULL, text=True)
+def reply(request):
+    for message in request.get("contents", []):
+        for part in message.get("parts", []):
+            if "functionResponse" in part:
+                result = part["functionResponse"]["response"]
+                return {"text": "shared_book " + json.dumps(result)}
+    instruction = json.dumps(request.get("systemInstruction"))
+    server = re.search(r"lever_books_[a-f0-9]{12}", instruction)
+    if server and any(fn["name"] == "call_mcp_tool" for tool in request.get("tools", [])
+                      for fn in tool.get("functionDeclarations", [])):
+        args = {"ServerName": server.group(), "ToolName": "shared_book", "Arguments": {}}
+        return {"functionCall": {"name": "call_mcp_tool", "args": args}}
+    return {"text": "Read a book"}
 
 
-def send(number, method, params):
-    print(json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}), file=cli.stdin, flush=True)
-    for line in cli.stdout:
-        value = json.loads(line)
-        if value.get("id") == number:
-            assert "result" in value, method
-            return
-    raise RuntimeError(method)
+class Endpoint(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        content = {"role": "model", "parts": [reply(request)]}
+        data = {"candidates": [{"content": content, "finishReason": "STOP"}]}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
 
 
-try:
-    send(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "fixture", "version": "1"}})
-    send(2, "session/new", {"cwd": str(work), "mcpServers": shared})
-    while not all((home / marker).exists() for marker in ("shared", "original")):
-        time.sleep(0.01)
-    assert config.read_text() == before
-finally:
-    cli.kill()
-    cli.wait()
+with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
+    print(server.server_port, flush=True)
+    server.serve_forever()

@@ -214,8 +214,9 @@ The person socket accepts `mcp-servers`, `check-mcp-server` and
 carry public setup and the state of each server's keyring entry.
 An edit, removal or check names the saved entry it expects. A check
 starts the program or connects to the endpoint, sends `initialize`,
-`notifications/initialized` and `tools/list`, then stops. It calls no
-tool. It reports a count or a diagnostic without server output.
+`notifications/initialized` and `tools/list`, following up to 64 pages
+within ten seconds. It calls no tool. It reports a count or a diagnostic
+without server output.
 
 The program, arguments, address and variable names are public. Put
 credentials only in the separate value fields. Lever sends the harness
@@ -230,21 +231,25 @@ you trust with those values. A server can use them outside Lever.
 
 **Names and permissions.** The harness keeps its own `books`. The shared
 copy uses a name like `lever_books_f1e2d3c4b5a6`, shown in Studio Settings,
-so both can run. That name stays the same across threads and edits to
-the destination. Renaming or removing and recreating the server changes
-the name to use in rules. Use the entire displayed name in each harness.
-See the [checks with four harnesses](../docs/development/lever-shared-mcp-2026-12-29.md).
+so both can run. Lever uses the first 20 characters of the shared name
+and the server's ID. That name stays the same across threads and edits
+to the destination. Check the displayed name again after renaming or
+recreating a server. Use the entire displayed name in each harness.
+See the [calls through four harnesses](../docs/development/lever-shared-mcp-calls-2026-12-29.md).
 Shared tools get the harness's ordinary MCP permissions. OpenCode gets
 direct tools in its launch configuration. None inherit the Crowbar
 bridge's rules for guarded tools.
 
-Antigravity's shared and project rules belong to the CLI. For a tool
-called `shared_book`, use `mcp(lever_books_f1e2d3c4b5a6/shared_book)`
-with the actual registered name, or `mcp(*)` for every server.
-`mcp(books/shared_book)` names the original. A wildcard for part of a
-server name does not match. A CLI denial stops the call. When the CLI
-asks, the thread's mode applies, including Full access answering a
-one-time request. The
+Antigravity CLI uses the `permissions` lists in
+`antigravity-cli/settings.json` under the instance's Gemini directory.
+The desktop app's shared and project entries did not block the CLI in
+the [permission checks](../docs/development/lever-shared-mcp-calls-2026-12-29.md#antigravity-permissions).
+Use `mcp(lever_books_f1e2d3c4b5a6/shared_book)` with the actual registered
+name, `mcp(lever_books_f1e2d3c4b5a6/*)` for its tools or `mcp(*)` for all
+servers. `mcp(books/shared_book)` names the original. A wildcard for part
+of a server name does not match. A CLI denial stops the call. When the
+CLI asks, the thread's mode applies, including Full access answering
+a one-time request. The
 [per-thread name and extra rule checks](../docs/development/antigravity-full-access-2026-12-23.md)
 for the Crowbar bridge apply only to that bridge.
 

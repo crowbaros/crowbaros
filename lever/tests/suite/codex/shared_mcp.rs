@@ -66,7 +66,7 @@ fn shared_mcp_check_runs_the_configured_server_and_explains_a_missing_program() 
     );
 }
 
-fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> String {
+fn ready(dir: &Path, instance: Value, state: &str) -> (RunningLever, UnixStream, Value) {
     let file = dir.join("settings.json");
     let settings = json!({"version":6,"instances":[instance],"new_thread":{},"mcp_servers":[unavailable(dir)]});
     fs::write(&file, settings.to_string()).unwrap();
@@ -81,25 +81,106 @@ fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> S
     let listed = call(&mut person, json!({"op":"mcp-servers"}));
     assert_eq!(listed["servers"][0]["key"], "locked", "{listed}");
     let models = instance_ready(&mut person, dir, "real", state);
+    (lever, person, models)
+}
+
+fn discovery(dir: &Path, instance: Value, state: &str, model: Option<&str>) -> String {
+    let (_lever, mut person, models) = ready(dir, instance, state);
     let model = model.map_or_else(|| real_claude::large_model(&models), str::to_owned);
     let marker = dir.join("shared");
     let server = configure(&mut person, &marker);
     assert!(!marker.exists());
-    let mode = if model == CODE_MODE { "unrestricted" } else { "full-access" };
-    let sent = call(
-        &mut person,
-        json!({"op":"send","cwd":dir,"instance":"real","model":model,"mode":mode,"text":"Make the calls"}),
-    );
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    let events = turn_events(&mut person, sent["thread"].as_str().unwrap(), 1);
-    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let events = make_calls(&mut person, dir, &model);
     wait_within(PATIENCE, "the harness to list the shared tools", || marker.exists());
     let answer = text_of(&events);
     assert!(answer.contains("shared_book"), "{answer}");
     assert!(answer.contains("The illustrated fixture"), "{answer}");
+    assert!(dir.join("called").exists());
     assert!(!dir.join("unexpected").exists());
     assert!(dir.join("original").exists());
     server.registered_name()
+}
+
+fn make_calls(person: &mut UnixStream, dir: &Path, model: &str) -> Vec<Value> {
+    let mode = if model == CODE_MODE {
+        "unrestricted"
+    } else {
+        "full-access"
+    };
+    let sent = call(
+        person,
+        json!({"op":"send","cwd":dir,"instance":"real","model":model,"mode":mode,"text":"Make the calls"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(person, sent["thread"].as_str().unwrap(), 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    events
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, dbus-run-session and gnome-keyring-daemon"]
+fn real_secret_service_keeps_values_out_of_a_codex_thread() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let dir = TempDir::new();
+    let home = dir.0.join("keyring-home");
+    fs::create_dir(&home).unwrap();
+    let mut bus = Command::new("/usr/bin/dbus-run-session")
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(&home)
+        .args(["--", "/usr/bin/python3"])
+        .arg(fixture().with_file_name("shared_keyring.py"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut address = String::new();
+    BufReader::new(bus.stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    assert!(address.starts_with("unix:"));
+    let calls = json!([{"name":"shared_book","arguments":{}}]);
+    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
+    let file = dir.0.join("settings.json");
+    let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
+    fs::write(&file, settings.to_string()).unwrap();
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), file.display().to_string()],
+        &[("DBUS_SESSION_BUS_ADDRESS", address.trim())],
+    );
+    let mut person = handshake(&lever.person);
+    instance_ready(&mut person, &dir.0, "real", "signed-in");
+    let saved = configure(&mut person, &dir.0.join("keyring"));
+    let private = "fixture-keyring-value";
+    let mut setup = saved.setup.clone();
+    setup.variables.push("KEY".into());
+    let edit =
+        json!({"op":"change-mcp-servers","action":"save","expected":saved,"setup":setup,"values":{"KEY":private}});
+    let reply = call(&mut person, edit);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let list = call(&mut person, json!({"op":"mcp-servers"}));
+    assert_eq!(list["servers"][0]["key"], "set");
+    let server = &list["servers"][0]["server"];
+    assert_eq!(
+        call(&mut person, json!({"op":"check-mcp-server","server":server}))["tools"],
+        1
+    );
+    let events = make_calls(&mut person, &dir.0, CODE_MODE);
+    assert!(!serde_json::to_string(&events).unwrap().contains(private));
+    assert!(text_of(&events).contains("The illustrated fixture [redacted]"));
+    assert!(!fs::read_to_string(&file).unwrap().contains(private));
+    assert!(!lever.log_text().contains(private));
+    let remove = json!({"op":"change-mcp-servers","action":"remove","expected":server});
+    assert_eq!(call(&mut person, remove)["reply"], "ok");
+    drop(lever);
+    drop(bus.stdin.take());
+    assert!(bus.wait().unwrap().success());
 }
 
 #[test]
@@ -155,57 +236,60 @@ fn real_opencode_lists_the_shared_mcp_tools() {
     assert_eq!(fs::read_to_string(path).unwrap(), native);
 }
 
-#[test]
-#[ignore = "needs CROWBAR_ANTIGRAVITY and unprivileged network namespaces"]
-fn real_antigravity_lists_the_shared_mcp_tools_without_a_prompt() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let dir = TempDir::new();
-    let lever = start(&dir.0);
-    let mut person = handshake(&lever.person);
-    let marker = dir.0.join("shared");
-    let server = configure(&mut person, &marker);
-    let exe = Path::new(env!("CARGO_BIN_EXE_crowbar-lever"));
-    let request = [server, unavailable(&dir.0)].map(|server| {
-        let spec = crowbar_lever::shared_mcp::registration(exe, &server).unwrap();
-        let env = spec
-            .env
-            .into_iter()
-            .filter(|(key, _)| key != "DBUS_SESSION_BUS_ADDRESS")
-            .map(|(name, value)| json!({"name":name,"value":value}))
-            .collect::<Vec<_>>();
-        json!({"name":spec.name,"command":spec.command,"args":spec.args,"env":env})
+fn antigravity(dir: &Path) -> (real_client::Model, Value, PathBuf, String) {
+    let (model, port) = real_client::start_script("shared_antigravity.py", &[]);
+    let home = dir.join("home");
+    let config = home.join(".gemini");
+    fs::create_dir_all(config.join("antigravity-cli")).unwrap();
+    fs::write(
+        config.join("antigravity-cli/settings.json"),
+        r#"{"modelProvider":"gemini","permissions":{"deny":["mcp(books/shared_book)"]}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(config.join("config")).unwrap();
+    let path = config.join("config/mcp_config.json");
+    let native = json!({"mcpServers":{"books":{
+        "command":"/usr/bin/python3","args":[fixture(),dir.join("original")]
+    }}})
+    .to_string();
+    fs::write(&path, &native).unwrap();
+    let env = real_client::only_loopback(json!({
+        "HOME": home, "GEMINI_API_KEY":"sample-only",
+        "GOOGLE_GEMINI_BASE_URL":format!("http://127.0.0.1:{port}"),
+    }));
+    let instance = json!({
+        "id":"real","kind":"antigravity","name":"Real","enabled":true,
+        "program":std::env::var("CROWBAR_ANTIGRAVITY").unwrap(),"config_dir":config,
+        "args":["acp","--disable-telemetry"],"env":env
     });
-    let mut child = Command::new("/usr/bin/unshare")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &dir.0)
-        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
-        .env("GEMINI_API_KEY", "sample-only")
-        .args([
-            "--user",
-            "--map-current-user",
-            "--net",
-            "--pid",
-            "--fork",
-            "--kill-child",
-            "--",
-            "/usr/bin/python3",
-        ])
-        .arg(fixture().with_file_name("shared_antigravity.py"))
-        .arg(std::env::var_os("CROWBAR_ANTIGRAVITY").unwrap())
-        .current_dir(&dir.0)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(&serde_json::to_vec(&request).unwrap())
-        .unwrap();
-    assert!(child.wait().unwrap().success());
-    assert!(marker.exists());
-    assert!(dir.0.join("original").exists());
-    assert!(!dir.0.join("unexpected").exists());
+    (model, instance, path, native)
+}
+
+#[test]
+#[ignore = "needs CROWBAR_ANTIGRAVITY, an Antigravity CLI release Lever accepts"]
+fn real_antigravity_calls_the_shared_mcp_tool_alongside_its_original() {
+    let dir = TempDir::new();
+    let (_model, instance, path, native) = antigravity(&dir.0);
+    discovery(&dir.0, instance, "ready", Some("gemini-4-neon"));
+    assert_eq!(fs::read_to_string(path).unwrap(), native);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_ANTIGRAVITY, an Antigravity CLI release Lever accepts"]
+fn real_antigravity_denies_the_registered_tool_even_in_full_access() {
+    let dir = TempDir::new();
+    let (_model, instance, _, _) = antigravity(&dir.0);
+    let (_lever, mut person, _) = ready(&dir.0, instance, "ready");
+    let server = configure(&mut person, &dir.0.join("shared"));
+    let rule = format!("mcp({}/shared_book)", server.registered_name());
+    let settings = json!({"modelProvider":"gemini", "permissions":{"deny":[rule]}});
+    fs::write(
+        dir.0.join("home/.gemini/antigravity-cli/settings.json"),
+        settings.to_string(),
+    )
+    .unwrap();
+    let answer = text_of(&make_calls(&mut person, &dir.0, "gemini-4-neon"));
+    assert!(answer.contains("Permission denied"), "{answer}");
+    assert!(answer.contains(&server.registered_name()), "{answer}");
+    assert!(!dir.0.join("called").exists());
 }
