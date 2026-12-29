@@ -217,3 +217,57 @@ proptest! {
         prop_assert_eq!(text_result(&values,&document,false).unwrap(),expected);
     }
 }
+
+#[test]
+fn shared_mcp_masking_a_json_string_never_restores_a_private_escape_sequence() {
+    for secret in [r"north\nsouth", r"north\tsouth", r"north\rsouth"] {
+        let values = [("KEY".into(), secret.into()), ("TOKEN".into(), "dummy-private".into())].into();
+        for line in [format!("{secret} dummy-private"), format!("dummy-private {secret}")] {
+            let text = format!(r#"{{"line":"{line}"}}"#);
+            for http in [true, false] {
+                let answer = text_result(&values, &text, http).unwrap_or_else(str::to_owned);
+                assert!(!answer.contains(secret) && !answer.contains("dummy-private"));
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_mcp_masked_keys_keep_private_scalars_hidden_at_every_depth() {
+    for (key, scalar) in [("ACCOUNT_ID", json!(12345)), ("API_KEY", json!(true))] {
+        let values = [
+            ("KEY".into(), "example-private".into()),
+            (key.into(), scalar.to_string().into()),
+        ]
+        .into();
+        for field in ["row", "example-private"] {
+            for child in [scalar.clone(), json!([scalar]), json!({"rows":[{"hidden":scalar}]})] {
+                let mut reply = json!({"jsonrpc":"2.0","id":7,"result":{"structuredContent":{(field):child}}});
+                let reason = redact(&mut reply, &values).unwrap_err();
+                assert!(!reason.contains("example-private") && !reason.contains(&scalar.to_string()));
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_mcp_short_toolset_words_leave_unrelated_names_usable() {
+    for (value, name, accepted) in [
+        ("all", "list_installations", true),
+        ("git", "github_search", true),
+        ("all", "list_all", true),
+        ("git", "git_status", true),
+        ("git", "list/git", false),
+        ("all", "all", false),
+    ] {
+        let values = [("X-MCP-Toolsets".into(), value.into())].into();
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
+            "name":name,"inputSchema":{"type":"object"}
+        }]}});
+        let expected = reply.clone();
+        assert_eq!(masking::redact_http(&mut reply, &values).is_ok(), accepted, "{name}");
+        if accepted {
+            assert_eq!(reply, expected);
+        }
+    }
+}
