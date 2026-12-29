@@ -96,6 +96,7 @@ fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
                 catalog_folder: None,
                 turn_number: turn,
                 text: "Read this too",
+                has_quotes: false,
                 from_surface: true,
                 from_person: true,
                 requires_caller: false,

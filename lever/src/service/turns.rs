@@ -158,6 +158,8 @@ pub(super) struct WorkingTurn {
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
     pub(super) message: String,
+    pub(super) harness_command: bool,
+    pub(super) has_quotes: bool,
     pub(super) from_person: bool,
     pub(super) given_by_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
@@ -250,6 +252,8 @@ impl WorkingTurn {
         Self {
             turn,
             message: String::new(),
+            harness_command: false,
+            has_quotes: false,
             recovery: None,
             wait_spec: None,
             delivery: None,
@@ -2252,6 +2256,7 @@ impl Service {
             thread.into(),
             WorkingTurn {
                 message: COMPACT.into(),
+                harness_command: true,
                 ..WorkingTurn::harness(turn, meta, dispatch)
             },
         );
@@ -3126,7 +3131,13 @@ impl Service {
                 error: None,
             },
         };
-        let goal_handoff = active.task_context == Some(TaskContext::Handoff) && active.from_person;
+        let goal_handoff = (active.task_context == Some(TaskContext::Handoff) && active.from_person).then_some(
+            if active.harness_command {
+                crate::store::GoalDelivery::Deferred
+            } else {
+                crate::store::GoalDelivery::ThisTurn
+            },
+        );
         match self
             .record()
             .commit_thread_move(thread_id, &commit_payload, goal_handoff)
@@ -4179,6 +4190,7 @@ impl Service {
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = self.queue_can_follow(thread_id, turn, &state);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
+        broadcasts.extend(self.finish_ended_command_wait(thread_id, turn, log));
         broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on
             && !self.turns.has_working_turn(thread_id)

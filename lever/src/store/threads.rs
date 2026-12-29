@@ -1711,7 +1711,7 @@ impl Store {
         commit: &CommitThreadMove<'_>,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
-        self.commit_move_with_access(thread_id, commit, None, false, now)
+        self.commit_move_with_access(thread_id, commit, None, None, now)
     }
 
     pub(crate) fn commit_move_with_access(
@@ -1719,7 +1719,7 @@ impl Store {
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
         configured: Option<&str>,
-        goal_handoff: bool,
+        goal_handoff: Option<GoalDelivery>,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
         self.all_or_none("commit thread move", || {
@@ -1827,8 +1827,10 @@ impl Store {
                 };
 
             let movement = self.upsert_thread_move_unguarded(thread_id, &commit.move_record, now)?;
-            if goal_handoff && self.has_open_goals(thread_id).map_err(|error| error.message().to_owned())? {
-                self.stage_goal_move(thread_id, &movement.id, commit.new_session_id)?;
+            if let Some(delivery) = goal_handoff
+                && self.has_open_goals(thread_id).map_err(|error| error.message().to_owned())?
+            {
+                self.stage_goal_move(thread_id, &movement.id, commit.new_session_id, delivery)?;
             }
             self.conn
                 .execute(
@@ -3252,7 +3254,7 @@ impl Store {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
-        fresh_goals: bool,
+        needs_handoff: bool,
     ) -> Result<(), String> {
         let both = self
             .conn
@@ -3277,7 +3279,7 @@ impl Store {
             }
             self.clear_needs_handoff(thread_id)?;
         }
-        if fresh_goals {
+        if needs_handoff {
             self.mark_handoff_in_transaction(thread_id, HandoffKind::Harness, None)?;
         }
         let (instance_id, stored_ck) = self.thread_session_scope(thread_id)?;

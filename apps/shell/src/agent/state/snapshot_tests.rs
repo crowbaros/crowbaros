@@ -485,7 +485,10 @@ fn full_state() -> AgentState {
             ((None, "m-2".to_string()), Vec::new()),
         ]),
         commands: wire(json!([{ "name": "review", "description": "Review the change.", "hint": "[path]" }])),
-        thread_commands: Some(wire(json!([{ "name": "compact" }]))),
+        thread_commands: Some(super::ThreadCommands {
+            commands: wire(json!([{ "name": "compact" }])),
+            fallback: false,
+        }),
         working_threads: vec!["t-1".into()],
         waiting_threads: vec!["t-2".into()],
         waits: WaitList {

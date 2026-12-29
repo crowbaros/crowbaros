@@ -263,13 +263,13 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
             AgentEffect::SendLeverCommand(AgentCommand::Send {
                 thread: Some(t),
                 text,
-                delegate: Some(SendDelegate::Exact { access: DelegateAccess::Parent, instance, model, effort }),
+                delegate: Some(delegate),
                 ..
             }) if t == "t-parent"
                 && text == "Check @\"/tmp/a.rs\""
-                && instance == "codex"
-                && model == "gpt-5.4"
-                && effort == "high"
+                && matches!(delegate.as_ref(),
+                    SendDelegate::Exact { access: DelegateAccess::Parent, instance, model, effort }
+                        if instance == "codex" && model == "gpt-5.4" && effort == "high")
         )),
         "{send_effects:?}"
     );

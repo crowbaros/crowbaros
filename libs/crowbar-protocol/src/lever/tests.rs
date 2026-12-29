@@ -176,6 +176,7 @@ fn client_request_and_reply_roundtrip() {
         thread: Some("t-1".into()),
         retry: None,
         text: "hello".into(),
+        has_quotes: false,
         cwd: None,
         workspace: None,
         instance: None,
@@ -207,6 +208,7 @@ fn client_request_and_reply_roundtrip() {
         thread: Some("t-1".into()),
         retry: None,
         text: "look".into(),
+        has_quotes: true,
         cwd: None,
         workspace: None,
         instance: None,
@@ -227,6 +229,7 @@ fn client_request_and_reply_roundtrip() {
         delegate: None,
     };
     let encoded_img = serde_json::to_value(&img_req).unwrap();
+    assert_eq!(encoded_img["has_quotes"], true);
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded_img).unwrap(), img_req);
 
     let read_att = ClientRequest::ReadAttachment {

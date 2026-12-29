@@ -6,6 +6,7 @@
 
 mod changes;
 mod closing;
+mod commands;
 mod copies;
 mod decisions;
 mod delegate;
@@ -326,6 +327,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     let effects = ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
     assert!(effects.contains(&AgentEffect::SyncComposerMenu {
         list_open: true,
+        list_arrows: true,
         rail_open: false,
     }));
     assert!(has_command(&effects, |cmd| matches!(
@@ -361,6 +363,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
     let effects = ctrl.handle_event(AgentEvent::Offer(sample_offer()));
     assert!(effects.contains(&AgentEffect::SyncComposerMenu {
         list_open: true,
+        list_arrows: true,
         rail_open: true,
     }));
     let menu = ctrl.menu().expect("model menu open");
@@ -883,6 +886,7 @@ fn sending_dismissed_slash_command_keeps_menu_and_composer_in_sync() {
     assert!(ctrl.menu().is_none());
     assert!(effects.contains(&AgentEffect::SyncComposerMenu {
         list_open: false,
+        list_arrows: false,
         rail_open: false,
     }));
 
@@ -894,6 +898,7 @@ fn sending_dismissed_slash_command_keeps_menu_and_composer_in_sync() {
     assert!(ctrl.menu().is_none());
     assert!(effects.contains(&AgentEffect::SyncComposerMenu {
         list_open: false,
+        list_arrows: false,
         rail_open: false,
     }));
 
@@ -905,6 +910,7 @@ fn sending_dismissed_slash_command_keeps_menu_and_composer_in_sync() {
     assert!(ctrl.menu().is_some());
     assert!(effects.contains(&AgentEffect::SyncComposerMenu {
         list_open: true,
+        list_arrows: true,
         rail_open: false,
     }));
 }
@@ -1039,6 +1045,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
     assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
     assert!(effects.contains(&AgentEffect::SyncComposerMenu {
         list_open: false,
+        list_arrows: false,
         rail_open: false,
     }));
     assert!(effects.contains(&AgentEffect::SyncAgentView));

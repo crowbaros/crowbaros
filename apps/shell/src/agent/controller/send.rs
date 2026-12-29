@@ -4,6 +4,29 @@ use super::super::types::AgentCommand;
 use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 use crowbar_protocol::lever::CopyStart;
+use std::ops::Range;
+
+enum CommandSource {
+    Picker,
+    Standalone,
+    Inline(Range<usize>),
+}
+
+impl CommandSource {
+    fn selection(menu: &Menu) -> Self {
+        menu.inline.clone().map_or(Self::Standalone, Self::Inline)
+    }
+
+    fn finish(&self, controller: &mut AgentController, effects: &mut Vec<AgentEffect>) {
+        match self {
+            Self::Picker => {}
+            Self::Standalone => controller.set_composer_text("", effects),
+            Self::Inline(range) => {
+                controller.replace_command(range.clone(), "", effects);
+            }
+        }
+    }
+}
 
 impl AgentController {
     pub(super) fn acknowledge_message(&mut self, from: Option<&str>, thread: &str, open: bool) -> Option<String> {
@@ -34,33 +57,59 @@ impl AgentController {
     }
 
     pub(super) fn take(&mut self, menu: &Menu, effects: &mut Vec<AgentEffect>) {
-        let Some(item) = menu
-            .items
-            .get(self.slash_menu.highlight.min(menu.items.len().saturating_sub(1)))
-        else {
+        let Some(item) = menu.items.get(self.slash_menu.highlight) else {
             return;
         };
         match item.take.clone() {
             Take::Fill(text) => {
                 self.state.clear_error();
-                self.set_composer_text(text, effects);
+                if let Some(range) = menu.inline.clone() {
+                    let suffix = &self.composer.current_draft[range.end..];
+                    let choice = slash::is_drawer_command(&text)
+                        && (range.start != 0
+                            || !matches!(
+                                slash::resolve(&format!("{}{suffix}", text.trim_end()), &self.state),
+                                Resolve::Run(_)
+                            ));
+                    let insert = if choice || range.end == self.composer.current_draft.len() {
+                        &text
+                    } else {
+                        text.trim_end()
+                    };
+                    let start = range.start;
+                    if !self.replace_command(range, insert, effects) {
+                        return;
+                    }
+                    if choice {
+                        self.slash_menu
+                            .start_choice(&self.composer.current_draft, start..start + insert.len(), &text);
+                    } else if text != "$" {
+                        self.slash_menu.dismiss_for(self.composer.current_draft.clone());
+                    }
+                } else if !self.complete_text(text, effects) {
+                    return;
+                }
                 self.reconcile_ui(effects);
                 effects.push(AgentEffect::NotifyDrawer);
             }
-            Take::Run(run) => self.run(run, effects),
+            Take::Run(run) => self.run(run, CommandSource::selection(menu), effects),
             Take::Refuse(why) => self.refuse(why, effects),
             Take::Unavailable => {}
         }
     }
 
-    pub(super) fn run(&mut self, run: Run, effects: &mut Vec<AgentEffect>) {
-        self.run_with(run, true, effects);
+    pub(super) fn pick(&mut self, run: Run, effects: &mut Vec<AgentEffect>) {
+        let source = if matches!(run, Run::Settings | Run::SetFreeModels { .. })
+            && let Some(menu) = self.menu().filter(|menu| menu.kind == slash::MenuKind::Models)
+        {
+            CommandSource::selection(&menu)
+        } else {
+            CommandSource::Picker
+        };
+        self.run(run, source, effects);
     }
 
-    /// Carries out a pick or a command. From the message box (`typed`) it
-    /// takes what was typed out of the box, and offers a picked Model's
-    /// effort levels next; from the picker it leaves the box as it is.
-    pub(super) fn run_with(&mut self, run: Run, typed: bool, effects: &mut Vec<AgentEffect>) {
+    fn run(&mut self, run: Run, source: CommandSource, effects: &mut Vec<AgentEffect>) {
         match run {
             Run::PickInstanceModel { instance, model } => {
                 let pick = self.state.pick_instance_model(&instance, &model);
@@ -71,9 +120,7 @@ impl AgentController {
                     );
                 }
                 let known = self.state.has_efforts_for_instance(Some(&instance), &model);
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 self.slash_menu.provider = None;
                 if self.state.configured() {
@@ -103,7 +150,7 @@ impl AgentController {
                         }));
                     }
                 }
-                if typed {
+                if matches!(source, CommandSource::Standalone) {
                     self.slash_menu.effort_after = Some(model);
                 }
                 self.composer.refresh_active_unsent_meta(&self.state);
@@ -117,9 +164,7 @@ impl AgentController {
                     );
                 }
                 let known = self.state.has_efforts_for(&model);
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 self.slash_menu.provider = None;
                 if self.state.configured() {
@@ -150,7 +195,7 @@ impl AgentController {
                         }));
                     }
                 }
-                if typed {
+                if matches!(source, CommandSource::Standalone) {
                     self.slash_menu.effort_after = Some(model);
                 }
                 self.composer.refresh_active_unsent_meta(&self.state);
@@ -163,9 +208,7 @@ impl AgentController {
                         effects,
                     );
                 }
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 if self.state.configured() {
                     if let SettingPick::SetThread { thread, value, .. } = pick {
@@ -213,7 +256,7 @@ impl AgentController {
                     model: self.state.shown_model(),
                     mode: mode.clone(),
                 };
-                self.run_with(Run::PickMode(mode), typed, effects);
+                self.run(Run::PickMode(mode), source, effects);
                 effects.push(AgentEffect::SendLeverCommand(remember));
                 return;
             }
@@ -227,9 +270,7 @@ impl AgentController {
                     };
                     return self.refuse(why.into(), effects);
                 }
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 if self.state.configured()
                     && let ModePick::SetThread { thread, mode } = pick
@@ -239,9 +280,7 @@ impl AgentController {
                 self.composer.refresh_active_unsent_meta(&self.state);
             }
             Run::PickDefaultMode(mode) => {
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 if self.state.configured() {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetDefaultMode { mode }));
@@ -251,9 +290,7 @@ impl AgentController {
                 if !self.state.connected() || self.state.free_models_instance(&instance).is_none() {
                     return self.refuse("Free hosted Models are unavailable for this harness.".into(), effects);
                 }
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 if self.state.configured() {
                     if self.state.last_pick_instance() == Some(&instance) {
                         self.state.begin_choosing_free_models(enabled);
@@ -265,89 +302,84 @@ impl AgentController {
                 }
             }
             Run::SignIn => {
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 if self.apply_action(ThreadAction::SignIn(None), effects) {
                     return;
                 }
             }
             Run::Settings => {
                 self.fetches.picker_put_away();
-                if typed || self.composer.current_draft.starts_with('/') {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 if self.apply_action(ThreadAction::OpenSettings { page: None }, effects) {
                     return;
                 }
             }
             Run::Side(text) => {
-                self.open_side(Some(text), None, effects);
+                let question = if matches!(source, CommandSource::Inline(_)) {
+                    source.finish(self, effects);
+                    None
+                } else {
+                    Some(text)
+                };
+                self.open_side(question, None, effects);
                 return;
             }
             Run::Launch(message) => {
                 if let Some(why) = self.in_hand.launch.blocker() {
                     return self.refuse(why.into(), effects);
                 }
-                self.choose_launch_destination(message, effects);
+                let inline = match source {
+                    CommandSource::Inline(range) => Some(range),
+                    _ => None,
+                };
+                self.choose_launch_destination(message, inline, effects);
                 return;
             }
             Run::New => {
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 if self.apply_action(self.new_thread_action(), effects) {
                     return;
                 }
             }
             Run::Threads => {
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 if self.apply_action(ThreadAction::List, effects) {
                     return;
                 }
             }
             Run::MakeProject => {
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 if self.apply_action(ThreadAction::AskMakeProject, effects) {
                     return;
                 }
             }
             Run::Secret => {
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 self.reconcile_ui(effects);
                 effects.extend([AgentEffect::OpenSecretForm, AgentEffect::NotifyDrawer]);
                 return;
             }
             Run::Stop => {
-                if typed {
-                    self.set_composer_text("", effects);
+                if let Some(why) = self.slash_menu.stale_stop(self.current_draft(), &self.state) {
+                    return self.refuse(why.into(), effects);
                 }
+                source.finish(self, effects);
                 self.state.clear_error();
                 self.stop_turn(effects);
             }
             Run::Archive => {
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 if self.apply_action(ThreadAction::Archive, effects) {
                     return;
                 }
             }
             Run::Delete => {
-                if typed {
-                    self.set_composer_text("", effects);
-                }
+                source.finish(self, effects);
                 self.state.clear_error();
                 if self.apply_action(ThreadAction::AskDelete, effects) {
                     return;
@@ -392,9 +424,11 @@ impl AgentController {
             return;
         }
         if let Some(menu) = self.menu()
-            && (!menu.items.is_empty() || menu.empty_completion(&self.composer.current_draft))
+            && !menu.enter_sends
+            && (menu.inline.is_some() || !menu.items.is_empty() || menu.empty_completion(&self.composer.current_draft))
         {
-            let resolve_exact_model = menu.kind == slash::MenuKind::Models
+            let resolve_exact_model = menu.inline.is_none()
+                && menu.kind == slash::MenuKind::Models
                 && !self.slash_menu.navigated
                 && slash::has_exact_model_match(self.composer.current_draft.trim_end(), &self.state);
             if !resolve_exact_model {
@@ -404,9 +438,11 @@ impl AgentController {
         let resolved = slash::resolve(self.composer.current_draft.trim_end(), &self.state);
         match resolved {
             Resolve::Send => self.send(effects),
-            Resolve::Run(run) => self.run(run, effects),
+            Resolve::Run(run) => self.run(run, CommandSource::Standalone, effects),
             Resolve::Fill(text) => {
-                self.set_composer_text(text, effects);
+                if !self.complete_text(text, effects) {
+                    return;
+                }
                 self.reconcile_ui(effects);
                 effects.push(AgentEffect::NotifyDrawer);
             }
@@ -416,6 +452,10 @@ impl AgentController {
 
     pub(super) fn checking_start(&self) -> bool {
         self.fetches.checking_start()
+    }
+
+    pub(super) fn checking_commands(&self) -> bool {
+        self.fetches.checking_commands()
     }
 
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -450,7 +490,20 @@ impl AgentController {
         }
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
-        let is_slash_command = !matches!(slash::typed(trimmed), slash::Typed::Words);
+        let is_slash_command = slash::is_command(&query, &self.state);
+        let command_candidate = is_slash_command || crowbar_protocol::lever::has_command_candidate(&query);
+        if command_candidate
+            && !is_slash_command
+            && !self.state.commands_reported()
+            && (self.composer.has_current_quotes(&self.state)
+                || self.composer.has_current_attachments(&self.state)
+                || self.composer.current_delegate(&self.state).is_some()
+                || self.state.copy_removed())
+            && self.fetches.ask_for_commands(&self.state, Some(&query), effects)
+        {
+            effects.push(AgentEffect::NotifyDrawer);
+            return;
+        }
         if self.state.copy_removed() && !is_slash_command {
             return self.refuse(crowbar_protocol::lever::COPY_REMOVED.into(), effects);
         }
@@ -507,6 +560,12 @@ impl AgentController {
                 effects,
             );
         }
+        let has_quotes = !staged_quotes.is_empty();
+        let text = if command_candidate && !has_quotes {
+            query.clone()
+        } else {
+            compose_message_with_quotes(&staged_quotes, trimmed)
+        };
         if self.state.takes_text_only() {
             if !staged_images.is_empty()
                 || !staged_documents.is_empty()
@@ -526,7 +585,6 @@ impl AgentController {
             }
             let owner = self.composer.active_key(&self.state);
             let key = self.composer.next_key(&owner);
-            let text = compose_message_with_quotes(&staged_quotes, trimmed);
             let command = if let Some(source) = self.state.side_draft().cloned() {
                 let Some(draft_key) = key.clone() else {
                     return self.refuse(
@@ -539,6 +597,7 @@ impl AgentController {
                     source,
                     draft_key,
                     text,
+                    has_quotes,
                 }))
             } else {
                 AgentCommand::Send {
@@ -553,6 +612,7 @@ impl AgentController {
                     thread: self.state.thread().map(str::to_owned),
                     instance: None,
                     text,
+                    has_quotes,
                     mode: None,
                     model: None,
                     effort: None,
@@ -709,7 +769,6 @@ impl AgentController {
         if thread.is_none() && is_slash_command {
             self.composer.save_unsent_text(&self.state, &query);
         }
-        let text = compose_message_with_quotes(&staged_quotes, trimmed);
         let key = self.composer.active_key(&self.state);
         if !secrets.is_empty()
             && std::iter::once(text.as_str())
@@ -826,6 +885,7 @@ impl AgentController {
                 thread,
                 task,
                 text,
+                has_quotes,
                 request,
             }
         } else {
@@ -844,6 +904,7 @@ impl AgentController {
                 thread,
                 instance,
                 text,
+                has_quotes,
                 mode,
                 model,
                 effort,
@@ -851,7 +912,7 @@ impl AgentController {
                 shares,
                 images,
                 documents,
-                delegate: send_delegate,
+                delegate: send_delegate.map(Box::new),
             }
         };
         let effect = self.dispatch(cmd, grants_before_send, route_via_share_worker);

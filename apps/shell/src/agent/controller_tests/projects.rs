@@ -680,6 +680,29 @@ fn an_effort_check_failure_waits_for_a_retry_and_then_clears() {
 }
 
 #[test]
+fn inline_commands_follow_the_caret_without_cancelling_a_pending_folder_check() {
+    let mut ctrl = project_controller();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    let message = "Mention /delete here";
+    ctrl.handle_intent(AgentIntent::DraftChanged(message.into()));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.render_snapshot().checking_start);
+    no_start(&ctrl.handle_intent(AgentIntent::DraftAt {
+        text: message.into(),
+        caret: Some("Mention /delete".len()),
+    }));
+    assert!(ctrl.menu().is_some());
+    assert!(ctrl.render_snapshot().checking_start);
+    let sent = ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text == message)
+    ));
+    assert!(!ctrl.confirm_delete());
+}
+
+#[test]
 fn changed_harness_settings_cancel_a_check_and_let_the_same_draft_retry() {
     let mut ctrl = project_controller();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));

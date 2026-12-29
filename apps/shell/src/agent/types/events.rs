@@ -470,6 +470,11 @@ pub(crate) enum AgentEvent {
         model: String,
         efforts: Vec<EffortInfo>,
     },
+    CommandFallback {
+        thread: String,
+        instance: Option<String>,
+        commands: Vec<CommandInfo>,
+    },
     Commands {
         thread: Option<String>,
         instance: Option<String>,
@@ -644,6 +649,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         task: String,
         text: String,
+        has_quotes: bool,
         request: Option<String>,
     },
     TaskEvidence {
@@ -793,6 +799,7 @@ pub(crate) enum AgentCommand {
         thread: Option<String>,
         instance: Option<String>,
         text: String,
+        has_quotes: bool,
         mode: Option<String>,
         model: Option<String>,
         effort: Option<String>,
@@ -801,7 +808,7 @@ pub(crate) enum AgentCommand {
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,
         secrets: BTreeMap<String, crowbar_protocol::lever::SecretValue>,
-        delegate: Option<SendDelegate>,
+        delegate: Option<Box<SendDelegate>>,
     },
     Retry {
         conversation: Option<String>,

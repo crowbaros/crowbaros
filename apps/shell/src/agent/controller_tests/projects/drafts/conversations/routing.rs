@@ -56,7 +56,7 @@ fn submit(ctrl: &mut AgentController) -> DraftArchive {
         if project == "one" && thread == "main" && mode == "ask-first" && text == BRIEF
         && Some(key.as_str()) == pending.key() && **work == pending.goals["main"].work
         && matches!(&place.workspace, LaunchWorkspace::Root { folder: Some(path) } if path == "/work/Books")
-        && match (&pending.pending.as_ref().unwrap().delegate, delegate) {
+        && match (&pending.pending.as_ref().unwrap().delegate, delegate.as_deref()) {
             (None,None) => true,
             (Some(chosen), Some(SendDelegate::Exact{instance, model, effort, access})) =>
                 instance == &chosen.instance && model == &chosen.model && effort == &chosen.effort && *access == chosen.access,

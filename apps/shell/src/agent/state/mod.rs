@@ -23,6 +23,14 @@ use super::types::{
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 use crowbar_protocol::lever::DelegateTarget;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct ThreadCommands {
+    commands: Vec<CommandInfo>,
+    #[serde(skip)]
+    fallback: bool,
+}
+
 /// Why the active thread's or composer's target harness instance cannot send right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InstanceUnusable {
@@ -557,7 +565,7 @@ pub(crate) struct AgentState {
     /// The harness's commands, and those of the drawer's thread once Lever
     /// has said them.
     commands: Vec<CommandInfo>,
-    thread_commands: Option<Vec<CommandInfo>>,
+    thread_commands: Option<ThreadCommands>,
     /// The threads working and waiting, from Lever's `activity`.
     working_threads: Vec<String>,
     waiting_threads: Vec<String>,

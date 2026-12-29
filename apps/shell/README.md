@@ -897,16 +897,25 @@ exercise the choices and verify which prompts reach the harness.
   **Share clipboard** and **Share a window or display** open the same
   menus as the buttons below the message.
 - The person drives a thread from the drawer's message box, with slash
-  commands. Type `/` at the start of a message to see the commands above the
-  box. Typing narrows the list. A match at the start of a name comes before
-  one in the middle, then a match in its description. Use Up and Down or
-  scroll with the wheel. Click a row or press Enter or Tab to take it. If
-  the highlighted row has scrolled out of sight, the first press brings it
-  back into view. Escape closes the list and keeps what you typed.
+  commands. Type `/` at the start of any word to see commands above the box.
+  The list follows the cursor, including on later lines. Typing narrows the
+  list. A match at the start of a name comes before one in the middle, then
+  a match in its description. Click a row or press Tab to pick it.
+  While typing, use Up or Down and Enter to pick a match. If the list
+  opened because you moved the cursor, or if it has no matches, Up and
+  Down move between lines of your draft. If a row has scrolled out of
+  sight, the first keypress brings it back into view. Escape closes the list
+  and keeps the draft. With just the command in the box, Enter takes the
+  highlighted row.
+  In a sentence, Enter sends the message unless you moved through the list
+  with Up or Down. Hovering over a command leaves Enter free to send.
   The drawer lists its own commands first, including `/model`, `/effort`,
   `/mode`, `/default-mode`, `/settings`, `/new`, `/launch`, `/threads` and, where they
   apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
-  `/delete`. An unavailable command shows why. If the turn finishes while
+  `/delete`. Mentioning `/stop`, `/delete` or `/model` in prose leaves the
+  thread alone. Pick a drawer command there to use it and keep the words
+  on either side. A command with choices opens its list. Delete still asks
+  for confirmation. An unavailable command shows why. If the turn finishes while
   the list is open, `/stop` stays in place and cannot stop a later turn.
   Commands, Models and permission choices keep their positions while
   the list updates. New choices appear at the end. A withdrawn choice
@@ -969,8 +978,10 @@ exercise the choices and verify which prompts reach the harness.
   A failed turn that needs a sign-in has its own **Sign in** for the
   instance it ran on, even after the thread moves to another harness.
   The list starts on the choice the thread is at. A command typed whole, as
-  `/mode plan`, needs no list. What a list needs is asked of Lever when the
-  list opens, with `models` and `efforts`, since that starts the harness.
+  `/mode plan`, needs no list. Press Enter to use it. Send stays disabled
+  even when the cursor moves back into the command name.
+  The drawer asks Lever for `models` and `efforts` when the list opens,
+  since those requests start the harness.
 - `/model` is the Model picker: when one harness is on, the providers it has
   Models from sit on a rail beside the Models of the one picked, and Left and
   Right move between providers; when more than one harness is on, `/model`
@@ -995,10 +1006,24 @@ exercise the choices and verify which prompts reach the harness.
   name and leaves the inherited Model and effort out of the first message.
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's
-  words (`commands`). Taking one puts `/` and its name in the message box, for
-  the person to add to and send as the thread's next message. Anything typed
-  after a `/` that is no command of the drawer's goes to the harness as it
-  is.
+  words (`commands`). Picking `/review` in `Please /rev before lunch` leaves
+  `Please /review before lunch` ready to edit or send. The harness receives
+  the whole message, including whitespace and arguments. Quotes, files,
+  secrets and a selected delegate stay staged for another message. If you paste
+  a possible command into a reopened thread with something attached, the
+  drawer checks the thread’s commands before sending. It waits for a
+  pending check, even if typing opened the list first. Editing the draft
+  cancels that send. Moving the pointer over the list leaves it pending.
+  If the check ends without a list, words such as `/tmp` in `Read /tmp first`
+  keep the attachments. A slash word in a quote or its comment leaves the
+  message's history in place.
+  When a thread reopens, the harness's general list may lack a command
+  offered only in that project. Until the session lists it, a mention in
+  prose can send the quotes, files and attached secrets with the message.
+  To keep them staged, start a single-line message with the command or
+  pick it once it appears.
+  Use whitespace around a command in prose. Paths like `/tmp/foo`, URLs,
+  `//comment`, `a/b` and unlisted names in sentences stay ordinary text.
 - When the harness offers skills, type `$` at the start of a word to
   search for one. Pick a skill to insert its name into the message. The
   `@` button opens **Insert path** to put quoted file paths in the
@@ -1101,10 +1126,13 @@ exercise the choices and verify which prompts reach the harness.
   A separate warning about saving drafts stays until storage recovers.
 - For Codex, type `/` to see available controls and usage. `/context` shows
   the thread's last reported token use, and `/limits` shows account limits
-  and reset times for the instance. `/compact` summarizes the context while
-  keeping the thread's record. `/plan on` and `/plan off` leave access
-  unchanged. `/fast on` and `/fast off` override the configured speed for
-  Models that offer Fast.
+  and reset times for the instance. Send `/compact` alone to summarize
+  the context and keep the thread’s record. Codex receives `Please /compact`
+  as a full message. Its built-in compaction takes no message.
+  `/plan on` and `/plan off` leave access unchanged. `/fast on` and
+  `/fast off` override the configured speed for Models that offer Fast.
+  Use each control on its own. Mentioning `/plan`, `/fast`, `/context`
+  or `/limits` in a sentence keeps your attachments and settings.
 - After a reply, a harness can suggest a next message in muted text in
   the empty box. Press Tab or click the Tab hint to edit the suggestion.
   Enter sends only what is in the box. Typing hides the hint and Escape

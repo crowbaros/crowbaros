@@ -296,6 +296,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
                 effort: "high".into(),
             },
             text: "Why?".into(),
+            has_quotes: false,
             draft_key: "1".repeat(32),
         }),
         ClientRequest::PromoteSide {
@@ -319,6 +320,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             task: "assigned".into(),
             text: "Check again".into(),
+            has_quotes: false,
             request: None,
         },
         ClientRequest::Tasks {
@@ -384,6 +386,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: Some(thread()),
             retry: None,
             text: "hello".into(),
+            has_quotes: false,
             cwd: None,
             workspace: None,
             instance: None,

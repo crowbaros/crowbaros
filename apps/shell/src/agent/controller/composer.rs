@@ -50,6 +50,7 @@ pub(super) struct Composer {
     pub(super) workspaces: HashMap<String, DraftWorkspace>,
     pub(super) notices: IntakeNotices,
     pub(super) current_draft: String,
+    pub(super) caret: Option<usize>,
     pub(super) submitted: Vec<Submission>,
     pub(super) waiting_for_save: Option<AgentEffect>,
     pub(super) checking_receipt: bool,
@@ -91,6 +92,7 @@ impl Composer {
             workspaces: HashMap::new(),
             notices: IntakeNotices::default(),
             current_draft: String::new(),
+            caret: Some(0),
             submitted: Vec::new(),
             waiting_for_save: None,
             checking_receipt: false,
@@ -1278,6 +1280,11 @@ impl Composer {
             || self.current_goal(state).is_some()
     }
 
+    pub(super) fn replace_draft(&mut self, text: &str) {
+        text.clone_into(&mut self.current_draft);
+        self.caret = Some(text.len());
+    }
+
     pub(super) fn set_composer_text_only(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
         self.pending_intake.retain(|(_, source)| {
             !matches!(
@@ -1286,7 +1293,7 @@ impl Composer {
             )
         });
         let text = text.into();
-        self.current_draft.clone_from(&text);
+        self.replace_draft(&text);
         if let Some(prev) = effects
             .iter_mut()
             .rev()
@@ -1301,7 +1308,7 @@ impl Composer {
 
 pub(super) fn has_meaningful_draft_text(text: &str) -> bool {
     let trimmed = text.trim();
-    match slash::typed(trimmed) {
+    match slash::leading(trimmed) {
         slash::Typed::Words => !trimmed.is_empty(),
         slash::Typed::Command { name, arg } => !arg.is_empty() && name.eq_ignore_ascii_case(slash::Own::Launch.name()),
         slash::Typed::Name(_) => false,

@@ -913,6 +913,31 @@ fn quotes_in_a_draft_saved_before_thread_places_load_and_send() {
 }
 
 #[test]
+fn inline_commands_open_an_empty_side_and_keep_the_parent_message() {
+    let mut ctrl = with_parent(None);
+    ctrl.handle_intent(AgentIntent::DraftAt {
+        text: "Keep /sid this".into(),
+        caret: Some("Keep /sid".len()),
+    });
+    let opened = ctrl.handle_intent(AgentIntent::TakeMenuRow);
+    no_turn(&opened);
+    assert_eq!(ctrl.state().side_parent(), Some("source"));
+    assert_eq!(ctrl.current_draft(), "");
+    assert_eq!(ctrl.draft_for("source"), Some("Keep  this"));
+}
+
+#[test]
+fn inline_commands_inside_a_side_question_stay_in_the_question() {
+    let mut ctrl = with_parent(None);
+    ctrl.handle_intent(AgentIntent::DraftChanged("/side What does /stop".into()));
+    assert!(ctrl.menu().unwrap().enter_sends);
+    let opened = ctrl.handle_intent(AgentIntent::Enter);
+    no_turn(&opened);
+    assert_eq!(ctrl.state().side_parent(), Some("source"));
+    assert_eq!(ctrl.current_draft(), "What does /stop");
+}
+
+#[test]
 fn private_draft_stopping_a_parent_clears_its_working_side_before_confirmation() {
     use crate::agent::controller::DraftIntake;
     use crowbar_protocol::lever::SecretValue;

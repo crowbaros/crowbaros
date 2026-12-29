@@ -12,7 +12,6 @@ use super::wire::{
     models_reply, store_failed, thread_moved, thread_updated, turn_ended,
 };
 use super::{HarnessKey, Service};
-use crate::handoff;
 use crate::harness::{
     CompactionStatus, ContextUsage, EffortOption, EffortTarget, Failure, HarnessCommand, HarnessEvent, ModelCatalog,
     TurnOutcome,
@@ -249,7 +248,7 @@ impl Service {
                 afresh,
                 catalog,
                 current_model,
-            } => self.on_session_ready(&thread_id, &session_id, afresh, catalog, current_model, log),
+            } => self.session_opened(thread_id, session_id, afresh, catalog, current_model, log),
             HarnessEvent::SessionFailed {
                 thread_id,
                 turn,
@@ -827,9 +826,7 @@ impl Service {
                         effects.push_outcome(Some(item.peer_id), outcome);
                     }
                 }
-                if home {
-                    self.catalog.note_offer_read(&instance_id);
-                }
+                self.catalog.note_offer_read(&instance_id, home);
             }
             Err(msg) => {
                 self.catalog.refuse_models_waiters_in(
@@ -844,7 +841,7 @@ impl Service {
         effects
     }
 
-    fn on_session_ready(
+    pub(super) fn on_session_ready(
         &mut self,
         thread_id: &str,
         session_id: &str,
@@ -934,13 +931,25 @@ impl Service {
             return effects;
         }
 
-        if afresh
-            && self
-                .thread_harness(thread_id)
-                .is_some_and(|h| !h.allows_fresh_fallback())
-            && let Some(active) = self.turns.working_turn(thread_id)
-            && active.move_commit.is_none()
+        if let Some(active) = self.turns.working_turn(thread_id)
+            && !active.harness_command
+            && !active.has_quotes
+            && self.has_harness_command(Some(thread_id), scope_instance, &active.message)
+            && let Some(active) = self.turns.working_turn_mut(thread_id)
         {
+            active.harness_command = true;
+            active.handoff_prompt = None;
+            active.handoff_pending = false;
+        }
+        let recovery = self.turns.working_turn(thread_id).filter(|active| {
+            afresh
+                && active.move_commit.is_none()
+                && self
+                    .thread_harness(thread_id)
+                    .is_some_and(|h| !h.allows_fresh_fallback())
+        });
+        let defer_history = recovery.is_some_and(|active| active.harness_command);
+        if let Some(active) = recovery.filter(|active| !active.harness_command) {
             let handoff = self.render_handoff_for_turn(
                 thread_id,
                 active.turn,
@@ -959,11 +968,11 @@ impl Service {
             .working_turn(thread_id)
             .and_then(|active| active.move_commit.as_ref().filter(|mc| !mc.committed).cloned());
         if let Some(mut mc) = uncommitted_move {
-            let (turn_number, active_mode, active_message, active_cwd) = match self.turns.working_turn(thread_id) {
+            let (turn_number, active_mode, harness_command, active_cwd) = match self.turns.working_turn(thread_id) {
                 Some(active) => (
                     active.turn,
                     active.mode.clone(),
-                    active.message.clone(),
+                    active.harness_command,
                     active.cwd.clone(),
                 ),
                 None => return effects,
@@ -1003,7 +1012,7 @@ impl Service {
                         false,
                         log,
                     ));
-                } else if !handoff::is_harness_slash_command(&active_message) {
+                } else if !harness_command {
                     let kind = prior_handoff_kind.map_or(HandoffKind::Harness, |cur| cur.combine(HandoffKind::Harness));
                     let rendered = self.render_handoff_for_turn(
                         thread_id,
@@ -1085,7 +1094,7 @@ impl Service {
                 &peer_refs,
                 ck_opt,
                 native_fork,
-                fresh_goals,
+                fresh_goals || defer_history,
             ) {
                 store_failed(log, &err);
                 self.dispute_session(thread_id, scope_instance, session_id);
@@ -1116,7 +1125,7 @@ impl Service {
                     && let Some(active) = self.turns.working_turn_mut(thread_id)
                     && active.from_person
                     && active.task_context.is_none()
-                    && !handoff::is_harness_slash_command(&active.message)
+                    && !active.harness_command
                 {
                     active.task_context = Some(super::turns::TaskContext::Handoff);
                     active.handoff_pending = true;
@@ -1225,7 +1234,7 @@ impl Service {
                     .then(|| {
                         (
                             active.cwd.clone(),
-                            active.message.clone(),
+                            active.harness_command,
                             mc.from_harness_name.clone(),
                             mc.to_harness_name.clone(),
                             mc.had_needs_history,
@@ -1233,14 +1242,14 @@ impl Service {
                     })
             })
         {
-            let (cwd, active_message, from_name, to_name, had_needs_history) = retry_info;
+            let (cwd, harness_command, from_name, to_name, had_needs_history) = retry_info;
             let prior_handoff_kind = self
                 .recorded()
                 .meta(thread_id)
                 .ok()
                 .flatten()
                 .and_then(|m| m.effective_handoff_kind());
-            let handoff_prompt = if had_needs_history || handoff::is_harness_slash_command(&active_message) {
+            let handoff_prompt = if had_needs_history || harness_command {
                 None
             } else {
                 let kind = prior_handoff_kind.map_or(HandoffKind::Harness, |cur| cur.combine(HandoffKind::Harness));

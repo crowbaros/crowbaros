@@ -1994,7 +1994,8 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     if should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true)
                         && !this.activate_share_menu_row(false, w, cx)
-                        && !this.reveal_hidden_choice(cx)
+                        && (this.model.read(cx).agent.menu().is_some_and(|menu| menu.enter_sends)
+                            || !this.reveal_hidden_choice(cx))
                     {
                         if let Some(shown) = shown_ask
                             .as_ref()

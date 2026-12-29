@@ -884,12 +884,19 @@ impl Service {
             ),
             ClientRequest::Promote { thread, task } => self.handle_promote(&thread, &task),
             ClientRequest::TaskEvidence { thread } => self.handle_task_evidence(peer_id, thread),
-            ClientRequest::Recheck { thread, task, text, .. } => {
+            ClientRequest::Recheck {
+                thread,
+                task,
+                text,
+                has_quotes,
+                ..
+            } => {
                 let mut request = match SendRequest::to_thread(&thread, &text) {
                     Ok(request) => request,
                     Err(outcome) => return outcome,
                 };
                 request.recheck = Some(task);
+                request.has_quotes = has_quotes;
                 let client = SendClient {
                     peer_id,
                     caller: SendCaller::Person,

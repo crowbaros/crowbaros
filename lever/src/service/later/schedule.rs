@@ -440,7 +440,7 @@ fn checked_note(value: &Value) -> Result<&str, String> {
     if note.trim().is_empty() || !crate::mcp::visible_wait_note(note) {
         return Err("Write 'note' in visible text saying what to do when the wait comes.".into());
     }
-    if crate::excerpts::is_harness_slash_command(note) {
+    if crate::excerpts::starts_with_slash_command(note) {
         return Err("Start 'note' with what to do in words. A slash command could run when the wait comes.".into());
     }
     Ok(note)

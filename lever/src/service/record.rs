@@ -1990,6 +1990,10 @@ impl<'a> Recorded<'a> {
         self.store.sent_by(thread_id, turn)
     }
 
+    pub(super) fn turn_has_quotes(&self, thread_id: &str, turn: u64) -> Result<bool, String> {
+        self.store.turn_has_quotes(thread_id, turn)
+    }
+
     pub(super) fn message_sender(
         &self,
         thread: &str,
@@ -4115,7 +4119,7 @@ impl<'a> Recorder<'a> {
         peer_instances: &[&str],
         continuation_key: Option<&str>,
         native_fork: bool,
-        fresh_goals: bool,
+        needs_handoff: bool,
     ) -> Result<(), String> {
         self.store.register_session(
             thread_id,
@@ -4123,7 +4127,7 @@ impl<'a> Recorder<'a> {
             peer_instances,
             continuation_key,
             native_fork,
-            fresh_goals,
+            needs_handoff,
         )
     }
 
@@ -4168,7 +4172,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
-        goal_handoff: bool,
+        goal_handoff: Option<crate::store::GoalDelivery>,
     ) -> Result<ThreadMoveRecord, String> {
         let configured = self
             .turns

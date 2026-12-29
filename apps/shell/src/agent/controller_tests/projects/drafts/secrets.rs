@@ -134,6 +134,51 @@ fn a_private_chip_is_bound_to_one_draft_and_a_second_choice_survives_acknowledge
 }
 
 #[test]
+fn inline_secret_refusal_keeps_a_new_leading_command_and_never_sends_the_value_alone() {
+    let mut ctrl = new_draft();
+    ctrl.handle_event(catalog(
+        ctrl.state().catalog_scope(),
+        AgentEvent::Commands {
+            thread: None,
+            instance: Some("opencode".into()),
+            commands: vec![CommandInfo {
+                name: "review".into(),
+                ..Default::default()
+            }],
+            known: true,
+        },
+    ));
+    ctrl.handle_intent(AgentIntent::StageSecrets(
+        [(NAME.into(), SecretValue::new("review"))].into(),
+    ));
+    let draft = "/rev before lunch";
+    let caret = Some("/rev".len());
+    ctrl.handle_intent(AgentIntent::DraftAt {
+        text: draft.into(),
+        caret,
+    });
+    assert_eq!(ctrl.menu().unwrap().items[0].id, "command:review");
+    assert_eq!(ctrl.staged_secrets().len(), 1);
+    let refused = ctrl.handle_intent(AgentIntent::TakeMenuRow);
+    no_replay(&refused);
+    assert_eq!(ctrl.current_draft(), draft);
+    assert_eq!(ctrl.draft_caret(), caret);
+    assert_eq!(ctrl.menu().unwrap().items[0].id, "command:review");
+    let pending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+    assert_eq!(pending.pending.as_ref().unwrap().text, draft);
+    let send = ctrl.handle_event(saved_event(&pending, true));
+    assert!(has_command(&send, |cmd| matches!(
+        cmd, AgentCommand::Send { text, secrets, .. } if text == draft && secrets.is_empty()
+    )));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.staged_secrets().len(), 1);
+    assert!(!ctrl.staged_secrets()[0].missing);
+}
+
+#[test]
 fn the_secret_command_opens_a_private_form_without_sending_a_message() {
     let mut ctrl = new_draft();
     ctrl.handle_intent(AgentIntent::DraftChanged("/secret".into()));
@@ -349,6 +394,10 @@ fn private_draft_guards_edits_and_quotes_before_saving_them() {
     let id = ctrl.render_snapshot().staged_quotes[0].id;
     for intent in [
         AgentIntent::DraftChanged(format!("Check {SAMPLE}")),
+        AgentIntent::DraftAt {
+            text: format!("Check {SAMPLE}"),
+            caret: Some(5),
+        },
         quote(owner.clone(), SAMPLE),
         AgentIntent::UpdateQuote {
             id,

@@ -896,6 +896,12 @@ impl TitleBy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoalDelivery {
+    ThisTurn,
+    Deferred,
+}
+
 /// Why a thread's next fresh harness session must receive a `<thread-history>` handoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffKind {
@@ -1285,6 +1291,7 @@ pub struct QueuedRecord {
     /// Lever's ID for it, `q-...`.
     pub id: String,
     pub text: String,
+    pub(crate) has_quotes: bool,
     /// True when queued from the Agent's surface (drawer).
     pub from_surface: bool,
     pub from_person: bool,

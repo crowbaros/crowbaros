@@ -1659,10 +1659,37 @@ ACP today:
   switches its turn would run with.
 - **Slash commands.** Lever keeps the slash commands each thread's session
   last named in an `available_commands_update`, and those of the session it
-  opens to read the harness's Models. They are the harness's own, and the
-  person sends one as a message that begins with `/` and its name. Lever does
-  nothing with such a message but send it: the harness takes it for a slash
-  command or for words.
+  opens to read the harness's Models. A command the harness offers can be
+  a whole word anywhere in the message, including on a later line. Lever
+  sends the entire message, such as `Please run /review src/main.rs`, and
+  the harness decides how to interpret it. A name starts with an ASCII
+  letter or digit and can also contain `_`, `-`, `:` and `.`. Spaces, tabs,
+  line breaks and other whitespace separate words. Paths like `/tmp/foo`,
+  URLs, `//comment` and `a/b` stay ordinary text.
+  Lever checks the commands again when a session opens, including after
+  a move or a failed resume. If a message with a possible command needs
+  history, Lever allows a quarter second for the new session’s command
+  list to follow the session reply. A later list applies to later messages.
+  If Stop ends the wait and the session remains open, Lever records it
+  for the next turn without sending the stopped message.
+  A match before or during session startup saves the fresh session’s
+  `<thread-history>`, assignments and goals for the next ordinary message.
+  A single-line message can start with a command before the harness
+  lists it. Elsewhere, unlisted names such as `/tmp` in `Read /tmp` keep
+  their history. Mentions of drawer commands such as `Please /stop` stay
+  ordinary text. The drawer handles its own actions when the person picks
+  one or types it as a standalone command.
+  The drawer checks the draft before composing it with quotes. A command
+  leaves them staged. For ordinary prose sent with quotes, the drawer
+  sets `has_quotes` on `send`, `ask-side` or `recheck`. Lever keeps the
+  exact text and treats slash words in it as prose, including in quote
+  comments. This also holds when the message waits in the queue or the
+  person retries it after a restart.
+  For Codex, `/compact` alone uses `thread/compact/start`. That call accepts
+  no prompt. When the thread offers `/compact`, Lever forwards a message
+  such as `Please /compact` intact through `turn/start`. Codex’s `/plan`,
+  `/fast`, `/limits` and `/context` controls work on their own. Mentioning
+  those controls in prose keeps the history and leaves settings alone.
 - **Steering.** A person can send another message while a turn works. It shows
   in the thread as soon as Lever has saved it. When the harness takes it into
   the turn, Lever records the message at the place the answer had reached.
@@ -6818,13 +6845,20 @@ knows the Model's levels), `invalid-request`, `storage-error`.
 
 #### `commands`
 
-Says the slash commands the harness offers: those a thread's session last named,
-or, with no `thread` or for a thread whose session has named none, those of
-the session Lever opened to read the harness's Models. Lever answers at once
-with what it has. `known` is `false` when the harness has yet to name any, and
-Lever then starts the harness if need be and has it say. What it says comes as
-a `commands` event to connections that sent `watch`. With `thread`, the reply
-carries it.
+Reports the last list of commands the thread’s session supplied. Without
+a `thread` or a list from its session, Lever uses the session it opened
+to read the harness’s Models. Lever replies immediately. If it has no
+list and has yet to finish that check, `known` is `false` and Lever starts
+the check if needed. A request with `thread` gets that thread ID back.
+With `fallback: true`, the reply uses the instance list. A report from
+the thread’s session takes precedence, even when empty. A Codex thread
+also offers `/compact` while it waits for its session.
+
+Connections that sent `watch` receive updates in `commands` events. If
+the check finishes without a list, Lever allows a quarter second for
+the command notification, then reports an empty list. If the check fails
+or takes more than five seconds, waiting drawers also get an empty list.
+A later request can retry, and a later notification updates the list.
 
 Request:
 

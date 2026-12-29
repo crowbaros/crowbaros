@@ -2,6 +2,7 @@
 //! steering capability) and the peer requests that query or mutate them.
 
 mod cache;
+mod commands;
 mod copies;
 mod launch;
 mod probes;
@@ -212,14 +213,13 @@ struct InstanceCatalog {
     steering: bool,
     /// The commands this instance's probe session last reported.
     commands: Option<Vec<HarnessCommand>>,
-    /// Whether this instance's probe harness has already completed a probe for
-    /// what it offers.
-    commands_probed: bool,
+    commands_ready_at: Option<Instant>,
 }
 
 #[derive(Default)]
 pub(super) struct CatalogState {
     by_instance: HashMap<String, InstanceCatalog>,
+    command_waits: commands::CommandWaits,
     session_folders: HashMap<String, FolderFingerprint>,
     next_folder_check: u64,
     folder_errors: HashMap<u64, &'static str>,
@@ -277,7 +277,7 @@ impl CatalogState {
             cat.probed_defaults.clear();
             cat.refreshed.clear();
             cat.commands = None;
-            cat.commands_probed = false;
+            cat.commands_ready_at = None;
             cat.models_refresh_pending.clear();
         }
     }
@@ -305,7 +305,7 @@ impl CatalogState {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
             cat.forget_lookups();
             cat.commands = None;
-            cat.commands_probed = false;
+            cat.commands_ready_at = None;
             cat.models_refresh_pending.clear();
         }
     }
@@ -502,11 +502,6 @@ impl CatalogState {
         matched
     }
 
-    /// Notes that an instance's probe harness has read what it offers.
-    pub(super) fn note_offer_read(&mut self, instance_id: &str) {
-        self.instance_mut(instance_id).commands_probed = true;
-    }
-
     /// Whether the harness last started for an instance can take a message
     /// into a turn under way.
     pub(super) fn steering(&self, instance_id: &str) -> bool {
@@ -541,6 +536,18 @@ impl CatalogState {
 
     pub(super) fn commands_for(&self, thread: &str) -> Option<&[HarnessCommand]> {
         self.thread_commands.get(thread).map(Vec::as_slice)
+    }
+
+    fn offered_commands(&self, thread: Option<&str>, instance: &str) -> Option<&[HarnessCommand]> {
+        thread.and_then(|id| self.commands_for(id)).or_else(|| {
+            let catalog = self.instance(instance)?;
+            catalog.commands.as_deref().or_else(|| {
+                catalog
+                    .commands_ready_at
+                    .is_some_and(|ready| Instant::now() >= ready)
+                    .then_some(&[][..])
+            })
+        })
     }
 
     pub(super) fn is_thread_control(&self, thread: &str, text: &str) -> bool {
@@ -581,6 +588,7 @@ impl CatalogState {
         instance_id: &str,
         commands: Vec<HarnessCommand>,
     ) -> Option<&[HarnessCommand]> {
+        self.command_waits.commands_received(instance_id);
         let cat = self.instance_mut(instance_id);
         if cat.commands.as_ref() == Some(&commands) {
             return None;
@@ -762,6 +770,10 @@ impl Service {
 
     pub(super) fn thread_control_requested(&self, thread: &str, instance: &str, text: &str) -> bool {
         self.catalog.is_thread_control(thread, text) || self.typed_switch(instance, text).is_some()
+    }
+
+    pub(super) fn has_harness_command(&self, session: Option<&str>, instance: &str, text: &str) -> bool {
+        crowbar_protocol::lever::has_harness_command(text, self.catalog.offered_commands(session, instance))
     }
 
     pub(super) fn configured_access(&self, instance: &str) -> bool {
@@ -1116,30 +1128,38 @@ impl Service {
             }
         };
 
-        let known = thread_id
-            .filter(|_| use_thread_commands)
-            .and_then(|tid| self.catalog.thread_commands.get(tid))
-            .or_else(|| self.catalog.instance(&instance_id).and_then(|c| c.commands.as_ref()));
+        let session = thread_id.filter(|_| use_thread_commands);
+        let reported = session.and_then(|thread| self.catalog.commands_for(thread));
+        let known = self.catalog.offered_commands(session, &instance_id);
+        let fallback = thread_id.is_some() && reported.is_none();
+        let mut commands = match session {
+            Some(thread) => self.commands_with_context(thread, known.unwrap_or_default()),
+            None => commands_wire(known.unwrap_or_default()),
+        };
+        if fallback
+            && let Some(command) = self
+                .instance_config(&instance_id)
+                .and_then(|c| factory::thread_command(c.kind))
+        {
+            commands.insert(0, command);
+        }
+        let answered = known.is_some() || !commands.is_empty();
         let reply = WireReply::Commands {
             thread: thread_id.map(str::to_string),
             instance: Some(instance_id.clone()),
-            commands: match thread_id.filter(|_| use_thread_commands) {
-                Some(thread) => self.commands_with_context(thread, known.map_or_default(Vec::as_slice)),
-                None => commands_wire(known.map_or_default(Vec::as_slice)),
-            },
-            known: known.is_some(),
+            commands,
+            known: answered,
+            fallback: fallback && answered,
         }
         .into();
-        let commands_probed = self.catalog.instance(&instance_id).is_some_and(|c| c.commands_probed);
-        let probing = self
-            .catalog
-            .instance(&instance_id)
-            .is_some_and(|c| c.probes.iter().any(|p| p.target.model.is_none()))
-            || self
-                .probe_harness(&instance_id)
-                .is_some_and(crate::harness::Harness::probing_models);
-        if known.is_none() && !commands_probed && !probing && !self.any_free_models_stale_for(&instance_id) {
-            self.read_what_the_harness_offers(&instance_id, default_cwd(), log);
+        if known.is_none() {
+            if !answered {
+                let ready = self.catalog.instance(&instance_id).and_then(|c| c.commands_ready_at);
+                self.catalog.command_waits.wait_for_probe(&instance_id, ready);
+            }
+            if !self.probing_commands(&instance_id) && !self.any_free_models_stale_for(&instance_id) {
+                self.read_what_the_harness_offers(&instance_id, default_cwd(), log);
+            }
         }
         RequestOutcome {
             reply: Some(reply),

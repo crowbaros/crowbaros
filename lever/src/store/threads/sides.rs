@@ -505,6 +505,9 @@ impl Store {
                 )
                 .map_err(failed)?;
             let turn = self.create_turn(start.child, &start.request.text, None, now)?;
+            if start.request.has_quotes {
+                self.mark_turn_quotes(start.child, turn)?;
+            }
             self.person_wrote(start.child, turn, None)?;
             Ok(turn)
         })

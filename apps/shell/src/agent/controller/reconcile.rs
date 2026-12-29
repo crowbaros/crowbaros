@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::agent::slash::MenuKind;
+use std::ops::Range;
 
 impl AgentController {
     pub(crate) fn check_public_text(&self, text: &str) -> Result<(), &'static str> {
@@ -38,7 +39,21 @@ impl AgentController {
                 .cloned()
                 .unwrap_or_default();
         }
-        self.composer.current_draft.clone_from(&text);
+        self.write_composer_text(text, effects);
+    }
+
+    pub(super) fn complete_text(&mut self, text: String, effects: &mut Vec<AgentEffect>) -> bool {
+        if let Err(message) = self.check_public_text(&text) {
+            self.composer.notices.text = Some(message.into());
+            effects.push(AgentEffect::NotifyDrawer);
+            return false;
+        }
+        self.write_composer_text(text, effects);
+        true
+    }
+
+    fn write_composer_text(&mut self, text: String, effects: &mut Vec<AgentEffect>) {
+        self.composer.replace_draft(&text);
         self.slash_menu.forget_dismissal_unless_for(&text);
         self.composer.sync_current_text(&self.state, &text);
         if let Some(prev) = effects
@@ -50,6 +65,23 @@ impl AgentController {
         } else {
             effects.push(AgentEffect::SetComposerText(text));
         }
+    }
+
+    pub(super) fn replace_command(
+        &mut self,
+        range: Range<usize>,
+        insert: &str,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        let mut draft = self.composer.current_draft.clone();
+        let caret = range.start + insert.len();
+        draft.replace_range(range, insert);
+        if !self.complete_text(draft, effects) {
+            return false;
+        }
+        self.slash_menu.input_changed();
+        self.composer.caret = Some(caret);
+        true
     }
 
     pub(super) fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -94,7 +126,11 @@ impl AgentController {
             if self.slash_menu.last_menu_kind == Some(MenuKind::Targets) {
                 self.state.invalidate_delegate_targets();
             }
-            self.fetches.menu_closed(self.slash_menu.last_menu_kind, &self.state);
+            self.fetches.menu_closed(
+                self.slash_menu.last_menu_kind,
+                &self.state,
+                &self.composer.current_draft,
+            );
             self.slash_menu.last_menu_kind = menu_kind;
         }
 
@@ -107,10 +143,15 @@ impl AgentController {
         }
 
         let list_open = menu.is_some();
+        let list_arrows = menu.as_ref().is_some_and(Menu::takes_arrows);
         let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());
         self.slash_menu
             .reconcile(menu, &self.composer.current_draft, &self.state);
-        effects.push(AgentEffect::SyncComposerMenu { list_open, rail_open });
+        effects.push(AgentEffect::SyncComposerMenu {
+            list_open,
+            list_arrows,
+            rail_open,
+        });
 
         self.sync_placeholder(effects);
     }

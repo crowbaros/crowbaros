@@ -1232,6 +1232,10 @@ pub(crate) enum AgentIntent {
     TakeKeyboard,
     BrowseCommands,
     DraftChanged(String),
+    DraftAt {
+        text: String,
+        caret: Option<usize>,
+    },
     AcceptSuggestion(String),
     Linked(LinkedAction),
     ProjectNameChanged(String),
@@ -1512,6 +1516,7 @@ pub(crate) enum AgentEffect {
     SetProjectPlaceText(String),
     SyncComposerMenu {
         list_open: bool,
+        list_arrows: bool,
         rail_open: bool,
     },
     Focus(FocusTarget),

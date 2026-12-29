@@ -153,6 +153,7 @@ impl Service {
             expected_start,
             expected_mode,
             text,
+            has_quotes,
             instance,
             mode,
             model,
@@ -189,6 +190,9 @@ impl Service {
             if !secrets.is_empty() {
                 serde_json::to_writer(&mut hasher, &secrets.keys().collect::<Vec<_>>())
                     .map_err(|_| error_outcome(ErrorCode::InvalidRequest, "Check the secret names."))?;
+            }
+            if *has_quotes {
+                hasher.update(b"has_quotes");
             }
             if let Some(work) = goal {
                 serde_json::to_writer(&mut hasher, work)
