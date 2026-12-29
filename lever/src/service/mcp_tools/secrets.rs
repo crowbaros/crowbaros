@@ -200,11 +200,12 @@ impl Service {
         }
     }
 
-    pub(in crate::service) fn keep_expired_call_open(&mut self, peer: u64) {
+    pub(in crate::service) fn detach_expired_secret_call(&mut self, peer: u64) -> Option<PeerReply> {
         if matches!(self.mcp.confirmations.get(&peer), Some(Confirmation::Secret(held)) if held.deadline <= boottime())
         {
-            self.detach_secret(peer);
+            return self.detach_secret(peer);
         }
+        None
     }
 
     pub(super) fn defer_secret(&mut self, peer: u64) {

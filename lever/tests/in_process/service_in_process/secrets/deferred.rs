@@ -24,7 +24,14 @@ impl Session {
         assert_pending(&replies[0].message, &event);
         self.service.on_peer_gone(2);
         self.wake();
-        assert_eq!(self.resume()["turns"][0]["requests"][0]["secret"], event["secret"]);
+        let resumed = self.resume();
+        let request = resumed["turns"][0]["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["request"] == event["request"])
+            .unwrap();
+        assert_eq!(request["secret"], event["secret"]);
         self.handle.take_calls();
         event
     }
@@ -314,6 +321,34 @@ fn each_closure_is_reported_once_on_the_next_prompt_without_starting_work() {
 }
 
 #[test]
+fn independent_cards_keep_their_own_outcomes_until_the_next_prompt_even_across_a_restart() {
+    let mut s = Session::new("ask-first");
+    let first = s.deferred();
+    s.call["arguments"]["clientRequestId"] = json!("second");
+    s.call["arguments"]["label"] = json!("Pairing code");
+    let second = s.deferred();
+    assert_ne!(first["request"], second["request"]);
+    s.finish();
+    assert_eq!(s.submit(&first, Value::Null)["reply"], "ok");
+    s.service.shutdown(&mut s.log).unwrap();
+    (s.service, s.handle, s.log, _) = build_service(&s.dir, full_capabilities(), None);
+    let context = s.person_message(2);
+    let outcomes: Value = context
+        .lines()
+        .find_map(|line| serde_json::from_str::<Value>(line).ok().filter(Value::is_array))
+        .unwrap();
+    assert_eq!(outcomes.as_array().unwrap().len(), 2);
+    for (event, expected) in [(first, "declined"), (second, "restarted")] {
+        assert!(outcomes.as_array().unwrap().iter().any(|item| {
+            item["request"] == event["request"] && item["outcome"] == expected && item["label"] == event["title"]
+        }));
+    }
+    finish_turn(&mut s.service, &s.handle, &mut s.log, &s.thread, 2);
+    assert!(!s.person_message(3).contains("private requests"));
+    s.check_storage();
+}
+
+#[test]
 fn restarting_while_the_call_is_still_waiting_also_names_the_reason() {
     for crash in [true, false] {
         let mut s = Session::new("ask-first");
@@ -350,6 +385,24 @@ fn deletion_withdraws_the_card_before_the_harness_deletes_the_session() {
 }
 
 #[test]
+fn a_thread_that_survives_a_delete_attempt_learns_why_its_card_closed() {
+    let mut s = Session::new("ask-first");
+    s.deferred();
+    s.finish();
+    let request = json!({"op":"delete","thread":s.thread});
+    let out = s.service.handle_request(4, true, false, &request, &mut s.log);
+    assert!(out.reply.is_none());
+    s.handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: s.thread.clone(),
+        result: Err("Could not delete the session.".into()),
+    });
+    s.service.on_harness_readable(&mut s.log);
+    s.wake();
+    assert!(s.person_message(2).contains(r#""outcome":"deleted""#));
+    s.check_storage();
+}
+
+#[test]
 fn a_late_answer_cannot_go_to_a_different_model() {
     let mut s = Session::new("ask-first");
     let event = s.deferred();
@@ -364,6 +417,26 @@ fn a_late_answer_cannot_go_to_a_different_model() {
     assert_eq!(s.submit(&event, json!({"secret": SAMPLE}))["code"], "no-request");
     assert_eq!(s.resume()["turns"][0]["requests"][0]["answer"], "access_changed");
     assert!(!s.runtime.0.join("crowbar-lever/secrets").exists());
+}
+
+#[test]
+fn finishing_the_turn_after_the_deadline_cannot_withdraw_the_card_before_the_timer_wakes() {
+    let mut s = Session::new("ask-first");
+    let event = s.ask();
+    s.service.age_confirmations_for_test(Duration::from_secs(181));
+    s.handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: s.thread.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let mut replies = s.service.on_harness_readable(&mut s.log).replies;
+    replies.extend(s.service.take_peer_replies());
+    assert_eq!(replies.len(), 1);
+    assert_pending(&replies[0].message, &event);
+    s.service.on_peer_gone(2);
+    s.wake();
+    s.fill(&event);
+    s.follow_up(&event, 2);
 }
 
 #[test]

@@ -4492,6 +4492,10 @@ impl Service {
                         }
                     }
                     RequestTarget::Bridge(peer) => {
+                        if let Some(reply) = self.detach_expired_secret_call(peer) {
+                            self.reply_later(reply);
+                            continue;
+                        }
                         if let Some((reply, allowances)) = self.mcp.decline(peer) {
                             if let Some(check) = allowances {
                                 self.cancel_thread_allowances(check);

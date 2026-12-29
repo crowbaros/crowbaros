@@ -2345,7 +2345,7 @@ impl Service {
 
     /// Forgets what the service kept to answer a peer that is gone.
     fn forget_peer(&mut self, peer_id: u64) {
-        self.keep_expired_call_open(peer_id);
+        self.detach_expired_secret_call(peer_id);
         if let Some(check) = self.mcp.disconnect(peer_id) {
             self.cancel_thread_allowances(check);
         }
