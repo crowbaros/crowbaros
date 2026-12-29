@@ -418,7 +418,12 @@ impl ProjectActions {
         }
     }
 
-    pub(crate) fn run(&self, action: &SavedAction, copy: Option<&str>) -> Result<ProjectScriptRun, RunFailure> {
+    pub(crate) fn run(
+        &self,
+        action: &SavedAction,
+        copy: Option<&str>,
+        request_id: String,
+    ) -> Result<ProjectScriptRun, RunFailure> {
         let start = Instant::now() + INIT_DEADLINE;
         let Some(mut stream) = self.connect(start) else {
             return Err(RunFailure::Refused(
@@ -432,7 +437,7 @@ impl ProjectActions {
             thread_id: None,
             copy_path: copy.map(str::to_owned),
             setup: false,
-            request_id: None,
+            request_id: Some(request_id),
         });
         match exchange(&mut stream, &request, start + Duration::from_secs(180)) {
             Some(Reply::ProjectScript(run))
@@ -757,20 +762,24 @@ pub(crate) mod tests {
                 peer.write_all(&encode_frame(&reply)).unwrap();
             }
             let mut peer = connect(&listener);
+            let ClientRequest::RunProjectScript(asked) = request(&mut peer) else {
+                panic!()
+            };
+            assert!(asked.request_id.is_some());
             assert_eq!(
-                request(&mut peer),
-                ClientRequest::RunProjectScript(RunProjectScript {
+                asked,
+                RunProjectScript {
                     project: "two".into(),
                     script_id: "make".into(),
                     expected_revision: Some("current".into()),
                     thread_id: None,
                     copy_path: None,
                     setup: false,
-                    request_id: None,
-                })
+                    request_id: asked.request_id.clone(),
+                }
             );
             let run = ProjectScriptRun {
-                request_id: None,
+                request_id: asked.request_id,
                 status: ProjectScriptStatus::Succeeded,
                 run_id: "run".into(),
                 project: "two".into(),
@@ -812,7 +821,7 @@ pub(crate) mod tests {
         assert_eq!(action.name, "Build PDF");
         assert_eq!(action.folder, "/work/art");
         assert_eq!(
-            projects.run(action, None).unwrap().status,
+            projects.run(action, None, "first".into()).unwrap().status,
             ProjectScriptStatus::Succeeded
         );
         service.join().unwrap();
@@ -846,7 +855,7 @@ pub(crate) mod tests {
         let client = ProjectActions::new(&path);
         let actions = client.list(1).unwrap();
         assert_eq!(
-            client.run(&actions[0], None).unwrap_err(),
+            client.run(&actions[0], None, "first".into()).unwrap_err(),
             RunFailure::Refused("Project changed. Review the saved command.".into())
         );
         let listener = service.join().unwrap();

@@ -13,6 +13,7 @@ use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
 use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, ServerMessage, read_reply};
 use drafts::DraftWriter;
+pub(crate) use drafts::random_key;
 use images::OriginalFile;
 #[cfg(test)]
 pub(super) use images::viewed_reads;
