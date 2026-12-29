@@ -353,6 +353,7 @@ struct PreparedTurn<'a> {
     attached: AttachedSharePayload,
     access: Option<String>,
     begun: Option<SavedAccess>,
+    reconnect: bool,
     pre_resolved_cfg: Option<HarnessConfig>,
     images: Vec<PreparedImage>,
     documents: Vec<PreparedDocument>,
@@ -389,6 +390,7 @@ impl<'a> RecordedTurn<'a> {
                 begun: None,
                 target,
                 attached: AttachedSharePayload::default(),
+                reconnect: false,
                 pre_resolved_cfg: None,
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -3874,7 +3876,15 @@ impl Service {
         let prepared_documents = attachments::prepare_send_documents(&request.documents)
             .map_err(|err| error_outcome(ErrorCode::InvalidRequest, &err))?;
         let thread_key = HarnessKey::Thread(plan.thread_id().to_string());
-        let needs_spawn = self.harness_would_start(&thread_key, plan.instance_id());
+        let reconnect = match &plan {
+            SendPlan::New(_) => false,
+            SendPlan::Existing(existing) => existing
+                .meta
+                .harness_session_id
+                .as_deref()
+                .is_some_and(|session| self.lost_idle_connection(&thread_key, plan.instance_id(), session)),
+        };
+        let needs_spawn = reconnect || self.harness_would_start(&thread_key, plan.instance_id());
         let pre_resolved_cfg = if needs_spawn
             && self
                 .instance_config(plan.instance_id())
@@ -3962,6 +3972,7 @@ impl Service {
             attached,
             access,
             begun,
+            reconnect,
             pre_resolved_cfg,
             images: prepared_images,
             documents: prepared_documents,
@@ -5004,6 +5015,7 @@ impl Service {
             mut target,
             attached,
             access,
+            reconnect,
             pre_resolved_cfg,
             ..
         } = prepared;
@@ -5146,6 +5158,12 @@ impl Service {
             || !is_slash
                 && !defer_goals
                 && (target.handoff_kind == Some(HandoffKind::Tasks) || task_context == Some(TaskContext::Handoff));
+        if reconnect
+            && let Some(session) = target.existing_session_id.as_deref()
+            && self.lost_idle_connection(&thread_key, &target.instance_id, session)
+        {
+            self.stop_harness_slot(&thread_key, "after losing the route to the Model", log);
+        }
         self.clear_idle_since(&thread_key);
         if origin.uses_surface() || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);

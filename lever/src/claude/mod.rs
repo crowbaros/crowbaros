@@ -594,6 +594,10 @@ impl ClaudeHarness {
 }
 
 impl Harness for ClaudeHarness {
+    fn keeps_model_connection(&self) -> bool {
+        true
+    }
+
     fn pid(&self) -> Option<u32> {
         self.transport.as_ref().map(|t| t.process.pid())
     }

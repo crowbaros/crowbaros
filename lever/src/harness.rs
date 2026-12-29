@@ -1194,6 +1194,11 @@ pub trait Harness {
         &[]
     }
 
+    /// Whether the process may keep a Model connection open between turns.
+    fn keeps_model_connection(&self) -> bool {
+        false
+    }
+
     /// OS process ID of the harness child, when backed by a child process.
     fn pid(&self) -> Option<u32>;
     /// Kernel start time (in `/proc/<pid>/stat` ticks) of the harness child,

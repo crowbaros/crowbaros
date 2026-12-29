@@ -175,7 +175,7 @@ pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
     children
 }
 
-fn socket_inode(link: &str) -> Option<u64> {
+pub(super) fn socket_inode(link: &str) -> Option<u64> {
     link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
 }
 

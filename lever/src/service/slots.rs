@@ -1861,8 +1861,14 @@ impl Service {
         for (key, thread, pid) in checks {
             let others = self.active_harness_pids(Some(&key));
             if let Some(slot) = self.harnesses.slots.get_mut(&key) {
-                slot.processes
-                    .start(&self.cgroups, thread, pid, others, slot.harness.terminal_helper());
+                slot.processes.start(
+                    &self.cgroups,
+                    thread,
+                    pid,
+                    others,
+                    slot.harness.terminal_helper(),
+                    slot.harness.keeps_model_connection(),
+                );
             }
         }
         changes
@@ -1873,6 +1879,35 @@ impl Service {
             slot.idle_since
                 .is_some_and(|since| slot.processes.check_before_idle(since))
         })
+    }
+
+    fn resumable_idle_slot(&self, key: &HarnessKey, instance: &str, session: &str) -> Option<&ManagedHarness> {
+        let thread = key.thread_id()?;
+        let slot = self.harnesses.slots.get(key)?;
+        let harness = &slot.harness;
+        (slot.instance_id == instance
+            && slot.limited.is_none()
+            && slot.kill_wanted.is_none()
+            && !session.is_empty()
+            && harness.is_initialized()
+            && harness.session_for_thread(thread) == Some(session)
+            && harness.capabilities().supports_load_session
+            && self.slot_idle_remaining(key).is_some()
+            && self.slot_report_wait(key).is_none_or(|left| left.is_zero())
+            && !harness.scheduling()
+            && !harness.wants_write()
+            && !slot.processes.has_children())
+        .then_some(slot)
+    }
+
+    pub(super) fn lost_idle_connection(&self, key: &HarnessKey, instance: &str, session: &str) -> bool {
+        let Some(slot) = self.resumable_idle_slot(key, instance, session) else {
+            return false;
+        };
+        let (Some(pid), Some(started)) = (slot.harness.pid(), slot.harness.start_time()) else {
+            return false;
+        };
+        slot.processes.lost_connection(pid, started) && !self.unclassified_child(key, slot)
     }
 
     fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
@@ -2612,6 +2647,10 @@ mod tests {
 
     struct StubHarness {
         session: Option<String>,
+        resumable: bool,
+        scheduled: Option<Arc<WaitWire>>,
+        scheduling: bool,
+        background: bool,
         pid: Option<u32>,
         store: Option<String>,
         initialized: bool,
@@ -2644,6 +2683,10 @@ mod tests {
             (
                 Self {
                     session: None,
+                    resumable: false,
+                    scheduled: None,
+                    scheduling: false,
+                    background: false,
                     pid: None,
                     store: store.map(str::to_string),
                     initialized: true,
@@ -2731,7 +2774,19 @@ mod tests {
             self.initialized
         }
         fn capabilities(&self) -> HarnessCapabilities {
-            HarnessCapabilities::default()
+            HarnessCapabilities {
+                supports_load_session: self.resumable,
+                ..Default::default()
+            }
+        }
+        fn session_wait(&self) -> Option<Arc<WaitWire>> {
+            self.scheduled.clone()
+        }
+        fn scheduling(&self) -> bool {
+            self.scheduling
+        }
+        fn has_background_work(&self) -> bool {
+            self.background
         }
         fn session_for_thread(&self, _: &str) -> Option<&str> {
             self.session.as_deref()
@@ -2915,6 +2970,70 @@ mod tests {
             Duration::from_secs(1),
         );
         (service, dir)
+    }
+
+    #[test]
+    fn a_lost_route_can_only_retire_the_matching_idle_session() {
+        use crowbar_protocol::lever::ActState;
+
+        let (mut service, dir) = test_service("reconnect");
+        let thread = "t-idle";
+        let key = HarnessKey::Thread(thread.into());
+        let resumable = |service: &Service| service.resumable_idle_slot(&key, "inst", "session").is_some();
+        let idle = || {
+            let (mut harness, _) = StubHarness::new(None);
+            harness.session = Some("session".into());
+            harness.resumable = true;
+            harness
+        };
+        let guards: &[fn(&mut StubHarness)] = &[
+            |h| h.resumable = false,
+            |h| h.initialized = false,
+            |h| h.wants_write = true,
+            |h| h.probing = true,
+            |h| h.background_archive = true,
+            |h| h.background = true,
+            |h| h.scheduling = true,
+            |h| {
+                h.scheduled = Some(Arc::new(
+                    serde_json::from_value(serde_json::json!({
+                        "wait": "w-scheduled", "thread": "t-idle", "on": "session", "what": "Check the build"
+                    }))
+                    .unwrap(),
+                ))
+            },
+        ];
+        for guard in guards {
+            let mut harness = idle();
+            guard(&mut harness);
+            let mut slot = managed("inst", harness, false, false);
+            slot.idle_since = Some(Instant::now());
+            service.harnesses.slots.insert(key.clone(), slot);
+            assert!(!resumable(&service));
+        }
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("inst", idle(), false, false));
+        assert!(!resumable(&service));
+        service.refresh_idle_timers();
+        assert!(resumable(&service));
+        assert!(service.resumable_idle_slot(&key, "other", "session").is_none());
+        assert!(service.resumable_idle_slot(&key, "inst", "other").is_none());
+        assert!(!service.lost_idle_connection(&key, "inst", "session"));
+        service
+            .turns
+            .note_moved_command(thread, 1, None, "shell", &ActState::Background);
+        assert!(!resumable(&service));
+        service
+            .turns
+            .note_moved_command(thread, 1, None, "shell", &ActState::Stopped);
+        assert!(resumable(&service));
+        let processes = &mut service.harnesses.slots.get_mut(&key).unwrap().processes;
+        processes.begin(1);
+        processes.check();
+        assert!(!resumable(&service));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

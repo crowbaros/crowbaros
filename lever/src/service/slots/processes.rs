@@ -6,8 +6,11 @@ use std::os::fd::RawFd;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+mod connection;
+mod route;
 mod scan;
 mod terminals;
+use connection::Connections;
 use scan::{Child, Families, Listener, Process, ProcessId, children};
 
 const RECHECK: Duration = Duration::from_secs(1);
@@ -31,6 +34,7 @@ pub(super) struct Processes {
     checked_idle: Option<Instant>,
     next: Option<Instant>,
     scan: Option<Scan>,
+    connection: Option<Connections>,
     running: HashMap<String, Running>,
     terminals: HashMap<String, terminals::Invocation>,
     terminal_members: HashSet<ProcessId>,
@@ -78,7 +82,7 @@ enum Stop {
 
 struct Scan {
     wake: WakePipe,
-    receiver: Receiver<Vec<Child>>,
+    receiver: Receiver<(Vec<Child>, Option<Connections>)>,
     checking: HashSet<String>,
 }
 
@@ -92,6 +96,7 @@ pub(in crate::service) struct ProcessChange {
 
 impl Processes {
     pub(super) fn begin(&mut self, turn: u64) {
+        self.connection = None;
         self.group_stop = GroupStop::None;
         self.prompts.push(Prompt {
             owner: Owner { turn, helper: None },
@@ -194,6 +199,12 @@ impl Processes {
         !self.running.is_empty()
     }
 
+    pub(super) fn lost_connection(&self, pid: u32, started: u64) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|connection| connection.lost(pid, started))
+    }
+
     pub(super) fn check_before_idle(&mut self, since: Instant) -> bool {
         if self.candidates.is_empty() || self.checked_idle == Some(since) {
             return false;
@@ -282,6 +293,7 @@ impl Processes {
         harness: u32,
         others: Vec<u32>,
         terminal_helper: &'static [&'static str],
+        check_connection: bool,
     ) {
         let Ok(wake) = WakePipe::new() else {
             self.next = Some(Instant::now() + RECHECK);
@@ -302,7 +314,12 @@ impl Processes {
                         confirmed.binary_search(&child.process.id.pid).is_ok() || child.process.fd.has_exited()
                     });
                 }
-                let _ = sender.send(found);
+                let connection = if check_connection && found.is_empty() {
+                    Connections::capture(harness)
+                } else {
+                    None
+                };
+                let _ = sender.send((found, connection));
                 notify.wake();
             });
         if worker.is_ok() {
@@ -321,7 +338,10 @@ impl Processes {
         let mut changes = std::mem::take(&mut self.linked);
         if let Some(scan) = self.scan.take() {
             match scan.receiver.try_recv() {
-                Ok(found) => self.observe(scan, found, &mut changes),
+                Ok((found, connection)) => {
+                    self.connection = connection;
+                    self.observe(scan, found, &mut changes);
+                }
                 Err(TryRecvError::Disconnected) => self.check(),
                 Err(TryRecvError::Empty) => self.scan = Some(scan),
             }
@@ -709,7 +729,7 @@ impl Running {
 mod tests {
     use super::*;
 
-    fn checking(processes: &mut Processes) -> mpsc::Sender<Vec<Child>> {
+    fn checking(processes: &mut Processes) -> mpsc::Sender<(Vec<Child>, Option<Connections>)> {
         let (sender, receiver) = mpsc::channel();
         processes.scan = Some(Scan {
             wake: WakePipe::new().unwrap(),
@@ -717,6 +737,10 @@ mod tests {
             checking: processes.running.keys().cloned().collect(),
         });
         sender
+    }
+
+    fn checked(processes: &mut Processes, found: Vec<Child>) {
+        checking(processes).send((found, None)).ok().unwrap();
     }
 
     fn wait_for_exit(fd: &PidFd) {
@@ -749,7 +773,7 @@ mod tests {
                 if !ready {
                     assert!(processes.changes().is_empty());
                 }
-                sender.send(found).ok().unwrap();
+                sender.send((found, None)).ok().unwrap();
                 let changes = processes.changes();
                 assert_eq!(command.wait().unwrap().code(), Some(code));
                 assert_eq!(changes.len(), 1);
@@ -771,11 +795,11 @@ mod tests {
         processes.begin(1);
         let mut job = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
         let pid = job.id();
-        checking(&mut processes).send(children(vec![pid], &[])).ok().unwrap();
+        checked(&mut processes, children(vec![pid], &[]));
         assert!(processes.changes().is_empty());
         processes.command(1, Some("helper"));
         processes.begin(2);
-        checking(&mut processes).send(children(vec![pid], &[])).ok().unwrap();
+        checked(&mut processes, children(vec![pid], &[]));
         let changes = processes.changes();
         drop(job.stdin.take());
         assert!(job.wait().unwrap().success());
@@ -819,7 +843,7 @@ mod tests {
                     found[0].sockets.insert(1, Listener::Tcp(8080));
                     found
                 };
-                checking(&mut processes).send(listener()).ok().unwrap();
+                checked(&mut processes, listener());
                 let began = processes.changes();
                 let discovered = &began[0].call;
                 if stopped {
@@ -828,7 +852,7 @@ mod tests {
                 let pending = in_flight.then(|| checking(&mut processes));
                 processes.reported("command".into(), pid, Owner { turn: 1, helper: None });
                 let scan = pending.unwrap_or_else(|| checking(&mut processes));
-                scan.send(listener()).ok().unwrap();
+                scan.send((listener(), None)).ok().unwrap();
                 let changes = processes.changes();
                 assert!(
                     changes.iter().all(|change| change.call != "command"),
@@ -846,7 +870,7 @@ mod tests {
                     drop(server.stdin.take());
                 }
                 wait_for_exit(&job.members[0].fd);
-                checking(&mut processes).send(Vec::new()).ok().unwrap();
+                checked(&mut processes, Vec::new());
                 let ended = processes.changes();
                 assert_eq!(server.wait().unwrap().success(), !stopped);
                 assert_eq!(ended.len(), 1);
@@ -907,7 +931,7 @@ mod tests {
         assert_eq!(lines.next().unwrap().unwrap(), "ready");
         let pid = leader.id();
         let one = || children(vec![pid], &[]);
-        checking(&mut processes).send(one()).ok().unwrap();
+        checked(&mut processes, one());
         let began = processes.changes();
         assert_eq!(began.len(), 1);
         let call = &began[0].call;
@@ -918,7 +942,7 @@ mod tests {
         for child in &mut group {
             child.sockets.insert(1, Listener::Tcp(8080));
         }
-        checking(&mut processes).send(group).ok().unwrap();
+        checked(&mut processes, group);
         let bound = processes.changes();
         assert_eq!(bound.len(), 1);
         assert_eq!(&bound[0].call, call);
@@ -930,7 +954,7 @@ mod tests {
         assert_eq!(processes.running.len(), 1);
         drop(worker.stdin.take());
         assert!(worker.wait().unwrap().success());
-        checking(&mut processes).send(one()).ok().unwrap();
+        checked(&mut processes, one());
         let closed = processes.changes();
         assert_eq!(closed.len(), 1);
         assert_eq!(&closed[0].call, call);
@@ -960,7 +984,7 @@ mod tests {
         processes.next = None;
         assert!(!processes.stop_group(false, false, false));
         assert!(processes.stop_group(false, false, true));
-        scan.send(children(vec![job.id()], &[])).ok().unwrap();
+        scan.send((children(vec![job.id()], &[]), None)).ok().unwrap();
         assert!(processes.changes().is_empty());
         assert!(processes.stop_group(false, false, false));
         let since = Instant::now();
@@ -986,7 +1010,7 @@ mod tests {
         processes.reported("wrong".into(), pid, Owner { turn: 2, helper: None });
         assert!(processes.stop("wrong"));
         assert!(processes.force("wrong"));
-        checking(&mut processes).send(children(vec![pid], &[])).ok().unwrap();
+        checked(&mut processes, children(vec![pid], &[]));
         let changes = processes.changes();
         drop(other.stdin.take());
         assert!(other.wait().unwrap().success());
@@ -1046,7 +1070,7 @@ mod tests {
                     }
                     found
                 };
-                checking(&mut processes).send(scan()).ok().unwrap();
+                checked(&mut processes, scan());
                 let initial = processes.changes();
                 assert_eq!(initial.len(), usize::from(discovered));
                 let owner = Owner {
@@ -1054,7 +1078,7 @@ mod tests {
                     helper: helper.map(str::to_owned),
                 };
                 processes.reported("job".into(), pid, owner.clone());
-                checking(&mut processes).send(scan()).ok().unwrap();
+                checked(&mut processes, scan());
                 let changes = processes.changes();
                 drop(job.stdin.take());
                 assert!(job.wait().unwrap().success());
@@ -1096,11 +1120,11 @@ mod tests {
             found
         };
         processes.reported("shell".into(), pid, owner.clone());
-        checking(&mut processes).send(snapshot(true)).ok().unwrap();
+        checked(&mut processes, snapshot(true));
         assert!(processes.changes().is_empty());
         drop(shell.stdin.take());
         assert!(shell.wait().unwrap().success());
-        checking(&mut processes).send(snapshot(false)).ok().unwrap();
+        checked(&mut processes, snapshot(false));
         let changes = processes.changes();
         drop(worker.stdin.take());
         assert!(worker.wait().unwrap().success());
@@ -1139,20 +1163,20 @@ with socket.socket() as listener:
             .unwrap();
         let pid = worker.id();
         let scan = || children(vec![pid], &[]);
-        checking(&mut processes).send(scan()).ok().unwrap();
+        checked(&mut processes, scan());
         let server = processes.changes();
         assert_eq!(server.len(), 1);
         assert_eq!(server[0].start.as_ref().unwrap().1, format!("Server on port {port}"));
         processes.terminal(std::process::id(), 1, Some("first"), "native", &line);
-        checking(&mut processes).send(scan()).ok().unwrap();
+        checked(&mut processes, scan());
         let joined = processes.changes();
         assert!(!processes.stop("native"));
         processes.terminal_ended("native", 1);
-        checking(&mut processes).send(scan()).ok().unwrap();
+        checked(&mut processes, scan());
         let draining = processes.changes();
         assert!(processes.checking());
         assert!(processes.wait(Instant::now()).is_some());
-        checking(&mut processes).send(scan()).ok().unwrap();
+        checked(&mut processes, scan());
         let again = processes.changes();
         drop(worker.stdin.take());
         assert!(worker.wait().unwrap().success());
@@ -1194,7 +1218,7 @@ with socket.socket() as listener:
                 if in_flight {
                     processes.reported("job".into(), shell, owner.clone());
                 }
-                first.send(scan()).ok().unwrap();
+                first.send((scan(), None)).ok().unwrap();
                 let started = processes.changes();
                 if !in_flight {
                     if early_stop {
@@ -1204,12 +1228,12 @@ with socket.socket() as listener:
                 } else if early_stop {
                     assert!(processes.stop("job"));
                 }
-                checking(&mut processes).send(scan()).ok().unwrap();
+                checked(&mut processes, scan());
                 let joined = processes.changes();
                 let count = processes.running.len();
                 if !early_stop {
                     assert!(processes.stop("job"));
-                    checking(&mut processes).send(scan()).ok().unwrap();
+                    checked(&mut processes, scan());
                     processes.changes();
                 }
                 let status = jobs.each_mut().map(|child| {
@@ -1256,10 +1280,10 @@ with socket.socket() as listener:
             found[3].parent = Some(root);
             found
         };
-        checking(&mut processes).send(scan()).ok().unwrap();
+        checked(&mut processes, scan());
         assert!(processes.changes().is_empty());
         assert!(processes.stop("shell"));
-        checking(&mut processes).send(scan()).ok().unwrap();
+        checked(&mut processes, scan());
         processes.changes();
         let status = jobs.each_mut().map(|j| {
             drop(j.stdin.take());
@@ -1291,17 +1315,11 @@ with socket.socket() as listener:
             processes.reported(name.into(), pid, Owner { turn: 1, helper: None });
         }
         assert!(processes.stop("job"));
-        checking(&mut processes)
-            .send(children(vec![root, other], &[]))
-            .ok()
-            .unwrap();
+        checked(&mut processes, children(vec![root, other], &[]));
         let mut states = processes.changes();
         assert!(!leader.wait().unwrap().success());
         states.extend(processes.changes());
-        checking(&mut processes)
-            .send(children(vec![worker, other, separate], &[]))
-            .ok()
-            .unwrap();
+        checked(&mut processes, children(vec![worker, other, separate], &[]));
         states.extend(processes.changes());
         let status = jobs.each_mut().map(|j| {
             drop(j.stdin.take());
@@ -1310,9 +1328,9 @@ with socket.socket() as listener:
         assert_eq!(status, [false, true, true]);
         assert_eq!(states.iter().filter(|change| change.start.is_some()).count(), 1);
         assert!(states.iter().all(|change| change.call != "other"));
-        checking(&mut processes).send(Vec::new()).ok().unwrap();
+        checked(&mut processes, Vec::new());
         states.extend(processes.changes());
-        checking(&mut processes).send(Vec::new()).ok().unwrap();
+        checked(&mut processes, Vec::new());
         states.extend(processes.changes());
         let ended: Vec<_> = states.iter().filter(|change| change.call == "job").collect();
         assert_eq!(ended.len(), 1);
@@ -1349,7 +1367,7 @@ assert signal.SIGTERM not in signal.sigpending()
         processes.reported("job".into(), pid, Owner { turn: 1, helper: None });
         assert!(processes.stop("job"));
         let mut check = || {
-            checking(&mut processes).send(children(vec![pid], &[])).ok().unwrap();
+            checked(&mut processes, children(vec![pid], &[]));
             assert!(processes.changes().is_empty());
         };
         check();
