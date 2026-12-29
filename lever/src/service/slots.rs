@@ -2651,6 +2651,7 @@ mod tests {
         scheduled: Option<Arc<WaitWire>>,
         scheduling: bool,
         background: bool,
+        awaiting_report: bool,
         pid: Option<u32>,
         store: Option<String>,
         initialized: bool,
@@ -2687,6 +2688,7 @@ mod tests {
                     scheduled: None,
                     scheduling: false,
                     background: false,
+                    awaiting_report: false,
                     pid: None,
                     store: store.map(str::to_string),
                     initialized: true,
@@ -2787,6 +2789,9 @@ mod tests {
         }
         fn has_background_work(&self) -> bool {
             self.background
+        }
+        fn had_background_work(&self) -> bool {
+            self.awaiting_report
         }
         fn session_for_thread(&self, _: &str) -> Option<&str> {
             self.session.as_deref()
@@ -2993,6 +2998,7 @@ mod tests {
             |h| h.probing = true,
             |h| h.background_archive = true,
             |h| h.background = true,
+            |h| h.awaiting_report = true,
             |h| h.scheduling = true,
             |h| {
                 h.scheduled = Some(Arc::new(
@@ -3000,7 +3006,7 @@ mod tests {
                         "wait": "w-scheduled", "thread": "t-idle", "on": "session", "what": "Check the build"
                     }))
                     .unwrap(),
-                ))
+                ));
             },
         ];
         for guard in guards {
@@ -3011,6 +3017,15 @@ mod tests {
             service.harnesses.slots.insert(key.clone(), slot);
             assert!(!resumable(&service));
         }
+        let mut limited = managed("inst", idle(), false, true);
+        limited.idle_since = Some(Instant::now());
+        service.harnesses.slots.insert(key.clone(), limited);
+        assert!(!resumable(&service));
+        let mut stopping = managed("inst", idle(), false, false);
+        stopping.idle_since = Some(Instant::now());
+        stopping.kill_wanted = Some("stopping");
+        service.harnesses.slots.insert(key.clone(), stopping);
+        assert!(!resumable(&service));
         service
             .harnesses
             .slots
