@@ -30,7 +30,8 @@ impl PrivatePaste {
         }
         let mut covered = inserted.clone();
         for (key, _) in matches(preview) {
-            if key.start < inserted.end && inserted.start < key.end {
+            let pasted = key.start.max(inserted.start)..key.end.min(inserted.end);
+            if !pasted.is_empty() && format_name(&preview[pasted]).is_none() {
                 covered.start = covered.start.min(key.start);
                 covered.end = covered.end.max(key.end);
             }
