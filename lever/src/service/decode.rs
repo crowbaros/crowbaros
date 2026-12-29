@@ -394,6 +394,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
+        | ClientRequest::InstanceAccess { .. }
         | ClientRequest::InstanceRevision { .. }
         | ClientRequest::CheckInstances { .. }
         | ClientRequest::GenerateImage(_)
@@ -1634,6 +1635,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         }
         "update-instance" => ClientRequest::UpdateInstance {
             instance: instance(value)?,
+        },
+        "instance-access" => match ClientRequest::deserialize(value) {
+            Ok(request @ ClientRequest::InstanceAccess { .. }) => request,
+            _ => return refused("Choose a harness and a valid access setting."),
         },
         "instance-revision" => ClientRequest::InstanceRevision {
             instance: instance(value)?,
@@ -3071,6 +3076,17 @@ mod tests {
             },
             ClientRequest::UpdateInstance {
                 instance: an_instance(),
+            },
+            ClientRequest::InstanceAccess {
+                id: "added".into(),
+                change: None,
+            },
+            ClientRequest::InstanceAccess {
+                id: "added".into(),
+                change: Some(crowbar_protocol::lever::AccessChange {
+                    choice: crowbar_protocol::lever::AccessChoice::Auto,
+                    version: "version".into(),
+                }),
             },
             ClientRequest::InstanceRevision {
                 instance: an_instance(),

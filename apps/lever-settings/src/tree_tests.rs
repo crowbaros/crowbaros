@@ -4510,3 +4510,62 @@ fn a_harness_changed_in_this_window_is_followed_when_the_person_returns_to_the_p
         assert_eq!(field_text(window, INSTRUCTIONS), mine);
     }
 }
+
+#[gpui::test]
+fn codex_access_can_be_changed_by_keyboard_beside_levers_own_choice(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::AccessChoice;
+    use crowbar_ui::crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+    cx.update(crate::bind_settings_keys);
+    for theme in [nullkeel_dark(), nullkeel_light()] {
+        let (view, window) = open("codex-access", cx);
+        window.simulate_resize(size(px(720.), px(600.)));
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.palette = crowbar_ui::UiPalette::from_theme(&theme);
+                v.sync_input_palettes(cx);
+                let mut snapshot = v.state.snapshot().clone();
+                snapshot.new_thread.instance = Some("codex".into());
+                snapshot.new_thread.mode = Some(AccessChoice::Auto.mode().id());
+                v.state.apply_snapshot(snapshot);
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        assert_window_tree(window).assert_visible(
+            Role::Status,
+            "Also affects Codex in the terminal. The mode in Threads takes priority in Lever.",
+        );
+        assert_window_tree(window).assert_visible(
+            Role::Status,
+            "Codex defaults to Ask first. Folder trust can change access.",
+        );
+        for (current, next) in [
+            ("Ask first", "Ask first"),
+            ("Ask first", "Full access"),
+            ("Full access", "Ask first"),
+            ("Ask first", "Auto"),
+        ] {
+            tab_to(window, "Codex access");
+            window.simulate_keystrokes("enter");
+            let tree = assert_window_tree(window);
+            assert_eq!(tree.assert_visible(Role::ListBoxOption, current).selected, Some(true));
+            tab_to(window, next);
+            window.simulate_keystrokes("enter");
+            assert_eq!(focus_name(window), "Codex access");
+            tab_to(window, "Save access");
+            window.simulate_keystrokes("enter");
+            window.run_until_parked();
+            let tree = assert_window_tree(window);
+            tree.assert_visible(Role::Status, &format!("Saved {next} in config.toml."));
+            assert_eq!(
+                tree.assert_visible(Role::ComboBox, "Codex access").value.as_deref(),
+                Some(next)
+            );
+            assert_eq!(
+                view.read_with(window, |v, _| v.state.snapshot().new_thread.mode.clone()),
+                Some(AccessChoice::Auto.mode().id())
+            );
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}

@@ -467,7 +467,10 @@ Harness instances are never passed on Lever's command line.
   with their answers, including those a Codex subagent asks. When you
   reopen an older thread, Lever leaves out the pending action that stood
   for the question. The saved thread stays intact.
-  A thread, Side, fork or delegate keeps its access while Codex allows at
+  In Lever Settings the person can change the instance's own access for new
+  threads and for Codex in the terminal. Existing threads keep their access.
+  If the person changes the file outside Lever, a thread, Side, fork or
+  delegate keeps its access while Codex allows at
   least as much by default as it did at the thread's last message. One that
   has had no message yet goes by the default at the last message of the thread
   it came from, and nothing that happens to that thread later changes this.
@@ -3329,12 +3332,13 @@ Reply:
 - `settings_error`: omitted when `lever.json` is valid or absent; explains why
   the last read of `lever.json` failed while Lever keeps its last good settings.
 
-#### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-project-delegation`, `set-title-model`
+#### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-access`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-project-delegation`, `set-title-model`
 
 - `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. Only the person socket includes non-default `delegation` and `project_delegation` settings. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
 - `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
 - `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
+- `{"op":"instance-access","id":"work"}` asks Codex for this instance's access. Only the person socket accepts it, and a thread cannot call it. The reply gives the mode, its source and an opaque version when the person can edit the user file. To save, include `"change":{"choice":"auto","version":"..."}` with that version. The other choices are `ask-first` and `full-access`. Codex checks `expectedVersion` in one `config/batchWrite` for `approval_policy`, `sandbox_mode` and `approvals_reviewer`. For Auto, `auto_notice` describes any custom network or temporary folder restrictions that need to change. Only those user settings change in the same batch. A reply with `conflict` set gives the latest settings for another choice. Lever refreshes the instance’s offers and keeps the access of existing threads.
 - `{"op":"instance-revision","instance":{...}}` returns `{"reply":"instance-revision","revision":"..."}` on the person socket when the supplied configuration matches the saved instance. Its revision expires when Lever observes a change to that instance, removes it or restarts.
 - `{"op":"update-instance-if-unchanged","instance":{...},"revision":"..."}` takes the same update on the person socket only for the matching instance and revision. Both operations refuse a pending edit to the settings file. Lever Settings gets a revision when the person confirms an install and uses it when the download finishes.
 - `{"op":"remove-instance","id":"..."}` removes a custom instance (built-ins return `refused`) and deletes any keyring secrets belonging to it (refused `locked` if it has `sensitive_env` while locked), replying `{"reply":"ok"}` and broadcasting `instances`.

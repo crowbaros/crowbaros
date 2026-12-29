@@ -54,6 +54,7 @@ pub(crate) enum Dropdown {
     ThreadsModel,
     ThreadsEffort,
     ThreadsMode,
+    InstanceAccess,
     Delegation,
     DelegateLimit(DelegateLimit),
     TitlesHarness,
@@ -79,6 +80,7 @@ impl Dropdown {
             Self::ThreadsHarness => "threads-harness-select",
             Self::ThreadsModel => "threads-model-select",
             Self::ThreadsEffort => "threads-effort-select",
+            Self::InstanceAccess => "instance-access",
             Self::ThreadsMode => "threads-mode-select",
             Self::Delegation => "threads-delegation",
             Self::DelegateLimit(DelegateLimit::Levels) => "threads-delegate-levels",
@@ -97,6 +99,7 @@ impl Dropdown {
 pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
     pub(crate) projects: Projects,
+    access: Option<harnesses::AccessEditor>,
     project_images: Option<tasks::ImageEditor>,
     instructions: Entity<instructions::Instructions>,
     image_folder_input: Entity<TextInput>,
@@ -442,6 +445,7 @@ impl LeverSettingsView {
             state: initial_state,
             providers,
             projects: Projects::new(project),
+            access: None,
             project_images: None,
             instructions,
             image_folder_input,
@@ -1316,6 +1320,7 @@ impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         self.reconcile_editor(window, cx);
+        harnesses::AccessEditor::load_instance_access(self, cx);
         project_actions::load_actions(self, window, cx);
         browse::leave(self);
         self.follow_project(window, cx);

@@ -45,7 +45,7 @@ struct Requirements {
     allowed_permission_profiles: Option<Vec<String>>,
 }
 
-fn sandbox(mode: AccessMode) -> &'static str {
+pub(super) fn sandbox(mode: AccessMode) -> &'static str {
     match mode.writes {
         WriteScope::ReadOnly => "read-only",
         WriteScope::Workspace => "workspace-write",
@@ -53,7 +53,7 @@ fn sandbox(mode: AccessMode) -> &'static str {
     }
 }
 
-fn approval(mode: AccessMode) -> &'static str {
+pub(super) fn approval(mode: AccessMode) -> &'static str {
     match mode.review {
         Review::Never => "never",
         Review::OnRequest => "on-request",
@@ -61,7 +61,7 @@ fn approval(mode: AccessMode) -> &'static str {
     }
 }
 
-fn reviewer(mode: AccessMode) -> &'static str {
+pub(super) fn reviewer(mode: AccessMode) -> &'static str {
     if mode.automatic { "auto_review" } else { "user" }
 }
 
@@ -166,7 +166,7 @@ pub(super) struct Access {
     config: Config,
 }
 
-fn access_source(origins: &Value, writes: WriteScope) -> Option<AccessSource> {
+pub(super) fn access_source(origins: &Value, writes: WriteScope) -> Option<AccessSource> {
     let mut managed = false;
     let mut user = false;
     let mut project = false;
@@ -385,6 +385,9 @@ impl Access {
 
     pub(super) fn id(&self) -> String {
         self.selected.id()
+    }
+    pub(super) fn configured_mode(&self) -> AccessMode {
+        self.configured
     }
     pub(super) fn configured_id(&self) -> String {
         self.configured.id()

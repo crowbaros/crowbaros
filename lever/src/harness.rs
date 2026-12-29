@@ -1670,6 +1670,37 @@ pub struct AccountProbe {
     pub version: Option<String>,
 }
 
+pub(crate) struct AccessFolder {
+    pub folder: String,
+    pub source: String,
+}
+
+pub(crate) struct AccessTarget {
+    pub config: HarnessConfig,
+    pub folders: Vec<AccessFolder>,
+}
+
+pub(crate) struct AccessProjection {
+    pub configured: AccessMode,
+    pub inherited: AccessMode,
+    pub after: String,
+}
+
+impl AccessProjection {
+    pub(crate) fn preserves(&self, mode: AccessMode, baseline: AccessMode) -> bool {
+        let current = if baseline == AccessMode::AUTO {
+            self.inherited
+        } else {
+            self.configured
+        };
+        kept_access(mode, baseline, current) == Some(mode)
+    }
+}
+
+pub(crate) type AccessBaselines = HashMap<String, HashMap<String, AccessProjection>>;
+pub(crate) type AccessReply = Result<crowbar_protocol::lever::InstanceAccess, &'static str>;
+pub(crate) type InstanceAccessResult = Result<(AccessReply, Option<AccessBaselines>), &'static str>;
+
 /// Zero-subprocess local sign-in detector for a harness kind.
 pub type LocalSignInDetector = fn(&[(String, String)], &[String]) -> Option<Option<String>>;
 /// Live subprocess account and version prober for a harness kind.

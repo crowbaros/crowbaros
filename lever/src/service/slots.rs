@@ -837,6 +837,17 @@ impl Service {
         self.harnesses.harness_mut(&HarnessKey::Thread(thread_id.to_string()))
     }
 
+    pub(super) fn invalidate_access_probe(&mut self, instance_id: &str, log: &mut Log) {
+        let key = HarnessKey::Probe(instance_id.into());
+        if self.slot_has_active_work(&key) {
+            if let Some(slot) = self.harnesses.slots.get_mut(&key) {
+                slot.env_stale = true;
+            }
+        } else if self.probe_harness(instance_id).is_some() {
+            self.stop_harness_slot(&key, "to check access", log);
+        }
+    }
+
     pub(super) fn probe_harness(&self, instance_id: &str) -> Option<&dyn Harness> {
         self.harnesses.harness(&HarnessKey::Probe(instance_id.to_string()))
     }
@@ -2604,6 +2615,7 @@ mod tests {
         pid: Option<u32>,
         store: Option<String>,
         initialized: bool,
+        probing: bool,
         wants_write: bool,
         opening: bool,
         unresolved_open: bool,
@@ -2635,6 +2647,7 @@ mod tests {
                     pid: None,
                     store: store.map(str::to_string),
                     initialized: true,
+                    probing: false,
                     wants_write: false,
                     opening: false,
                     unresolved_open: false,
@@ -2831,7 +2844,7 @@ mod tests {
             false
         }
         fn probing_models(&self) -> bool {
-            false
+            self.probing
         }
         fn probe_models(&mut self, _: &str) {}
         fn probe_efforts(&mut self, _: &str, _: &str) {}
@@ -2956,6 +2969,25 @@ mod tests {
         assert!(leader.wait().unwrap().success());
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(ending, [thread]);
+    }
+
+    #[test]
+    fn an_access_change_retires_an_idle_probe_and_marks_a_busy_one_for_replacement() {
+        let (mut service, dir) = test_service("access-probe");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        for probing in [false, true] {
+            let key = HarnessKey::Probe("inst".into());
+            let (mut harness, _) = StubHarness::new(Some("store:a"));
+            harness.probing = probing;
+            service
+                .harnesses
+                .slots
+                .insert(key.clone(), managed("inst", harness, false, false));
+            service.invalidate_access_probe("inst", &mut log);
+            assert_eq!(service.probe_harness("inst").is_some(), probing);
+            assert_eq!(service.slot_is_stale(&key), probing);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

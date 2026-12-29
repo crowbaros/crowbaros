@@ -209,6 +209,14 @@ const AT_WORK: &str = "NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t
       OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
           AND q.state IN ('queued','steering','confirming')))";
 
+const ACCESS_THREADS: &str = "WITH saved AS (
+    SELECT t.id,t.baseline_instance,t.mode,t.baseline,t.cwd AS folder
+    FROM threads t LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
+        (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed'
+         AND (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END)
+    WHERE t.baseline IS NOT NULL AND json_extract(c.setup,'$') IS NOT 'removed'
+      AND t.baseline_instance IN (SELECT value FROM json_each(?1)))";
+
 const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
 pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
@@ -2900,6 +2908,77 @@ impl Store {
             )
             .optional()
             .map_err(|e| format!("could not read thread access: {e}"))
+    }
+
+    pub(crate) fn instance_access_folders(&self, instance: &str) -> Result<Vec<crate::harness::AccessFolder>, String> {
+        let mut query = self
+            .conn
+            .prepare(&format!("{ACCESS_THREADS} SELECT DISTINCT folder FROM saved"))
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([serde_json::json!([instance]).to_string()], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        rows.map(|row| {
+            let folder = row.map_err(|e| e.to_string())?;
+            let source = match self.delegates_copy(&folder).map_err(|e| e.message().to_owned())? {
+                Some(copy) => {
+                    let below = std::path::Path::new(&folder)
+                        .strip_prefix(&copy.working.path)
+                        .map_err(|_| "The working folder no longer matches its copy.")?;
+                    if below.as_os_str().is_empty() {
+                        copy.source.path
+                    } else {
+                        std::path::Path::new(&copy.source.path)
+                            .join(below)
+                            .to_string_lossy()
+                            .into_owned()
+                    }
+                }
+                None => folder.clone(),
+            };
+            Ok(crate::harness::AccessFolder { folder, source })
+        })
+        .collect()
+    }
+
+    pub(crate) fn keep_instance_access(
+        &self,
+        instances: &[String],
+        baselines: &crate::harness::AccessBaselines,
+    ) -> Result<bool, String> {
+        let mut updates = HashMap::new();
+        let mut missing = false;
+        let mut query = self
+            .conn
+            .prepare(&format!(
+                "{ACCESS_THREADS} SELECT id,baseline_instance,folder,mode,baseline FROM saved"
+            ))
+            .map_err(|e| e.to_string())?;
+        let mut rows = query
+            .query([serde_json::json!(instances).to_string()])
+            .map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let value = |n: usize| row.get::<_, String>(n).map_err(|e| e.to_string());
+            let folder = value(2)?;
+            let Some(projection) = baselines.get(&value(1)?).and_then(|m| m.get(&folder)) else {
+                missing = true;
+                continue;
+            };
+            if let (Some(mode), Some(baseline)) = (AccessMode::parse(&value(3)?), AccessMode::parse(&value(4)?))
+                && projection.preserves(mode, baseline)
+            {
+                updates.insert(value(0)?, &projection.after);
+            }
+        }
+        self.conn
+            .execute(
+                "UPDATE threads SET baseline = saved.value FROM json_each(?1) AS saved WHERE threads.id = saved.key",
+                [serde_json::json!(updates).to_string()],
+            )
+            .map_err(|e| format!("could not keep thread access: {e}"))?;
+        Ok(!missing)
     }
 
     pub(crate) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {

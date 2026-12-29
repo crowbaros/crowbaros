@@ -31,6 +31,7 @@ pub(crate) use delegation::DelegateLimit;
 pub(crate) use draft::{InstanceDraft, format_shell_args, parse_shell_args};
 pub(crate) use install::{InstallFailure, InstallRun, Installation, can_install, can_sign_in};
 use models::InstanceOffers;
+pub(crate) use models::ModelQuery;
 pub(crate) use providers::{ProviderDestination, ProviderSettingsState};
 pub(crate) use wizard::{AddHarnessWizard, AddStep};
 

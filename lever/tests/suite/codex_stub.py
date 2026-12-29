@@ -483,7 +483,28 @@ for line in sys.stdin:
         })
         done("")
         continue
+    elif method == "config/batchWrite":
+        (home / "batch").write_text(json.dumps(params))
+        if (home / "intervene").exists():
+            (home / "configured").write_text((home / "intervene").read_text())
+        version = hashlib.sha256((home / "configured").read_bytes()).hexdigest()
+        if params["expectedVersion"] != version:
+            send(id=i, error={"code": -32600, "data": {"config_write_error_code": "configVersionConflict"}})
+            continue
+        settings = json.loads((home / "configured").read_text())
+        settings.update({edit["keyPath"]: edit["value"] for edit in params["edits"]})
+        (home / "configured").write_text(json.dumps(settings))
+        result = {"status": "ok", "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}
+        if (home / "lost-reply").exists():
+            sys.exit(0)
+        if (home / "delay-write").exists():
+            time.sleep(3.1)
     elif method == "config/read":
+        if (home / "batch").exists() and (home / "fail-after-save").exists():
+            send(id=i, error={"code": -32603, "message": "could not refresh"})
+            continue
+        if params["cwd"] == "/tmp" and (home / "late-edit").exists():
+            (home / "late-edit").replace(home / "config.toml")
         full = (home / "full").exists() or params["cwd"] == "/var"
         tightened = (home / "read-only").exists()
         if owner and (home / "tighten-at-open").exists():
@@ -532,6 +553,22 @@ for line in sys.stdin:
             if full:
                 settings.update({"sandbox_mode": "danger-full-access", "approval_policy": "never"})
             result["origins"] = {key: {"name": {"type": "user", "profile": None}} for key in settings}
+        if params.get("includeLayers") and (home / "access-source").exists():
+            source = json.loads((home / "access-source").read_text())
+            if source["type"] == "user":
+                source.setdefault("file", str(home / "config.toml"))
+            result["origins"] = {key: {"name": source} for key in settings if key != "sandbox_workspace_write"}
+            for field in settings.get("sandbox_workspace_write", {}):
+                result["origins"][f"sandbox_workspace_write.{field}"] = {"name": source}
+            result["layers"] = [{"name": {"type": "user", "file": str(home / "config.toml")},
+                                 "version": hashlib.sha256((home / "configured").read_bytes()).hexdigest()}]
+        if params.get("includeLayers") and params["cwd"] == "/tmp" and (home / "access-project").exists():
+            project = json.loads((home / "access-project").read_text())
+            result["config"].update(project)
+            result["origins"].update({key: {"name": {"type": "project"}} for key in project})
+        if params.get("includeLayers") and os.environ.get("FIXTURE_PROFILE"):
+            result["config"]["approval_policy"] = "on-request"
+            result["origins"]["approval_policy"] = {"name": {"type": "user", "profile": "work"}}
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
         if is_limited:

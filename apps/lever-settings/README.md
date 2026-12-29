@@ -91,6 +91,15 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   missing, locked or needs an update. Its hint names the next step. Switch delegation off to keep the instance for
   ordinary threads. A saved restriction follows the instance ID across
   removal. OpenCode also has a **Free hosted Models** switch.
+  For Codex, **Codex access** shows what sets access for this instance.
+  Choose **Auto**, **Ask first** or **Full access**, then **Save access**.
+  If Auto needs to change network access or allow writes in temporary
+  folders, Settings tells you which permissions will change before you save.
+  Codex writes its own `config.toml`. This also affects Codex in a terminal
+  using the same home. Existing threads keep their access. A mode you choose
+  under **Threads** takes priority in Lever alone. If the file changes,
+  check the new value and choose again. Project, profile and managed
+  settings can only be changed at their source.
 - **Models** lists names and IDs. Choose which Models appear in the picker,
   star favourites, change their order, or add a Model by ID. Point to a row
   or focus it with Tab to reach its ordering arrows. Press Space to move the

@@ -375,7 +375,7 @@ fn render_setup(
     inst: &HarnessInstanceStatus,
     palette: UiPalette,
     roomy: bool,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let id = inst.config.id.clone();
@@ -396,6 +396,9 @@ fn render_setup(
                 .mx(px(16.))
                 .mt(px(8.)),
         );
+    }
+    if let Some(editor) = &view.access {
+        pane = pane.child(editor.render(view, window, cx));
     }
     let delegation_id = format!("harness-delegation-{id}");
     let delegation_focus = view.focus_for(&delegation_id, cx);

@@ -10,11 +10,11 @@ use crowbar_ipc::frames::{FrameError, FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
-    AgentHomeReply, AgentHomeRequest, CapabilitySettings, CapabilityStatus, ClientRequest, DelegationSettings,
-    EffortInfo, Event, Guidance, GuidanceTarget, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot,
-    ListProjects, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityStatus,
-    ProjectDelegation, ProjectInfo, ProjectSummary, ProviderConfig, Reply, SecretValue, ServerMessage, SetProjectStart,
-    StatusInfo, TitleModel, UpdateProject, read_reply,
+    AccessChange, AgentHomeReply, AgentHomeRequest, CapabilitySettings, CapabilityStatus, ClientRequest,
+    DelegationSettings, EffortInfo, Event, Guidance, GuidanceTarget, HarnessInstanceConfig, HarnessInstanceStatus,
+    InstanceAccess, InstancesSnapshot, ListProjects, NewThreadStart, Offer, ProjectCapabilityPolicy,
+    ProjectCapabilityQuery, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo, ProjectSummary, ProviderConfig,
+    Reply, SecretValue, ServerMessage, SetProjectStart, StatusInfo, TitleModel, UpdateProject, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -86,6 +86,7 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
         self.save_instance(instance, None)
     }
+    fn instance_access(&self, id: &str, change: Option<AccessChange>) -> Result<InstanceAccess, BackendError>;
     fn instance_revision(&self, instance: &HarnessInstanceConfig) -> Result<String, BackendError>;
     fn save_instance(
         &self,
@@ -528,6 +529,27 @@ impl LeverBackend for LiveLeverBackend {
             other => Err(BackendError::Transport(format!(
                 "Unexpected reply to add-instance: {other:?}"
             ))),
+        }
+    }
+
+    fn instance_access(&self, id: &str, change: Option<AccessChange>) -> Result<InstanceAccess, BackendError> {
+        let checking = change.is_none();
+        let request = ClientRequest::InstanceAccess {
+            id: id.to_owned(),
+            change,
+        };
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            match self.request_before(&request, deadline) {
+                Err(BackendError::Refused { code, .. })
+                    if checking && code == "working" && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Ok(Reply::InstanceAccess(access)) => return Ok(access),
+                Err(error) => return Err(error),
+                _ => return Err(BackendError::Transport("Couldn’t check access. Try again.".into())),
+            }
         }
     }
 
@@ -1439,6 +1461,46 @@ mod tests {
             },
             settings_error: None,
         }
+    }
+
+    #[test]
+    fn opening_another_instance_retries_a_busy_read_but_never_a_write() {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-access-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            for index in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+                stream
+                    .write_all(&encode_frame(&serde_json::json!({"version":VERSION_1})))
+                    .unwrap();
+                let request: ClientRequest =
+                    serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+                assert!(
+                    matches!(request, ClientRequest::InstanceAccess {id,change} if id=="other" && change.is_some()==(index==2))
+                );
+                let reply = if index == 1 {
+                    serde_json::json!({"reply":"instance-access","mode":"read-only","version":"one","source":"user","conflict":false,"complete":false})
+                } else {
+                    serde_json::json!({"reply":"error","code":"working","message":"Please wait."})
+                };
+                stream.write_all(&encode_frame(&reply)).unwrap();
+            }
+        });
+        let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
+        let access = backend.instance_access("other", None).unwrap();
+        assert_eq!(access.mode, "read-only");
+        let change = AccessChange {
+            choice: crowbar_protocol::lever::AccessChoice::Auto,
+            version: access.version.unwrap(),
+        };
+        assert!(
+            matches!(backend.instance_access("other",Some(change)),Err(BackendError::Refused{code,..}) if code=="working")
+        );
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

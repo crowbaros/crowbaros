@@ -262,6 +262,14 @@ impl FakeBackend {
 }
 
 impl LeverBackend for FakeBackend {
+    fn instance_access(
+        &self,
+        _: &str,
+        _: Option<crowbar_protocol::lever::AccessChange>,
+    ) -> Result<crowbar_protocol::lever::InstanceAccess, BackendError> {
+        unreachable!()
+    }
+
     fn agent_home(
         &self,
         _: crowbar_protocol::lever::AgentHomeRequest,

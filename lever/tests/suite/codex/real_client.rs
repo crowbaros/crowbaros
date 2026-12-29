@@ -1323,3 +1323,142 @@ fn real_codex_offers_every_ability_lever_uses() {
         assert!(!record.contains("Lever cannot use"), "{record}");
     }
 }
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_changes_only_the_persons_access_and_only_for_new_threads() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = TempDir::new();
+    let (_model, mut instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let path = dir.0.join("real/config.toml");
+    let own = fs::read_to_string(&path).unwrap();
+    let original = format!(
+        "# keep this\napproval_policy = \"on-request\" # and this\nsandbox_mode = \"read-only\"\napprovals_reviewer = \"user\"\n{own}"
+    );
+    fs::write(&path, &original).unwrap();
+    let mut other = instance.clone();
+    other["id"] = json!("other");
+    other["name"] = json!("Shared");
+    let linked = dir.0.join("linked");
+    symlink(dir.0.join("real"), &linked).unwrap();
+    instance["config_dir"] = json!(linked);
+    let lever = start_with_instances(&dir.0, vec![instance, other]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    instance_ready(&mut peer, &dir.0, "other", "signed-in");
+    let read = json!({"op":"instance-access","id":"real"});
+    let write = |choice: &str, settings: &Value| json!({"op":"instance-access","id":"real","change":{"choice":choice,"version":settings["version"]}});
+    let start = |peer: &mut UnixStream, instance: &str, thread: Option<&str>, expected: &str| {
+        let sent = call(
+            peer,
+            json!({"op":"send","thread":thread,"cwd":dir.0,"instance":instance,"model":PLAIN_CALLS,"text":"hello"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let id = sent["thread"].as_str().unwrap();
+        let events = turn_events(peer, id, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(peer, id)["mode"], expected);
+        id.to_owned()
+    };
+    let initial = call(&mut peer, read.clone());
+    assert_eq!(initial["mode"], "read-only", "{initial}");
+    let changed = original.replace("on-request", "never");
+    fs::write(&path, &changed).unwrap();
+    let mut settings = call(&mut peer, write("auto", &initial));
+    assert_eq!(settings["conflict"], true, "{settings}");
+    assert_eq!(settings["mode"], "read-only+never");
+    assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    let mut existing = Vec::new();
+    for (choice, mode, sandbox, policy, reviewer) in [
+        (
+            "auto",
+            "workspace-write+automatic",
+            "workspace-write",
+            "on-request",
+            "auto_review",
+        ),
+        ("full-access", "unrestricted", "danger-full-access", "never", "user"),
+        ("ask-first", "read-only", "read-only", "on-request", "user"),
+    ] {
+        settings = call(&mut peer, write(choice, &settings));
+        assert_eq!(settings["conflict"], false, "{settings}");
+        assert_eq!(settings["mode"], mode, "{settings}");
+        let expected = format!(
+            "# keep this\napproval_policy = \"{policy}\" # and this\nsandbox_mode = \"{sandbox}\"\napprovals_reviewer = \"{reviewer}\"\n{own}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        let id = start(&mut peer, "real", None, mode);
+        if choice == "full-access" {
+            existing.push(("real", id));
+            existing.push(("other", start(&mut peer, "other", None, mode)));
+        }
+    }
+    for (instance, id) in existing {
+        start(&mut peer, instance, Some(&id), "unrestricted");
+    }
+    start(&mut peer, "other", None, "read-only");
+    let save = write("auto", &settings);
+    let mut refuses = |reason: &str| {
+        let response = call(&mut peer, save.clone());
+        assert_eq!(response["reply"], "error", "{response}");
+        assert!(response["message"].as_str().unwrap().contains(reason), "{response}");
+    };
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    refuses("read-only");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let kept = path.with_extension("saved");
+    fs::rename(&path, &kept).unwrap();
+    refuses("no config.toml");
+    assert!(!path.exists());
+    symlink(&kept, &path).unwrap();
+    refuses("symbolic link");
+    assert!(path.is_symlink());
+    assert_eq!(fs::read_to_string(&kept).unwrap(), original);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "invalid [").unwrap();
+    refuses("couldn’t read");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "invalid [");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_changes_only_the_persons_access_flags_needed_for_auto() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let path = dir.0.join("real/config.toml");
+    let own = fs::read_to_string(&path).unwrap();
+    let flags = "[sandbox_workspace_write]\nnetwork_access = true # keep this\nexclude_slash_tmp = true\nexclude_tmpdir_env_var = true\nwritable_roots = []\n";
+    let original = format!(
+        "sandbox_mode = \"read-only\"\napproval_policy = \"on-request\"\napprovals_reviewer = \"user\"\n{own}\n{flags}"
+    );
+    fs::write(&path, &original).unwrap();
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    let mut settings = call(&mut peer, json!({"op":"instance-access","id":"real"}));
+    assert_eq!(settings["mode"], "read-only", "{settings}");
+    for choice in ["full-access", "auto"] {
+        let notice = settings["auto_notice"].as_str().unwrap();
+        for change in [
+            "restrict network access",
+            "allow writes to /tmp",
+            "allow writes to $TMPDIR",
+        ] {
+            assert!(notice.contains(change), "{notice}");
+        }
+        settings = call(
+            &mut peer,
+            json!({"op":"instance-access","id":"real","change":{"choice":choice,"version":settings["version"]}}),
+        );
+        assert_eq!(settings["conflict"], false, "{settings}");
+        if choice == "full-access" {
+            assert!(fs::read_to_string(&path).unwrap().ends_with(flags));
+        }
+    }
+    assert!(settings["auto_notice"].is_null());
+    assert_eq!(settings["mode"], "workspace-write+automatic");
+    let expected = original
+        .replace("read-only", "workspace-write")
+        .replace("\"user\"", "\"auto_review\"")
+        .replace(flags, &flags.replace("true", "false"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+}

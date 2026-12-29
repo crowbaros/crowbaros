@@ -386,6 +386,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::McpTools { .. }
         | WireReply::McpResult { .. }
         | WireReply::Instance { .. }
+        | WireReply::InstanceAccess(_)
         | WireReply::InstanceRevision { .. }
         | WireReply::NewThread { .. }
         | WireReply::LastPick { .. }

@@ -69,6 +69,51 @@ impl AccessSource {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccessChoice {
+    Auto,
+    AskFirst,
+    FullAccess,
+}
+
+impl AccessChoice {
+    pub fn mode(self) -> AccessMode {
+        match self {
+            Self::Auto => AccessMode::AUTO,
+            Self::AskFirst => AccessMode {
+                writes: WriteScope::ReadOnly,
+                automatic: false,
+                ..AccessMode::AUTO
+            },
+            Self::FullAccess => AccessMode {
+                writes: WriteScope::Unrestricted,
+                review: Review::Never,
+                automatic: false,
+                network: true,
+                ..AccessMode::AUTO
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessChange {
+    pub choice: AccessChoice,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InstanceAccess {
+    pub mode: String,
+    pub source: Option<AccessSource>,
+    pub version: Option<String>,
+    pub conflict: bool,
+    pub auto_notice: Option<String>,
+    pub complete: bool,
+}
+
 impl AccessMode {
     pub const AUTO: Self = Self {
         writes: WriteScope::Workspace,

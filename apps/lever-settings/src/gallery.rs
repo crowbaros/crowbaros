@@ -7,15 +7,16 @@ use crate::drawer_place::DrawerPlace;
 use crate::state::{AddHarnessWizard, AddStep, CapabilityTarget, LeverSettingsState, PageId, ProviderSettingsState};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
-    AddedModel, AgentHomeReply, AgentHomeRequest, BackendReadiness, CapabilityAvailability, CapabilityBackend,
-    CapabilityHarnessWire, CapabilityResolvedTarget, CapabilityStatus, ClientRequest, DEFAULT_OPENCODE_PROGRAM,
-    DefinitionChange, DefinitionContext, DefinitionPath, DefinitionVersion, DelegationSettings, EffortInfo, Guidance,
-    GuidanceTarget, HarnessGuidance, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    ImageGenerationStatusWire, InstanceModelsConfig, InstanceState, InstancesSnapshot, InstructionSource,
-    InstructionState, LastPick, ModelInfo, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityRule,
-    ProjectCapabilityStatus, ProjectDelegation, ProjectInfo, ProjectScript, ProjectSetupTrust, ProjectSummary,
-    ProviderKeyStatus, ProviderKind, ProviderStatusWire, RepositoryGuidance, Route, RouteCandidate, SecretValue,
-    SessionInstructions, StatusInfo, SwitchInfo, TitleModel, UpdateProject, resolve_image_route,
+    AccessChange, AccessChoice, AccessSource, AddedModel, AgentHomeReply, AgentHomeRequest, BackendReadiness,
+    CapabilityAvailability, CapabilityBackend, CapabilityHarnessWire, CapabilityResolvedTarget, CapabilityStatus,
+    ClientRequest, DEFAULT_OPENCODE_PROGRAM, DefinitionChange, DefinitionContext, DefinitionPath, DefinitionVersion,
+    DelegationSettings, EffortInfo, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig,
+    HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire, InstanceAccess, InstanceModelsConfig, InstanceState,
+    InstancesSnapshot, InstructionSource, InstructionState, LastPick, ModelInfo, NewThreadStart, Offer,
+    ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo,
+    ProjectScript, ProjectSetupTrust, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire,
+    RepositoryGuidance, Route, RouteCandidate, SecretValue, SessionInstructions, StatusInfo, SwitchInfo, TitleModel,
+    UpdateProject, resolve_image_route,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ use std::path::Path;
 const COMMITS_IN_A_PAGE: usize = 4;
 pub(crate) const SCENES: &[&str] = &[
     "harnesses",
+    "codex-access",
     "many-models",
     "harness-default",
     "unsaved",
@@ -312,6 +314,7 @@ pub(crate) fn sample_actions(scene: &str) -> ProjectInfo {
 }
 
 pub(crate) struct GalleryBackend {
+    access: std::sync::Mutex<InstanceAccess>,
     capabilities: std::sync::Mutex<CapabilityStatus>,
     home: std::sync::Mutex<GalleryHome>,
     #[cfg(test)]
@@ -398,6 +401,14 @@ impl GalleryBackend {
             draft.name = "OpenAI Images (draft)".into();
         }
         let backend = Self {
+            access: std::sync::Mutex::new(InstanceAccess {
+                mode: AccessChoice::AskFirst.mode().id(),
+                source: Some(AccessSource::User),
+                version: Some("initial".into()),
+                conflict: false,
+                auto_notice: None,
+                complete: false,
+            }),
             capabilities: std::sync::Mutex::new(providers),
             home: std::sync::Mutex::new(GalleryHome::for_scene(scene)),
             #[cfg(test)]
@@ -411,6 +422,22 @@ impl GalleryBackend {
 }
 
 impl LeverBackend for GalleryBackend {
+    fn instance_access(&self, _: &str, change: Option<AccessChange>) -> Result<InstanceAccess, BackendError> {
+        let mut access = self
+            .access
+            .lock()
+            .map_err(|_| BackendError::Transport("The gallery stopped.".into()))?;
+        if let Some(change) = change {
+            access.conflict = access.version.as_ref() != Some(&change.version);
+            if !access.conflict {
+                access.complete = true;
+                access.mode = change.choice.mode().id();
+                access.version = Some(access.mode.clone());
+            }
+        }
+        Ok(access.clone())
+    }
+
     fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError> {
         self.home
             .lock()
@@ -1218,6 +1245,22 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
     let (backend, _) = GalleryBackend::for_scene(scene);
     match scene {
         "connecting" => Ok(LeverSettingsState::new(PageId::Harnesses)),
+        "codex-access" => {
+            let mut state = LeverSettingsState::new(PageId::Harnesses);
+            state.load_initial(&backend);
+            let mut snapshot = sample_snapshot();
+            let instance = &mut snapshot.instances[0];
+            let kind = HarnessKind::from_word("codex").ok_or("Missing Codex")?;
+            instance.config.kind = kind;
+            instance.config.id = "codex".into();
+            instance.config.name = kind.label().into();
+            instance.config.program = kind.default_program().ok_or("Missing program")?.into();
+            instance.config.args.clear();
+            instance.version = Some("0.180.0".into());
+            state.apply_snapshot(snapshot);
+            state.select_instance_local("codex");
+            Ok(state)
+        }
         "harnesses" | "unsaved" | "many-models" | "settings-error" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
             s.load_initial(&backend);

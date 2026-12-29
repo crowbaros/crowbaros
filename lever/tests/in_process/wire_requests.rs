@@ -120,6 +120,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::EndWait { .. } => SURFACE_AND_PERSON,
         ClientRequest::AddInstance { .. }
         | ClientRequest::UpdateInstance { .. }
+        | ClientRequest::InstanceAccess { .. }
         | ClientRequest::InstanceRevision { .. }
         | ClientRequest::UpdateInstanceIfUnchanged { .. }
         | ClientRequest::RemoveInstance { .. }
@@ -697,6 +698,13 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::UpdateInstance {
             instance: an_instance(),
+        },
+        ClientRequest::InstanceAccess {
+            id: "no-such-instance".into(),
+            change: Some(crowbar_protocol::lever::AccessChange {
+                choice: crowbar_protocol::lever::AccessChoice::Auto,
+                version: "version".into(),
+            }),
         },
         ClientRequest::InstanceRevision {
             instance: an_instance(),

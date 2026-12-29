@@ -17460,3 +17460,41 @@ fn project_browsing_only_uses_an_ancestor_as_an_initial_suggestion() {
     }
     assert!(!missing.exists());
 }
+
+#[test]
+fn only_the_person_can_read_or_change_the_harness_access_file() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sender = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let sent = svc
+        .handle_request(1, false, false, &json!({"op":"send","text":"Read this"}), &mut log)
+        .reply
+        .unwrap();
+    let id = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, id, "main", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, id);
+    for request in [
+        json!({"op":"instance-access","id":"work"}),
+        json!({"op":"instance-access","id":"work","change":{"choice":"full-access","version":"earlier"}}),
+    ] {
+        let thread = svc.handle_thread_request(2, true, id, &request, &mut log);
+        assert_eq!(thread.reply.unwrap()["code"], "unauthorized");
+        assert!(thread.broadcasts.is_empty());
+        for (person, tool, code) in [
+            (true, false, "unauthorized"),
+            (false, false, "unsupported"),
+            (false, true, "unsupported"),
+        ] {
+            let refused = svc.handle_request_from(2, person, tool, Some(sender), &request, &mut log);
+            assert_eq!(refused.reply.unwrap()["code"], code);
+            assert!(refused.broadcasts.is_empty());
+        }
+        let tool = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"instance-access","arguments":request});
+        let refused = svc.handle_request(3, false, true, &tool, &mut log).reply.unwrap();
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(refused["text"], "Unknown tool: instance-access");
+    }
+}

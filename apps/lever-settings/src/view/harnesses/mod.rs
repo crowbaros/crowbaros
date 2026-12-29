@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod access;
+pub(super) use access::AccessEditor;
 mod detail;
 mod install;
 mod models;

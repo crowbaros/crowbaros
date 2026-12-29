@@ -125,7 +125,7 @@ pub(crate) fn plausible_account_key(store: &str, saved: &str) -> bool {
             .is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-fn configured_home(config: &HarnessConfig) -> PathBuf {
+pub(super) fn configured_home(config: &HarnessConfig) -> PathBuf {
     let set = config.env.iter().find(|(name, _)| name == CODEX_HOME_ENV);
     set.map_or_else(|| config.home_dir().join(".codex"), |(_, folder)| folder.into())
 }
@@ -229,6 +229,13 @@ pub(super) struct Probe {
 
 impl Probe {
     pub(super) fn start(config: &HarnessConfig, timeout: Duration) -> io::Result<Self> {
+        Self::start_until(config, Instant::now() + timeout)
+    }
+
+    pub(super) fn start_until(config: &HarnessConfig, deadline: Instant) -> io::Result<Self> {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         prepare_home(&config.env)?;
         let mut worker = WorkerChild::spawn(super::command(config))?;
         let input = worker
@@ -247,12 +254,16 @@ impl Probe {
             input,
             output: BufReader::new(output),
             _worker: worker,
-            deadline: Instant::now() + timeout,
+            deadline,
             id: 0,
         };
         probe.exchange(super::initialize())?;
         writeln!(probe.input, "{}", json!({"method":"initialized","params":{}}))?;
         Ok(probe)
+    }
+
+    pub(super) fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = deadline;
     }
 
     pub(super) fn account(&mut self) -> io::Result<AccountResponse> {
@@ -266,6 +277,9 @@ impl Probe {
     }
 
     fn exchange(&mut self, message: Value) -> io::Result<Value> {
+        if Instant::now() >= self.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         writeln!(self.input, "{message}")?;
         let mut line = Vec::new();
         loop {
