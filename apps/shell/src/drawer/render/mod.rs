@@ -62,6 +62,7 @@ mod markdown_view;
 mod notes;
 mod picker;
 mod places;
+mod private_input;
 mod question_record;
 mod quotes;
 mod shares;
@@ -250,6 +251,9 @@ impl AgentSurface {
     /// full-size view or a quote, then the header menu, and otherwise along
     /// the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if forward && self.focus_paste_choice(window, cx) {
+            return;
+        }
         if self.navigation().search_open() {
             self.switch_search_scope(window, cx);
             return;
@@ -400,6 +404,7 @@ impl Render for AgentSurface {
         if behind_picker || !model.agent.drawer_up() {
             self.live_rows().borrow_mut().clear();
             self.clear_private_inputs(cx);
+            self.clear_private_entry(cx);
             return div().size_full();
         }
         let header_keys = self
@@ -407,6 +412,7 @@ impl Render for AgentSurface {
             .header_menu
             .get_or_insert_with(|| Rc::new(HeaderMenuFocus::new(cx)))
             .clone();
+        self.check_private_entry(cx);
         let fitted = self.fit_palette(window, cx);
         let (p, mark_asset, controller, agent_view, mut widths, reduced_motion) = {
             let m = self.model.read(cx);
@@ -1474,6 +1480,10 @@ impl Render for AgentSurface {
         let main = main.children(closing_notice);
         let main_mounted = controller.folder_picker.is_none() && !showing_project_form && !subagent_narrow;
         let main = main.when(composing && main_mounted, |main| {
+            let main = main.children(self.private_panel_for_draft(column, window, p, cx));
+            if self.named_form().is_some() {
+                return main;
+            }
             main.child(
                 self.composer_area(
                     &controller,
@@ -1529,6 +1539,9 @@ impl Render for AgentSurface {
                 this.dispatch_intent(AgentIntent::StepProvider(1), w, cx);
             }))
             .on_action(cx.listener(|this, _: &composer::Take, w, cx| {
+                if this.focus_paste_choice(w, cx) {
+                    return;
+                }
                 if this.has_quote_popover() {
                     this.step_quote_focus(w, cx);
                 } else if !this.activate_share_menu_row(false, w, cx) && !this.reveal_hidden_choice(cx) {
@@ -1547,6 +1560,9 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                if this.dismiss_private_entry(w, cx) {
+                    return;
+                }
                 if this.model.read(cx).agent.project().linked.view.is_some() {
                     if this.linked_input().read(cx).has_context_menu() {
                         this.linked_input()
@@ -1611,7 +1627,8 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     return;
                 }
-                if this.request_key(key, w, cx)
+                if this.entry_key(event, w, cx)
+                    || this.request_key(key, w, cx)
                     || (key == "escape" && this.cancel_column_drag(cx))
                     || this.private_key(event, w, cx)
                     || this.thread_choice_key(event, w, cx)

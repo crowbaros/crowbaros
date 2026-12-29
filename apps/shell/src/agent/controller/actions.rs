@@ -2448,6 +2448,7 @@ impl AgentController {
         if self.in_hand.child.repeat.as_ref().is_some_and(|r| r.thread == thread) {
             self.apply_action(ThreadAction::CancelRepeat, effects);
         }
+        self.composer.clear_secret_values(Some(&thread));
         self.in_hand.stop(&self.state, &thread, turn);
         self.send_stop(AgentCommand::Stop { thread, turn }, effects);
     }

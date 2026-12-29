@@ -384,6 +384,10 @@ impl Composer {
         self.pastes.begin(&self.state)
     }
 
+    pub(crate) fn paste_whole_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
+        !point.exceeds_limit(&self.state, text) && self.paste_at(point, text, cx)
+    }
+
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
         if self.whole_paste && point.exceeds_limit(&self.state, text) {
             self.comment_paste_error = Some(PasteFailure::TooLong);

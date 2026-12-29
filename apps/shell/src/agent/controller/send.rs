@@ -319,6 +319,15 @@ impl AgentController {
                     return;
                 }
             }
+            Run::Secret => {
+                if typed {
+                    self.set_composer_text("", effects);
+                }
+                self.state.clear_error();
+                self.reconcile_ui(effects);
+                effects.extend([AgentEffect::OpenSecretForm, AgentEffect::NotifyDrawer]);
+                return;
+            }
             Run::Stop => {
                 if typed {
                     self.set_composer_text("", effects);
@@ -445,6 +454,11 @@ impl AgentController {
         if self.state.copy_removed() && !is_slash_command {
             return self.refuse(crowbar_protocol::lever::COPY_REMOVED.into(), effects);
         }
+        let staged_secrets = if is_slash_command {
+            Vec::new()
+        } else {
+            self.staged_secrets()
+        };
         let (staged_quotes, staged_images, staged_documents, staged_delegate) = if is_slash_command {
             (Vec::new(), Vec::new(), Vec::new(), None)
         } else {
@@ -459,10 +473,14 @@ impl AgentController {
             && staged_quotes.is_empty()
             && staged_images.is_empty()
             && staged_documents.is_empty()
+            && staged_secrets.is_empty()
             && staged_delegate.is_none()
         {
             return;
         }
+        let Some(secrets) = self.composer.secrets.for_send(&staged_secrets) else {
+            return self.refuse("Add the missing secret again or remove it.".into(), effects);
+        };
         if staged_delegate.is_some() && trimmed.is_empty() && staged_quotes.is_empty() {
             return self.refuse("Write a message for the requested delegate.".into(), effects);
         }
@@ -489,6 +507,7 @@ impl AgentController {
         if self.state.takes_text_only() {
             if !staged_images.is_empty()
                 || !staged_documents.is_empty()
+                || !staged_secrets.is_empty()
                 || staged_quotes.iter().any(|q| !q.images.is_empty())
             {
                 return self.refuse(
@@ -553,6 +572,7 @@ impl AgentController {
                     quotes: staged_quotes.iter().map(|q| q.id).collect(),
                     images: Vec::new(),
                     documents: Vec::new(),
+                    secrets: Vec::new(),
                     delegate: None,
                     goal: None,
                 },
@@ -643,7 +663,12 @@ impl AgentController {
             return;
         }
         let thread = self.state.thread().map(str::to_string);
-        if recheck.is_some() && (staged_image_count > 0 || !staged_documents.is_empty() || staged_delegate.is_some()) {
+        if recheck.is_some()
+            && (!staged_secrets.is_empty()
+                || staged_image_count > 0
+                || !staged_documents.is_empty()
+                || staged_delegate.is_some())
+        {
             self.refuse("Send text only for a recheck.".into(), effects);
             return;
         }
@@ -682,6 +707,9 @@ impl AgentController {
             self.composer.save_unsent_text(&self.state, &query);
         }
         let text = compose_message_with_quotes(&staged_quotes, trimmed);
+        if secrets.values().any(|value| text.contains(value.as_str())) {
+            return self.refuse("Keep the secret value out of the message.".into(), effects);
+        }
         let key = self.composer.active_key(&self.state);
         let conversation = match &thread {
             None => self.composer.conversation_project(&key).map(str::to_owned),
@@ -773,6 +801,7 @@ impl AgentController {
             quotes: staged_quotes.iter().map(|q| q.id).collect(),
             images: staged_images.iter().map(|img| img.id).collect(),
             documents: staged_documents.iter().map(|doc| doc.id).collect(),
+            secrets: staged_secrets.iter().map(|s| s.id).collect(),
             delegate: staged_delegate,
             goal: target.as_ref().map(|goal| goal.work.clone()),
         };
@@ -794,7 +823,7 @@ impl AgentController {
             }
         } else {
             AgentCommand::Send {
-                secrets: Default::default(),
+                secrets,
                 goal: target.map(|goal| Box::new(goal.work)),
                 conversation,
                 expected_mode,

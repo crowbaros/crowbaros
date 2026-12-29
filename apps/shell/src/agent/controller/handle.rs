@@ -170,6 +170,7 @@ impl AgentController {
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
         );
+        self.clear_ended_secrets(&event);
         let archived_open = match &event {
             AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => self
                 .state
@@ -366,10 +367,77 @@ impl AgentController {
         self.mark_visible_thread_seen(&mut effects);
         self.cancel_closed_inspection(inspection, &mut effects);
         self.tend_folders(&mut effects);
+        self.cancel_secret_send(&mut effects);
         self.composer
             .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
         effects.append(&mut guidance);
         effects
+    }
+
+    pub(crate) fn check_secrets(
+        &self,
+        values: &std::collections::BTreeMap<String, crowbar_protocol::lever::SecretValue>,
+    ) -> Result<(), &'static str> {
+        if !self.composer_visible() || !self.accepts_files() || self.state.takes_text_only() {
+            return Err("Open a message that accepts attachments.");
+        }
+        self.composer
+            .secrets
+            .check(&self.current_draft_key(), self.current_draft(), values)
+    }
+
+    fn clear_ended_secrets(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::Stopped { thread, .. } | AgentEvent::Lifecycle { thread, .. } => {
+                self.composer.clear_secret_values(Some(thread));
+            }
+            AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => {
+                for row in threads.iter().filter(|row| row.archived) {
+                    self.composer.clear_secret_values(Some(&row.thread));
+                }
+                if let AgentEvent::ThreadChanges { removed, .. } = event {
+                    for id in removed {
+                        self.composer.take_secret_labels(id);
+                    }
+                }
+            }
+            AgentEvent::Projects(..) | AgentEvent::ProjectArchived { .. } => {
+                let archived = |project: &str| match event {
+                    AgentEvent::Projects(hidden, ..) => hidden.iter().any(|p| p.id == project && p.archive.is_some()),
+                    AgentEvent::ProjectArchived { project: id, .. } => id == project,
+                    _ => false,
+                };
+                let owners: Vec<_> = self
+                    .composer
+                    .unsent_threads
+                    .iter()
+                    .filter(|draft| draft.project.as_ref().is_some_and(|p| archived(&p.id)))
+                    .map(|draft| draft.id.clone())
+                    .chain(
+                        self.state
+                            .threads()
+                            .iter()
+                            .filter(|t| t.project.as_deref().is_some_and(archived))
+                            .map(|t| t.thread.clone()),
+                    )
+                    .collect();
+                for id in owners {
+                    self.composer.clear_secret_values(Some(&id));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cancel_secret_send(&mut self, effects: &mut Vec<AgentEffect>) {
+        if self.composer.waiting_for_cleared_secret() {
+            self.composer.waiting_for_save = None;
+            self.cancel_before_send(
+                self.composer.pending_thread().map(str::to_owned),
+                "A secret was removed. Check the message before sending again.",
+                effects,
+            );
+        }
     }
 
     fn cancel_closed_inspection(&self, inspection: Option<String>, effects: &mut Vec<AgentEffect>) {
@@ -1572,6 +1640,7 @@ impl AgentController {
             self.keep_selection();
         }
         self.tend_folders(&mut effects);
+        self.cancel_secret_send(&mut effects);
         self.composer
             .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
         effects
@@ -1921,6 +1990,7 @@ impl AgentController {
             }
             // Re-send stop even on `StopAllFromCompositor` so it queues behind any in-flight share-worker resume.
             AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
+                self.composer.clear_secret_values(None);
                 if self.composer.waiting_for_save.take().is_some() {
                     self.cancel_before_send(
                         self.composer.pending_thread().map(str::to_owned),
@@ -2265,6 +2335,28 @@ impl AgentController {
                     }
                 }
             }
+            AgentIntent::StageSecrets(values) => match self.check_secrets(&values) {
+                Ok(()) => {
+                    self.composer.stage_secrets(&self.state, values);
+                    self.state.clear_error();
+                    effects.extend([
+                        AgentEffect::SyncAgentView,
+                        AgentEffect::RefreshWindows,
+                        AgentEffect::NotifyDrawer,
+                    ]);
+                }
+                Err(message) => self.refuse(message.into(), &mut effects),
+            },
+            AgentIntent::RemoveStagedSecret(id) => {
+                if self.composer.remove_secret(&self.state, id) {
+                    self.state.clear_error();
+                    effects.extend([
+                        AgentEffect::SyncAgentView,
+                        AgentEffect::RefreshWindows,
+                        AgentEffect::NotifyDrawer,
+                    ]);
+                }
+            }
             AgentIntent::RemoveStagedImage(id) => {
                 if self.composer.remove_staged_image(&self.state, id) {
                     effects.push(AgentEffect::SyncAgentView);
@@ -2478,6 +2570,7 @@ impl AgentController {
             self.composer.quotes.remove(thread);
             self.composer.attached_images.remove(thread);
             self.composer.attached_documents.remove(thread);
+            self.composer.take_secret_labels(thread);
             self.composer.delegates.remove(thread);
             self.composer.goals.remove(thread);
         }

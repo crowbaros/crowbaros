@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use gpui::{ClipboardItem, Window};
+
+fn frame(win: &mut VisualTestContext) {
+    win.run_until_parked();
+    win.update(Window::simulate_next_frame);
+    win.run_until_parked();
+}
+
+fn focused(win: &mut VisualTestContext, name: &str) {
+    frame(win);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let current = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    assert_eq!(current.1.label(), Some(name), "{:?}", current.1.role());
+}
+
+fn hidden(view: &Entity<AgentSurface>, win: &mut VisualTestContext, sample: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(!tree.nodes.iter().any(|(_, n)| {
+        [n.label(), n.description(), n.value()]
+            .into_iter()
+            .flatten()
+            .any(|s| s.contains(sample))
+    }));
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(!format!("{agent:?} {:?}", agent.render_snapshot()).contains(sample));
+        assert!(!v.input.read(cx).text().contains(sample));
+    });
+}
+
+fn paste(win: &mut VisualTestContext, text: &str) {
+    win.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned())));
+    win.simulate_keystrokes("ctrl-v");
+    frame(win);
+}
+
+#[gpui::test]
+fn both_entry_points_open_the_same_masked_form_and_leave_a_keyboard_removable_chip(cx: &mut TestAppContext) {
+    cx.update(crowbar_ui::bind_text_input_keys);
+    for from_menu in [true, false] {
+        let (view, win) = composer(cx, 0);
+        if from_menu {
+            focus_button(win, "Attach");
+            win.simulate_keystrokes("enter");
+            focused(win, "Attach files");
+            win.simulate_keystrokes("down down");
+            focused(win, "Add a secret");
+            win.simulate_keystrokes("space");
+        } else {
+            win.simulate_keystrokes("ctrl-a");
+            win.simulate_input("/secret");
+            frame(win);
+            win.simulate_keystrokes("enter");
+        }
+        focused(win, "Public name");
+        let fields = view.read_with(win, |v, _| v.named_form().unwrap().form.inputs.clone());
+        win.update(|_, cx| {
+            assert!(!fields[0].read(cx).is_masked());
+            assert!(fields[1].read(cx).is_masked());
+        });
+        win.simulate_input("EXAMPLE_KEY");
+        win.simulate_keystrokes("enter");
+        focused(win, "Secret value");
+        let sample = "dummy-only-example";
+        win.simulate_input(sample);
+        frame(win);
+        hidden(&view, win, sample);
+        win.simulate_keystrokes("tab");
+        focused(win, "Cancel");
+        win.simulate_keystrokes("tab");
+        focused(win, "Add secret");
+        press_and_hold(win, "enter");
+        frame(win);
+        win.update(|w, cx| {
+            assert!(fields.iter().all(|field| field.read(cx).is_empty()));
+            assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+        });
+        hidden(&view, win, sample);
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_secrets.len(), 1);
+            assert_eq!(snap.staged_secrets[0].name, "EXAMPLE_KEY");
+            assert_eq!(snap.draft, if from_menu { "Review " } else { "" });
+            assert!(!snap.state.sending());
+        });
+        assert!(projects::has(win, Role::Group, "Secret · EXAMPLE_KEY"));
+        focus_button(win, "Remove secret EXAMPLE_KEY");
+        press_and_hold(win, "space");
+        win.simulate_input("more");
+        frame(win);
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert!(snap.staged_secrets.is_empty());
+            assert!(snap.draft.ends_with("more"));
+        });
+    }
+}
+
+#[gpui::test]
+fn a_short_form_keeps_cancel_and_add_in_reach_and_escape_clears_both_fields(cx: &mut TestAppContext) {
+    cx.update(crowbar_ui::bind_text_input_keys);
+    for (width, height) in [(320., 320.), (360., 480.), (427., 720.)] {
+        let (view, win) = composer(cx, 0);
+        win.simulate_resize(size(px(width), px(height)));
+        frame(win);
+        click_drawer_control(&view, win, "attach-menu");
+        click_drawer_control(&view, win, "add-secret");
+        focused(win, "Public name");
+        win.simulate_input("Service");
+        win.simulate_keystrokes("tab");
+        focused(win, "Secret value");
+        win.simulate_input("value-for-testing");
+        frame(win);
+        let fields = view.read_with(win, |v, _| v.named_form().unwrap().form.inputs.clone());
+        for control in ["secret-value", "cancel-secret", "confirm-secret"] {
+            let bounds = projects::control_bounds(&view, win, control).unwrap();
+            assert!(
+                bounds.left() >= px(0.)
+                    && bounds.right() <= px(width)
+                    && bounds.top() >= px(0.)
+                    && bounds.bottom() <= px(height),
+                "{control} {bounds:?}"
+            );
+        }
+        win.simulate_keystrokes("escape");
+        frame(win);
+        win.update(|w, cx| {
+            assert!(fields.iter().all(|field| field.read(cx).is_empty()));
+            assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+        });
+        view.read_with(win, |v, cx| {
+            assert!(v.model.read(cx).agent.render_snapshot().staged_secrets.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+fn only_an_explicit_text_choice_puts_a_detected_key_in_the_draft(cx: &mut TestAppContext) {
+    for choice in ["Keep private", "Paste as text", "Cancel paste"] {
+        let (view, win) = composer(cx, 0);
+        let key = format!("ghp_{}", "a".repeat(36));
+        paste(win, &key);
+        hidden(&view, win, &key);
+        win.simulate_input("notes");
+        frame(win);
+        hidden(&view, win, &key);
+        win.simulate_keystrokes("tab");
+        focused(win, "Keep private");
+        match choice {
+            "Keep private" => win.simulate_keystrokes("space"),
+            "Paste as text" => {
+                win.simulate_keystrokes("tab");
+                focused(win, "Paste as text");
+                win.simulate_keystrokes("enter");
+            }
+            _ => win.simulate_keystrokes("escape"),
+        }
+        frame(win);
+        if choice != "Paste as text" {
+            hidden(&view, win, &key);
+        }
+        view.read_with(win, |v, cx| {
+            let snap = v.model.read(cx).agent.render_snapshot();
+            assert_eq!(snap.staged_secrets.len(), usize::from(choice == "Keep private"));
+            if choice == "Paste as text" {
+                assert_eq!(snap.draft, format!("Review {key}notes"));
+            } else {
+                assert_eq!(snap.draft, "Review notes");
+            }
+            assert!(snap.intake_progress.is_none());
+            assert!(v.private_entry().is_none());
+        });
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    }
+}
+
+#[gpui::test]
+fn stop_retires_an_offer_and_makes_a_staged_secret_require_reentry(cx: &mut TestAppContext) {
+    cx.update(crowbar_ui::bind_text_input_keys);
+    let (view, win) = composer(cx, 0);
+    let key = format!("ghp_{}", "a".repeat(36));
+    paste(win, &key);
+    click_drawer_control(&view, win, "keep-private");
+    paste(win, &key);
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| v.dispatch_intent(AgentIntent::StopAllFromMark, w, cx));
+    });
+    frame(win);
+    hidden(&view, win, &key);
+    view.read_with(win, |v, cx| {
+        assert!(v.private_entry().is_none());
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.staged_secrets[0].missing);
+        assert!(snap.send_blocker().is_some());
+    });
+    focus_button(win, "Add GitHub key again");
+    win.simulate_keystrokes("enter");
+    focused(win, "Secret value");
+    win.simulate_input("dummy-replacement");
+    win.simulate_keystrokes("enter");
+    frame(win);
+    hidden(&view, win, "dummy-replacement");
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert_eq!(snap.staged_secrets.len(), 1);
+        assert!(!snap.staged_secrets[0].missing);
+        assert!(snap.send_blocker().is_none());
+    });
+}
+
+#[gpui::test]
+fn ordinary_text_pastes_immediately_and_a_stale_selection_cannot_stage_part_of_a_private_batch(
+    cx: &mut TestAppContext,
+) {
+    let (view, win) = composer(cx, 0);
+    paste(win, "ordinary notes");
+    let key = format!("ghp_{}", "a".repeat(36));
+    paste(win, &format!("TOKEN={key}\nextra"));
+    win.simulate_keystrokes("left");
+    click_drawer_control(&view, win, "keep-private");
+    frame(win);
+    hidden(&view, win, &key);
+    view.read_with(win, |v, cx| {
+        let snap = v.model.read(cx).agent.render_snapshot();
+        assert!(snap.staged_secrets.is_empty());
+        assert_eq!(snap.draft, "Review ordinary notes");
+        assert!(snap.attachment_notice.is_some());
+    });
+}

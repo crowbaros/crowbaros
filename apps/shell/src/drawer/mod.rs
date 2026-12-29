@@ -15,6 +15,7 @@ mod live_rows;
 mod mark;
 mod notes;
 mod previews;
+mod private_input;
 mod project_folder;
 mod reading;
 mod render;
@@ -44,19 +45,23 @@ pub(crate) use window::{
 };
 
 use crowbar_protocol::lever::{
-    GeneratedImageLaunchStatus, MAX_NOTE_SEARCH_BYTES, ViewedImageCopy, ViewedImageReply, ViewedImageRequest,
-    ViewedImageWire, WorkspaceAction,
+    GeneratedImageLaunchStatus, MAX_NOTE_SEARCH_BYTES, RequestLink, SecretValue, ViewedImageCopy, ViewedImageReply,
+    ViewedImageRequest, ViewedImageWire, WorkspaceAction,
 };
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
 use gpui::{prelude::*, *};
 use lightbox::{LargerPicture, LightboxSource, LightboxState};
+use private_input::{Choice, NamedForm, Panel, PasteAs, PrivateEntry};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use window::show_agent_surface;
 
 use crate::{
     agent::{
         self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
-        controller::{GoalAction, GoalsPanel, LinkedAction, LinkedPage, LinkedView, NoteAction, QuoteAt, QuoteInput},
+        controller::{
+            GoalAction, GoalsPanel, LinkedAction, LinkedPage, LinkedView, NoteAction, PendingIntake, QuoteAt,
+            QuoteInput,
+        },
         quote_place::QuotePlace,
     },
     channel::Receiver,
@@ -685,6 +690,7 @@ impl AgentSurface {
             composer
         });
         cx.on_release(Self::clear_private_inputs).detach();
+        cx.on_release(Self::clear_private_entry).detach();
         let quotes = selection::QuoteSelection::new(palette, cx);
         let project_name_input = cx.new(|cx| {
             let field = crowbar_ui::TextInput::new("Project name", crowbar_fs::new_folder::MAX_NAME_BYTES, cx)
@@ -868,6 +874,9 @@ impl AgentSurface {
         self.quotes.card.set_palette(p, cx);
         self.navigation().set_search_palette(ui_p, cx);
         self.project_folder_input.set_palette(p, cx);
+        if let Some(panel) = self.named_form() {
+            panel.form.set_palette(ui_p, cx);
+        }
         if let Some(form) = self.decision_focus().and_then(|focus| focus.secret.as_ref()) {
             form.set_palette(ui_p, cx);
         }
@@ -1161,6 +1170,287 @@ impl AgentSurface {
     fn focus_after_interruption(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.scroll.guard_request_keys = true;
+    }
+
+    fn private_entry(&self) -> Option<&PrivateEntry> {
+        self.scroll.private_entry.as_ref()
+    }
+
+    fn can_keep_private(&self, cx: &App) -> bool {
+        let agent = &self.model.read(cx).agent;
+        agent.accepts_files() && !agent.state().takes_text_only()
+    }
+
+    fn private_intake(&self, source: agent::DraftIntake, cx: &mut App) -> PendingIntake {
+        self.model.update(cx, |m, _| {
+            let (key, _) = m.agent.attachment_intake_context();
+            m.agent.track_intake(&key, source)
+        })
+    }
+
+    fn accepts_entry(&self, entry: &PrivateEntry, cx: &App) -> bool {
+        let agent = &self.model.read(cx).agent;
+        agent.accepts_input(&entry.pending) && !agent.project_form_open() && agent.state().connected()
+    }
+
+    fn clear_private_entry(&mut self, cx: &mut App) {
+        if let Some(PrivateEntry {
+            panel: Panel::Form(panel),
+            ..
+        }) = self.scroll.private_entry.take()
+        {
+            panel.form.clear(cx);
+        }
+    }
+
+    fn check_private_entry(&mut self, cx: &mut App) {
+        if self.private_entry().is_some_and(|entry| !self.accepts_entry(entry, cx)) {
+            self.clear_private_entry(cx);
+        }
+    }
+
+    fn dismiss_private_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.scroll.private_entry.is_none() {
+            return false;
+        }
+        self.clear_private_entry(cx);
+        self.focus_composer(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn named_form(&self) -> Option<&NamedForm> {
+        match &self.private_entry()?.panel {
+            Panel::Form(panel) => Some(panel),
+            _ => None,
+        }
+    }
+
+    fn toggle_attach_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismiss_private_entry(window, cx) || !self.model.read(cx).agent.accepts_files() {
+            return;
+        }
+        let handles = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        window.focus(&handles[0], cx);
+        self.scroll.private_entry = Some(PrivateEntry {
+            pending: self.private_intake(agent::DraftIntake::SecretForm, cx),
+            panel: Panel::Menu(handles),
+        });
+        cx.notify();
+    }
+
+    fn open_secret_form(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = &self.model.read(cx).agent;
+        if !agent.composer_visible() || !self.can_keep_private(cx) {
+            return;
+        }
+        self.clear_private_entry(cx);
+        let Some(panel) = NamedForm::open(name, self.palette(cx).to_ui_palette(), window, cx) else {
+            return;
+        };
+        self.scroll.private_entry = Some(PrivateEntry {
+            pending: self.private_intake(agent::DraftIntake::SecretForm, cx),
+            panel: Panel::Form(panel),
+        });
+        cx.notify();
+    }
+
+    fn add_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_private_entry(cx);
+        let Some(PrivateEntry {
+            panel: Panel::Form(panel),
+            ..
+        }) = &mut self.scroll.private_entry
+        else {
+            return;
+        };
+        if panel.form.inputs.iter().any(|input| input.read(cx).is_composing()) {
+            return;
+        }
+        let name = panel.form.inputs[0].read(cx).text().trim().to_owned();
+        let value = SecretValue::new(panel.form.inputs[1].read(cx).text());
+        let values = [(name, value)].into();
+        if let Err(error) = self.model.read(cx).agent.check_secrets(&values) {
+            panel.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.clear_private_entry(cx);
+        self.dispatch_intent(AgentIntent::StageSecrets(values), window, cx);
+        self.focus_composer(window, cx);
+    }
+
+    fn entry_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = &self.scroll.private_entry else {
+            return false;
+        };
+        if event.keystroke.modifiers.modified() {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        if let Panel::Form(panel) = &entry.panel
+            && let Some(index) = panel.form.focused(window, cx)
+        {
+            if panel.form.inputs[index].read(cx).is_composing() {
+                return false;
+            }
+            if key == "enter" {
+                if !event.is_held {
+                    if let Some(next) = panel.form.inputs.get(index + 1) {
+                        window.focus(&next.focus_handle(cx), cx);
+                    } else {
+                        self.add_secret(window, cx);
+                    }
+                }
+                return true;
+            }
+        }
+        if let Panel::Menu(handles) = &entry.panel
+            && let Some(i) = handles.iter().position(|h| h.is_focused(window))
+            && matches!(key, "up" | "down")
+        {
+            let step = if key == "up" { handles.len() - 1 } else { 1 };
+            window.focus(&handles[(i + step) % handles.len()], cx);
+            return true;
+        }
+        key == "escape" && self.dismiss_private_entry(window, cx)
+    }
+
+    fn focus_paste_choice(&self, window: &mut Window, cx: &mut App) -> bool {
+        if let Some(PrivateEntry {
+            panel: Panel::Paste(choice),
+            ..
+        }) = &self.scroll.private_entry
+            && self.composer_focus(cx).is_focused(window)
+        {
+            window.focus(&choice.first, cx);
+            return true;
+        }
+        false
+    }
+
+    fn empty_request_field(&self, cx: &App) -> Option<(RequestLink, Entity<crowbar_ui::TextInput>)> {
+        let focus = self.decision_focus()?;
+        let ask = &focus.shown;
+        let request = ask.private_request()?;
+        if !focus.ready()
+            || !self
+                .answering_ask(&ask.link.thread, cx)
+                .is_some_and(|live| !live.collapsed && ask.same_request(&live))
+        {
+            return None;
+        }
+        let form = focus.secret.as_ref()?;
+        let mut empty = request.fields.iter().zip(&form.inputs).filter(|(field, input)| {
+            let input = input.read(cx);
+            field.secret && input.is_masked() && input.is_empty() && !input.is_composing()
+        });
+        let (_, input) = empty.next()?;
+        empty.next().is_none().then(|| (ask.link.clone(), input.clone()))
+    }
+
+    fn paste_destination(&self, choice: &Choice, cx: &App) -> Option<Entity<crowbar_ui::TextInput>> {
+        let (link, id) = choice.request.as_ref()?;
+        let (live, input) = self.empty_request_field(cx)?;
+        (&live == link && input.entity_id() == *id).then_some(input)
+    }
+
+    fn offer_private_paste(
+        &mut self,
+        point: PastePoint,
+        offer: agent::private_paste::PrivatePaste,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scroll.private_entry.is_some() {
+            self.input_failed("Finish the private input first, then paste again.".into(), cx);
+            return;
+        }
+        let request = offer
+            .single_value()
+            .and_then(|_| self.empty_request_field(cx))
+            .map(|(link, input)| (link, input.entity_id()));
+        self.scroll.private_entry = Some(PrivateEntry {
+            pending: self.private_intake(agent::DraftIntake::PrivatePaste, cx),
+            panel: Panel::Paste(Choice {
+                point,
+                offer,
+                request,
+                first: cx.focus_handle().tab_stop(true),
+            }),
+        });
+        self.cancel_question_auto_advance();
+        cx.notify();
+    }
+
+    fn choose_paste(&mut self, action: PasteAs, window: &mut Window, cx: &mut Context<Self>) {
+        use std::borrow::Cow;
+
+        self.check_private_entry(cx);
+        let Some(PrivateEntry {
+            panel: Panel::Paste(choice),
+            ..
+        }) = self
+            .scroll
+            .private_entry
+            .take_if(|entry| matches!(entry.panel, Panel::Paste(_)))
+        else {
+            return;
+        };
+        let mut attached = None;
+        let mut fill = None;
+        let text = match action {
+            PasteAs::Text => Cow::Borrowed(choice.offer.original()),
+            PasteAs::Private => {
+                let staged = self.model.read(cx).agent.staged_secrets();
+                let taken: Vec<_> = staged.iter().filter(|s| !s.missing).map(|s| s.name.as_str()).collect();
+                let (public, values) = match choice.offer.private(&taken) {
+                    Ok(split) => split,
+                    Err(message) => return self.paste_failed(message, window, cx),
+                };
+                if let Err(message) = self.model.read(cx).agent.check_secrets(&values) {
+                    return self.paste_failed(message, window, cx);
+                }
+                attached = Some(values);
+                Cow::Owned(public)
+            }
+            PasteAs::Answer => {
+                let Some(input) = self.paste_destination(&choice, cx) else {
+                    return self.paste_failed("That field is no longer waiting. Paste again.", window, cx);
+                };
+                let (public, _) = match choice.offer.private(&[]) {
+                    Ok(split) => split,
+                    Err(message) => return self.paste_failed(message, window, cx),
+                };
+                fill = Some(input);
+                Cow::Owned(public)
+            }
+        };
+        if !text.is_empty() {
+            if !self
+                .input
+                .update(cx, |composer, cx| composer.paste_whole_at(choice.point, &text, cx))
+            {
+                return self.paste_failed("Couldn’t paste the whole message here. Try again.", window, cx);
+            }
+            self.sync_input(cx);
+        }
+        if let Some(input) = fill
+            && let Some(value) = choice.offer.single_value()
+        {
+            input.update(cx, |input, cx| input.set_text(value, cx));
+            window.focus(&input.focus_handle(cx), cx);
+        } else {
+            if let Some(values) = attached {
+                self.dispatch_intent(AgentIntent::StageSecrets(values), window, cx);
+            }
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn paste_failed(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input_failed(message.into(), cx);
+        self.focus_composer(window, cx);
     }
 
     fn clear_private_inputs(&mut self, cx: &mut App) {
@@ -2008,6 +2298,11 @@ impl AgentSurface {
                 let launcher = self.model.read(cx).launcher_client.clone();
                 if let Some(form) = self.private_form_mut() {
                     form.open_url(launcher, url, cx);
+                }
+            }
+            ViewEffect::OpenSecretForm => {
+                if let Some(window) = window {
+                    self.open_secret_form(None, window, cx);
                 }
             }
             ViewEffect::OpenFileReferencePicker => {
@@ -3545,13 +3840,16 @@ impl AgentSurface {
         .detach();
     }
 
-    fn apply_pasted_text(&mut self, point: PastePoint, result: Result<Vec<u8>, String>, cx: &mut Context<Self>) {
+    fn apply_pasted_text(&mut self, point: PastePoint, result: Result<SecretValue, String>, cx: &mut Context<Self>) {
         let notice = match result {
-            Ok(bytes) if !bytes.is_empty() => {
-                let text = String::from_utf8_lossy(&bytes);
+            Ok(text) if !text.as_str().is_empty() => {
+                let text = match agent::private_paste::PrivatePaste::check(text) {
+                    Ok(offer) => return self.offer_private_paste(point, offer, cx),
+                    Err(text) => text,
+                };
                 if self
                     .input
-                    .update(cx, |composer, cx| composer.paste_at(point, &text, cx))
+                    .update(cx, |composer, cx| composer.paste_at(point, text.as_str(), cx))
                 {
                     self.sync_input(cx);
                     return;
@@ -3575,10 +3873,10 @@ impl AgentSurface {
         cx.spawn(async move |this, cx| {
             let result = task
                 .await
-                .unwrap_or_else(|_| Err("The paste timed out. Try again.".into()));
+                .unwrap_or_else(|_| Err("The paste timed out. Try again.".into()))
+                .map(private_input::clipboard_text);
             let _ = this.update(cx, |this, cx| {
-                let accepts = this.model.read(cx).agent.accepts_input(&pending);
-                if accepts {
+                if this.model.read(cx).agent.accepts_input(&pending) {
                     this.apply_pasted_text(point, result, cx);
                 }
                 drop(pending);
@@ -3649,7 +3947,11 @@ impl AgentSurface {
                     };
                     if owned {
                         let point = self.input.update(cx, |input, _| input.paste_point());
-                        self.apply_pasted_text(point, read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES), cx);
+                        self.apply_pasted_text(
+                            point,
+                            read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES).map(private_input::clipboard_text),
+                            cx,
+                        );
                     } else {
                         let task = cx
                             .background_executor()
@@ -3708,7 +4010,8 @@ impl AgentSurface {
                 return;
             }
             if let Some(text) = item.text() {
-                self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+                let point = self.input.update(cx, |input, _| input.paste_point());
+                self.apply_pasted_text(point, Ok(SecretValue::new(text)), cx);
             }
         }
     }
@@ -3833,7 +4136,7 @@ impl AgentSurface {
                 if let Some(point) = point {
                     if accepts {
                         if let Some(text) = paths {
-                            this.apply_pasted_text(point, Ok(text.into_bytes()), cx);
+                            this.apply_pasted_text(point, Ok(SecretValue::new(text)), cx);
                         } else if let Some(notice) = outcome.and_then(|o| o.notice) {
                             this.input_failed(notice, cx);
                         }

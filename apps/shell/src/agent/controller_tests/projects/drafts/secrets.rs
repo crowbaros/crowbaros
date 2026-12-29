@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crowbar_protocol::lever::SecretValue;
+
+const SAMPLE: &str = "dummy-for-a-test";
+const NAME: &str = "EXAMPLE_KEY";
+
+fn new_draft() -> AgentController {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    ctrl
+}
+
+fn add(ctrl: &mut AgentController) -> DraftArchive {
+    let effects = ctrl.handle_intent(AgentIntent::StageSecrets(
+        [(NAME.into(), SecretValue::new(SAMPLE))].into(),
+    ));
+    let record = archive(&effects);
+    assert!(!serde_json::to_string(&record).unwrap().contains(SAMPLE));
+    assert!(!format!("{ctrl:?} {effects:?} {:?}", ctrl.render_snapshot()).contains(SAMPLE));
+    let labels = ctrl.render_snapshot().staged_secrets;
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].name, NAME);
+    assert!(!labels[0].missing);
+    assert!(ctrl.suggestion().is_none());
+    record
+}
+
+#[test]
+fn a_secret_alone_can_start_a_thread_and_no_value_reaches_the_archive_or_display() {
+    for text in ["", "Check the service"] {
+        let mut ctrl = new_draft();
+        ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
+        let staged = add(&mut ctrl);
+        assert_eq!(staged.drafts[0].text, text);
+        assert_eq!(staged.secrets[&active(&ctrl)][0].name, NAME);
+        let effects = ctrl.handle_intent(AgentIntent::Enter);
+        no_replay(&effects);
+        let drafts = archive(&effects);
+        assert_eq!(drafts.pending.as_ref().unwrap().text, text);
+        assert!(!serde_json::to_string(&drafts).unwrap().contains(SAMPLE));
+        let send = ctrl.handle_event(saved_event(&drafts, true));
+        assert!(has_command(&send, |cmd| matches!(
+            cmd, AgentCommand::Send { secrets, text: words, thread: None, .. }
+                if words == text && secrets[NAME].as_str() == SAMPLE
+        )));
+        assert!(!format!("{send:?}").contains(SAMPLE));
+        let done = archive(&ctrl.handle_event(AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 1,
+        }));
+        assert!(done.secrets.is_empty());
+        assert!(ctrl.render_snapshot().staged_secrets.is_empty());
+    }
+}
+
+#[test]
+fn restart_and_undo_restore_the_name_but_require_a_new_value() {
+    for undo in [false, true] {
+        let mut ctrl = new_draft();
+        let staged = add(&mut ctrl);
+        if undo {
+            let key = active(&ctrl);
+            act(&mut ctrl, ThreadAction::DiscardDraft(key));
+            act(&mut ctrl, ThreadAction::UndoOrganization);
+            let id = ctrl.render_snapshot().unsent_threads[0].id.clone();
+            act(&mut ctrl, ThreadAction::OpenDraft(id));
+            ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+        } else {
+            ctrl = AgentController::restore(staged, 17);
+            ctrl.handle_event(connected(true));
+            ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/work/Books")], None));
+            ctrl.handle_intent(AgentIntent::DrawerOpened);
+            ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+        }
+        assert!(ctrl.render_snapshot().staged_secrets[0].missing);
+        assert!(ctrl.render_snapshot().send_blocker().is_some());
+        no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+        assert!(!ctrl.state().sending());
+        let restored = add(&mut ctrl);
+        assert_eq!(restored.secrets[&active(&ctrl)].len(), 1);
+        assert_eq!(ctrl.render_snapshot().send_blocker(), None);
+        let pending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+        assert!(has_command(
+            &ctrl.handle_event(saved_event(&pending, true)),
+            |cmd| matches!(cmd, AgentCommand::Send {secrets,..} if secrets[NAME].as_str()==SAMPLE)
+        ));
+    }
+}
+
+#[test]
+fn removal_or_stop_before_the_first_save_prevents_a_delayed_send() {
+    for remove in [
+        AgentIntent::ClearAttachments,
+        AgentIntent::RemoveStagedSecret(1),
+        AgentIntent::StopAllFromMark,
+        AgentIntent::StopAllFromCompositor,
+    ] {
+        let mut ctrl = new_draft();
+        add(&mut ctrl);
+        let sending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+        ctrl.handle_intent(remove);
+        assert!(!ctrl.state().sending());
+        assert!(ctrl.render_snapshot().staged_secrets.iter().all(|s| s.missing));
+        no_replay(&ctrl.handle_event(saved_event(&sending, true)));
+        no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    }
+}
+
+#[test]
+fn a_private_chip_is_bound_to_one_draft_and_a_second_choice_survives_acknowledgement() {
+    let mut ctrl = new_draft();
+    add(&mut ctrl);
+    let original = active(&ctrl);
+    act(&mut ctrl, ThreadAction::New);
+    assert!(ctrl.render_snapshot().staged_secrets.is_empty());
+    act(&mut ctrl, ThreadAction::OpenDraft(original));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    assert!(!ctrl.render_snapshot().staged_secrets[0].missing);
+    assert_eq!(ctrl.render_snapshot().send_blocker(), None);
+    let pending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+    ctrl.handle_event(saved_event(&pending, true));
+    ctrl.handle_intent(AgentIntent::StageSecrets(
+        [("Next".into(), SecretValue::new("another-example"))].into(),
+    ));
+    let sent = archive(&ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 1,
+    }));
+    assert_eq!(sent.secrets["t-1"].len(), 1);
+    assert_eq!(sent.secrets["t-1"][0].name, "Next");
+    assert!(!ctrl.render_snapshot().staged_secrets[0].missing);
+}
+
+#[test]
+fn the_secret_command_opens_a_private_form_without_sending_a_message() {
+    let mut ctrl = new_draft();
+    ctrl.handle_intent(AgentIntent::DraftChanged("/secret".into()));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(effects.contains(&AgentEffect::OpenSecretForm));
+    assert_eq!(ctrl.current_draft(), "");
+    no_replay(&effects);
+}
+
+#[test]
+fn stopping_archiving_or_deleting_one_thread_clears_just_its_values() {
+    for end in ["stop", "archive", "delete"] {
+        let mut ctrl = restored();
+        let open = |ctrl: &mut AgentController, id: &str| {
+            no_replay(&act(ctrl, ThreadAction::Open(id.into())));
+            let AgentEvent::Resumed(mut row) = resumed() else {
+                unreachable!()
+            };
+            row.thread = id.into();
+            no_replay(&ctrl.handle_event(AgentEvent::Resumed(row)));
+        };
+        open(&mut ctrl, "t-1");
+        let first = add(&mut ctrl);
+        assert_eq!(first.followups["t-1"], "");
+        open(&mut ctrl, "t-2");
+        assert!(ctrl.render_snapshot().staged_secrets.is_empty());
+        let both = add(&mut ctrl);
+        assert_eq!(both.secrets.len(), 2);
+        let effects = ctrl.handle_event(if end == "stop" {
+            AgentEvent::Stopped {
+                thread: "t-1".into(),
+                turn: 1,
+            }
+        } else {
+            AgentEvent::Lifecycle {
+                thread: "t-1".into(),
+                deleted: end == "delete",
+                warning: None,
+                announced: true,
+            }
+        });
+        no_replay(&effects);
+        assert!(!ctrl.render_snapshot().staged_secrets[0].missing);
+        if end == "delete" {
+            let after = archive(&effects);
+            assert!(!after.secrets.contains_key("t-1"));
+            assert!(!after.followups.contains_key("t-1"));
+        } else {
+            if end == "archive" {
+                ctrl.handle_event(
+                    crate::agent::wire::agent_event_of_event(crowbar_protocol::lever::Event::Archived {
+                        thread: "t-1".into(),
+                        archived: false,
+                    })
+                    .unwrap(),
+                );
+            }
+            open(&mut ctrl, "t-1");
+            assert!(ctrl.render_snapshot().staged_secrets[0].missing);
+            no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+        }
+    }
+}
+
+#[test]
+fn archiving_a_project_drops_its_unsent_value_before_restore() {
+    let mut ctrl = new_draft();
+    add(&mut ctrl);
+    let project = saved("one", "/work/Books");
+    let mut hidden = project.clone();
+    hidden.archive = Some("a1".into());
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![hidden], vec![], None)));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None)));
+    assert!(ctrl.render_snapshot().staged_secrets[0].missing);
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+}
+
+#[test]
+fn invalid_names_values_and_duplicates_do_not_replace_a_ready_chip_or_reach_storage() {
+    let mut ctrl = new_draft();
+    let draft = add(&mut ctrl);
+    for (name, value) in [
+        ("", "dummy"),
+        ("bad\nname", "dummy"),
+        ("Example", ""),
+        (NAME, "replacement"),
+        (SAMPLE, "replacement"),
+        ("New", "two\nlines"),
+        ("New", "New"),
+        (&format!("ghp_{}", "a".repeat(36)), "dummy"),
+    ] {
+        let values = [(name.to_owned(), SecretValue::new(value))].into();
+        assert!(ctrl.check_secrets(&values).is_err());
+        let effects = ctrl.handle_intent(AgentIntent::StageSecrets(values));
+        assert!(!effects.iter().any(|e| matches!(e, AgentEffect::SaveDrafts(_))));
+        assert!(!format!("{effects:?}").contains(SAMPLE));
+        assert_eq!(ctrl.render_snapshot().staged_secrets.len(), 1);
+    }
+    let mut duplicate = draft.clone();
+    let labels = duplicate.secrets.get_mut(&active(&ctrl)).unwrap();
+    labels.push(labels[0].clone());
+    assert!(!duplicate.valid());
+    let mut orphan = draft;
+    orphan.last_secret = 0;
+    assert!(!orphan.valid());
+    let sending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+    let send = ctrl.handle_event(saved_event(&sending, true));
+    assert!(has_command(&send, |cmd| matches!(
+        cmd, AgentCommand::Send {secrets, ..} if secrets[NAME].as_str() == SAMPLE
+    )));
+}
+
+#[test]
+fn a_failed_draft_write_never_sends_the_value_and_the_person_can_still_remove_it() {
+    let mut ctrl = new_draft();
+    add(&mut ctrl);
+    let sending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+    let refused = ctrl.handle_event(saved_event(&sending, false));
+    no_replay(&refused);
+    assert!(!format!("{refused:?}").contains(SAMPLE));
+    assert!(!ctrl.state().sending());
+    let id = ctrl.render_snapshot().staged_secrets[0].id;
+    let removed = archive(&ctrl.handle_intent(AgentIntent::RemoveStagedSecret(id)));
+    assert!(removed.secrets.is_empty());
+    no_replay(&ctrl.handle_event(saved_event(&sending, true)));
+}
+
+#[test]
+fn choosing_private_saves_only_the_public_lines_before_and_during_dispatch() {
+    let mut ctrl = new_draft();
+    let key = format!("ghp_{}", "b".repeat(36));
+    let words = format!("Check the service\nSERVICE_KEY={key}\nLeave the other settings.");
+    let offer = crate::agent::private_paste::PrivatePaste::check(SecretValue::new(words)).unwrap();
+    let (public, values) = offer.private(&[]).unwrap();
+    assert_eq!(
+        public,
+        "Check the service\nSERVICE_KEY=[private]\nLeave the other settings."
+    );
+    let before = archive(&ctrl.handle_intent(AgentIntent::DraftChanged(public.clone())));
+    let staged = archive(&ctrl.handle_intent(AgentIntent::StageSecrets(values)));
+    let pending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+    for draft in [before, staged, pending.clone()] {
+        assert_eq!(draft.drafts[0].text, public);
+        assert!(!serde_json::to_string(&draft).unwrap().contains(&key));
+    }
+    let send = ctrl.handle_event(saved_event(&pending, true));
+    assert!(has_command(&send, |cmd| matches!(
+        cmd, AgentCommand::Send { text, secrets, .. } if text == &public && secrets["SERVICE_KEY"].as_str() == key
+    )));
+    assert!(!format!("{send:?}").contains(&key));
+    let after = archive(&ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 1,
+    }));
+    assert!(after.secrets.is_empty());
+    assert!(!serde_json::to_string(&after).unwrap().contains(&key));
+}

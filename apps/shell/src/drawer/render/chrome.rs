@@ -215,6 +215,7 @@ fn send_tip(
             (controller.staged_quotes.len(), "quote"),
             (controller.staged_images.len() + quoted_images, "image"),
             (controller.staged_documents.len(), "document"),
+            (controller.staged_secrets.len(), "secret"),
         ] {
             if n > 0 {
                 let _ = write!(tip, " · {n} {what}{}", if n == 1 { "" } else { "s" });
@@ -2711,7 +2712,8 @@ impl AgentSurface {
         let has_message = !controller.draft.trim().is_empty()
             || !controller.staged_quotes.is_empty()
             || !controller.staged_images.is_empty()
-            || !controller.staged_documents.is_empty();
+            || !controller.staged_documents.is_empty()
+            || !controller.staged_secrets.is_empty();
         let blocked = if let Some(reason) = self.quote_send_blocker(cx) {
             Some(reason)
         } else if controller.menu.is_some() {
@@ -2925,17 +2927,20 @@ impl AgentSurface {
         } else {
             None
         };
-        let progress = controller.intake_progress.filter(|_| !inline_settings).map(|label| {
-            div()
-                .id("intake-progress")
-                .role(Role::Status)
-                .aria_label(label)
-                .min_w_0()
-                .truncate()
-                .text_size(p.interface.px(style::META))
-                .text_color(rgb(p.muted))
-                .child(label)
-        });
+        let progress = controller
+            .intake_progress
+            .filter(|_| !inline_settings && self.private_entry().is_none())
+            .map(|label| {
+                div()
+                    .id("intake-progress")
+                    .role(Role::Status)
+                    .aria_label(label)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(p.interface.px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(label)
+            });
         let mut toolbar = div()
             .w_full()
             .pl(px(12.))
@@ -3489,6 +3494,14 @@ impl AgentSurface {
                         .when(!reference, |b| b.child(icon("paperclip", p.muted, 15.)))
                         .child(tracked(&self.frame, control.into(), false)),
                 );
+                if !reference
+                    && enabled
+                    && self
+                        .private_entry()
+                        .is_none_or(|entry| matches!(entry.panel, crate::drawer::private_input::Panel::Menu(_)))
+                {
+                    row = row.child(self.attachment_options(p, cx));
+                }
             }
         }
         if let Some(shares) = shares {
