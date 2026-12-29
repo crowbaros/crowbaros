@@ -1010,9 +1010,13 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   to send once at that time. When a retry is pending the client shows
   how to cancel it. `crowbar-agent waits` lists the retry and
   `crowbar-agent end-wait W` cancels it. Stop holds the retry,
-  even across a restart. Each refusal needs a fresh choice. Without a
-  reset, you can still retry now. To move the thread, choose one of
-  the signed-in harnesses the client lists for this folder and access.
+  even across a restart. A new message cancels it. To choose the reset
+  again, cancel the held retry. Each refusal needs a fresh choice.
+  If you declined a request for the chosen goal, the client explains
+  why you cannot schedule a retry. Without a reset you can still
+  retry now. To move the thread, choose a signed-in harness the
+  client lists for this folder and access.
+  If this thread has Claude Code jobs, stop them or wait for them to finish.
   Use `retry THREAD --harness ID`. Add `--model M` to choose its Model.
   The client asks about repeated work first, then asks you to confirm
   the destination. It uses its own plan and resumes the session if the

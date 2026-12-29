@@ -2517,11 +2517,15 @@ exercise the choices and verify which prompts reach the harness.
 - At a usage limit the drawer shows the account's reset in local time
   when the harness reports it. **Continue at** that time sends once.
   The pending retry has **Cancel retry**, survives a restart and stays
-  on hold after Stop. A new refusal leaves the choice with you again.
+  on hold after Stop. A new message cancels it. To choose the time
+  again, cancel the held retry. Each refusal needs a fresh choice.
+  If you declined a request for the chosen goal, the drawer shows
+  the reset time and explains why you cannot schedule the retry.
   **Retry** still works without a reset. **Continue in** names the one
   other signed-in harness that accepts this folder and access. With
   several, **Continue in…** opens the Model picker with just those
-  choices. If none qualify, the button stays out. After any question
+  choices. If none qualify, the button stays out. The drawer explains
+  when Claude Code jobs in this thread prevent a move. After any question
   about repeating work, **Review move** or **Choose a harness** lets
   you check the destination and Model. The destination uses its own
   plan and resumes the session if the two instances share it. Otherwise

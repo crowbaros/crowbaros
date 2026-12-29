@@ -5587,8 +5587,10 @@ another provider or increases access for you.
 A fresh session on the original instance can also pick up open goals
 when it confirms access. The first ordinary message you send carries the current
 goals, links to work and later instructions, and outstanding decisions.
-Slash commands and automatic turns leave that account for your next
-message. It stays pending if the turn stops or fails before delivery.
+When you schedule a retry of that message, Lever checks access and
+the Model again before handing over the goals. Slash commands and other
+automatic turns leave that account for your next message. It stays
+pending if the turn stops or fails before delivery.
 Lever sends no transcript or note text with the account. With no open
 goals or with the project removed from the list, the ordinary history
 handoff applies. It leaves out answers and automatic messages that
@@ -9253,10 +9255,16 @@ and access after you make it independent.
   `retry.at`. Lever replies `ok` and keeps a single clock wait with
   `retry_turn` set to the unanswered turn. It survives a restart, appears
   in `waits` and ends with `end-wait`. Stop holds it. You can cancel it
-  and choose the reset again. That choice leaves other waits on hold.
-  A new message replaces the scheduled retry even when a goal holds it.
-  A retry keeps the chosen project goal and revision. A correction, a
-  closed goal or a declined request still holds the retry. The harness
+  and choose the reset again. Earlier waits stay on hold. Reports
+  that Stop canceled stay canceled. Once the new retry starts, the
+  Agent can set waits and receive reports from new assignments.
+  A new message cancels the retry, even on hold.
+  A retry keeps the chosen project goal and revision, including on
+  requests to delegate. If you declined a request for that goal during
+  the turn, Lever refuses to schedule the retry. The failure keeps
+  its reset time. The offer gives the reason in `retry.reset_hold`
+  as `declined`. Lever checks the goal again at the reset. A correction,
+  a closed goal or a declined request holds the retry. The harness
   can ask for approval as usual. The turn starts automatically, so the
   Agent cannot ask to read another thread or suggest a project note.
   Lever checks the working folder's identity when you set the time and
@@ -9271,7 +9279,8 @@ and access after you make it independent.
 
 - **Continue in another harness.** Choose a signed-in instance and a
   Model it offers for this working folder with the same access. Auto
-  needs Auto on both the harness and the Model. Ask about repeated work
+  needs Auto on both the harness and the Model. Claude Code jobs in
+  this thread must end before you move it. Ask about repeated work
   first, then explain that the destination uses its own plan. It resumes
   the same session when the two instances share it. Otherwise it gets a
   shortened history. After confirmation, send `retry.move_to`
