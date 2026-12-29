@@ -335,6 +335,15 @@ impl InstanceCoordinator {
         self.first_checks.contains(id)
     }
 
+    fn mark_sign_in_after_unlock(&mut self, inst: &HarnessInstanceConfig) -> bool {
+        self.probe_runner.is_some()
+            && checks_sign_in(inst)
+            && self
+                .probe_of(&inst.id)
+                .is_some_and(|probe| probe.state == InstanceState::NotSignedIn)
+            && self.first_checks.insert(inst.id.clone())
+    }
+
     fn probing(&self) -> bool {
         self.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight)
     }
@@ -550,27 +559,17 @@ impl Service {
         self.instances.probing() || self.instances.probed.values().any(|p| p.keyring_locked)
     }
 
-    fn ask_sign_ins(&mut self, ids: &[String]) -> Option<u64> {
-        let asked: Vec<HarnessInstanceConfig> = self
-            .instances
-            .settings()
-            .enabled_instances()
-            .filter(|inst| ids.contains(&inst.id) && factory::describe(inst.kind).signin_in_keyring)
-            .cloned()
-            .collect();
-        if asked.is_empty() {
-            return None;
-        }
-        Some(self.instances.probe_runner.as_mut()?.request_probe(asked))
-    }
-
     pub(super) fn recheck_sign_in(&mut self, id: String) {
         if self
             .instances
             .probe_of(&id)
             .is_some_and(|probe| probe.state == InstanceState::NotSignedIn)
+            && let Some(inst) = self.instances.settings.settings().instance(&id)
+            && inst.enabled
+            && factory::describe(inst.kind).signin_in_keyring
+            && let Some(runner) = self.instances.probe_runner.as_mut()
         {
-            self.ask_sign_ins(&[id]);
+            runner.request_probe(vec![inst.clone()]);
         }
     }
 
@@ -729,10 +728,6 @@ impl Service {
                             }
                         }
                     }
-                    if batch.finished && !self.instances.first_checks.is_empty() {
-                        self.instances.first_checks.clear();
-                        changed = true;
-                    }
                 }
                 ProbeBatchResults::KeyringOnly(results) => {
                     for (id, kr) in results {
@@ -796,7 +791,11 @@ impl Service {
                             }
                         }
                         if was_locked && !kr.keyring_locked {
-                            unasked_signins.push(id.clone());
+                            if self.instances.mark_sign_in_after_unlock(&inst)
+                                || inst.enabled && factory::describe(inst.kind).signin_in_keyring
+                            {
+                                unasked_signins.push(inst);
+                            }
                             unlocked_ids.push(id);
                         }
                     }
@@ -810,9 +809,15 @@ impl Service {
         if changed || had_unlocked {
             self.rearm_threads_for_runnable_instances(log);
         }
-        if let Some(generation) = self.ask_sign_ins(&unasked_signins) {
-            self.instances.requested_gen = generation;
+        if !unasked_signins.is_empty()
+            && let Some(runner) = self.instances.probe_runner.as_mut()
+        {
+            self.instances.requested_gen = runner.request_probe(unasked_signins);
         } else if batch.finished {
+            if !self.instances.probing() && !self.instances.first_checks.is_empty() {
+                self.instances.first_checks.clear();
+                changed = true;
+            }
             self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
         }
         let mut replies = Vec::new();

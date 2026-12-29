@@ -124,6 +124,11 @@ impl Service {
             probe.state_detail = None;
         }
         if was_locked {
+            if self.instances.mark_sign_in_after_unlock(&inst)
+                && let Some(runner) = self.instances.probe_runner.as_mut()
+            {
+                self.instances.requested_gen = runner.request_probe(vec![inst]);
+            }
             self.resume_deferred_discovery_for(id);
             self.rearm_threads_for_runnable_instances(log);
         }
