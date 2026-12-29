@@ -342,3 +342,23 @@ fn words_a_harness_wrote_before_it_closed_its_input_reach_the_drawer_before_the_
         .broadcasts;
     assert_eq!(words_and_ends(&events), ["Found it.", "interrupted"]);
 }
+
+#[test]
+fn words_written_just_after_lever_finds_the_harness_running_are_read_before_it_is_torn_down() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sent = svc.handle_request(1, true, false, &json!({"op":"send","text":"Look"}), &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "session", "ask-first");
+    let say = |text: &str| HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: text.into(),
+    };
+    handle.push_event(say("Found "));
+    handle.exit_after_next_look(&thread, say("it."));
+    let key = crowbar_lever::service::HarnessKey::Thread(thread.clone());
+    let mut events = svc.on_harness_readable_for(&key, &mut log).broadcasts;
+    assert_eq!(words_and_ends(&events), ["Found "]);
+    events.extend(svc.on_wake(&mut log).broadcasts);
+    assert_eq!(words_and_ends(&events), ["Found ", "it.", "interrupted"]);
+}

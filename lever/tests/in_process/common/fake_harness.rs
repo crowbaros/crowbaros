@@ -148,6 +148,7 @@ struct Inner {
     /// even while stdout has not emitted `HarnessEvent::Exited` (simulating a
     /// surviving child holding the stdout pipe open).
     exited_threads: HashSet<String>,
+    last_words: HashMap<String, HarnessEvent>,
     closed_inputs: HashSet<String>,
     deferred_reads: HashSet<String>,
     models_go_to_the_asker: bool,
@@ -441,6 +442,11 @@ impl FakeHarnessHandle {
 
     pub(crate) fn close_input(&self, thread_id: &str) {
         self.inner.lock().unwrap().closed_inputs.insert(thread_id.to_owned());
+    }
+
+    /// The harness of `thread_id` says `event` and exits just after Lever next looks and finds it running.
+    pub(crate) fn exit_after_next_look(&self, thread_id: &str, event: HarnessEvent) {
+        self.inner.lock().unwrap().last_words.insert(thread_id.into(), event);
     }
 
     pub(crate) fn mark_exited(&self, thread_id: &str) {
@@ -772,7 +778,13 @@ impl Harness for FakeHarness {
         let Some(tid) = self.owner.as_deref() else {
             return false;
         };
-        self.exited |= self.handle.inner.lock().unwrap().exited_threads.remove(tid);
+        let mut inner = self.handle.inner.lock().unwrap();
+        if let Some(event) = inner.last_words.remove(tid) {
+            inner.events.push_back(event);
+            inner.exited_threads.insert(tid.to_owned());
+            return false;
+        }
+        self.exited |= inner.exited_threads.remove(tid);
         self.exited && !self.deferred
     }
 
