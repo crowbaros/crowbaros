@@ -216,13 +216,32 @@ fn restarting_before_queue_drain_explains_the_missing_value_and_never_dispatches
     );
 }
 
-fn begin_move() -> (Session, PathBuf) {
+fn ready_to_move() -> (Session, PathBuf) {
     let mut s = Session::start("ask-first", json!({KEY: "old-example"}));
     let old = private_path(&dispatched(&s.handle, &s.thread, 1));
     s.finish();
     let add = json!({"op":"add-instance","instance":{"id":"other","name":"Other","kind":"acp","program":"example"}});
     assert_eq!(s.send(add)["reply"], "instance");
     catalog::settle_instances(&mut s.service, &mut s.log);
+    (s, old)
+}
+
+#[test]
+fn a_refused_private_move_leaves_the_original_thread_and_its_file_alone() {
+    let (mut s, old) = ready_to_move();
+    let before = s.resume();
+    let request = json!({"op":"send","text":"Move","thread":s.thread,"instance":"other","mode":"plan","secrets":attachment()});
+    let reply = s.send(request);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    let after = s.resume();
+    assert_eq!(after["instance"], before["instance"]);
+    assert_eq!(after["pending_move"], before["pending_move"]);
+    assert_eq!(after["turns"], before["turns"]);
+    check_path(&s.runtime.0, &s.thread, &old, "old-example");
+}
+
+fn begin_move() -> (Session, PathBuf) {
+    let (mut s, old) = ready_to_move();
     let sent = s.send(json!({"op":"send","text":"Move","thread":s.thread,"instance":"other","mode":"ask-first","secrets":attachment()}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     let path = private_path(s.resume()["turns"][1]["message"].as_str().unwrap());

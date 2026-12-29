@@ -320,3 +320,50 @@ fn a_harness_cannot_suggest_an_attached_value_as_the_next_message() {
     }
     s.check_storage();
 }
+
+#[test]
+fn a_refused_session_deletion_keeps_the_private_value_out_of_the_reply() {
+    let mut s = Session::start("ask-first", attachment());
+    s.finish();
+    let request = json!({"op":"delete","thread":s.thread});
+    let outcome = s.service.handle_request(4, true, false, &request, &mut s.log);
+    assert!(outcome.reply.is_none());
+    s.handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: s.thread.clone(),
+        result: Err(format!("Could not delete {SAMPLE}")),
+    });
+    let events = s.service.on_harness_readable(&mut s.log);
+    assert_eq!(events.replies.len(), 1);
+    let reply = &events.replies[0].message;
+    assert_private(reply);
+    assert_eq!(reply["message"], "Could not delete [redacted]");
+    assert_private(&s.resume());
+    s.check_storage();
+}
+
+#[test]
+fn document_names_paths_and_image_labels_must_keep_attached_values_private() {
+    let mut s = Session::new("ask-first");
+    s.finish();
+    let path = s.dir.0.join("notes.txt");
+    let private = s.dir.0.join(format!("{SAMPLE}.txt"));
+    for file in [&path, &private] {
+        fs::write(file, "public").unwrap();
+    }
+    let image = json!({"label":format!("Image {SAMPLE}"),"mime_type":"image/png","data_base64":diagram_png()});
+    for (field, item) in [
+        ("documents", json!({"path":path,"name":format!("{SAMPLE}.txt")})),
+        ("documents", json!({"path":private})),
+        ("images", image),
+    ] {
+        let mut send = json!({"op":"send","thread":s.thread,"text":"Read it","secrets":attachment()});
+        send[field] = json!([item]);
+        let reply = s.send(send);
+        assert_private(&reply);
+        assert_eq!(reply["code"], "invalid-request", "{field}: {reply}");
+        assert!(reply["message"].as_str().unwrap().contains("secret"));
+    }
+    assert_eq!(s.resume()["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read_dir(&s.runtime.0).unwrap().count(), 0);
+    s.check_storage();
+}
