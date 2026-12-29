@@ -524,26 +524,59 @@ fn shared_mcp_json_checks_truncated_unicode_without_rewriting_clean_strings() {
         r#"{"snippet":"cut \ud83d","token":"dummy-private"}"#,
         r#"{"snippet":"cut \ud83d\ude00 \ud83d","token":"dummy-private"}"#,
     ] {
-        assert_eq!(text_result(&values, text, false).unwrap(), text.replace("dummy-private","[redacted]"));
+        assert_eq!(
+            text_result(&values, text, false).unwrap(),
+            text.replace("dummy-private", "[redacted]")
+        );
     }
     for text in [
         r#"{"snippet":"cut \ud83d \u0064ummy-private"}"#,
         r#"{"snippet":"\u0064ummy-private\ud83d"}"#,
     ] {
-        let safe=text_result(&values,text,false).unwrap_or_else(str::to_owned);
+        let safe = text_result(&values, text, false).unwrap_or_else(str::to_owned);
         assert!(!safe.contains("ummy-private"));
     }
 }
 
 #[test]
 fn shared_mcp_single_character_escape_letters_are_syntax_but_literal_values_stay_private() {
-    for letter in ["n","r","t","b","f"] {
-        let values=[("CONFIRM".into(),letter.into())].into();
-        let text=format!(r#"{{"body":"\{letter}\{letter}","answer":"{letter}"}}"#);
-        let expected=format!(r#"{{"body":"\{letter}\{letter}","answer":"[redacted]"}}"#);
-        assert_eq!(text_result(&values,&text,false).unwrap(),expected);
+    for letter in ["n", "r", "t", "b", "f"] {
+        let values = [("CONFIRM".into(), letter.into())].into();
+        let text = format!(r#"{{"body":"\{letter}\{letter}","answer":"{letter}"}}"#);
+        let expected = format!(r#"{{"body":"\{letter}\{letter}","answer":"[redacted]"}}"#);
+        assert_eq!(text_result(&values, &text, false).unwrap(), expected);
     }
-    let values=[("CONFIRM".into(),"n".into())].into();
-    let text=r#"{"answer":"\\n","other":"\u006e"}"#;
-    assert_eq!(text_result(&values,text,false).unwrap(),r#"{"answer":"\\[redacted]","other":"[redacted]"}"#);
+    let values = [("CONFIRM".into(), "n".into())].into();
+    let text = r#"{"answer":"\\n","other":"\u006e"}"#;
+    assert_eq!(
+        text_result(&values, text, false).unwrap(),
+        r#"{"answer":"\\[redacted]","other":"[redacted]"}"#
+    );
+}
+
+#[test]
+fn shared_mcp_local_schema_references_accept_the_same_names_as_definitions() {
+    for (key, value, name, http) in [
+        ("HEADLESS", "true", "is_true", false),
+        ("USE_COLOR", "false", "false_positives", false),
+        ("REQUEST_TIMEOUT", "1000", "port_10000", false),
+        ("X-MCP-Readonly", "true", "is_true", true),
+    ] {
+        let values = [(key.into(), value.into()), ("KEY".into(), "dummy-private".into())].into();
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"tools":[{
+            "name":"read","inputSchema":{"$defs":{(name):{"type":"boolean"}},"$ref":format!("#/$defs/{name}")}
+        }]}});
+        let original = reply.clone();
+        let mask = |message: &mut Value| {
+            if http {
+                masking::redact_http(message, &values)
+            } else {
+                redact(message, &values)
+            }
+        };
+        assert_eq!(mask(&mut reply), Ok(()), "{key}");
+        assert_eq!(reply, original);
+        reply["result"]["tools"][0]["inputSchema"]["$ref"] = json!("#/$defs/dummy-private");
+        assert!(mask(&mut reply).is_err());
+    }
 }
