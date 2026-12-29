@@ -1714,7 +1714,7 @@ impl Service {
                 folders: FolderRules { cwd, .. },
                 ..
             } => match self.recorded().reserved_project_folders() {
-                Ok(roots) => (!roots.is_empty() || self.has_project_capabilities()).then(|| (cwd.clone(), roots)),
+                Ok(roots) => self.catalog_needs_folder(cwd, &roots).then(|| (cwd.clone(), roots)),
                 Err(_) => return failed(),
             },
             _ => None,

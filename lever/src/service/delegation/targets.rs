@@ -77,7 +77,7 @@ impl Service {
             && self
                 .recorded()
                 .reserved_project_folders()
-                .is_ok_and(|roots| roots.is_empty())
+                .is_ok_and(|roots| !self.catalog_needs_folder(&query_cwd, &roots))
         {
             return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
         }

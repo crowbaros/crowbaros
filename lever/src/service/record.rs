@@ -2267,6 +2267,10 @@ impl<'a> Recorded<'a> {
         self.store.queued_goal_access_changed(thread, id)
     }
 
+    pub(super) fn has_checked_queue_in(&self, cwd: &str) -> Result<bool, String> {
+        self.store.has_checked_queue_in(cwd)
+    }
+
     pub(super) fn queued_threads(&self) -> Result<Vec<String>, String> {
         self.store.queued_threads()
     }

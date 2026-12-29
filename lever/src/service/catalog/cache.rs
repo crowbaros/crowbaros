@@ -171,6 +171,12 @@ impl CatalogState {
 }
 
 impl Service {
+    pub(in super::super) fn catalog_needs_folder(&self, cwd: &str, reserved: &[Folder]) -> bool {
+        !reserved.is_empty()
+            || self.has_project_capabilities()
+            || self.recorded().has_checked_queue_in(cwd).unwrap_or(true)
+    }
+
     pub(in super::super) fn session_catalog_folder(&self, thread: &str) -> Option<FolderFingerprint> {
         self.catalog.session_folders.get(thread).copied()
     }
@@ -286,7 +292,7 @@ impl Service {
                     && !self
                         .recorded()
                         .reserved_project_folders()
-                        .is_ok_and(|roots| roots.is_empty())
+                        .is_ok_and(|roots| !self.catalog_needs_folder(&dir, &roots))
                 {
                     return None;
                 }

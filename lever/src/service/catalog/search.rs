@@ -199,7 +199,7 @@ impl Search {
             }
             FolderCheck::Needed => {
                 let reserved = service.recorded().reserved_project_folders().map_err(|_| FAILED)?;
-                if reserved.is_empty() && self.folder.is_none() {
+                if self.folder.is_none() && !service.catalog_needs_folder(cwd, &reserved) {
                     return Poll::Ready(Ok(()));
                 }
                 let check = ProjectCheck::Catalog {

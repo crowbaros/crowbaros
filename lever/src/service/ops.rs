@@ -1854,7 +1854,7 @@ impl Service {
                 Ok(folders) => folders,
                 Err(error) => return error_outcome(error.code(), error.message()),
             };
-            if check_session || !reserved.is_empty() {
+            if self.catalog_needs_folder(&cwd, &reserved) {
                 return self.check_project_folders(
                     client.peer_id,
                     ProjectCheck::Destination {
