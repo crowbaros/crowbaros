@@ -1666,6 +1666,10 @@ impl Service {
         self.harnesses.ends_its_own_turns(thread_id)
     }
 
+    pub(super) fn activity_can_confirm_prompt(&self, thread: &str) -> bool {
+        self.recorded().private_prompt_pending(thread) && !self.harness_ends_its_own_turns(thread)
+    }
+
     pub(super) fn subagent_request_holds_prompt(&self, thread_id: &str) -> bool {
         self.holds_prompt_during_subagent_request(thread_id) && self.recorded().subagent_request_waits(thread_id)
     }

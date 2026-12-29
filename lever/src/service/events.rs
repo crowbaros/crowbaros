@@ -2082,10 +2082,6 @@ impl Service {
         }
     }
 
-    pub(super) fn activity_can_confirm_prompt(&self, thread: &str) -> bool {
-        self.recorded().private_prompt_pending(thread) && !self.harness_ends_its_own_turns(thread)
-    }
-
     fn prompt_activity(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
         if self.activity_can_confirm_prompt(thread)
             && let Some(turn) = self.turns.working_turn_number(thread)
