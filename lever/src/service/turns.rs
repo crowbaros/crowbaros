@@ -4166,9 +4166,8 @@ impl Service {
         {
             return false;
         }
-        let awaiting_access = !in_flight
-            && (matches!(active.dispatch, TurnDispatch::ChoosingAccess)
-                || active.mode == "auto" && !active.auto_verified);
+        let awaiting_access =
+            !in_flight && (matches!(active.dispatch, TurnDispatch::ChoosingAccess) || active.mode == "auto");
         let scoped = |turn| {
             !matches!(
                 self.recorded().goal_turn(thread, turn),
@@ -4177,11 +4176,10 @@ impl Service {
         };
         match source {
             OwnTurnSource::Scheduled => in_flight || awaiting_access || scoped(active.turn),
-            OwnTurnSource::Report { turn, reference } if awaiting_access => {
-                !reference.is_empty() && *turn != active.turn
-            }
             OwnTurnSource::Report { turn, reference } => {
-                !reference.is_empty() && *turn < active.turn && (in_flight || scoped(*turn) || scoped(active.turn))
+                !reference.is_empty()
+                    && *turn != active.turn
+                    && (in_flight || awaiting_access || scoped(*turn) || scoped(active.turn))
             }
             OwnTurnSource::Callback if awaiting_access => {
                 self.turns.had_subagent(thread) || self.harness_ends_its_own_turns(thread)
