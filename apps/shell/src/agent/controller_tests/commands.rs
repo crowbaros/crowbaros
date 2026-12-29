@@ -387,3 +387,42 @@ fn inline_commands_can_insert_a_skill_without_copying_the_rest_of_the_message() 
     assert_eq!(ctrl.current_draft(), "Use $check here");
     assert_eq!(ctrl.draft_caret(), Some("Use $check".len()));
 }
+
+#[test]
+fn pasted_inline_commands_on_a_resumed_thread_never_send_a_quote_before_the_catalog_arrives() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
+        preview: "for later".into(),
+        markdown: "for later".into(),
+        ..Default::default()
+    })));
+    let draft = "Please /compact before lunch";
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    assert!(ctrl.menu().is_none());
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        !has_command(
+            &effects,
+            |cmd| matches!(cmd,AgentCommand::Send{text,..} if text.contains("for later"))
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_multiline_draft_starting_with_a_directory_keeps_its_quote() {
+    let mut ctrl = drawer();
+    ctrl.handle_intent(AgentIntent::AddQuote(Box::new(QuoteInput {
+        preview: "see this".into(),
+        markdown: "see this".into(),
+        ..Default::default()
+    })));
+    let draft = "/tmp is full\nsee the screenshot";
+    ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { text, .. }
+        if text == &format!("> see this\n\n{draft}"))),
+        "{effects:?}"
+    );
+}

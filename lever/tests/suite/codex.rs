@@ -836,6 +836,20 @@ fn explicit_recovery_keeps_previous_answers_and_withdraws_pre_restart_requests()
 
 #[test]
 fn inline_commands_defer_history_after_explicit_recovery() {
+    recovered_command("Please /compact before lunch", false, true);
+}
+
+#[test]
+fn a_completed_instance_probe_cannot_hide_the_recovered_threads_own_command() {
+    recovered_command("Please /compact before lunch", true, true);
+}
+
+#[test]
+fn a_cold_command_catalog_preserves_recovery_history_for_a_directory_in_prose() {
+    recovered_command("Please read /tmp before lunch", false, false);
+}
+
+fn recovered_command(command: &str, probe: bool, is_command: bool) {
     let dir = TempDir::new();
     let mut lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
@@ -855,7 +869,19 @@ fn inline_commands_defer_history_after_explicit_recovery() {
     std::fs::write(dir.0.join("record-parent"), "").unwrap();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
-    let command = "Please /compact before lunch";
+    if probe {
+        let models = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        assert_eq!(models["reply"], "models", "{models}");
+        let list = call(&mut peer, json!({"op":"commands","instance":"fixture"}));
+        assert_eq!(list["known"], true, "{list}");
+        assert!(
+            !list["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|cmd| cmd["name"] == "compact")
+        );
+    }
     let (_, turn) = send(&mut peer, Some(&tid), command);
     let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
     assert_eq!(req["state"], "waiting", "{req}");
@@ -867,6 +893,13 @@ fn inline_commands_defer_history_after_explicit_recovery() {
         "ok"
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    if !is_command {
+        let prompts = side::prompts(&dir.0);
+        assert!(prompts[0][0].contains("<thread-history>"), "{prompts:?}");
+        assert!(prompts[0][0].contains("hello"));
+        assert_eq!(prompts[0].last().unwrap(), command);
+        return;
+    }
     assert_eq!(side::prompts(&dir.0)[0], [command]);
     for (text, answer) in [("with history", "recovered"), ("finish", "answered")] {
         let (_, turn) = send(&mut peer, Some(&tid), text);

@@ -2073,3 +2073,10 @@ mod tests {
         assert!(looped.starts_with(&real_root));
     }
 }
+
+#[test]
+fn a_pasted_compact_with_an_outer_line_ending_still_counts_as_compact() {
+    assert!(compact_slash_command("/compact\n"));
+    assert!(compact_slash_command("/compact\r\n"));
+    assert!(!compact_slash_command("/compact\nkeep these words"));
+}
