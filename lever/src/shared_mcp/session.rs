@@ -195,3 +195,67 @@ impl LiveList {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shared_mcp::Values;
+    use std::time::Duration;
+
+    fn opening() -> Opening {
+        Opening {
+            hello: super::super::initialize(),
+            first: json!({"jsonrpc":"2.0","method":"tools/call","id":"first","params":{"name":"read"}}),
+            deadline: Instant::now() + Duration::from_millis(100),
+            listed: None,
+        }
+    }
+
+    fn inbox() -> Inbox<(), ()> {
+        let (tx, rx) = sync_channel(8);
+        let server = serde_json::from_value(json!({
+            "id":"0123456789ab","revision":"1".repeat(32),
+            "setup":{"name":"books","enabled":true,"target":{"transport":"command","program":"books"}}
+        }))
+        .unwrap();
+        Inbox {
+            tx,
+            rx,
+            queued: VecDeque::new(),
+            list: LiveList {
+                cache: ToolCache::default().session(&server, &Values::new()),
+                current: None,
+            },
+        }
+    }
+
+    #[test]
+    fn shared_mcp_times_out_every_waiting_call_except_the_cancelled_one_without_replaying_any() {
+        let mut inbox = inbox();
+        let mut output = Vec::new();
+        for request in [
+            json!({"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"read"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"first"}}),
+            json!({"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"read"}}),
+        ] {
+            inbox.tx.send(Event::Input(Ok(Some(request)))).unwrap();
+        }
+        let (finish, gate) = sync_channel::<()>(0);
+        let ready = inbox
+            .open(opening(), &mut output, move |_, _| {
+                let _ = gate.recv_timeout(Duration::from_secs(5));
+                Ok(((), Tools::default()))
+            })
+            .unwrap();
+        drop(finish);
+        assert!(ready.is_none());
+        let replies = output
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            replies,
+            [error(&json!(2), -32000, TIMEOUT), error(&json!(3), -32000, TIMEOUT)]
+        );
+    }
+}

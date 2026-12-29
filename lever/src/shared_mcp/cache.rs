@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+#[cfg(test)]
+mod tests;
+
 use super::{CHECK_TIME, McpTarget, Result, SharedMcpServer, Tools, Values, discover, secrets, tools};
 use crate::keyring::Keyring;
 use crate::{runtime_dir, sys};

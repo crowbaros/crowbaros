@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crate::keyring::MemoryKeyring;
+use crate::shared_mcp::{Change, session};
+use crowbar_protocol::lever::{McpChange, McpSetup};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, Cursor};
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+fn command(path: &Path) -> McpSetup {
+    McpSetup {
+        name: "books".into(),
+        enabled: true,
+        start_with_session: false,
+        variables: vec!["KEY".into()],
+        excluded: Vec::new(),
+        target: McpTarget::Command {
+            program: "python3".into(),
+            args: vec![path.display().to_string()],
+        },
+    }
+}
+
+fn save(keys: &dyn Keyring, setup: McpSetup, expected: Option<SharedMcpServer>, secret: &str) -> SharedMcpServer {
+    let current = expected.iter().cloned().collect();
+    let edit = McpChange::Save {
+        expected,
+        setup,
+        values: [("KEY".into(), secret.into())].into(),
+    };
+    let mut change = Change::prepare(current, edit, keys).unwrap();
+    change.cleanup(true, keys).unwrap();
+    change.servers.remove(0)
+}
+
+fn program(path: &Path, tool: &str) {
+    let source = r#"import json, os, sys
+from pathlib import Path
+assert not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
+key = os.environ["KEY"]
+with Path(__file__).with_suffix(".starts").open("a") as log:
+    print("start", file=log)
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["method"] == "initialize":
+        result = {"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}
+    elif message["method"] == "notifications/initialized":
+        continue
+    else:
+        assert message["method"] == "tools/list"
+        schema = {"type":"object", "properties":{"field":{"type":"string","default":key}}}
+        result = {"tools":[{"name":"$tool","description":"Search " + key,
+                 "inputSchema":schema, "_meta":{"private":"omit-me"}}],"_meta":{"other":"omit-me"}}
+    print(json.dumps({"jsonrpc":"2.0","id":message["id"],"result":result}),flush=True)
+"#;
+    fs::write(path, source.replace("$tool", tool)).unwrap();
+}
+
+fn list(cache: &ToolCache, server: &SharedMcpServer) -> Value {
+    let mut messages = Vec::new();
+    for request in [
+        crate::shared_mcp::initialize(),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"ping"}),
+        json!({"jsonrpc":"2.0","id":"tools","method":"tools/list"}),
+    ] {
+        crate::shared_mcp::send(&mut messages, &request).unwrap();
+    }
+    let mut output = Vec::new();
+    assert!(
+        session::wait(server, cache, &mut Cursor::new(messages), &mut output)
+            .unwrap()
+            .is_none()
+    );
+    let replies: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[2]["id"], "tools");
+    replies[2].clone()
+}
+
+#[test]
+fn shared_mcp_only_discovery_needs_the_keyring_and_neither_lists_nor_probes_start_a_disabled_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("books.py");
+    let starts = source.with_extension("starts");
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let mut server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
+    program(&source, "read");
+    server.setup.enabled = false;
+    cache.refresh(&server, keys.as_ref());
+    assert!(!starts.exists());
+    server.setup.enabled = true;
+    assert!(list(&cache, &server)["error"].is_object());
+    assert!(!starts.exists());
+    cache.refresh(&server, keys.as_ref());
+    let file = cache.0.as_ref().unwrap().join(name(&server).unwrap());
+    let bytes = fs::read_to_string(&file).unwrap();
+    assert!(!bytes.contains("dummy-private-key") && !bytes.contains("omit-me"));
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+    keys.set_locked(true);
+    assert_eq!(cache.check(&server, keys.as_ref()), Err(secrets::LOCKED));
+    let saved = list(&cache, &server);
+    assert_eq!(saved["result"]["tools"][0]["description"], "Search [redacted]");
+    assert!(
+        saved["result"]["tools"][0]["inputSchema"]["properties"]["field"]
+            .get("default")
+            .is_none()
+    );
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
+    keys.set_locked(false);
+    let replacement = save(
+        keys.as_ref(),
+        server.setup.clone(),
+        Some(server.clone()),
+        "replacement-value",
+    );
+    assert_ne!(name(&replacement), name(&server));
+    assert!(cache.load(&replacement).is_err());
+    cache.retain(std::slice::from_ref(&replacement));
+    assert!(!file.exists());
+    cache.refresh(&replacement, keys.as_ref());
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\nstart\n");
+    assert_eq!(list(&cache, &replacement)["result"]["tools"][0]["name"], "read");
+}
+
+#[test]
+fn shared_mcp_rechecks_an_expired_list_and_a_replaced_program_independently_of_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("server.py");
+    let starts = source.with_extension("starts");
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let server = save(keys.as_ref(), command(&source), None, "dummy-private-key");
+    program(&source, "read");
+    cache.refresh(&server, keys.as_ref());
+    cache.refresh(&server, keys.as_ref());
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
+    let replacement = dir.path().join("new");
+    program(&replacement, "new");
+    fs::rename(&replacement, &source).unwrap();
+    cache.refresh(&server, keys.as_ref());
+    assert_eq!(list(&cache, &server)["result"]["tools"][0]["name"], "new");
+    let file = cache.0.as_ref().unwrap().join(name(&server).unwrap());
+    let mut saved = cache.read(&server).unwrap();
+    saved.checked = SystemTime::now().checked_sub(AGE).unwrap();
+    fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert_eq!(list(&cache, &server)["result"]["tools"][0]["name"], "new");
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\nstart\n");
+    cache.refresh(&server, keys.as_ref());
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\nstart\nstart\n");
+    let mut other = server.clone();
+    other.setup.excluded.push("other".into());
+    assert!(cache.load(&other).is_err());
+    fs::write(&source, "print('not an MCP message', flush=True)").unwrap();
+    cache.refresh(&server, keys.as_ref());
+    assert_eq!(list(&cache, &server)["result"]["tools"][0]["name"], "new");
+}
+
+#[test]
+fn shared_mcp_rejects_corrupt_oversized_replayed_and_nonprivate_cache_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = ToolCache::for_settings(Some(&dir.path().join("settings")));
+    let keys = MemoryKeyring::unlocked();
+    let server = save(
+        keys.as_ref(),
+        command(&dir.path().join("books.py")),
+        None,
+        "dummy-private-key",
+    );
+    let session = cache.session(&server, &Values::new());
+    session.save(Tools::default()).unwrap();
+    let folder = cache.0.as_ref().unwrap();
+    let file = folder.join(name(&server).unwrap());
+    let original = fs::read(&file).unwrap();
+    assert_eq!(cache.load(&server).unwrap().len(), 0);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(cache.load(&server), Err(UNAVAILABLE));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&file, b"{").unwrap();
+    assert_eq!(cache.load(&server), Err(UNAVAILABLE));
+    let mut doc: Value = serde_json::from_slice(&original).unwrap();
+    doc["tools"] = json!([{"name":"bad"}]);
+    fs::write(&file, doc.to_string()).unwrap();
+    assert_eq!(cache.load(&server), Err(UNAVAILABLE));
+    fs::File::create(&file).unwrap().set_len(LIMIT + 1).unwrap();
+    assert_eq!(cache.load(&server), Err(UNAVAILABLE));
+    let mut other = server.clone();
+    other.setup.name = "maps".into();
+    let replay = folder.join(name(&other).unwrap());
+    fs::rename(&file, &replay).unwrap();
+    fs::write(&replay, &original).unwrap();
+    assert_eq!(cache.load(&other), Err(UNAVAILABLE));
+    symlink(&replay, &file).unwrap();
+    assert_eq!(cache.load(&server), Err(UNAVAILABLE));
+    session.save(Tools::default()).unwrap();
+    assert_eq!(fs::read(&replay).unwrap(), original);
+    assert_eq!(cache.load(&server).unwrap().len(), 0);
+}
+
+proptest! {
+    #[test]
+    fn shared_mcp_separates_saved_tools_by_every_public_setting_and_revision(
+        field in 0..8usize, text in "[a-z]{1,16}",
+    ) {
+        let mut base = SharedMcpServer {
+            id: "0123456789ab".into(), revision: "1".repeat(32),
+            setup: command(Path::new("/example/server.py")),
+        };
+        let original = name(&base).unwrap();
+        match field {
+            0 => base.id = "0123456789ac".into(),
+            1 => base.revision = "2".repeat(32),
+            2 => base.setup.name.push_str(&text),
+            3 => base.setup.variables.push(text),
+            4 => base.setup.target = McpTarget::Command { program: text, args: Vec::new() },
+            5 => base.setup.excluded.push(text),
+            6 => base.setup.enabled = false,
+            _ => base.setup.start_with_session = true,
+        }
+        prop_assert_ne!(name(&base).unwrap(), original);
+    }
+}

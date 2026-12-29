@@ -122,3 +122,50 @@ pub(super) fn list(mut exchange: impl FnMut(Value) -> Result<Value>) -> Result<T
 pub(super) fn may_be_gone(reply: &Value) -> bool {
     matches!(reply["error"]["code"].as_i64(), Some(-32601 | -32602)) || reply["result"]["isError"] == true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_mcp_rejects_duplicate_names_across_pages_and_invalid_lists_without_partial_results() {
+        let tool = json!({"name":"read","inputSchema":{"type":"object"}});
+        for invalid in [
+            Value::Null,
+            json!(false),
+            json!({"tools":[tool]}),
+            json!({"tools":[{"name":"","inputSchema":{}}]}),
+            json!({"tools":[{"name":"two words","inputSchema":{}}]}),
+            json!({"tools":[{"name":"wrong","inputSchema":null}]}),
+            json!({"tools":[],"nextCursor":"x".repeat(2049)}),
+        ] {
+            let result = list(|message| {
+                let page = if message["params"]["cursor"].is_null() {
+                    json!({"tools":[tool],"nextCursor":"more"})
+                } else {
+                    invalid.clone()
+                };
+                Ok(json!({"jsonrpc":"2.0","id":message["id"],"result":page}))
+            });
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn shared_mcp_bounds_the_number_of_tools_and_total_saved_bytes_across_pages() {
+        let mut pages = Pages::default();
+        for n in 0..MAX_TOOLS {
+            pages.add(json!({"name":n.to_string(), "inputSchema":{}})).unwrap();
+        }
+        assert_eq!(pages.add(json!({"name":"extra","inputSchema":{}})), Err(TOO_LARGE));
+        let mut pages = Pages::default();
+        let text = "a".repeat(MAX_BYTES / 2);
+        pages
+            .add(json!({"name":"first","description":text,"inputSchema":{}}))
+            .unwrap();
+        assert_eq!(
+            pages.add(json!({"name":"second","description":text,"inputSchema":{}})),
+            Err(TOO_LARGE)
+        );
+    }
+}
