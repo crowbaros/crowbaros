@@ -2330,9 +2330,10 @@ ACP today:
   Lever refuses a send if the process that connected is gone or its
   identity cannot be checked. See [who can read a thread](#who-can-read-a-thread)
   for the limits of this check. After a thread Stop, Lever allows no new waits
-  until the person's next message. Both the hold and the bar on new waits
-  survive a restart. An event a wait's record could not take is kept and
-  offered again every 5 s.
+  until the person's next message or until a retry they scheduled after Stop
+  starts. That retry leaves earlier waits on hold. Both the hold and the bar
+  on new waits survive a restart. An event a wait's record could not take
+  is kept and offered again every 5 s.
 - **Stopping a goal leaves other work in the same harness running.**
   Lever asks the goal's turns, helpers and background commands to stop,
   including work the harness reports late. If a turn or helper takes too

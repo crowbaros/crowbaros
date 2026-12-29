@@ -1124,7 +1124,7 @@ fn usage_limit_an_ordinary_wait_supersedes_the_reset_and_can_choose_its_own() {
         event.message["event"] == "wait"
             && event.message["state"] == "ended"
             && event.message["why"] == "superseded"
-            && event.message["wait"]["id"] == first["id"]
+            && event.message["wait"]["wait"] == first["wait"]
     }));
     let listed = rig.ask(PERSON, &waits);
     assert_eq!(listed["waits"].as_array().unwrap().len(), 1);
