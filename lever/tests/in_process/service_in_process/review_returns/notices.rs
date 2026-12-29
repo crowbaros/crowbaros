@@ -4,6 +4,9 @@ use super::*;
 use crowbar_lever::harness::Failure;
 use crowbar_protocol::lever::{RecoveryAction, RecoveryState, TaskSummary};
 use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::panic::AssertUnwindSafe;
+use std::sync::LazyLock;
 
 struct Scene {
     svc: Service,
@@ -1281,25 +1284,93 @@ fn orders() -> Vec<Vec<Step>> {
     found
 }
 
+#[derive(Debug)]
+struct Trace {
+    report: &'static str,
+    revision: i64,
+    order: Vec<Step>,
+}
+
+fn traces() -> Vec<Trace> {
+    let orders = orders();
+    let mut traces = Vec::new();
+    for part in orders.chunks(orders.len().div_ceil(2)) {
+        for (at, order) in part.iter().enumerate() {
+            let revision = at as i64 % 2;
+            for (report, revision) in [("each", revision), ("group", 1 - revision)] {
+                let order = order.clone();
+                traces.push(Trace {
+                    report,
+                    revision,
+                    order,
+                });
+            }
+        }
+    }
+    traces
+}
+
+fn shuffled(mut traces: Vec<Trace>) -> Vec<Trace> {
+    traces.sort_by_cached_key(|trace| {
+        let mut hasher = DefaultHasher::new();
+        format!("{trace:?}").hash(&mut hasher);
+        hasher.finish()
+    });
+    traces
+}
+
+static EMPTY_STORE: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.db");
+    drop(Store::open(&path, unix_now()).unwrap());
+    assert!(!dir.0.join("lever.db-wal").exists());
+    std::fs::read(path).unwrap()
+});
+
 #[test]
 fn every_order_of_endings_notices_reads_and_turns_brings_each_result_exactly_once() {
-    let orders = orders();
-    assert!(orders.len() > 100, "{}", orders.len());
+    let traces = shuffled(traces());
+    assert_eq!(traces.len(), 332);
     std::thread::scope(|threads| {
-        for part in orders.chunks(orders.len().div_ceil(2)) {
-            threads.spawn(move || {
-                for (at, order) in part.iter().enumerate() {
-                    let revision = at as i64 % 2;
-                    replay("each", order, revision);
-                    replay("group", order, 1 - revision);
-                }
-            });
+        for part in traces.chunks(traces.len().div_ceil(2)) {
+            threads.spawn(move || part.iter().for_each(|trace| replay(trace, |_| {})));
         }
     });
 }
 
-fn replay(report: &str, order: &[Step], revision: i64) {
+#[test]
+fn a_replay_fails_when_a_report_is_missing_or_comes_twice() {
+    let report = |scene: &Scene| {
+        let mut messages = scene.messages.iter();
+        messages.position(|event| event["origin"] == "task-result").unwrap()
+    };
+    let missing = |scene: &mut Scene| drop(scene.messages.remove(report(scene)));
+    let twice = |scene: &mut Scene| scene.messages.push(scene.messages[report(scene)].clone());
+    let faults: [(&dyn Fn(&mut Scene), &str); 3] = [(&|_| {}, ""), (&missing, "left: 0"), (&twice, "left: 2")];
+    for (fault, expected) in faults {
+        let trace = Trace {
+            report: "each",
+            revision: 0,
+            order: vec![Step::Finish(0), Step::End, Step::Finish(1)],
+        };
+        let replayed = std::panic::catch_unwind(AssertUnwindSafe(|| replay(&trace, fault)));
+        let failure = replayed.err().map(|failure| *failure.downcast::<String>().unwrap());
+        assert!(
+            failure.as_deref().unwrap_or_default().contains(expected),
+            "{expected} {failure:?}"
+        );
+        assert_eq!(failure.is_some(), !expected.is_empty(), "{failure:?}");
+    }
+}
+
+fn replay(trace: &Trace, fault: impl FnOnce(&mut Scene)) {
+    let Trace {
+        report,
+        revision,
+        order,
+    } = trace;
     let dir = TempDir::new();
+    std::fs::write(dir.0.join("lever.db"), &*EMPTY_STORE).unwrap();
     let trace = format!("{report} {revision}: {order:?}");
     let mut scene = Scene::working(&dir, report, 2);
     scene
@@ -1334,8 +1405,9 @@ fn replay(report: &str, order: &[Step], revision: i64) {
     }
     scene.settle();
     scene.followed(known);
+    fault(&mut scene);
     let reports = scene.reports();
-    assert!(report == "each" || reports.len() <= 1, "{trace}: {reports:?}");
+    assert!(*report == "each" || reports.len() <= 1, "{trace}: {reports:?}");
     for task in &TASKS[..2] {
         let times = |all: &[String]| all.iter().filter(|name| name == task).count();
         let reported: usize = reports.iter().map(|(_, tasks)| times(tasks)).sum();
