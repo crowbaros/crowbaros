@@ -787,7 +787,13 @@ impl AgentController {
             return Vec::new();
         }
         let mut resume_start = None;
+        let mut resume_send = None;
         match &event {
+            AgentEvent::Commands { thread, instance, .. } => {
+                resume_send = self
+                    .fetches
+                    .commands_arrived(&self.state, thread.as_deref(), instance.as_deref());
+            }
             AgentEvent::Catalog { scope, .. } if *scope != self.state.catalog_scope() || !self.state.connected() => {
                 return Vec::new();
             }
@@ -800,7 +806,10 @@ impl AgentController {
                     resume_start = self.fetches.resume_start(scope);
                 }
             }
-            AgentEvent::Disconnected | AgentEvent::Error { .. } => self.fetches.cancel_start(),
+            AgentEvent::Disconnected | AgentEvent::Error { .. } => {
+                self.fetches.cancel_start();
+                self.fetches.commands_failed();
+            }
             _ => {}
         }
         self.composer.keep_removed_quotes_in_front(&self.state);
@@ -1256,6 +1265,12 @@ impl AgentController {
                 "The available choices changed. Check them and send again.".into(),
                 &mut effects,
             );
+        } else if resume_send.as_deref() == Some(self.current_draft())
+            && self.composer_visible()
+            && !self.project_form_open()
+            && self.asks.pending_question.is_none()
+        {
+            self.send(&mut effects);
         } else if let Some(check) = resume_start
             && self.drawer_up
             && self.state.destination_chosen()

@@ -77,21 +77,28 @@ pub fn valid_slash_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
 }
 
-/// A leading command can be sent before a harness lists it. Inside prose only
-/// whole, whitespace-delimited names offered by the harness count. When the
-/// catalog is unknown, defer history for a possible command until the next turn.
+fn command_words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split_whitespace().enumerate().filter_map(|(position, word)| {
+        let name = word.strip_prefix('/')?;
+        (valid_slash_name(name) && DrawerCommand::named(name).is_none()).then_some((position, name))
+    })
+}
+
+/// Whether a harness could list a whole slash word from this message.
+pub fn has_command_candidate(text: &str) -> bool {
+    command_words(text).next().is_some()
+}
+
+/// A single-line leading command can precede the harness's first offer.
+/// Commands inside prose and multiline messages must be advertised.
 pub fn has_harness_command(text: &str, commands: Option<&[CommandInfo]>) -> bool {
-    text.split_whitespace().enumerate().any(|(position, word)| {
-        let Some(name) = word.strip_prefix('/').filter(|name| valid_slash_name(name)) else {
-            return false;
-        };
-        position == 0
-            || DrawerCommand::named(name).is_none()
-                && commands.is_none_or(|known| {
-                    known
-                        .iter()
-                        .any(|command| command.kind != CommandKind::Skill && command.name == name)
+    command_words(text).any(|(position, name)| {
+        position == 0 && !text.trim().contains(['\n', '\r'])
+            || commands.is_some_and(|known| {
+                known.iter().any(|command| {
+                    matches!(command.kind, CommandKind::Slash | CommandKind::Compact) && command.name == name
                 })
+            })
     })
 }
 
@@ -111,13 +118,16 @@ mod tests {
             let matches = |text: &str| has_harness_command(text, Some(&commands));
             prop_assert!(valid_slash_name(&name));
             let leading = format!("/{name}{right}a/b");
-            prop_assert!(matches(&leading));
+            prop_assert_eq!(matches(&leading), DrawerCommand::named(&name).is_none());
             let prompt = format!("First /tmp/foo{left}/{name}{right}last");
             prop_assert_eq!(matches(&prompt), DrawerCommand::named(&name).is_none());
+            prop_assert_eq!(has_command_candidate(&prompt), DrawerCommand::named(&name).is_none());
             prop_assert!(!has_harness_command(&prompt, Some(&[])));
+            prop_assert!(!has_harness_command(&prompt, None));
             for word in [format!("a/{name}"), format!("//{name}"), format!("/{name}/file"), format!("/{name}+")] {
                 let text = format!("First{left}{word}{right}last");
-                prop_assert!(!has_harness_command(&text, None));
+                prop_assert!(!has_command_candidate(&text));
+                prop_assert!(!matches(&text));
             }
         }
     }

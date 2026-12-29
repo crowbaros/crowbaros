@@ -386,6 +386,10 @@ pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Op
     menu_for_draft(text, text.len(), state, provider, false, None)
 }
 
+pub(crate) fn standalone_drawer_command(text: &str) -> Option<Own> {
+    Own::named(text.trim_end().strip_prefix('/')?)
+}
+
 pub(super) fn menu_for_draft(
     text: &str,
     caret: usize,
@@ -395,10 +399,7 @@ pub(super) fn menu_for_draft(
     stale_stop: Option<&str>,
 ) -> Option<Menu> {
     if let Some((range, query)) = command_at(text, caret) {
-        if range.start == 0
-            && range.end == text.trim_end().len()
-            && let Some(own) = Own::named(&text[1..range.end])
-        {
+        if let Some(own) = standalone_drawer_command(text) {
             return Some(commands(own.name(), state, stale_stop));
         }
         let mut menu = commands(query, state, stale_stop);

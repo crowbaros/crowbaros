@@ -468,6 +468,19 @@ impl AgentController {
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
         let is_slash_command = slash::is_command(&query, &self.state);
+        let awaiting_catalog = !is_slash_command
+            && !self.state.commands_reported()
+            && crowbar_protocol::lever::has_command_candidate(&query);
+        if awaiting_catalog
+            && (self.composer.has_current_quotes(&self.state)
+                || self.composer.has_current_attachments(&self.state)
+                || self.composer.current_delegate(&self.state).is_some()
+                || self.state.copy_removed())
+            && self.fetches.ask_for_commands(&self.state, Some(&query), effects)
+        {
+            effects.push(AgentEffect::NotifyDrawer);
+            return;
+        }
         if self.state.copy_removed() && !is_slash_command {
             return self.refuse(crowbar_protocol::lever::COPY_REMOVED.into(), effects);
         }
@@ -512,7 +525,7 @@ impl AgentController {
                 effects,
             );
         }
-        let text = if is_slash_command {
+        let text = if is_slash_command || awaiting_catalog && staged_quotes.is_empty() {
             query.clone()
         } else {
             compose_message_with_quotes(&staged_quotes, trimmed)

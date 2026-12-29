@@ -627,6 +627,14 @@ impl AgentState {
         self.thread_commands.as_deref().unwrap_or(&self.commands)
     }
 
+    pub(crate) fn commands_reported(&self) -> bool {
+        if self.thread.is_some() {
+            self.thread_commands.is_some()
+        } else {
+            !self.commands.is_empty()
+        }
+    }
+
     pub(super) fn apply_draft_offer(&mut self, instance: &str, model: Option<&str>, switched: bool, keep_mode: bool) {
         if let Some(offer) = self.instance_offers.get(instance).cloned() {
             self.offer_instance = Some(instance.to_string());

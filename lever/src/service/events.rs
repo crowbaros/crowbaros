@@ -890,6 +890,15 @@ impl Service {
             return effects;
         }
 
+        if let Some(active) = self.turns.working_turn(thread_id)
+            && !active.harness_command
+            && self.has_harness_command(Some(thread_id), scope_instance, &active.message)
+            && let Some(active) = self.turns.working_turn_mut(thread_id)
+        {
+            active.harness_command = true;
+            active.handoff_prompt = None;
+            active.handoff_pending = false;
+        }
         let recovery = self.turns.working_turn(thread_id).filter(|active| {
             afresh
                 && active.move_commit.is_none()

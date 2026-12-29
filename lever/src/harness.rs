@@ -678,6 +678,7 @@ pub struct SessionHistory {
 }
 
 pub(crate) fn compact_slash_command(text: &str) -> bool {
+    let text = text.trim();
     !text.contains(['\n', '\r']) && text.split_whitespace().next() == Some("/compact")
 }
 

@@ -146,3 +146,27 @@ fn empty_lists_let_arrows_move_between_lines(cx: &mut TestAppContext) {
     win.run_until_parked();
     assert!(view.read_with(win, |v, cx| v.input.read(cx).cursor_offset()) <= "First line".len());
 }
+
+#[gpui::test]
+fn the_send_button_cannot_run_archive_even_after_the_list_closes(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = child_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(427.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("/archive ");
+    win.run_until_parked();
+    projects::assert_send(win, false, "Press Enter to use this drawer command");
+    win.simulate_keystrokes("left left");
+    win.run_until_parked();
+    projects::assert_send(win, false, "Choose an item or press Escape");
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    projects::assert_send(win, false, "Press Enter to use this drawer command");
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("Read /archive");
+    win.run_until_parked();
+    projects::assert_send(win, true, "Send message · Enter");
+}

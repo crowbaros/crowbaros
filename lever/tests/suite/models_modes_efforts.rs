@@ -2543,6 +2543,7 @@ fn commands_refuses_with_no_harness_and_does_not_reprobe_when_harness_names_none
         write_frame(&mut peer, &json!({ "op": "commands" })).unwrap();
         let polled = read_frame(&mut peer).unwrap();
         assert_eq!(polled["reply"], "commands", "{polled}");
+        assert_eq!(polled["known"], true, "{polled}");
     }
     let log = std::fs::read_to_string(&stub_log).unwrap();
     let new_sessions = log

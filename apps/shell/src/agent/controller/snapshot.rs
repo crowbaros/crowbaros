@@ -35,6 +35,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) unedited_recheck: bool,
     pub(crate) draft: String,
     pub(crate) checking_start: bool,
+    pub(crate) checking_commands: bool,
     pub(crate) checking_receipt: bool,
     pub(crate) retryable_receipt: Option<String>,
     pub(crate) receipt_elsewhere: bool,
@@ -186,6 +187,8 @@ impl AgentRenderSnapshot {
             Some("Check delivery before sending another message")
         } else if self.intake_progress.is_some() {
             self.intake_progress
+        } else if self.checking_commands {
+            Some("Checking available commands…")
         } else if self.checking_start {
             Some("Checking choices for this folder…")
         } else if state.loading() {
@@ -322,6 +325,7 @@ impl AgentController {
             checking_evidence: self.in_hand.child.checking,
             draft: self.composer.current_draft.clone(),
             checking_start: self.checking_start(),
+            checking_commands: self.fetches.checking_commands(),
             checking_receipt: self.composer.checking_receipt,
             retryable_receipt: self.composer.retryable_receipt(&self.state).map(str::to_owned),
             receipt_elsewhere: self.composer.receipt_for_other_draft(&self.state),

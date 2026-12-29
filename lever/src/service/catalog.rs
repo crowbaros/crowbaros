@@ -544,9 +544,13 @@ impl CatalogState {
     }
 
     fn offered_commands(&self, thread: Option<&str>, instance: &str) -> Option<&[HarnessCommand]> {
-        thread
-            .and_then(|id| self.commands_for(id))
-            .or_else(|| self.instance(instance)?.commands.as_deref())
+        thread.and_then(|id| self.commands_for(id)).or_else(|| {
+            let catalog = self.instance(instance)?;
+            catalog
+                .commands
+                .as_deref()
+                .or_else(|| catalog.commands_probed.then_some(&[][..]))
+        })
     }
 
     pub(super) fn is_thread_control(&self, thread: &str, text: &str) -> bool {
@@ -1134,7 +1138,6 @@ impl Service {
             known: known.is_some(),
         }
         .into();
-        let commands_probed = self.catalog.instance(&instance_id).is_some_and(|c| c.commands_probed);
         let probing = self
             .catalog
             .instance(&instance_id)
@@ -1142,7 +1145,7 @@ impl Service {
             || self
                 .probe_harness(&instance_id)
                 .is_some_and(crate::harness::Harness::probing_models);
-        if known.is_none() && !commands_probed && !probing && !self.any_free_models_stale_for(&instance_id) {
+        if known.is_none() && !probing && !self.any_free_models_stale_for(&instance_id) {
             self.read_what_the_harness_offers(&instance_id, default_cwd(), log);
         }
         RequestOutcome {

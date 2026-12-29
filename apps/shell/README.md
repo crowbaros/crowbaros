@@ -1006,10 +1006,13 @@ exercise the choices and verify which prompts reach the harness.
   list, each marked with the harness's name and described in the harness's
   words (`commands`). Picking `/review` in `Please /rev before lunch` leaves
   `Please /review before lunch` ready to edit or send. The harness receives
-  the whole message, including any arguments, and decides how to interpret
-  it. Quotes, files and a selected delegate stay staged for another message.
+  the whole message, including whitespace and arguments. Quotes, files
+  and a selected delegate stay staged for another message. If you paste
+  a possible command into a reopened thread with something attached, the
+  drawer checks the thread’s commands before sending. Editing the draft
+  cancels that send.
   Use whitespace around a command in prose. Paths like `/tmp/foo`, URLs,
-  `//comment` and `a/b` stay ordinary text.
+  `//comment`, `a/b` and unlisted names in sentences stay ordinary text.
 - When the harness offers skills, type `$` at the start of a word to
   search for one. Pick a skill to insert its name into the message. The
   `@` button opens **Insert path** to put quoted file paths in the
@@ -1068,10 +1071,13 @@ exercise the choices and verify which prompts reach the harness.
   A separate warning about saving drafts stays until storage recovers.
 - For Codex, type `/` to see available controls and usage. `/context` shows
   the thread's last reported token use, and `/limits` shows account limits
-  and reset times for the instance. `/compact` summarizes the context while
-  keeping the thread's record. `/plan on` and `/plan off` leave access
-  unchanged. `/fast on` and `/fast off` override the configured speed for
-  Models that offer Fast.
+  and reset times for the instance. Send `/compact` alone to summarize
+  the context and keep the thread’s record. Codex receives `Please /compact`
+  as a full message. Its built-in compaction takes no message.
+  `/plan on` and `/plan off` leave access unchanged. `/fast on` and
+  `/fast off` override the configured speed for Models that offer Fast.
+  Use each control on its own. Mentioning `/plan`, `/fast`, `/context`
+  or `/limits` in a sentence keeps your attachments and settings.
 - After a reply, a harness can suggest a next message in muted text in
   the empty box. Press Tab or click the Tab hint to edit the suggestion.
   Enter sends only what is in the box. Typing hides the hint and Escape

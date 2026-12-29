@@ -40,6 +40,27 @@ impl StartCheck {
 }
 
 #[derive(Debug)]
+struct CommandRead {
+    thread: Option<String>,
+    instance: Option<String>,
+    status: CommandStatus,
+}
+
+#[derive(Debug)]
+enum CommandStatus {
+    Reading,
+    BeforeSend(String),
+    Answered,
+    Failed,
+}
+
+impl CommandRead {
+    fn matches(&self, state: &AgentState) -> bool {
+        self.thread.as_deref() == state.thread() && self.instance.as_deref() == state.active_instance()
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct CatalogFetches {
     guidance: Option<OpenGuidance>,
     pub(super) reading_history: bool,
@@ -51,7 +72,7 @@ pub(super) struct CatalogFetches {
     /// The picker of Model, effort, and mode is up.
     picker_open: bool,
     asked_efforts: HashSet<(Option<String>, String)>,
-    asked_commands: Option<(Option<String>, Option<String>)>,
+    asked_commands: Option<CommandRead>,
     asked_delegate_targets: Option<DelegateTargetsKey>,
 }
 
@@ -302,7 +323,8 @@ impl CatalogFetches {
                 .retain(|(inst, model)| state.has_efforts_for_instance(inst.as_deref(), model));
         }
         if closed == Some(MenuKind::Commands) && state.harness_commands().is_empty() {
-            self.asked_commands = None;
+            self.asked_commands
+                .take_if(|read| matches!(read.status, CommandStatus::Answered | CommandStatus::Failed));
         }
         if closed == Some(MenuKind::Targets) {
             self.asked_delegate_targets = None;
@@ -340,6 +362,11 @@ impl CatalogFetches {
 
     pub(super) fn cancel_start(&mut self) {
         self.checking_start = None;
+        if let Some(read) = &mut self.asked_commands
+            && matches!(read.status, CommandStatus::BeforeSend(_))
+        {
+            read.status = CommandStatus::Reading;
+        }
     }
 
     pub(super) fn resume_start(&mut self, scope: &CatalogScope) -> Option<StartCheck> {
@@ -488,26 +515,78 @@ impl CatalogFetches {
                     .flatten();
                 self.ask_extra_instance_offers(state, active.as_deref(), effects);
             }
-            let commands_key = (
-                state.thread().map(str::to_string),
-                state.active_instance().map(str::to_string),
-            );
-            if menu.kind == MenuKind::Commands
-                && state.connected()
-                && !state.no_harness()
-                && state.active_instance_enabled()
-                && self.asked_commands.as_ref() != Some(&commands_key)
-            {
-                self.asked_commands = Some(commands_key);
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchCommands {
-                    thread: state.thread().map(str::to_string),
-                    instance: state
-                        .thread()
-                        .is_none()
-                        .then(|| state.active_instance().map(str::to_string))
-                        .flatten(),
-                }));
+            if menu.kind == MenuKind::Commands {
+                self.ask_for_commands(state, None, effects);
             }
+        }
+    }
+
+    pub(super) fn ask_for_commands(
+        &mut self,
+        state: &AgentState,
+        send: Option<&str>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        if !state.configured() || !state.connected() || state.no_harness() || !state.active_instance_enabled() {
+            return false;
+        }
+        if self
+            .asked_commands
+            .as_ref()
+            .is_none_or(|read| !read.matches(state) || send.is_some() && matches!(read.status, CommandStatus::Failed))
+        {
+            let thread = state.thread().map(str::to_owned);
+            let instance = state.active_instance().map(str::to_owned);
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchCommands {
+                thread: thread.clone(),
+                instance: thread.is_none().then(|| instance.clone()).flatten(),
+            }));
+            self.asked_commands = Some(CommandRead {
+                thread,
+                instance,
+                status: CommandStatus::Reading,
+            });
+        }
+        if let Some(draft) = send
+            && let Some(read) = &mut self.asked_commands
+            && !matches!(read.status, CommandStatus::Answered)
+        {
+            read.status = CommandStatus::BeforeSend(draft.to_owned());
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn checking_commands(&self) -> bool {
+        self.asked_commands
+            .as_ref()
+            .is_some_and(|read| matches!(read.status, CommandStatus::BeforeSend(_)))
+    }
+
+    pub(super) fn commands_arrived(
+        &mut self,
+        state: &AgentState,
+        thread: Option<&str>,
+        instance: Option<&str>,
+    ) -> Option<String> {
+        let read = self.asked_commands.as_mut()?;
+        if !read.matches(state)
+            || thread != state.thread()
+            || matches!((instance, state.active_instance()), (Some(a), Some(b)) if a != b)
+        {
+            return None;
+        }
+        match std::mem::replace(&mut read.status, CommandStatus::Answered) {
+            CommandStatus::BeforeSend(draft) => Some(draft),
+            _ => None,
+        }
+    }
+
+    pub(super) fn commands_failed(&mut self) {
+        if let Some(read) = &mut self.asked_commands
+            && !matches!(read.status, CommandStatus::Answered)
+        {
+            read.status = CommandStatus::Failed;
         }
     }
 

@@ -4047,7 +4047,7 @@ fn picker_shows_where_a_project_drafts_choices_came_from_and_where_to_reset_them
     assert_send(win, true, "Send message · Enter");
 }
 
-fn assert_send(win: &mut VisualTestContext, enabled: bool, description: &str) {
+pub(super) fn assert_send(win: &mut VisualTestContext, enabled: bool, description: &str) {
     assert_send_action(win, "Send message", enabled, description);
 }
 

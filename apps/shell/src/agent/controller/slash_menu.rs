@@ -220,6 +220,7 @@ impl SlashMenu {
     }
 
     pub(super) fn forget_dismissal_unless_for(&mut self, draft: &str) {
+        self.caret_only = false;
         self.inserted_prefix &= draft == "/";
         if self.dismissed.as_deref().is_some_and(|closed| closed != draft) {
             self.dismissed = None;

@@ -2649,6 +2649,8 @@ impl AgentSurface {
             } else {
                 "Checking whether Lever saved the first message…"
             }
+        } else if controller.checking_commands {
+            "Checking available commands…"
         } else if controller.checking_start {
             "Checking choices for this folder…"
         } else {
@@ -2715,6 +2717,8 @@ impl AgentSurface {
             Some(reason)
         } else if controller.menu.as_ref().is_some_and(|menu| !menu.enter_sends) {
             Some("Choose an item or press Escape")
+        } else if agent::slash::standalone_drawer_command(&controller.draft).is_some() {
+            Some("Press Enter to use this drawer command")
         } else {
             controller
                 .send_blocker()
