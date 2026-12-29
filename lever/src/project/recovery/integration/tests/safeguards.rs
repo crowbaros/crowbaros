@@ -33,8 +33,8 @@ fn even_an_assigned_and_reported_guidance_or_settings_file_needs_the_person() {
     for path in protected {
         kit.edit(0, path, "instructions");
     }
-    let mut after = history::capture(&folder, &[], LOOK_LIMITS);
-    assert!(kit.keeper.save_end("turn".into(), Ending::new(&before, &mut after)));
+    let after = history::capture(&folder, &[], LOOK_LIMITS);
+    assert!(kit.keeper.save_end("turn".into(), Ending::new(&before, after)));
     let expected: Vec<_> = protected
         .into_iter()
         .chain(["text"])
