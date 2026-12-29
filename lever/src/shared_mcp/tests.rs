@@ -221,6 +221,28 @@ for line in sys.stdin:
 }
 
 #[test]
+fn shared_mcp_changes_before_listing_do_not_repeat_the_first_page() {
+    let mut lists = 0;
+    check_exchange(|request, changed| {
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" => {
+                *changed = true;
+                json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}})
+            }
+            "notifications/initialized" => return Ok(Value::Null),
+            "tools/list" => {
+                lists += 1;
+                json!({"tools":[]})
+            }
+            _ => panic!("unexpected MCP request"),
+        };
+        Ok(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
+    })
+    .unwrap();
+    assert_eq!(lists, 1);
+}
+
+#[test]
 fn shared_mcp_check_stops_on_a_repeated_cursor_without_echoing_it() {
     let mut requests = 0;
     let result = check_exchange(|request, _| {
